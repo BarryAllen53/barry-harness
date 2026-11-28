@@ -214,12 +214,14 @@ pub enum ReasoningStyle { #[default] None, EffortField(String), NestedEffort(Str
 `ProviderSpec::validate(&self) -> Result<(), SpecError>` rejects a spec when:
 
 - `id` or `credential_key` does not match `^[a-z0-9][a-z0-9-]{0,39}$` (the same slug rule the credential store uses).
-- `base_url` is longer than 2048 bytes, is not printable ASCII, has a query, fragment, backslash, userinfo or `.`/`..` path segment, has a malformed host or a port outside 1..=65535, or uses a scheme other than `https`. `http` is accepted only for a loopback host: `localhost`, an IPv4 address in `127.0.0.0/8` or `[::1]`.
+- `base_url` is longer than 2048 bytes, is not printable ASCII, has a query, fragment, backslash or userinfo, has an unsafe path (see below), has a malformed host or a port outside 1..=65535, or uses a scheme other than `https`. `http` is accepted only for a loopback host: `localhost`, an IPv4 address in `127.0.0.0/8` or `[::1]`.
 - `AuthStyle::Header { name }` or an `extra_headers` name is not an RFC 9110 token of at most 128 bytes.
-- an `extra_headers` name contains `auth`, `key`, `token`, `secret`, `cookie`, `session`, `password`, `credential` or `signature` (case-insensitive), or equals the `AuthStyle::Header` name. Secrets live only in the credential store under `credential_key`.
+- an `extra_headers` name is one the HTTP client manages: `host`, `content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`, `trailer`, `upgrade`, `proxy-authorization`, or any name starting with `x-forwarded-` (case-insensitive).
+- an `extra_headers` name contains `auth`, `key`, `token`, `secret`, `cookie`, `session`, `pass`, `pwd`, `credential`, `sig`, `jwt` or `bearer` (case-insensitive substring), or equals the `AuthStyle::Header` name. Secrets live only in the credential store under `credential_key`. Substring matching also refuses some harmless names such as `x-passthrough`; `http-referer`, `x-title`, `anthropic-version` and `openai-organization` pass.
 - an `extra_headers` value is longer than 1024 bytes or holds bytes other than tab and printable ASCII.
 - `auth` is `AuthStyle::None` and `group` is not `Local`.
-- a `ModelSource::Live` path does not start with `/` or has a query, fragment, backslash or dot segment.
+- a `ModelSource::Live` path does not start with exactly one `/` (a leading `//` would name another host), or is an unsafe path.
+- A path, meaning the `ModelSource::Live` path or the path part of `base_url`, is unsafe when it is not printable ASCII, contains `?`, `#` or `\`, holds a `%` not followed by two hex digits, has a percent escape that decodes to `/`, `\`, `%`, a control byte or a non-ASCII byte, or has a segment that decodes (hex case-insensitive) to `.` or `..`. `%2e`, `%2E`, `.%2e` and `%2e.` all count as dots, so `/%2e%2e/admin` is rejected.
 - `env_var` is not `^[A-Z_][A-Z0-9_]*$`, or `notes_url` is not printable ASCII starting with `https://`.
 
 ### 1.5 Request inputs

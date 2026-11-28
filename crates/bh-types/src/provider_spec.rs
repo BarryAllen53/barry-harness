@@ -14,10 +14,25 @@ const SECRET_HEADER_MARKERS: &[&str] = &[
     "secret",
     "cookie",
     "session",
-    "password",
+    "pass",
+    "pwd",
     "credential",
-    "signature",
+    "sig",
+    "jwt",
+    "bearer",
 ];
+const RESERVED_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-authorization",
+];
+const RESERVED_HEADER_PREFIX: &str = "x-forwarded-";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSpec {
@@ -116,10 +131,12 @@ pub enum SpecError {
     InvalidHeaderValue { name: String },
     #[error("extra header {name:?} looks like a credential and must not be stored in the spec")]
     SecretHeader { name: String },
+    #[error("extra header {name:?} is managed by the HTTP client and must not be set in the spec")]
+    ReservedHeader { name: String },
     #[error("only local providers may skip authentication")]
     UnauthenticatedRemote,
     #[error(
-        "model list path must start with / and contain no query, fragment, backslash or dot segment"
+        "model list path must start with a single / and contain no query, fragment, backslash, dot segment or unsafe percent escape"
     )]
     InvalidModelsPath,
     #[error("notes URL must be printable ASCII starting with https:// and at most 2048 bytes")]
@@ -143,6 +160,9 @@ impl ProviderSpec {
         }
         for (name, value) in &self.extra_headers {
             validate_header_name(name)?;
+            if is_reserved_header(name) {
+                return Err(SpecError::ReservedHeader { name: name.clone() });
+            }
             if is_secret_header(name, &self.auth) {
                 return Err(SpecError::SecretHeader { name: name.clone() });
             }
@@ -200,11 +220,8 @@ fn validate_base_url(url: &str) -> Result<(), SpecError> {
     if authority.contains('@') {
         return invalid("must not contain credentials");
     }
-    if path
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-    {
-        return invalid("must not contain dot segments");
+    if !is_safe_path(path) {
+        return invalid("must not contain dot segments or unsafe percent escapes");
     }
     let Some((host, port)) = split_host_port(authority) else {
         return invalid("has a malformed host or port");
@@ -280,6 +297,11 @@ fn validate_header_name(name: &str) -> Result<(), SpecError> {
     }
 }
 
+fn is_reserved_header(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    RESERVED_HEADERS.contains(&lowered.as_str()) || lowered.starts_with(RESERVED_HEADER_PREFIX)
+}
+
 fn is_secret_header(name: &str, auth: &AuthStyle) -> bool {
     let lowered = name.to_ascii_lowercase();
     let collides_with_auth = matches!(auth, AuthStyle::Header { name: auth_name } if auth_name.eq_ignore_ascii_case(name));
@@ -297,17 +319,47 @@ fn is_header_value(value: &str) -> bool {
 }
 
 fn validate_models_path(path: &str) -> Result<(), SpecError> {
-    let well_formed = path.starts_with('/')
-        && path.bytes().all(|byte| byte.is_ascii_graphic())
-        && !path.contains(['?', '#', '\\'])
-        && !path
-            .split('/')
-            .any(|segment| segment == "." || segment == "..");
-    if well_formed {
+    if path.starts_with('/') && !path.starts_with("//") && is_safe_path(path) {
         Ok(())
     } else {
         Err(SpecError::InvalidModelsPath)
     }
+}
+
+fn is_safe_path(path: &str) -> bool {
+    path.bytes().all(|byte| byte.is_ascii_graphic())
+        && !path.contains(['?', '#', '\\'])
+        && path.split('/').all(|segment| {
+            decode_segment(segment).is_some_and(|decoded| decoded != b"." && decoded != b"..")
+        })
+}
+
+fn decode_segment(segment: &str) -> Option<Vec<u8>> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'%' {
+            let high = hex_value(*bytes.get(index + 1)?)?;
+            let low = hex_value(*bytes.get(index + 2)?)?;
+            let value = (high << 4) | low;
+            if !(b' '..=b'~').contains(&value) || b"/\\%".contains(&value) {
+                return None;
+            }
+            decoded.push(value);
+            index += 3;
+        } else {
+            decoded.push(byte);
+            index += 1;
+        }
+    }
+    Some(decoded)
+}
+
+fn hex_value(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|value| u8::try_from(value).ok())
 }
 
 fn validate_notes_url(url: &str) -> Result<(), SpecError> {
