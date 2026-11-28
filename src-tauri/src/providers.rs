@@ -433,6 +433,7 @@ pub fn custom_provider_save(
         settings.enabled_providers.push(spec.id.clone());
     }
     state.replace_settings(settings)?;
+    crate::catalog::invalidate(&spec.id);
     tracing::info!(provider = %spec.id, "custom provider saved");
     Ok(list(state.inner()))
 }
@@ -488,6 +489,7 @@ pub fn custom_provider_delete(
         tracing::warn!(provider = %id, "the stored key could not be erased");
         return Err(envelope(error.kind, error.message));
     }
+    crate::catalog::invalidate(&id);
     tracing::info!(provider = %id, "custom provider deleted");
     Ok(list(state.inner()))
 }

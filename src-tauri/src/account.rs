@@ -146,6 +146,7 @@ pub fn credential_set(
             .store()
             .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
             .map_err(auth_envelope)?;
+        crate::catalog::invalidate(provider_name(id));
         return Ok(status(state.store(), id));
     }
     let settings = state.settings();
@@ -164,6 +165,7 @@ pub fn credential_set(
         .store()
         .set_compat(&spec.credential_key, &trimmed, Some(&origin))
         .map_err(auth_envelope)?;
+    crate::catalog::invalidate(&spec.id);
     tracing::info!(provider = %spec.id, "api key stored for a compatible provider");
     Ok(compatible_status(&spec, true))
 }
@@ -199,6 +201,7 @@ pub fn credential_delete(
             .store()
             .delete(id, Mode::ApiKey)
             .map_err(auth_envelope)?;
+        crate::catalog::invalidate(provider_name(id));
         return Ok(status(state.store(), id));
     }
     let settings = state.settings();
@@ -209,6 +212,7 @@ pub fn credential_delete(
         .store()
         .delete_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
+    crate::catalog::invalidate(&spec.id);
     Ok(compatible_status(&spec, false))
 }
 

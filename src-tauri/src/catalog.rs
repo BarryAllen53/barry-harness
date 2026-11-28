@@ -1,9 +1,16 @@
 #![allow(clippy::needless_pass_by_value)]
 
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
 use bh_antigravity::{AntigravityConfig, AntigravityProvider, CatalogModel, Quota};
 use bh_auth::{Credential, Mode, ProviderId};
+use bh_compat::KeyState;
 use bh_config::ProjectEntry;
-use bh_types::ipc::ErrorEnvelope;
+use bh_types::{ProviderGroup, ProviderSpec, ReasoningStyle, ipc::ErrorEnvelope};
 use reqwest::{RequestBuilder, header::HeaderValue};
 use serde::Serialize;
 use tauri::State;
@@ -14,9 +21,27 @@ use crate::{commands::AppState, providers};
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub provider: String,
+    pub group: String,
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
+}
+
+fn group_for(provider: &str) -> &'static str {
+    match provider {
+        "anthropic" | "openai" | "gemini" => "lab",
+        providers::ANTIGRAVITY => "local",
+        _ => "custom",
+    }
+}
+
+fn group_name(group: ProviderGroup) -> &'static str {
+    match group {
+        ProviderGroup::Gateway => "gateway",
+        ProviderGroup::Lab => "lab",
+        ProviderGroup::Local => "local",
+        ProviderGroup::Custom => "custom",
+    }
 }
 
 fn efforts_for(provider: &str) -> Vec<String> {
@@ -61,6 +86,7 @@ fn defaults(provider: ProviderId) -> Vec<ModelInfo> {
         .iter()
         .map(|(id, label)| ModelInfo {
             provider: name.to_owned(),
+            group: group_for(name).to_owned(),
             id: (*id).to_owned(),
             label: (*label).to_owned(),
             efforts: efforts_for(name),
@@ -347,6 +373,7 @@ async fn antigravity_models() -> Vec<ModelInfo> {
 fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
     ModelInfo {
         provider: providers::ANTIGRAVITY.to_owned(),
+        group: "local".to_owned(),
         id: model.id.clone(),
         label: quota_label(&model.label, model.quota.as_ref(), today),
         efforts: efforts_for(providers::ANTIGRAVITY),
@@ -454,6 +481,26 @@ fn is_chat_model(id: &str) -> bool {
 }
 
 async fn public_models(provider: ProviderId) -> Vec<ModelInfo> {
+    let name = match provider {
+        ProviderId::Anthropic => "anthropic",
+        ProviderId::OpenAi => "openai",
+        ProviderId::Gemini => "gemini",
+    };
+    public_models_for(
+        provider_key(provider),
+        name,
+        group_for(name),
+        &efforts_for(provider_key(provider)),
+    )
+    .await
+}
+
+async fn public_models_for(
+    dev_key: &str,
+    provider: &str,
+    group: &str,
+    efforts: &[String],
+) -> Vec<ModelInfo> {
     let catalog = PUBLIC_CATALOG
         .get_or_init(|| async {
             let Some(client) = client() else {
@@ -476,9 +523,8 @@ async fn public_models(provider: ProviderId) -> Vec<ModelInfo> {
             }
         })
         .await;
-    let key = provider_key(provider);
     let Some(models) = catalog
-        .get(key)
+        .get(dev_key)
         .and_then(|entry| entry.get("models"))
         .and_then(serde_json::Value::as_object)
     else {
@@ -488,18 +534,15 @@ async fn public_models(provider: ProviderId) -> Vec<ModelInfo> {
         .iter()
         .filter(|(id, _)| is_chat_model(id))
         .map(|(id, entry)| ModelInfo {
-            provider: match provider {
-                ProviderId::Anthropic => "anthropic".to_owned(),
-                ProviderId::OpenAi => "openai".to_owned(),
-                ProviderId::Gemini => "gemini".to_owned(),
-            },
+            provider: provider.to_owned(),
+            group: group.to_owned(),
             id: id.clone(),
             label: entry
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or(id)
                 .to_owned(),
-            efforts: efforts_for(provider_key(provider)),
+            efforts: efforts.to_vec(),
         })
         .collect()
 }
@@ -538,6 +581,7 @@ fn parse_list(
                         .to_owned();
                     Some(ModelInfo {
                         provider: provider.to_owned(),
+                        group: group_for(provider).to_owned(),
                         id,
                         label,
                         efforts: efforts_for(provider),
@@ -553,58 +597,170 @@ fn has_credentials(state: &AppState, provider: ProviderId) -> bool {
         || env_key(provider).is_some()
 }
 
-fn keep_configured(
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+struct Cached {
+    at: Instant,
     models: Vec<ModelInfo>,
-    anthropic: bool,
-    openai: bool,
-    gemini: bool,
-) -> Vec<ModelInfo> {
-    models
-        .into_iter()
-        .filter(|model| match model.provider.as_str() {
-            "openai" => openai,
-            "gemini" => gemini,
-            _ => anthropic,
-        })
-        .collect()
 }
 
-async fn when(configured: bool, listing: impl Future<Output = Vec<ModelInfo>>) -> Vec<ModelInfo> {
-    if configured {
-        listing.await
-    } else {
-        Vec::new()
+static CACHE: OnceLock<Mutex<HashMap<String, Cached>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<HashMap<String, Cached>> {
+    CACHE.get_or_init(Mutex::default)
+}
+
+fn cached(provider: &str) -> Option<Vec<ModelInfo>> {
+    let cache = cache().lock().ok()?;
+    let entry = cache.get(provider)?;
+    (entry.at.elapsed() < CACHE_TTL).then(|| entry.models.clone())
+}
+
+fn remember(provider: &str, models: &[ModelInfo]) {
+    if let Ok(mut cache) = cache().lock() {
+        cache.insert(
+            provider.to_owned(),
+            Cached {
+                at: Instant::now(),
+                models: models.to_vec(),
+            },
+        );
     }
+}
+
+pub fn invalidate(provider: &str) {
+    if let Ok(mut cache) = cache().lock() {
+        cache.remove(provider);
+    }
+}
+
+fn compatible_efforts(spec: &ProviderSpec) -> Vec<String> {
+    let scale: &[&str] = match spec.reasoning {
+        ReasoningStyle::None => &["none"],
+        _ => &["none", "low", "medium", "high"],
+    };
+    scale.iter().map(|value| (*value).to_owned()).collect()
+}
+
+async fn built_in_models(state: &AppState, id: ProviderId) -> Vec<ModelInfo> {
+    let name = match id {
+        ProviderId::Anthropic => "anthropic",
+        ProviderId::OpenAi => "openai",
+        ProviderId::Gemini => "gemini",
+    };
+    if let Some(models) = cached(name) {
+        return models;
+    }
+    let models = match id {
+        ProviderId::Anthropic => anthropic_models(state).await,
+        ProviderId::OpenAi => openai_models(state).await,
+        ProviderId::Gemini => gemini_models(state).await,
+    };
+    remember(name, &models);
+    models
+}
+
+async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelInfo> {
+    if let Some(models) = cached(&spec.id) {
+        return models;
+    }
+    let stored = state
+        .store()
+        .get_compat(&spec.credential_key)
+        .ok()
+        .flatten();
+    let key = match bh_compat::key_for(spec, stored.as_ref()) {
+        KeyState::Usable(key) => Some(key),
+        KeyState::NotNeeded => None,
+        KeyState::Missing => spec
+            .env_var
+            .as_deref()
+            .and_then(|name| std::env::var(name).ok())
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty()),
+        KeyState::WrongOrigin => {
+            tracing::warn!(
+                provider = %spec.id,
+                "the stored key belongs to another host, so this provider has no models"
+            );
+            return Vec::new();
+        }
+    };
+    let listed = bh_compat::list_models(spec, key.as_deref())
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(provider = %spec.id, error = %error, "the model list failed");
+            Vec::new()
+        });
+    let group = group_name(spec.group);
+    let efforts = compatible_efforts(spec);
+    let mut models: Vec<ModelInfo> = listed
+        .into_iter()
+        .map(|model| ModelInfo {
+            provider: spec.id.clone(),
+            group: group.to_owned(),
+            id: model.id,
+            label: model.label,
+            efforts: efforts.clone(),
+        })
+        .collect();
+    if models.is_empty()
+        && let Some(dev_key) = &spec.models_dev_key
+    {
+        models = public_models_for(dev_key, &spec.id, group, &efforts).await;
+    }
+    if models.is_empty() {
+        models = spec
+            .fallback_models
+            .iter()
+            .map(|id| ModelInfo {
+                provider: spec.id.clone(),
+                group: group.to_owned(),
+                id: id.clone(),
+                label: id.clone(),
+                efforts: efforts.clone(),
+            })
+            .collect();
+    }
+    remember(&spec.id, &models);
+    models
 }
 
 #[tauri::command]
 pub async fn models_list(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     let state = state.inner();
-    let anthropic = has_credentials(state, ProviderId::Anthropic);
-    let openai = has_credentials(state, ProviderId::OpenAi);
-    let gemini = has_credentials(state, ProviderId::Gemini);
-    let (anthropic_list, openai_list, gemini_list, antigravity_list) = tokio::join!(
-        when(anthropic, anthropic_models(state)),
-        when(openai, openai_models(state)),
-        when(gemini, gemini_models(state)),
-        antigravity_models(),
-    );
-    let mut models = anthropic_list;
-    models.extend(openai_list);
-    models.extend(gemini_list);
-    let mut models = keep_configured(models, anthropic, openai, gemini);
-    models.extend(antigravity_list);
+    let settings = state.settings();
+    let mut models = Vec::new();
+    for id in [
+        ProviderId::Anthropic,
+        ProviderId::OpenAi,
+        ProviderId::Gemini,
+    ] {
+        if has_credentials(state, id) {
+            models.extend(built_in_models(state, id).await);
+        }
+    }
+    models.extend(antigravity_models().await);
+    for id in &settings.enabled_providers {
+        if let Some(spec) = providers::spec_for(&settings, id) {
+            models.extend(compatible_models(state, &spec).await);
+        } else {
+            tracing::warn!(provider = %id, "an enabled provider has no definition");
+        }
+    }
     let count = |provider: &str| {
         models
             .iter()
             .filter(|model| model.provider == provider)
             .count()
     };
+    let compatible = models.iter().filter(|model| model.group != "lab").count();
     tracing::info!(
         anthropic = count("anthropic"),
         openai = count("openai"),
         gemini = count("gemini"),
         antigravity = count(providers::ANTIGRAVITY),
+        compatible,
         "model list ready"
     );
     Ok(models)
@@ -652,4 +808,76 @@ pub fn project_remove(
 #[tauri::command]
 pub fn projects_list(state: State<'_, AppState>) -> Vec<ProjectEntry> {
     state.settings().projects
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+
+    use super::{
+        ModelInfo, cached, compatible_efforts, group_for, group_name, invalidate, remember,
+    };
+
+    fn model(provider: &str, group: &str, id: &str) -> ModelInfo {
+        ModelInfo {
+            provider: provider.to_owned(),
+            group: group.to_owned(),
+            id: id.to_owned(),
+            label: id.to_owned(),
+            efforts: Vec::new(),
+        }
+    }
+
+    fn spec(reasoning: ReasoningStyle) -> ProviderSpec {
+        ProviderSpec {
+            id: "example".to_owned(),
+            name: "Example".to_owned(),
+            group: ProviderGroup::Gateway,
+            base_url: "https://api.example.com/v1".to_owned(),
+            protocol: Protocol::OpenAiChat,
+            auth: AuthStyle::Bearer,
+            extra_headers: Vec::new(),
+            models: ModelSource::Static,
+            fallback_models: Vec::new(),
+            models_dev_key: None,
+            reasoning,
+            reasoning_delta_fields: Vec::new(),
+            credential_key: "example".to_owned(),
+            env_var: None,
+            send_version: false,
+            context_window: None,
+            max_output: None,
+            notes_url: None,
+        }
+    }
+
+    #[test]
+    fn groups_follow_the_provider_they_belong_to() {
+        assert_eq!(group_for("anthropic"), "lab");
+        assert_eq!(group_for("openai"), "lab");
+        assert_eq!(group_for("gemini"), "lab");
+        assert_eq!(group_for("antigravity"), "local");
+        assert_eq!(group_for("openrouter"), "custom");
+        assert_eq!(group_name(ProviderGroup::Gateway), "gateway");
+        assert_eq!(group_name(ProviderGroup::Local), "local");
+    }
+
+    #[test]
+    fn a_list_is_cached_and_dropped_when_the_credential_changes() {
+        let provider = "cache-test-provider";
+        invalidate(provider);
+        assert!(cached(provider).is_none());
+        let models = vec![model(provider, "gateway", "a-model")];
+        remember(provider, &models);
+        assert_eq!(cached(provider), Some(models));
+        invalidate(provider);
+        assert!(cached(provider).is_none());
+    }
+
+    #[test]
+    fn a_compatible_provider_without_reasoning_offers_one_effort() {
+        assert_eq!(compatible_efforts(&spec(ReasoningStyle::None)), ["none"]);
+        let reasoning = compatible_efforts(&spec(ReasoningStyle::EffortField("effort".to_owned())));
+        assert_eq!(reasoning, ["none", "low", "medium", "high"]);
+    }
 }
