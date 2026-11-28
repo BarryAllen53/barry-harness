@@ -16,6 +16,7 @@ categories.workspace = true
 [dependencies]
 bh-types.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "time"] }
 tokio-util.workspace = true

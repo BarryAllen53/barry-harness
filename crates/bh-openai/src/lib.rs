@@ -1,24 +1,26 @@
 mod body;
 mod stream;
 
-use std::{error::Error as _, net::IpAddr, time::Duration};
+use std::time::Duration;
 
 use bh_provider::{
     CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderRequest,
     ProviderStream, ReasoningDisplay, RetryPolicy, TimeoutPhase,
+    http::{
+        bearer_header, client_builder, rate_limit_info, read_error_body, transport,
+        validate_base_url,
+    },
 };
 use bh_types::{Effort, ProviderKind};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     Response, Url,
-    header::{ACCEPT, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, CONTENT_TYPE},
 };
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-const USER_AGENT: &str = concat!("BarryHarness/", env!("CARGO_PKG_VERSION"));
-const ERROR_BODY_LIMIT: usize = 4_096;
 pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.20.0";
 
 #[derive(Clone)]
@@ -126,10 +128,7 @@ impl std::fmt::Debug for OpenAiProvider {
 impl OpenAiProvider {
     pub fn new(config: &OpenAiConfig) -> Result<Self, ProviderError> {
         let endpoint = responses_endpoint(&config.base_url)?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(config.timeouts.connect)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(USER_AGENT)
+        let http = client_builder(&endpoint, config.timeouts.connect)
             .build()
             .map_err(transport)?;
         Ok(Self {
@@ -163,12 +162,12 @@ impl OpenAiProvider {
             .header(ACCEPT, "text/event-stream")
             .body(body);
         request = match &self.auth {
-            OpenAiAuth::ApiKey(key) => request.header("authorization", bearer(key)?),
+            OpenAiAuth::ApiKey(key) => request.header("authorization", bearer_header(key)?),
             OpenAiAuth::ChatGpt {
                 access_token,
                 account_id,
             } => request
-                .header("authorization", bearer(access_token)?)
+                .header("authorization", bearer_header(access_token)?)
                 .header("chatgpt-account-id", account_id)
                 .header("originator", "codex_cli_rs")
                 .header("session_id", session_id())
@@ -189,13 +188,12 @@ impl OpenAiProvider {
             .get("retry-after")
             .and_then(|value| value.to_str().ok())
             .and_then(bh_provider::parse_retry_after);
+        let rate_limit = rate_limit_info(response.headers());
         let body = read_error_body(response).await;
-        Err(ProviderError::http(
-            status.as_u16(),
-            &body,
-            request_id,
-            retry_after,
-        ))
+        Err(
+            ProviderError::http(status.as_u16(), &body, request_id, retry_after)
+                .with_rate_limit(rate_limit),
+        )
     }
 }
 
@@ -207,14 +205,6 @@ fn session_id() -> String {
         .map_or(0, |elapsed| elapsed.as_nanos());
     let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{nanos:032x}{count:016x}")
-}
-fn bearer(token: &str) -> Result<HeaderValue, ProviderError> {
-    let mut value =
-        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| ProviderError::Auth {
-            message: "the credential contains characters that are not valid in a header".to_owned(),
-        })?;
-    value.set_sensitive(true);
-    Ok(value)
 }
 
 impl Provider for OpenAiProvider {
@@ -279,63 +269,12 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
 }
 
 fn responses_endpoint(base_url: &str) -> Result<Url, ProviderError> {
-    let invalid = |reason: &str| ProviderError::InvalidRequest {
-        reason: format!("base URL {reason}"),
-    };
-    let base = Url::parse(base_url).map_err(|error| invalid(&format!("is not valid: {error}")))?;
-    if !base.username().is_empty() || base.password().is_some() {
-        return Err(invalid("must not contain credentials"));
-    }
-    if base.query().is_some() || base.fragment().is_some() {
-        return Err(invalid("must not contain a query or fragment"));
-    }
-    match base.scheme() {
-        "https" => {}
-        "http" if is_loopback(&base) => {}
-        "http" => return Err(invalid("must use https unless the host is loopback")),
-        other => return Err(invalid(&format!("has unsupported scheme {other}"))),
-    }
+    let base = validate_base_url(base_url)?;
     Url::parse(&format!(
         "{}/responses",
         base.as_str().trim_end_matches('/')
     ))
-    .map_err(|error| invalid(&format!("cannot be joined: {error}")))
-}
-
-fn is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
+    .map_err(|error| ProviderError::InvalidRequest {
+        reason: format!("base URL cannot be joined: {error}"),
     })
-}
-
-async fn read_error_body(mut response: Response) -> Vec<u8> {
-    let mut body = Vec::new();
-    while body.len() < ERROR_BODY_LIMIT {
-        match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
-                tracing::warn!(error = %transport(error), "error response body was cut short");
-                break;
-            }
-        }
-    }
-    body
-}
-
-fn transport(error: reqwest::Error) -> ProviderError {
-    let error = error.without_url();
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    ProviderError::Transport { message }
 }

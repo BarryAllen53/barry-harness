@@ -1,10 +1,14 @@
 mod stream;
 
-use std::{error::Error as _, net::IpAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use bh_provider::{
     CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderRequest,
     ProviderStream, ReasoningDisplay, RetryPolicy, TimeoutPhase,
+    http::{
+        bearer_header, client_builder, rate_limit_info, read_error_body, sensitive_header,
+        transport, validate_base_url,
+    },
 };
 use bh_types::{Effort, ProviderKind};
 use futures_util::{StreamExt, future::BoxFuture};
@@ -18,8 +22,6 @@ use tokio_util::sync::CancellationToken;
 
 pub const API_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const CLOUD_CODE_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
-const USER_AGENT: &str = concat!("BarryHarness/", env!("CARGO_PKG_VERSION"));
-const ERROR_BODY_LIMIT: usize = 4_096;
 
 #[derive(Clone)]
 pub enum GeminiAuth {
@@ -126,11 +128,8 @@ impl std::fmt::Debug for GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(config: &GeminiConfig) -> Result<Self, ProviderError> {
-        let base = validate_base(&config.base_url)?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(config.timeouts.connect)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(USER_AGENT)
+        let base = validate_base_url(&config.base_url)?;
+        let http = client_builder(&base, config.timeouts.connect)
             .build()
             .map_err(transport)?;
         let project = match &config.auth {
@@ -170,7 +169,7 @@ impl GeminiProvider {
             return Ok(project);
         }
         let authorization = match &self.auth {
-            GeminiAuth::Google { access_token, .. } => bearer(access_token)?,
+            GeminiAuth::Google { access_token, .. } => bearer_header(access_token)?,
             GeminiAuth::ApiKey(_) => {
                 return Err(ProviderError::InvalidRequest {
                     reason: "a google sign-in is required for the cloud code endpoint".to_owned(),
@@ -262,17 +261,18 @@ impl GeminiProvider {
                 .header(ACCEPT, "text/event-stream")
                 .body(body);
             if let Some(key) = api_key {
-                request = request.header("x-goog-api-key", sensitive(key)?);
+                request = request.header("x-goog-api-key", sensitive_header(key)?);
             } else if let GeminiAuth::Google { access_token, .. } = &self.auth {
-                request = request.header("authorization", bearer(access_token)?);
+                request = request.header("authorization", bearer_header(access_token)?);
             }
             let response = request.send().await.map_err(transport)?;
             let status = response.status();
             if status.is_success() {
                 return Ok(response);
             }
+            let rate_limit = rate_limit_info(response.headers());
             let body = read_error_body(response).await;
-            Err(ProviderError::http(status.as_u16(), &body, None, None))
+            Err(ProviderError::http(status.as_u16(), &body, None, None).with_rate_limit(rate_limit))
         })
         .await
         .map_err(|_| ProviderError::Timeout {
@@ -417,71 +417,4 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         },
         streaming_tool_args: known,
     }
-}
-
-fn bearer(token: &str) -> Result<HeaderValue, ProviderError> {
-    sensitive(&format!("Bearer {token}"))
-}
-
-fn sensitive(secret: &str) -> Result<HeaderValue, ProviderError> {
-    let mut value = HeaderValue::from_str(secret).map_err(|_| ProviderError::Auth {
-        message: "the credential contains characters that are not valid in a header".to_owned(),
-    })?;
-    value.set_sensitive(true);
-    Ok(value)
-}
-
-fn validate_base(base_url: &str) -> Result<Url, ProviderError> {
-    let invalid = |reason: &str| ProviderError::InvalidRequest {
-        reason: format!("base URL {reason}"),
-    };
-    let url = Url::parse(base_url).map_err(|error| invalid(&format!("is not valid: {error}")))?;
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid("must not contain a query or fragment"));
-    }
-    match url.scheme() {
-        "https" => {}
-        "http" if is_loopback(&url) => {}
-        "http" => return Err(invalid("must use https unless the host is loopback")),
-        other => return Err(invalid(&format!("has unsupported scheme {other}"))),
-    }
-    Ok(url)
-}
-
-fn is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
-    })
-}
-
-async fn read_error_body(mut response: Response) -> Vec<u8> {
-    let mut body = Vec::new();
-    while body.len() < ERROR_BODY_LIMIT {
-        match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
-                tracing::warn!(error = %transport(error), "error response body was cut short");
-                break;
-            }
-        }
-    }
-    body
-}
-
-fn transport(error: reqwest::Error) -> ProviderError {
-    let error = error.without_url();
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    ProviderError::Transport { message }
 }

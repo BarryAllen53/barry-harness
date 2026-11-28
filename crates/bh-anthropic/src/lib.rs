@@ -4,18 +4,22 @@ mod cache_plan;
 mod capabilities;
 mod stream;
 
-use std::{error::Error as _, net::IpAddr, time::Duration};
+use std::time::Duration;
 
 use bh_provider::{
     ApiKey, Provider, ProviderCapabilities, ProviderError, ProviderRequest, ProviderStream,
-    RetryPolicy, TimeoutPhase, parse_retry_after, retry,
+    RetryPolicy, TimeoutPhase,
+    http::{
+        bearer_header, client_builder, rate_limit_info, read_error_body, redact_exact,
+        sensitive_header, transport, validate_base_url,
+    },
+    parse_retry_after, retry,
 };
 use bh_types::{Effort, ProviderKind, Stability, SystemSegment};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     Response, Url,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, LOCATION, RETRY_AFTER},
-    redirect,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -28,9 +32,6 @@ use crate::stream::{Deadlines, deadline_after, provider_events};
 pub const ANTHROPIC_API_URL: &str = "https://api.anthropic.com";
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 const MESSAGES_PATH: &str = "/v1/messages";
-const ERROR_BODY_LIMIT: usize = 4096;
-const REDACTED_KEY: &str = "[REDACTED]";
-const USER_AGENT: &str = concat!("BarryHarness/", env!("CARGO_PKG_VERSION"));
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 pub const CLAUDE_CODE_AGENT: &str = "claude-cli/2.1.290";
@@ -99,12 +100,12 @@ impl std::fmt::Debug for AnthropicProvider {
 impl AnthropicProvider {
     pub fn new(api_key: &ApiKey, config: &AnthropicConfig) -> Result<Self, ProviderError> {
         let secret = api_key.expose().to_owned();
-        let header = Self::sensitive(&secret)?;
+        let header = sensitive_header(&secret)?;
         Self::build(config, "x-api-key", header, secret, false)
     }
 
     pub fn with_oauth(access_token: &str, config: &AnthropicConfig) -> Result<Self, ProviderError> {
-        let header = Self::sensitive(&format!("Bearer {access_token}"))?;
+        let header = bearer_header(access_token)?;
         Self::build(
             config,
             AUTHORIZATION.as_str(),
@@ -122,14 +123,9 @@ impl AnthropicProvider {
         beta: bool,
     ) -> Result<Self, ProviderError> {
         let endpoint = messages_endpoint(&config.base_url)?;
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(config.timeouts.connect)
-            .redirect(redirect::Policy::none())
-            .user_agent(USER_AGENT);
-        if endpoint.scheme() == "http" {
-            builder = builder.no_proxy();
-        }
-        let http = builder.build().map_err(transport)?;
+        let http = client_builder(&endpoint, config.timeouts.connect)
+            .build()
+            .map_err(transport)?;
         Ok(Self {
             http,
             endpoint,
@@ -140,14 +136,6 @@ impl AnthropicProvider {
             retry: config.retry,
             timeouts: config.timeouts,
         })
-    }
-
-    fn sensitive(value: &str) -> Result<HeaderValue, ProviderError> {
-        let mut header = HeaderValue::from_str(value).map_err(|_| ProviderError::Auth {
-            message: "the credential contains characters that are not valid in a header".to_owned(),
-        })?;
-        header.set_sensitive(true);
-        Ok(header)
     }
 
     async fn attempt(
@@ -165,7 +153,7 @@ impl AnthropicProvider {
     }
 
     fn redact_key(&self, text: &str) -> String {
-        redact_key(text, &self.secret)
+        redact_exact(text, &self.secret)
     }
 
     async fn send(&self, body: Vec<u8>) -> Result<Response, ProviderError> {
@@ -221,6 +209,7 @@ impl AnthropicProvider {
             .get("anthropic-ratelimit-unified-reset")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
+        let rate_limit = rate_limit_info(response.headers());
         let body = read_error_body(response).await;
         let body = String::from_utf8_lossy(&body);
         let text = match location {
@@ -250,7 +239,8 @@ impl AnthropicProvider {
             self.redact_key(&text).as_bytes(),
             request_id,
             retry_after,
-        ))
+        )
+        .with_rate_limit(rate_limit))
     }
 }
 
@@ -309,90 +299,10 @@ impl Provider for AnthropicProvider {
     }
 }
 
-fn redact_key(text: &str, key: &str) -> String {
-    let mut forms = vec![
-        percent_encoded(key, b"0123456789ABCDEF"),
-        percent_encoded(key, b"0123456789abcdef"),
-        key.to_owned(),
-    ];
-    forms.dedup();
-    forms
-        .iter()
-        .filter(|form| !form.is_empty())
-        .fold(text.to_owned(), |redacted, form| {
-            redacted.replace(form.as_str(), REDACTED_KEY)
-        })
-}
-
-fn percent_encoded(text: &str, hex_digits: &[u8; 16]) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(hex_digits[usize::from(byte >> 4)]));
-            encoded.push(char::from(hex_digits[usize::from(byte & 0x0F)]));
-        }
-    }
-    encoded
-}
-
 fn messages_endpoint(base_url: &str) -> Result<Url, ProviderError> {
-    let invalid = |reason: &str| ProviderError::InvalidRequest {
-        reason: format!("base URL {reason}"),
-    };
-    let base = Url::parse(base_url).map_err(|error| invalid(&format!("is not valid: {error}")))?;
-    if !base.username().is_empty() || base.password().is_some() {
-        return Err(invalid("must not contain credentials"));
-    }
-    if base.query().is_some() || base.fragment().is_some() {
-        return Err(invalid("must not contain a query or fragment"));
-    }
-    match base.scheme() {
-        "https" => {}
-        "http" if is_loopback(&base) => {}
-        "http" => return Err(invalid("must use https unless the host is loopback")),
-        other => return Err(invalid(&format!("has unsupported scheme {other}"))),
-    }
+    let base = validate_base_url(base_url)?;
     let joined = format!("{}{MESSAGES_PATH}", base.as_str().trim_end_matches('/'));
-    Url::parse(&joined).map_err(|error| invalid(&format!("cannot be joined: {error}")))
-}
-
-fn is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
+    Url::parse(&joined).map_err(|error| ProviderError::InvalidRequest {
+        reason: format!("base URL cannot be joined: {error}"),
     })
-}
-
-async fn read_error_body(mut response: Response) -> Vec<u8> {
-    let mut body = Vec::new();
-    while body.len() < ERROR_BODY_LIMIT {
-        match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
-                tracing::warn!(error = %transport(error), "error response body was cut short");
-                break;
-            }
-        }
-    }
-    body
-}
-
-fn transport(error: reqwest::Error) -> ProviderError {
-    let error = error.without_url();
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    ProviderError::Transport { message }
 }

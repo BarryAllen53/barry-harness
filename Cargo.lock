@@ -329,7 +329,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -338,6 +337,7 @@ version = "0.1.0"
 dependencies = [
  "bh-types",
  "futures-util",
+ "reqwest",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

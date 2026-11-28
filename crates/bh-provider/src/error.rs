@@ -3,7 +3,19 @@ use std::{fmt, time::Duration};
 use bh_types::{ErrorCode, ToolCallId};
 
 const BODY_EXCERPT_LIMIT: usize = 2048;
-const SECRET_PREFIXES: [&str; 4] = ["sk-ant-", "sk-", "AIza", "ya29."];
+const LONG_SECRET_TAIL: usize = 20;
+const SECRET_PREFIXES: [(&str, usize); 10] = [
+    ("sk-ant-", 1),
+    ("sk-or-", 1),
+    ("sk-", 1),
+    ("AIza", 1),
+    ("ya29.", 1),
+    ("gsk_", LONG_SECRET_TAIL),
+    ("xai-", LONG_SECRET_TAIL),
+    ("nvapi-", LONG_SECRET_TAIL),
+    ("fw_", LONG_SECRET_TAIL),
+    ("csk-", LONG_SECRET_TAIL),
+];
 const REDACTED: &str = "[REDACTED]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +33,15 @@ impl fmt::Display for TimeoutPhase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateLimitInfo {
+    pub retry_after: Option<Duration>,
+    pub remaining_requests: Option<u64>,
+    pub remaining_tokens: Option<u64>,
+    pub reset_requests: Option<Duration>,
+    pub reset_tokens: Option<Duration>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("provider returned HTTP {status}{}: {body_excerpt}", request_suffix(.request_id.as_deref()))]
@@ -29,6 +50,7 @@ pub enum ProviderError {
         body_excerpt: String,
         request_id: Option<String>,
         retry_after: Option<Duration>,
+        rate_limit: Option<Box<RateLimitInfo>>,
     },
     #[error("transport failure: {message}")]
     Transport { message: String },
@@ -81,7 +103,16 @@ impl ProviderError {
             body_excerpt: redact_secrets(&excerpt(body)),
             request_id,
             retry_after,
+            rate_limit: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_rate_limit(mut self, info: Option<RateLimitInfo>) -> Self {
+        if let Self::Http { rate_limit, .. } = &mut self {
+            *rate_limit = info.map(Box::new);
+        }
+        self
     }
 
     pub fn code(&self) -> ErrorCode {
@@ -142,6 +173,7 @@ fn http_code(status: u16, body_excerpt: &str) -> ErrorCode {
         400 if mentions_context_limit(body_excerpt) => ErrorCode::ContextExceeded,
         400 | 409 | 413 | 422 => ErrorCode::InvalidRequest,
         401 => ErrorCode::AuthInvalid,
+        402 => ErrorCode::QuotaExceeded,
         403 => ErrorCode::PermissionDenied,
         404 => ErrorCode::ModelUnavailable,
         408 => ErrorCode::Timeout,
@@ -184,15 +216,8 @@ fn redact_secrets(text: &str) -> String {
     while let Some((start, prefix)) = find_secret_start(rest) {
         output.push_str(&rest[..start]);
         let after_prefix = &rest[start + prefix.len()..];
-        let secret_len = after_prefix
-            .find(|character: char| !is_secret_character(character))
-            .unwrap_or(after_prefix.len());
-        if secret_len == 0 {
-            output.push_str(prefix);
-        } else {
-            output.push_str(REDACTED);
-        }
-        rest = &after_prefix[secret_len..];
+        output.push_str(REDACTED);
+        rest = &after_prefix[secret_tail_len(after_prefix)..];
     }
     output.push_str(rest);
     output
@@ -201,7 +226,7 @@ fn redact_secrets(text: &str) -> String {
 fn find_secret_start(text: &str) -> Option<(usize, &'static str)> {
     SECRET_PREFIXES
         .iter()
-        .filter_map(|prefix| {
+        .filter_map(|(prefix, min_tail)| {
             text.match_indices(prefix)
                 .map(|(position, _)| position)
                 .find(|position| {
@@ -209,10 +234,16 @@ fn find_secret_start(text: &str) -> Option<(usize, &'static str)> {
                         .chars()
                         .next_back()
                         .is_none_or(|previous| !is_secret_character(previous))
+                        && secret_tail_len(&text[position + prefix.len()..]) >= *min_tail
                 })
                 .map(|position| (position, *prefix))
         })
         .min_by_key(|(position, prefix)| (*position, usize::MAX - prefix.len()))
+}
+
+fn secret_tail_len(text: &str) -> usize {
+    text.find(|character: char| !is_secret_character(character))
+        .unwrap_or(text.len())
 }
 
 fn is_secret_character(character: char) -> bool {
