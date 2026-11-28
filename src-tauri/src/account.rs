@@ -3,12 +3,13 @@
 use bh_auth::{
     AuthError, Credential, CredentialStore, Mode, Pending, ProviderId, SIGN_IN_TIMEOUT, Tokens,
 };
+use bh_compat::canonical_origin;
 use bh_config::Settings;
-use bh_types::{ErrorCode, UserAction, ipc::ErrorEnvelope};
+use bh_types::{ErrorCode, ProviderSpec, UserAction, ipc::ErrorEnvelope};
 use serde::Serialize;
 use tauri::State;
 
-use crate::commands::AppState;
+use crate::{commands::AppState, providers};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,14 +38,7 @@ pub fn parse_provider(name: &str) -> Result<ProviderId, ErrorEnvelope> {
         "anthropic" => Ok(ProviderId::Anthropic),
         "openai" => Ok(ProviderId::OpenAi),
         "gemini" => Ok(ProviderId::Gemini),
-        other => Err(ErrorEnvelope {
-            code: ErrorCode::InvalidRequest,
-            message: format!("Unknown provider {other}."),
-            retryable: false,
-            user_action: None,
-            request_id: None,
-            correlation_id: "settings".to_owned(),
-        }),
+        other => Err(parse_provider_error(other)),
     }
 }
 
@@ -136,7 +130,6 @@ pub fn credential_set(
     provider: String,
     api_key: String,
 ) -> Result<SignInStatus, ErrorEnvelope> {
-    let provider = parse_provider(&provider)?;
     let trimmed = api_key.trim().to_owned();
     if trimmed.is_empty() {
         return Err(ErrorEnvelope {
@@ -148,11 +141,52 @@ pub fn credential_set(
             correlation_id: "settings".to_owned(),
         });
     }
+    if let Ok(id) = parse_provider(&provider) {
+        state
+            .store()
+            .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
+            .map_err(auth_envelope)?;
+        return Ok(status(state.store(), id));
+    }
+    let settings = state.settings();
+    let Some(spec) = providers::spec_for(&settings, &provider) else {
+        return Err(parse_provider_error(&provider));
+    };
+    let origin = canonical_origin(&spec.base_url).ok_or_else(|| ErrorEnvelope {
+        code: ErrorCode::InvalidRequest,
+        message: format!("{} does not have a usable base URL.", spec.name),
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "settings".to_owned(),
+    })?;
     state
         .store()
-        .set(provider, Mode::ApiKey, &Credential::ApiKey(trimmed))
+        .set_compat(&spec.credential_key, &trimmed, Some(&origin))
         .map_err(auth_envelope)?;
-    Ok(status(state.store(), provider))
+    tracing::info!(provider = %spec.id, "api key stored for a compatible provider");
+    Ok(compatible_status(&spec, true))
+}
+
+fn parse_provider_error(name: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: ErrorCode::InvalidRequest,
+        message: format!("Unknown provider {name}."),
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "settings".to_owned(),
+    }
+}
+
+fn compatible_status(spec: &ProviderSpec, has_api_key: bool) -> SignInStatus {
+    SignInStatus {
+        provider: spec.id.clone(),
+        signed_in: false,
+        account_label: None,
+        expires_at: None,
+        has_api_key,
+    }
 }
 
 #[tauri::command]
@@ -160,12 +194,22 @@ pub fn credential_delete(
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<SignInStatus, ErrorEnvelope> {
-    let provider = parse_provider(&provider)?;
+    if let Ok(id) = parse_provider(&provider) {
+        state
+            .store()
+            .delete(id, Mode::ApiKey)
+            .map_err(auth_envelope)?;
+        return Ok(status(state.store(), id));
+    }
+    let settings = state.settings();
+    let Some(spec) = providers::spec_for(&settings, &provider) else {
+        return Err(parse_provider_error(&provider));
+    };
     state
         .store()
-        .delete(provider, Mode::ApiKey)
+        .delete_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
-    Ok(status(state.store(), provider))
+    Ok(compatible_status(&spec, false))
 }
 
 #[tauri::command]

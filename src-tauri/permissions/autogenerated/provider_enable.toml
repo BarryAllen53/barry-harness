@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-enable"
+description = "Enables the provider_enable command without any pre-configured scope."
+commands.allow = ["provider_enable"]
+
+[[permission]]
+identifier = "deny-provider-enable"
+description = "Denies the provider_enable command without any pre-configured scope."
+commands.deny = ["provider_enable"]

@@ -4,24 +4,86 @@ use std::sync::Arc;
 
 use bh_anthropic::{AnthropicConfig, AnthropicProvider};
 use bh_antigravity::{AntigravityConfig, AntigravityProvider};
-use bh_auth::{AuthErrorKind, Credential, CredentialStore, Mode, ProviderId, Tokens};
+use bh_auth::{
+    AuthErrorKind, CompatCredential, Credential, CredentialStore, Mode, ProviderId, Tokens,
+};
+use bh_compat::{KeyState, canonical_origin, key_for, presets};
 use bh_config::Settings;
 use bh_gemini::{GeminiConfig, GeminiProvider};
 use bh_openai::{OpenAiConfig, OpenAiProvider};
 use bh_provider::{ApiKey, Provider};
-use bh_types::{ErrorCode, UserAction, ipc::ErrorEnvelope};
+use bh_types::{ErrorCode, ProviderGroup, ProviderSpec, UserAction, ipc::ErrorEnvelope};
+use serde::Serialize;
+use tauri::State;
+
+use crate::commands::AppState;
 
 pub const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 pub const OPENAI_KEY_VARIABLE: &str = "OPENAI_API_KEY";
 pub const GEMINI_KEY_VARIABLE: &str = "GEMINI_API_KEY";
 pub const ANTIGRAVITY: &str = "antigravity";
 
-pub fn provider_id(settings: &Settings) -> Result<ProviderId, ErrorEnvelope> {
-    match settings.provider.as_str() {
-        "anthropic" => Ok(ProviderId::Anthropic),
-        "openai" => Ok(ProviderId::OpenAi),
-        "gemini" => Ok(ProviderId::Gemini),
-        other => Err(not_configured(other)),
+const BUILT_IN: [(&str, &str); 4] = [
+    ("anthropic", "Anthropic"),
+    ("openai", "OpenAI"),
+    ("gemini", "Google"),
+    (ANTIGRAVITY, "Antigravity"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub has_key: bool,
+    pub kind: String,
+}
+
+pub fn spec_for(settings: &Settings, id: &str) -> Option<ProviderSpec> {
+    settings
+        .custom_providers
+        .iter()
+        .find(|spec| spec.id == id)
+        .cloned()
+        .or_else(|| presets::find(id))
+        .filter(|spec| spec.id == id)
+}
+
+pub fn provider_group(id: &str) -> &'static str {
+    match id {
+        "anthropic" | "openai" | "gemini" => "lab",
+        ANTIGRAVITY => "local",
+        _ => "custom",
+    }
+}
+
+fn group_name(group: ProviderGroup) -> &'static str {
+    match group {
+        ProviderGroup::Gateway => "gateway",
+        ProviderGroup::Lab => "lab",
+        ProviderGroup::Local => "local",
+        ProviderGroup::Custom => "custom",
+    }
+}
+
+fn protocol_name(spec: &ProviderSpec) -> &'static str {
+    match spec.protocol {
+        bh_types::Protocol::OpenAiChat => "openai_chat",
+        bh_types::Protocol::OpenAiResponses => "openai_responses",
+        bh_types::Protocol::AnthropicMessages => "anthropic_messages",
+    }
+}
+
+pub fn provider_id(id: &str) -> Option<ProviderId> {
+    match id {
+        "anthropic" => Some(ProviderId::Anthropic),
+        "openai" => Some(ProviderId::OpenAi),
+        "gemini" => Some(ProviderId::Gemini),
+        _ => None,
     }
 }
 
@@ -48,7 +110,16 @@ pub async fn resolve(
     if settings.provider == ANTIGRAVITY {
         return antigravity().await;
     }
-    let id = provider_id(settings)?;
+    match provider_id(&settings.provider) {
+        Some(id) => built_in(id, store).await,
+        None => compatible(settings, store, &settings.provider),
+    }
+}
+
+async fn built_in(
+    id: ProviderId,
+    store: &CredentialStore,
+) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     let (oauth, unrefreshable) = match bh_auth::usable_tokens(store, id).await {
         Ok(tokens) => (tokens, None),
         Err(error) if error.kind == AuthErrorKind::Configuration => {
@@ -76,6 +147,67 @@ pub async fn resolve(
     }
 }
 
+fn compatible(
+    settings: &Settings,
+    store: &CredentialStore,
+    id: &str,
+) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    let Some(spec) = spec_for(settings, id) else {
+        return Err(not_configured(id));
+    };
+    let stored = store
+        .get_compat(&spec.credential_key)
+        .map_err(|error| envelope(error.kind, error.message))?;
+    let key = provider_key(&spec, stored.as_ref())?;
+    bh_compat::build(&spec, key.as_deref()).map_err(provider_envelope)
+}
+
+fn provider_key(
+    spec: &ProviderSpec,
+    stored: Option<&CompatCredential>,
+) -> Result<Option<String>, ErrorEnvelope> {
+    match key_for(spec, stored) {
+        KeyState::Usable(key) => Ok(Some(key)),
+        KeyState::NotNeeded => Ok(None),
+        KeyState::Missing => match spec.env_var.as_deref().and_then(environment_key) {
+            Some(key) => Ok(Some(key)),
+            None => Err(ErrorEnvelope {
+                code: ErrorCode::AuthMissing,
+                message: format!(
+                    "No API key is stored for {}. Add one in Settings, or set {}.",
+                    spec.name,
+                    spec.env_var
+                        .as_deref()
+                        .unwrap_or("its environment variable")
+                ),
+                retryable: false,
+                user_action: Some(UserAction::AddApiKey),
+                request_id: None,
+                correlation_id: "auth".to_owned(),
+            }),
+        },
+        KeyState::WrongOrigin => Err(ErrorEnvelope {
+            code: ErrorCode::AuthMissing,
+            message: format!(
+                "The saved key for {} belongs to another host, so it was not sent. Save the key again for {}.",
+                spec.name,
+                canonical_origin(&spec.base_url).unwrap_or_else(|| spec.base_url.clone())
+            ),
+            retryable: false,
+            user_action: Some(UserAction::AddApiKey),
+            request_id: None,
+            correlation_id: "auth".to_owned(),
+        }),
+    }
+}
+
+fn environment_key(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+}
+
 fn anthropic(
     oauth: Option<Tokens>,
     api_key: Option<Credential>,
@@ -88,11 +220,11 @@ fn anthropic(
         (_, Some(Credential::ApiKey(key))) => {
             AnthropicProvider::new(&ApiKey::new(key).map_err(provider_envelope)?, &config)
         }
-        _ => match std::env::var(ANTHROPIC_KEY_VARIABLE) {
-            Ok(key) if !key.trim().is_empty() => {
+        _ => match environment_key(ANTHROPIC_KEY_VARIABLE) {
+            Some(key) => {
                 AnthropicProvider::new(&ApiKey::new(key).map_err(provider_envelope)?, &config)
             }
-            _ => return Err(missing(ProviderId::Anthropic, ANTHROPIC_KEY_VARIABLE)),
+            None => return Err(missing(ProviderId::Anthropic, ANTHROPIC_KEY_VARIABLE)),
         },
     };
     provider
@@ -107,9 +239,9 @@ fn openai(
     let config = match (oauth, api_key) {
         (Some(tokens), _) if !tokens.access.is_empty() => chatgpt_config(&tokens)?,
         (_, Some(Credential::ApiKey(key))) => OpenAiConfig::api_key(&key),
-        _ => match std::env::var(OPENAI_KEY_VARIABLE) {
-            Ok(key) if !key.trim().is_empty() => OpenAiConfig::api_key(key.trim()),
-            _ => return Err(missing(ProviderId::OpenAi, OPENAI_KEY_VARIABLE)),
+        _ => match environment_key(OPENAI_KEY_VARIABLE) {
+            Some(key) => OpenAiConfig::api_key(&key),
+            None => return Err(missing(ProviderId::OpenAi, OPENAI_KEY_VARIABLE)),
         },
     };
     OpenAiProvider::new(&config)
@@ -139,9 +271,9 @@ fn gemini(
     let config = match (oauth, api_key) {
         (Some(tokens), _) if !tokens.access.is_empty() => GeminiConfig::google(&tokens.access),
         (_, Some(Credential::ApiKey(key))) => GeminiConfig::api_key(&key),
-        _ => match std::env::var(GEMINI_KEY_VARIABLE) {
-            Ok(key) if !key.trim().is_empty() => GeminiConfig::api_key(key.trim()),
-            _ => return Err(missing(ProviderId::Gemini, GEMINI_KEY_VARIABLE)),
+        _ => match environment_key(GEMINI_KEY_VARIABLE) {
+            Some(key) => GeminiConfig::api_key(&key),
+            None => return Err(missing(ProviderId::Gemini, GEMINI_KEY_VARIABLE)),
         },
     };
     GeminiProvider::new(&config)
@@ -202,5 +334,239 @@ fn envelope(kind: AuthErrorKind, message: String) -> ErrorEnvelope {
         user_action: None,
         request_id: None,
         correlation_id: "auth".to_owned(),
+    }
+}
+
+fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: ErrorCode::InvalidRequest,
+        message: message.into(),
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "settings".to_owned(),
+    }
+}
+
+fn stored_key(state: &AppState, id: &str, spec: Option<&ProviderSpec>) -> bool {
+    if let Some(id) = provider_id(id) {
+        return state.store().get(id, Mode::ApiKey).ok().flatten().is_some();
+    }
+    let Some(spec) = spec else {
+        return false;
+    };
+    let stored = state
+        .store()
+        .get_compat(&spec.credential_key)
+        .ok()
+        .flatten();
+    matches!(
+        key_for(spec, stored.as_ref()),
+        KeyState::Usable(_) | KeyState::NotNeeded
+    )
+}
+
+pub fn list(state: &AppState) -> Vec<ProviderInfo> {
+    let settings = state.settings();
+    let mut providers = Vec::new();
+    for (id, name) in BUILT_IN {
+        providers.push(ProviderInfo {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            group: provider_group(id).to_owned(),
+            protocol: "built_in".to_owned(),
+            base_url: String::new(),
+            enabled: true,
+            has_key: stored_key(state, id, None),
+            kind: "builtin".to_owned(),
+        });
+    }
+    for spec in presets::ready() {
+        let custom = settings
+            .custom_providers
+            .iter()
+            .any(|own| own.id == spec.id);
+        if custom {
+            continue;
+        }
+        providers.push(describe(&settings, &spec, state, custom));
+    }
+    for spec in &settings.custom_providers {
+        providers.push(describe(&settings, spec, state, true));
+    }
+    providers
+}
+
+fn describe(
+    settings: &Settings,
+    spec: &ProviderSpec,
+    state: &AppState,
+    custom: bool,
+) -> ProviderInfo {
+    ProviderInfo {
+        id: spec.id.clone(),
+        name: spec.name.clone(),
+        group: group_name(spec.group).to_owned(),
+        protocol: protocol_name(spec).to_owned(),
+        base_url: spec.base_url.clone(),
+        enabled: settings.enabled_providers.contains(&spec.id),
+        has_key: stored_key(state, &spec.id, Some(spec)),
+        kind: if custom { "custom" } else { "preset" }.to_owned(),
+    }
+}
+
+#[tauri::command]
+pub fn providers_list(state: State<'_, AppState>) -> Vec<ProviderInfo> {
+    list(state.inner())
+}
+
+#[tauri::command]
+pub fn custom_provider_save(
+    state: State<'_, AppState>,
+    spec: ProviderSpec,
+) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    let mut settings = state.settings();
+    let spec = prepare(spec, &settings)?;
+    settings.custom_providers.retain(|own| own.id != spec.id);
+    settings.custom_providers.push(spec.clone());
+    if !settings.enabled_providers.contains(&spec.id) {
+        settings.enabled_providers.push(spec.id.clone());
+    }
+    state.replace_settings(settings)?;
+    tracing::info!(provider = %spec.id, "custom provider saved");
+    Ok(list(state.inner()))
+}
+
+fn prepare(mut spec: ProviderSpec, settings: &Settings) -> Result<ProviderSpec, ErrorEnvelope> {
+    spec.id = spec.id.trim().to_ascii_lowercase();
+    spec.name = spec.name.trim().to_owned();
+    spec.base_url = spec.base_url.trim().to_owned();
+    if spec.name.is_empty() {
+        return Err(settings_error("Give the provider a name."));
+    }
+    if BUILT_IN.iter().any(|(id, _)| *id == spec.id) {
+        return Err(settings_error(
+            "That id belongs to a built-in provider. Choose another one.",
+        ));
+    }
+    if presets::find(&spec.id).is_some()
+        && !settings
+            .custom_providers
+            .iter()
+            .any(|own| own.id == spec.id)
+    {
+        return Err(settings_error(
+            "That id belongs to a ready-made provider. Choose another one.",
+        ));
+    }
+    spec.validate()
+        .map_err(|error| settings_error(error.to_string()))?;
+    Ok(spec)
+}
+
+#[tauri::command]
+pub fn custom_provider_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    let mut settings = state.settings();
+    let Some(spec) = settings
+        .custom_providers
+        .iter()
+        .find(|own| own.id == id)
+        .cloned()
+    else {
+        return Err(settings_error("That provider is not a custom one."));
+    };
+    settings.custom_providers.retain(|own| own.id != id);
+    settings.enabled_providers.retain(|enabled| *enabled != id);
+    if settings.provider == id {
+        settings.provider = bh_config::Settings::default().provider;
+    }
+    state.replace_settings(settings)?;
+    if let Err(error) = state.store().delete_compat(&spec.credential_key) {
+        tracing::warn!(provider = %id, "the stored key could not be erased");
+        return Err(envelope(error.kind, error.message));
+    }
+    tracing::info!(provider = %id, "custom provider deleted");
+    Ok(list(state.inner()))
+}
+
+#[tauri::command]
+pub fn provider_enable(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    let mut settings = state.settings();
+    if provider_id(&id).is_some() || id == ANTIGRAVITY {
+        return Err(settings_error("Built-in providers are always enabled."));
+    }
+    if spec_for(&settings, &id).is_none() {
+        return Err(settings_error("That provider is not defined."));
+    }
+    settings.enabled_providers.retain(|entry| *entry != id);
+    if enabled {
+        settings.enabled_providers.push(id);
+    }
+    state.replace_settings(settings)?;
+    Ok(list(state.inner()))
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_config::Settings;
+    use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+
+    use super::{provider_group, provider_id, spec_for};
+
+    fn custom_base() -> ProviderSpec {
+        ProviderSpec {
+            id: "own".to_owned(),
+            name: "Own".to_owned(),
+            group: ProviderGroup::Custom,
+            base_url: "https://api.own.example/v1".to_owned(),
+            protocol: Protocol::OpenAiChat,
+            auth: AuthStyle::Bearer,
+            extra_headers: Vec::new(),
+            models: ModelSource::Static,
+            fallback_models: Vec::new(),
+            models_dev_key: None,
+            reasoning: ReasoningStyle::None,
+            reasoning_delta_fields: Vec::new(),
+            credential_key: "own".to_owned(),
+            env_var: None,
+            send_version: false,
+            context_window: None,
+            max_output: None,
+            notes_url: None,
+        }
+    }
+
+    #[test]
+    fn built_in_ids_map_to_kinds_and_compat_ids_do_not() {
+        assert_eq!(
+            provider_id("anthropic"),
+            Some(bh_auth::ProviderId::Anthropic)
+        );
+        assert_eq!(provider_id("openai"), Some(bh_auth::ProviderId::OpenAi));
+        assert_eq!(provider_id("gemini"), Some(bh_auth::ProviderId::Gemini));
+        assert_eq!(provider_id("openrouter"), None);
+        assert_eq!(provider_group("antigravity"), "local");
+        assert_eq!(provider_group("own"), "custom");
+    }
+
+    #[test]
+    fn a_spec_is_found_in_the_settings_before_the_ready_table() {
+        let mut settings = Settings::default();
+        assert!(spec_for(&settings, "openrouter").is_some());
+        assert!(spec_for(&settings, "missing").is_none());
+        let mut own = custom_base();
+        own.base_url = "https://api.own.example/v1".to_owned();
+        settings.custom_providers.push(own);
+        assert_eq!(
+            spec_for(&settings, "own").map(|spec| spec.base_url),
+            Some("https://api.own.example/v1".to_owned())
+        );
     }
 }

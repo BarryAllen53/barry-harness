@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-custom-provider-save"
+description = "Enables the custom_provider_save command without any pre-configured scope."
+commands.allow = ["custom_provider_save"]
+
+[[permission]]
+identifier = "deny-custom-provider-save"
+description = "Denies the custom_provider_save command without any pre-configured scope."
+commands.deny = ["custom_provider_save"]
