@@ -154,8 +154,9 @@ pub async fn send_prompt(
     let prompt = validate_prompt(prompt)?;
     let user_text = prompt.clone();
     let settings = state.settings();
-    let provider = providers::resolve(&settings, state.store()).await?;
     let label = window.label().to_owned();
+    let session = state.session(&label);
+    let provider = providers::resolve(&settings, state.store(), &session).await?;
     let ticket = state
         .conversations
         .lock()
@@ -174,7 +175,6 @@ pub async fn send_prompt(
                 "busy",
             )
         })?;
-    let session = state.session(&label);
     let mut guard = TurnGuard::new(state.conversations.clone(), label, ticket.turn, on_frame);
     if let Some(store) = state.history() {
         guard = guard.with_store(StoreHook {

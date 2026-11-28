@@ -86,6 +86,7 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | Antigravity | Local | Antigravity hub | none, talks to the local server |
 | OpenRouter | Gateway | OpenAI chat | `OPENROUTER_API_KEY` or a key in Settings |
 | OpenCode | Gateway | OpenAI chat | `OPENCODE_API_KEY` |
+| OpenCode Claude | Gateway | Anthropic messages | `OPENCODE_API_KEY` with credit |
 | OpenCode Go | Gateway | OpenAI chat | `OPENCODE_API_KEY` with a Go subscription |
 | OpenKodo | Gateway | OpenAI chat | `OPENKODO_API_KEY` |
 | OpenKodo Claude | Gateway | Anthropic messages | `OPENKODO_API_KEY` |
@@ -99,9 +100,11 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 
 A gateway lists its own models when it is enabled and keyed; when that request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
 
-OpenCode serves each model through one API family: a key lists its models and reaches the paid models, but its free-tier models answer only inside OpenCode itself and the API answers `429` elsewhere. The Go subscription has its own base URL and refuses a request that does not carry the `x-opencode-session` header, so the OpenCode Go entry sends one generated for the run of the app; it is not a credential and never changes per request. A model a gateway does not route on that endpoint comes back as the provider's own error, in the transcript, unchanged. OpenKodo answers on both the chat and the Anthropic endpoint, hence the two rows.
+OpenCode serves each model through one API family, so it has two entries: the chat one for the open models and the Claude one for the messages endpoint. Both read the same stored key, and so do the two OpenKodo entries. A key lists the candidates and reaches the paid models, but the free-tier models answer only inside OpenCode itself and the API answers `429` elsewhere; a workspace with no credit answers `402` on every paid model. The Go subscription has its own base URL and refuses a request that does not carry the `x-opencode-session` header, so the OpenCode Go entry sends one generated per conversation; it is not a credential and does not change between turns of that conversation.
 
-To add your own provider, fill in the id, the display name, the base URL, the protocol, the header that carries the key, and either the path that lists models or a comma separated list of model ids. Ids are lowercase letters, digits and hyphens. Base URLs must be https unless the host is loopback, a keyless provider must be in the local group, and a custom auth header must not be named `Authorization`: use the bearer style for that. The provider definition lives in `settings.json`; the key does not.
+A gateway that reports `reasoning_content` next to the answer gets `reasoning_content` named in its definition, so the thinking streams into the reasoning pane instead of being dropped. A model that spends its whole output budget thinking shows what it thought rather than an empty answer. A model a gateway does not route on that endpoint comes back as the provider's own error, in the transcript, unchanged.
+
+To add your own provider, fill in the id, the display name, the base URL, the protocol, the header that carries the key, and either the path that lists models or a comma separated list of model ids. Ids are lowercase letters, digits and hyphens. Base URLs must be https unless the host is loopback, a keyless provider must be in the local group, and a custom auth header must not be named `Authorization`: use the bearer style for that. Saving a key for a provider also switches it on. The provider definition lives in `settings.json`; the key does not.
 
 ### Files
 

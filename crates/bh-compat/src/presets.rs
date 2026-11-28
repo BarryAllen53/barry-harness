@@ -66,6 +66,11 @@ fn session(mut spec: ProviderSpec, header: &str) -> ProviderSpec {
     spec
 }
 
+fn reasoning_delta(mut spec: ProviderSpec, field: &str) -> ProviderSpec {
+    spec.reasoning_delta_fields.push(field.to_owned());
+    spec
+}
+
 pub fn ready() -> Vec<ProviderSpec> {
     let mut specs = gateways();
     specs.extend(open_code());
@@ -97,12 +102,15 @@ fn gateways() -> Vec<ProviderSpec> {
         ),
         notes(
             fallback(
-                catalog(
-                    env(
-                        gateway("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
-                        "DEEPSEEK_API_KEY",
+                reasoning_delta(
+                    catalog(
+                        env(
+                            gateway("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
+                            "DEEPSEEK_API_KEY",
+                        ),
+                        "deepseek",
                     ),
-                    "deepseek",
+                    "reasoning_content",
                 ),
                 &["deepseek-chat", "deepseek-reasoner"],
             ),
@@ -142,10 +150,13 @@ fn open_code() -> Vec<ProviderSpec> {
     vec![
         notes(
             env(
-                gateway(
-                    "opencode",
-                    "OpenCode",
-                    "https://opencode.ai/inference/openai/v1",
+                reasoning_delta(
+                    gateway(
+                        "opencode",
+                        "OpenCode",
+                        "https://opencode.ai/inference/openai/v1",
+                    ),
+                    "reasoning_content",
                 ),
                 "OPENCODE_API_KEY",
             ),
@@ -153,13 +164,16 @@ fn open_code() -> Vec<ProviderSpec> {
         ),
         notes(
             env(
-                session(
-                    gateway(
-                        "opencode-go",
-                        "OpenCode Go",
-                        "https://opencode.ai/inference/go/openai/v1",
+                reasoning_delta(
+                    session(
+                        gateway(
+                            "opencode-go",
+                            "OpenCode Go",
+                            "https://opencode.ai/inference/go/openai/v1",
+                        ),
+                        "x-opencode-session",
                     ),
-                    "x-opencode-session",
+                    "reasoning_content",
                 ),
                 "OPENCODE_API_KEY",
             ),
@@ -167,7 +181,10 @@ fn open_code() -> Vec<ProviderSpec> {
         ),
         notes(
             env(
-                gateway("openkodo", "OpenKodo", "https://api.openkodo.dev/v1"),
+                reasoning_delta(
+                    gateway("openkodo", "OpenKodo", "https://api.openkodo.dev/v1"),
+                    "reasoning_content",
+                ),
                 "OPENKODO_API_KEY",
             ),
             "https://openkodo.dev",
@@ -176,6 +193,28 @@ fn open_code() -> Vec<ProviderSpec> {
             env(
                 ProviderSpec {
                     protocol: Protocol::AnthropicMessages,
+                    credential_key: "opencode".to_owned(),
+                    models: ModelSource::Live {
+                        path: "/v1/models".to_owned(),
+                        list_key: "data".to_owned(),
+                        id_key: "id".to_owned(),
+                        label_key: Some("display_name".to_owned()),
+                    },
+                    ..gateway(
+                        "opencode-anthropic",
+                        "OpenCode Claude",
+                        "https://opencode.ai/inference/anthropic",
+                    )
+                },
+                "OPENCODE_API_KEY",
+            ),
+            "https://opencode.ai/docs/console/api/inference",
+        ),
+        notes(
+            env(
+                ProviderSpec {
+                    protocol: Protocol::AnthropicMessages,
+                    credential_key: "openkodo".to_owned(),
                     models: ModelSource::Live {
                         path: "/v1/models".to_owned(),
                         list_key: "data".to_owned(),

@@ -106,13 +106,14 @@ fn not_configured(id: &str) -> ErrorEnvelope {
 pub async fn resolve(
     settings: &Settings,
     store: &CredentialStore,
+    conversation: &str,
 ) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     if settings.provider == ANTIGRAVITY {
         return antigravity().await;
     }
     match provider_id(&settings.provider) {
         Some(id) => built_in(id, store).await,
-        None => compatible(settings, store, &settings.provider),
+        None => compatible(settings, store, &settings.provider, conversation),
     }
 }
 
@@ -151,6 +152,7 @@ fn compatible(
     settings: &Settings,
     store: &CredentialStore,
     id: &str,
+    conversation: &str,
 ) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     let Some(spec) = spec_for(settings, id) else {
         return Err(not_configured(id));
@@ -159,7 +161,7 @@ fn compatible(
         .get_compat(&spec.credential_key)
         .map_err(|error| envelope(error.kind, error.message))?;
     let key = provider_key(&spec, stored.as_ref())?;
-    bh_compat::build(&spec, key.as_deref()).map_err(provider_envelope)
+    bh_compat::build(&spec, key.as_deref(), Some(conversation)).map_err(provider_envelope)
 }
 
 fn provider_key(

@@ -149,7 +149,7 @@ pub fn credential_set(
         crate::catalog::invalidate(provider_name(id));
         return Ok(status(state.store(), id));
     }
-    let settings = state.settings();
+    let mut settings = state.settings();
     let Some(spec) = providers::spec_for(&settings, &provider) else {
         return Err(parse_provider_error(&provider));
     };
@@ -166,6 +166,10 @@ pub fn credential_set(
         .set_compat(&spec.credential_key, &trimmed, Some(&origin))
         .map_err(auth_envelope)?;
     crate::catalog::invalidate(&spec.id);
+    if !settings.enabled_providers.contains(&spec.id) {
+        settings.enabled_providers.push(spec.id.clone());
+        state.replace_settings(settings)?;
+    }
     tracing::info!(provider = %spec.id, "api key stored for a compatible provider");
     Ok(compatible_status(&spec, true))
 }

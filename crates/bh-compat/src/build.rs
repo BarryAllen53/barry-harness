@@ -17,14 +17,18 @@ use crate::canonical_origin;
 const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 const DEFAULT_MAX_OUTPUT: u32 = 32_000;
 
-pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>, ProviderError> {
+pub fn build(
+    spec: &ProviderSpec,
+    key: Option<&str>,
+    session: Option<&str>,
+) -> Result<Arc<dyn Provider>, ProviderError> {
     spec.validate()
         .map_err(|error| ProviderError::InvalidRequest {
             reason: error.to_string(),
         })?;
     let origin = canonical_origin(&spec.base_url);
     let capabilities = spec_capabilities(spec);
-    let extra_headers = extra_headers(spec);
+    let extra_headers = extra_headers(spec, session);
     match spec.protocol {
         Protocol::OpenAiChat | Protocol::OpenAiResponses => {
             let config = OpenAiConfig {
@@ -75,15 +79,16 @@ pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>
     }
 }
 
-fn extra_headers(spec: &ProviderSpec) -> Vec<(String, String)> {
+fn extra_headers(spec: &ProviderSpec, session: Option<&str>) -> Vec<(String, String)> {
     let mut headers = spec.extra_headers.clone();
     if let Some(name) = &spec.session_header {
-        headers.push((name.clone(), session_id().to_owned()));
+        let value = session.map_or_else(|| run_id().to_owned(), str::to_owned);
+        headers.push((name.clone(), value));
     }
     headers
 }
 
-fn session_id() -> &'static str {
+fn run_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let nanos = std::time::SystemTime::now()
@@ -167,6 +172,13 @@ mod tests {
 
     use super::build;
 
+    fn build_for_test(
+        spec: &ProviderSpec,
+        key: Option<&str>,
+    ) -> Result<std::sync::Arc<dyn bh_provider::Provider>, bh_provider::ProviderError> {
+        build(spec, key, None)
+    }
+
     fn spec(protocol: Protocol, auth: AuthStyle, base_url: &str) -> ProviderSpec {
         ProviderSpec {
             id: "example".to_owned(),
@@ -193,7 +205,7 @@ mod tests {
 
     #[test]
     fn every_protocol_builds_a_compatible_provider() {
-        let chat = build(
+        let chat = build_for_test(
             &spec(
                 Protocol::OpenAiChat,
                 AuthStyle::Bearer,
@@ -203,7 +215,7 @@ mod tests {
         )
         .expect("an openai chat provider starts");
         assert_eq!(chat.kind(), bh_types::ProviderKind::Compatible);
-        let responses = build(
+        let responses = build_for_test(
             &spec(
                 Protocol::OpenAiResponses,
                 AuthStyle::Header {
@@ -215,7 +227,7 @@ mod tests {
         )
         .expect("an openai responses provider starts");
         assert_eq!(responses.kind(), bh_types::ProviderKind::Compatible);
-        let messages = build(
+        let messages = build_for_test(
             &spec(
                 Protocol::AnthropicMessages,
                 AuthStyle::XApiKey,
@@ -229,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_keyless_remote_is_never_used_and_an_unknown_auth_style_is_refused() {
-        let unauthenticated = build(
+        let unauthenticated = build_for_test(
             &spec(
                 Protocol::OpenAiChat,
                 AuthStyle::None,
@@ -238,7 +250,7 @@ mod tests {
             None,
         );
         assert!(unauthenticated.is_err());
-        let mismatched = build(
+        let mismatched = build_for_test(
             &spec(
                 Protocol::AnthropicMessages,
                 AuthStyle::Header {
@@ -249,7 +261,7 @@ mod tests {
             Some("sk-1"),
         );
         assert!(mismatched.is_err());
-        let missing_key = build(
+        let missing_key = build_for_test(
             &spec(
                 Protocol::OpenAiChat,
                 AuthStyle::Bearer,
@@ -268,18 +280,24 @@ mod tests {
             "https://api.example.com/v1",
         );
         spec.session_header = Some("x-opencode-session".to_owned());
-        let headers = super::extra_headers(&spec);
+        let headers = super::extra_headers(&spec, Some("conversation-7"));
         let session = headers
             .iter()
             .find(|(name, _)| name == "x-opencode-session")
             .expect("the session header is added");
-        assert!(!session.1.is_empty(), "{session:?}");
-        assert_eq!(session.1, super::session_id());
-        build(&spec, Some("sk-1")).expect("a provider starts");
+        assert_eq!(session.1, "conversation-7");
+        let bare = super::extra_headers(&spec, None);
+        let generated = &bare
+            .iter()
+            .find(|(name, _)| name == "x-opencode-session")
+            .expect("the session header is added")
+            .1;
+        assert_eq!(generated, super::run_id());
+        build_for_test(&spec, Some("sk-1")).expect("a provider starts");
         spec.session_header = Some("authorization".to_owned());
-        assert!(build(&spec, Some("sk-1")).is_err());
+        assert!(build_for_test(&spec, Some("sk-1")).is_err());
         spec.session_header = Some("host".to_owned());
-        assert!(build(&spec, Some("sk-1")).is_err());
+        assert!(build_for_test(&spec, Some("sk-1")).is_err());
     }
 
     #[test]
@@ -292,12 +310,12 @@ mod tests {
         declared.context_window = Some(1_000_000);
         declared.max_output = Some(64_000);
         declared.reasoning = ReasoningStyle::EffortField("reasoning_effort".to_owned());
-        let provider = build(&declared, Some("sk-1")).expect("a provider starts");
+        let provider = build_for_test(&declared, Some("sk-1")).expect("a provider starts");
         let capabilities = provider.capabilities("anything");
         assert_eq!(capabilities.context_window, 1_000_000);
         assert_eq!(capabilities.max_output_tokens, 64_000);
         assert_eq!(capabilities.efforts.len(), 4);
-        let default = build(
+        let default = build_for_test(
             &spec(
                 Protocol::OpenAiChat,
                 AuthStyle::Bearer,
