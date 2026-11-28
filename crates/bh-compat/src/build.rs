@@ -26,6 +26,45 @@ pub fn build(
         .map_err(|error| ProviderError::InvalidRequest {
             reason: error.to_string(),
         })?;
+    if !spec.routes.is_empty() {
+        return routed(spec, key, session);
+    }
+    single(spec, key, session)
+}
+
+fn routed(
+    spec: &ProviderSpec,
+    key: Option<&str>,
+    session: Option<&str>,
+) -> Result<Arc<dyn Provider>, ProviderError> {
+    let mut routes = Vec::with_capacity(spec.routes.len());
+    for route in &spec.routes {
+        let protocol = crate::route::protocol_for_api(&route.api).ok_or_else(|| {
+            ProviderError::InvalidRequest {
+                reason: format!("route api {:?} is not a family this app speaks", route.api),
+            }
+        })?;
+        let variant = ProviderSpec {
+            protocol,
+            base_url: route.base_url.clone(),
+            routes: Vec::new(),
+            ..spec.clone()
+        };
+        routes.push((route.api.clone(), single(&variant, key, session)?));
+    }
+    let fallback = single(spec, key, session)?;
+    Ok(Arc::new(crate::route::Routed::new(
+        spec.id.clone(),
+        routes,
+        fallback,
+    )))
+}
+
+fn single(
+    spec: &ProviderSpec,
+    key: Option<&str>,
+    session: Option<&str>,
+) -> Result<Arc<dyn Provider>, ProviderError> {
     let origin = canonical_origin(&spec.base_url);
     let capabilities = spec_capabilities(spec);
     let extra_headers = extra_headers(spec, session);
@@ -198,6 +237,7 @@ mod tests {
             send_version: true,
             context_window: None,
             max_output: None,
+            routes: Vec::new(),
             models_url: None,
             filter_models_by_protocol: false,
             session_header: None,

@@ -64,6 +64,8 @@ pub struct ProviderSpec {
     #[serde(default)]
     pub max_output: Option<u32>,
     #[serde(default)]
+    pub routes: Vec<ProviderRoute>,
+    #[serde(default)]
     pub models_url: Option<String>,
     #[serde(default)]
     pub filter_models_by_protocol: bool,
@@ -80,6 +82,12 @@ pub enum ProviderGroup {
     Lab,
     Local,
     Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRoute {
+    pub api: String,
+    pub base_url: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -209,6 +217,19 @@ impl ProviderSpec {
         }
         if let Some(models_url) = &self.models_url {
             validate_https_url(models_url)?;
+        }
+        if self.routes.len() > 4 {
+            return Err(SpecError::InvalidBaseUrl {
+                reason: "holds more than four routes",
+            });
+        }
+        for route in &self.routes {
+            validate_base_url(&route.base_url)?;
+            if !is_api_name(&route.api) {
+                return Err(SpecError::InvalidBaseUrl {
+                    reason: "holds a route with an api name that is empty or not a known family",
+                });
+            }
         }
         Ok(())
     }
@@ -397,6 +418,10 @@ fn hex_value(digit: u8) -> Option<u8> {
     char::from(digit)
         .to_digit(16)
         .and_then(|value| u8::try_from(value).ok())
+}
+
+fn is_api_name(api: &str) -> bool {
+    matches!(api, "chat-completions" | "responses" | "messages")
 }
 
 fn validate_https_url(url: &str) -> Result<(), SpecError> {

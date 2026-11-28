@@ -38,14 +38,6 @@ fn context_label(context: u32) -> String {
     }
 }
 
-fn family_name(model: &ipc::ModelInfo) -> String {
-    if model.family.is_empty() {
-        provider_name(&model.provider)
-    } else {
-        model.family.clone()
-    }
-}
-
 pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mut ipc::Settings)) {
     let Some(mut current) = settings.get_untracked() else {
         return;
@@ -122,13 +114,12 @@ pub fn ComposerToolbar(
                         }
                         let mut groups: Vec<(String, Vec<ipc::ModelInfo>)> = Vec::new();
                         for model in list {
-                            let family = family_name(&model);
-                            match groups.iter().position(|(known, _)| known == &family) {
+                            let provider = provider_name(&model.provider);
+                            match groups.iter().position(|(known, _)| known == &provider) {
                                 Some(index) => groups[index].1.push(model),
-                                None => groups.push((family, vec![model])),
+                                None => groups.push((provider, vec![model])),
                             }
                         }
-                        groups.sort_by(|left, right| left.0.cmp(&right.0));
                         groups
                             .into_iter()
                             .map(|(family, items)| {
@@ -139,11 +130,11 @@ pub fn ComposerToolbar(
                                             .into_iter()
                                             .map(|model| {
                                                 let value = format!("{}|{}", model.provider, model.id);
-                                                let mut text = format!(
-                                                    "{} / {}",
-                                                    provider_name(&model.provider),
-                                                    model.label
-                                                );
+                                                let mut text = if model.family.is_empty() {
+                                                    model.label.clone()
+                                                } else {
+                                                    format!("{} ({})", model.label, model.family)
+                                                };
                                                 if let Some(context) = model.context_window {
                                                     text.push_str(" · ");
                                                     text.push_str(&context_label(context));

@@ -1,6 +1,7 @@
 mod build;
 pub mod models;
 pub mod presets;
+mod route;
 
 use bh_auth::CompatCredential;
 use bh_types::{AuthStyle, ProviderSpec};
@@ -65,6 +66,7 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            routes: Vec::new(),
             models_url: None,
             filter_models_by_protocol: false,
             session_header: None,

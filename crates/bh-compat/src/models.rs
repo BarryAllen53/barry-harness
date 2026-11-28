@@ -20,6 +20,7 @@ pub struct ListedModel {
     pub id: String,
     pub label: String,
     pub family: Option<String>,
+    pub api: Option<String>,
     pub context_window: Option<u32>,
     pub max_output: Option<u32>,
     pub efforts: Vec<String>,
@@ -122,12 +123,45 @@ pub async fn list_models(
     let required_api = spec
         .filter_models_by_protocol
         .then(|| api_name(spec.protocol));
-    let parsed = parse(&body, list_key, id_key, label_key.as_deref(), required_api);
+    let routable_only = !spec.routes.is_empty();
+    let parsed = parse(
+        &body,
+        list_key,
+        id_key,
+        label_key.as_deref(),
+        required_api,
+        routable_only,
+    );
+    remember_apis(&spec.id, &parsed);
     if parsed.is_empty() {
         tracing::warn!(provider = %spec.id, "the model list was empty");
         return Ok(static_models(spec));
     }
     Ok(parsed)
+}
+
+static LEARNED: std::sync::Mutex<
+    Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
+> = std::sync::Mutex::new(None);
+
+fn remember_apis(provider: &str, models: &[ListedModel]) {
+    let Ok(mut learned) = LEARNED.lock() else {
+        return;
+    };
+    let slot = learned
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(provider.to_owned())
+        .or_default();
+    for model in models {
+        if let Some(api) = &model.api {
+            slot.insert(model.id.clone(), api.clone());
+        }
+    }
+}
+
+pub fn api_for(provider: &str, model: &str) -> Option<String> {
+    let learned = LEARNED.lock().ok()?;
+    learned.as_ref()?.get(provider)?.get(model).cloned()
 }
 
 fn models_url(base_url: &str, path: &str) -> Option<Url> {
@@ -236,6 +270,21 @@ fn is_chat_id(id: &str) -> bool {
     !MEDIA_MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
+pub fn api_of_entry(item: &serde_json::Value) -> Option<String> {
+    let known = |name: &str| {
+        matches!(name, "chat-completions" | "responses" | "messages").then(|| name.to_owned())
+    };
+    if let Some(recommended) = item
+        .get("recommended_api")
+        .and_then(serde_json::Value::as_str)
+        .and_then(known)
+    {
+        return Some(recommended);
+    }
+    let api = item.get("api")?.as_object()?;
+    api.keys().find_map(|key| known(key))
+}
+
 fn family_of_entry(item: &serde_json::Value, id: &str) -> String {
     let listed = item.get("family").and_then(serde_json::Value::as_str);
     if let Some(listed) = listed {
@@ -245,6 +294,23 @@ fn family_of_entry(item: &serde_json::Value, id: &str) -> String {
         }
     }
     family_of(id).to_owned()
+}
+
+const KNOWN_APIS: [&str; 3] = ["chat-completions", "responses", "messages"];
+
+fn serves_known_family(item: &serde_json::Value) -> bool {
+    let declared: Vec<&str> = item
+        .get("api")
+        .and_then(serde_json::Value::as_object)
+        .map_or_else(Vec::new, |api| api.keys().map(String::as_str).collect());
+    let recommended = item
+        .get("recommended_api")
+        .and_then(serde_json::Value::as_str);
+    if declared.is_empty() && recommended.is_none() {
+        return true;
+    }
+    declared.iter().any(|name| KNOWN_APIS.contains(name))
+        || recommended.is_some_and(|name| KNOWN_APIS.contains(&name))
 }
 
 fn served_here(item: &serde_json::Value, required_api: &str) -> bool {
@@ -260,6 +326,7 @@ fn parse(
     id_key: &str,
     label_key: Option<&str>,
     required_api: Option<&str>,
+    routable_only: bool,
 ) -> Vec<ListedModel> {
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
         return Vec::new();
@@ -271,6 +338,7 @@ fn parse(
         .iter()
         .filter(|item| is_chat_entry(item))
         .filter(|item| required_api.is_none_or(|required| served_here(item, required)))
+        .filter(|item| !routable_only || serves_known_family(item))
         .filter_map(|item| {
             let id = item.get(id_key)?.as_str()?.trim();
             if id.is_empty() || !is_chat_id(id) {
@@ -284,6 +352,7 @@ fn parse(
                 id: id.to_owned(),
                 label,
                 family: Some(family_of_entry(item, id)),
+                api: api_of_entry(item),
                 context_window: number(
                     item,
                     &["context_window", "context_length", "max_context_length"],
@@ -305,6 +374,7 @@ fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
             id: id.clone(),
             label: id.clone(),
             family: Some(family_of(id).to_owned()),
+            api: None,
             context_window: spec.context_window,
             max_output: spec.max_output,
             efforts: Vec::new(),
@@ -377,6 +447,7 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            routes: Vec::new(),
             models_url: None,
             filter_models_by_protocol: false,
             session_header: None,
@@ -421,6 +492,7 @@ mod tests {
                 id: "a-model".to_owned(),
                 label: "A Model".to_owned(),
                 family: Some("Other".to_owned()),
+                api: None,
                 context_window: None,
                 max_output: None,
                 efforts: Vec::new(),
@@ -469,6 +541,7 @@ mod tests {
             "id",
             Some("name"),
             None,
+            false,
         );
         assert_eq!(listed[0].context_window, Some(1_000_000));
         assert_eq!(listed[0].max_output, Some(131_072));
@@ -494,20 +567,27 @@ mod tests {
                 { "id": "glm-5.3", "type": "chat", "api": { "chat-completions": {} } },
                 { "id": "claude-sonnet-5-5", "type": "chat", "api": { "messages": {} } },
                 { "id": "gpt-6.1-sol", "type": "chat", "api": { "responses": {} } },
+                { "id": "gemini-4-argon", "type": "chat", "api": { "generate-content": {} } },
                 { "id": "text-embedding-3-small", "type": "embedding" },
                 { "id": "jev-1.14", "type": "decision" },
                 { "id": "no-metadata" }
             ]
         });
         let bytes = serde_json::to_vec(&body).unwrap();
-        let chat = super::parse(&bytes, "data", "id", None, Some("chat-completions"));
+        let chat = super::parse(&bytes, "data", "id", None, Some("chat-completions"), false);
         let ids: Vec<&str> = chat.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, ["glm-5.3", "no-metadata"]);
-        let messages = super::parse(&bytes, "data", "id", None, Some("messages"));
+        let messages = super::parse(&bytes, "data", "id", None, Some("messages"), false);
         let ids: Vec<&str> = messages.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, ["claude-sonnet-5-5", "no-metadata"]);
-        let unfiltered = super::parse(&bytes, "data", "id", None, None);
-        assert_eq!(unfiltered.len(), 4);
+        let unfiltered = super::parse(&bytes, "data", "id", None, None, false);
+        assert_eq!(unfiltered.len(), 5);
+        let routable = super::parse(&bytes, "data", "id", None, None, true);
+        let ids: Vec<&str> = routable.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["glm-5.3", "claude-sonnet-5-5", "gpt-6.1-sol", "no-metadata"]
+        );
     }
 
     #[tokio::test]

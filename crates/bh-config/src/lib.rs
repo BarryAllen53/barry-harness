@@ -50,6 +50,8 @@ pub struct Settings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub enabled_providers: Vec<String>,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub disabled_providers: Vec<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -69,6 +71,7 @@ impl Default for Settings {
             active_project: None,
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
+            disabled_providers: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -84,6 +87,7 @@ impl Settings {
         self.font_scale = self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
+        self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
         if !self.defines_provider(&self.provider) {
             tracing::warn!("the selected provider is not defined, falling back to the default");
             DEFAULT_PROVIDER.clone_into(&mut self.provider);

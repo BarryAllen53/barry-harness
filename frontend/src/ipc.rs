@@ -174,6 +174,8 @@ pub struct Settings {
     pub custom_providers: Vec<serde_json::Value>,
     #[serde(default)]
     pub enabled_providers: Vec<String>,
+    #[serde(default)]
+    pub disabled_providers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -252,6 +254,7 @@ impl Default for Settings {
             active_project: None,
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
+            disabled_providers: Vec::new(),
         }
     }
 }

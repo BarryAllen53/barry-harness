@@ -1,4 +1,8 @@
-use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+use bh_types::{
+    AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderRoute, ProviderSpec, ReasoningStyle,
+};
+
+const OPEN_CODE_MODELS: &str = "https://opencode.ai/inference/v1/models";
 
 fn live() -> ModelSource {
     ModelSource::Live {
@@ -28,6 +32,7 @@ fn gateway(id: &str, name: &str, base_url: &str) -> ProviderSpec {
         send_version: false,
         context_window: None,
         max_output: None,
+        routes: Vec::new(),
         models_url: None,
         filter_models_by_protocol: false,
         session_header: None,
@@ -78,13 +83,19 @@ fn effort_field(mut spec: ProviderSpec, field: &str) -> ProviderSpec {
     spec
 }
 
-fn own_family_only(mut spec: ProviderSpec) -> ProviderSpec {
-    spec.filter_models_by_protocol = true;
+fn models_at(mut spec: ProviderSpec, url: &str) -> ProviderSpec {
+    spec.models_url = Some(url.to_owned());
     spec
 }
 
-fn models_at(mut spec: ProviderSpec, url: &str) -> ProviderSpec {
-    spec.models_url = Some(url.to_owned());
+fn routed(mut spec: ProviderSpec, routes: &[(&str, &str)]) -> ProviderSpec {
+    spec.routes = routes
+        .iter()
+        .map(|(api, base_url)| ProviderRoute {
+            api: (*api).to_owned(),
+            base_url: (*base_url).to_owned(),
+        })
+        .collect();
     spec
 }
 
@@ -172,89 +183,40 @@ fn gateways() -> Vec<ProviderSpec> {
     ]
 }
 
-const OPEN_CODE_MODELS: &str = "https://opencode.ai/inference/v1/models";
-
-fn open_code_anthropic() -> ProviderSpec {
-    models_at(
-        ProviderSpec {
-            protocol: Protocol::AnthropicMessages,
-            credential_key: "opencode".to_owned(),
-            models_url: None,
-            filter_models_by_protocol: true,
-            models: ModelSource::Live {
-                path: "/v1/models".to_owned(),
-                list_key: "data".to_owned(),
-                id_key: "id".to_owned(),
-                label_key: Some("display_name".to_owned()),
-            },
-            ..gateway(
-                "opencode-anthropic",
-                "OpenCode Claude",
-                "https://opencode.ai/inference/anthropic",
-            )
-        },
-        OPEN_CODE_MODELS,
-    )
-}
-
-fn open_code_responses() -> ProviderSpec {
-    models_at(
-        ProviderSpec {
-            protocol: Protocol::OpenAiResponses,
-            credential_key: "opencode".to_owned(),
-            models_url: None,
-            filter_models_by_protocol: true,
-            models: ModelSource::Live {
-                path: "/v1/models".to_owned(),
-                list_key: "data".to_owned(),
-                id_key: "id".to_owned(),
-                label_key: Some("display_name".to_owned()),
-            },
-            ..gateway(
-                "opencode-responses",
-                "OpenCode GPT",
-                "https://opencode.ai/inference/openai/v1",
-            )
-        },
-        OPEN_CODE_MODELS,
-    )
-}
-
 fn open_code() -> Vec<ProviderSpec> {
-    vec![
-        notes(
-            env(
-                own_family_only(streamed(models_at(
+    vec![notes(
+        env(
+            streamed(routed(
+                models_at(
                     gateway(
                         "opencode",
                         "OpenCode",
                         "https://opencode.ai/inference/openai/v1",
                     ),
                     OPEN_CODE_MODELS,
-                ))),
-                "OPENCODE_API_KEY",
-            ),
-            "https://opencode.ai/docs/console/api/inference",
+                ),
+                &[
+                    ("messages", "https://opencode.ai/inference/anthropic"),
+                    ("responses", "https://opencode.ai/inference/openai/v1"),
+                ],
+            )),
+            "OPENCODE_API_KEY",
         ),
-        notes(
-            env(open_code_anthropic(), "OPENCODE_API_KEY"),
-            "https://opencode.ai/docs/console/api/inference",
-        ),
-        notes(
-            env(open_code_responses(), "OPENCODE_API_KEY"),
-            "https://opencode.ai/docs/console/api/inference",
-        ),
-    ]
+        "https://opencode.ai/docs/console/api/inference",
+    )]
 }
 
 fn open_code_go() -> Vec<ProviderSpec> {
     vec![notes(
         env(
             streamed(session(
-                gateway(
-                    "opencode-go",
-                    "OpenCode Go",
-                    "https://opencode.ai/inference/go/openai/v1",
+                models_at(
+                    gateway(
+                        "opencode-go",
+                        "OpenCode Go",
+                        "https://opencode.ai/inference/go/openai/v1",
+                    ),
+                    "https://opencode.ai/inference/go/v1/models",
                 ),
                 "x-opencode-session",
             )),
@@ -371,22 +333,19 @@ mod tests {
     }
 
     #[test]
-    fn the_opencode_entries_filter_models_to_their_own_family() {
-        let specs = ready();
-        let filtered: Vec<&str> = specs
+    fn open_code_is_one_provider_with_three_families() {
+        let expect = find("opencode").expect("the open code preset");
+        let apis: Vec<&str> = expect
+            .routes
             .iter()
-            .filter(|spec| spec.filter_models_by_protocol)
-            .map(|spec| spec.id.as_str())
+            .map(|route| route.api.as_str())
             .collect();
-        assert_eq!(
-            filtered,
-            ["opencode", "opencode-anthropic", "opencode-responses"]
-        );
-        let keys: HashSet<&str> = specs
-            .iter()
-            .filter(|spec| spec.id.starts_with("opencode"))
-            .map(|spec| spec.credential_key.as_str())
-            .collect();
-        assert_eq!(keys, HashSet::from(["opencode", "opencode-go"]));
+        assert_eq!(apis, ["messages", "responses"]);
+        assert_eq!(expect.base_url, "https://opencode.ai/inference/openai/v1");
+        assert!(find("opencode-anthropic").is_none());
+        assert!(find("opencode-responses").is_none());
+        let go = find("opencode-go").expect("the go preset");
+        assert_eq!(go.routes.len(), 0);
+        assert_eq!(go.base_url, "https://opencode.ai/inference/go/openai/v1");
     }
 }

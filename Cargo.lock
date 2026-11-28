@@ -291,9 +291,11 @@ dependencies = [
  "bh-openai",
  "bh-provider",
  "bh-types",
+ "futures-util",
  "reqwest",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

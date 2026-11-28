@@ -628,7 +628,9 @@ fn compatible_specs(state: &AppState, settings: &Settings) -> Vec<ProviderSpec> 
         }
     }
     specs.retain(|spec| {
-        settings.enabled_providers.contains(&spec.id) || compatible_key_present(state, spec)
+        settings.enabled_providers.contains(&spec.id)
+            || (compatible_key_present(state, spec)
+                && !settings.disabled_providers.contains(&spec.id))
     });
     specs
 }
@@ -928,6 +930,7 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            routes: Vec::new(),
             models_url: None,
             filter_models_by_protocol: false,
             session_header: None,

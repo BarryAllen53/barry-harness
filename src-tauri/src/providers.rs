@@ -406,14 +406,16 @@ fn describe(
     state: &AppState,
     custom: bool,
 ) -> ProviderInfo {
+    let keyed = stored_key(state, &spec.id, Some(spec));
     ProviderInfo {
         id: spec.id.clone(),
         name: spec.name.clone(),
         group: group_name(spec.group).to_owned(),
         protocol: protocol_name(spec).to_owned(),
         base_url: spec.base_url.clone(),
-        enabled: settings.enabled_providers.contains(&spec.id),
-        has_key: stored_key(state, &spec.id, Some(spec)),
+        enabled: settings.enabled_providers.contains(&spec.id)
+            || (keyed && !settings.disabled_providers.contains(&spec.id)),
+        has_key: keyed,
         kind: if custom { "custom" } else { "preset" }.to_owned(),
     }
 }
@@ -435,6 +437,9 @@ pub fn custom_provider_save(
     if !settings.enabled_providers.contains(&spec.id) {
         settings.enabled_providers.push(spec.id.clone());
     }
+    settings
+        .disabled_providers
+        .retain(|entry| *entry != spec.id);
     state.replace_settings(settings)?;
     crate::catalog::invalidate(&spec.id);
     tracing::info!(provider = %spec.id, "custom provider saved");
@@ -485,6 +490,9 @@ pub fn custom_provider_delete(
     };
     settings.custom_providers.retain(|own| own.id != id);
     settings.enabled_providers.retain(|enabled| *enabled != id);
+    settings
+        .disabled_providers
+        .retain(|disabled| *disabled != id);
     if settings.provider == id {
         settings.provider = bh_config::Settings::default().provider;
     }
@@ -512,8 +520,11 @@ pub fn provider_enable(
         return Err(settings_error("That provider is not defined."));
     }
     settings.enabled_providers.retain(|entry| *entry != id);
+    settings.disabled_providers.retain(|entry| *entry != id);
     if enabled {
         settings.enabled_providers.push(id);
+    } else {
+        settings.disabled_providers.push(id);
     }
     state.replace_settings(settings)?;
     Ok(list(state.inner()))
@@ -545,6 +556,7 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            routes: Vec::new(),
             models_url: None,
             filter_models_by_protocol: false,
             session_header: None,
