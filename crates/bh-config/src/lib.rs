@@ -1,13 +1,21 @@
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use bh_types::ProviderSpec;
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 pub const VERSION: u32 = 1;
 pub const MIN_FONT_SCALE: f32 = 0.8;
 pub const MAX_FONT_SCALE: f32 = 1.6;
+
+const DEFAULT_PROVIDER: &str = "anthropic";
+const BUILT_IN_PROVIDERS: [&str; 4] = ["anthropic", "openai", "gemini", "antigravity"];
+const MAX_PROVIDER_ID_LEN: usize = 40;
+const MAX_CUSTOM_PROVIDERS: usize = 64;
+const MAX_ENABLED_PROVIDERS: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEntry {
@@ -30,6 +38,18 @@ pub struct Settings {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub custom_providers: Vec<ProviderSpec>,
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub enabled_providers: Vec<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -38,7 +58,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: VERSION,
-            provider: "anthropic".to_owned(),
+            provider: DEFAULT_PROVIDER.to_owned(),
             model: "claude-opus-5-5".to_owned(),
             effort: "high".to_owned(),
             system_prompt: String::new(),
@@ -47,6 +67,8 @@ impl Default for Settings {
             permission_mode: "ask".to_owned(),
             projects: Vec::new(),
             active_project: None,
+            custom_providers: Vec::new(),
+            enabled_providers: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -60,14 +82,55 @@ impl Settings {
             self.font_scale = 1.0;
         }
         self.font_scale = self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
-        if !matches!(
-            self.provider.as_str(),
-            "anthropic" | "openai" | "gemini" | "antigravity"
-        ) {
-            self.provider = String::from("anthropic");
+        if !is_provider_id(&self.provider) {
+            DEFAULT_PROVIDER.clone_into(&mut self.provider);
         }
+        self.custom_providers = sanitized_custom_providers(self.custom_providers);
+        self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self
     }
+}
+
+fn is_provider_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() <= MAX_PROVIDER_ID_LEN
+        && bytes
+            .first()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+fn sanitized_custom_providers(specs: Vec<ProviderSpec>) -> Vec<ProviderSpec> {
+    let mut seen: HashSet<String> = BUILT_IN_PROVIDERS.iter().map(|&id| id.to_owned()).collect();
+    specs
+        .into_iter()
+        .filter(|spec| spec.validate().is_ok() && seen.insert(spec.id.clone()))
+        .take(MAX_CUSTOM_PROVIDERS)
+        .collect()
+}
+
+fn sanitized_enabled_providers(ids: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|id| is_provider_id(id) && seen.insert(id.clone()))
+        .take(MAX_ENABLED_PROVIDERS)
+        .collect()
+}
+
+fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
 }
 
 pub fn settings_path() -> PathBuf {

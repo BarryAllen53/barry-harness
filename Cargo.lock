@@ -285,6 +285,7 @@ dependencies = [
 name = "bh-config"
 version = "0.1.0"
 dependencies = [
+ "bh-types",
  "serde",
  "serde_json",
 ]
