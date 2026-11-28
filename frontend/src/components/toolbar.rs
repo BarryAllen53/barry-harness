@@ -38,13 +38,11 @@ fn context_label(context: u32) -> String {
     }
 }
 
-fn group_name(group: &str) -> &'static str {
-    match group {
-        "lab" => "First party",
-        "gateway" => "Gateways",
-        "local" => "On this machine",
-        "custom" => "Your providers",
-        _ => "Other",
+fn family_name(model: &ipc::ModelInfo) -> String {
+    if model.family.is_empty() {
+        provider_name(&model.provider)
+    } else {
+        model.family.clone()
     }
 }
 
@@ -124,18 +122,17 @@ pub fn ComposerToolbar(
                         }
                         let mut groups: Vec<(String, Vec<ipc::ModelInfo>)> = Vec::new();
                         for model in list {
-                            match groups
-                                .iter()
-                                .position(|(group, _)| group == &model.group)
-                            {
+                            let family = family_name(&model);
+                            match groups.iter().position(|(known, _)| known == &family) {
                                 Some(index) => groups[index].1.push(model),
-                                None => groups.push((model.group.clone(), vec![model])),
+                                None => groups.push((family, vec![model])),
                             }
                         }
+                        groups.sort_by(|left, right| left.0.cmp(&right.0));
                         groups
                             .into_iter()
-                            .map(|(group, items)| {
-                                let label = group_name(&group);
+                            .map(|(family, items)| {
+                                let label = family;
                                 view! {
                                     <optgroup label=label>
                                         {items

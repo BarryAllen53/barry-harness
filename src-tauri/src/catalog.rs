@@ -8,8 +8,8 @@ use std::{
 
 use bh_antigravity::{AntigravityConfig, AntigravityProvider, CatalogModel, Quota};
 use bh_auth::{Credential, Mode, ProviderId};
-use bh_compat::KeyState;
-use bh_config::ProjectEntry;
+use bh_compat::{KeyState, family_of, presets};
+use bh_config::{ProjectEntry, Settings};
 use bh_types::{ProviderGroup, ProviderSpec, ReasoningStyle, ipc::ErrorEnvelope};
 use reqwest::{RequestBuilder, header::HeaderValue};
 use serde::Serialize;
@@ -22,6 +22,7 @@ use crate::{commands::AppState, providers};
 pub struct ModelInfo {
     pub provider: String,
     pub group: String,
+    pub family: String,
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
@@ -89,6 +90,7 @@ fn defaults(provider: ProviderId) -> Vec<ModelInfo> {
         .map(|(id, label)| ModelInfo {
             provider: name.to_owned(),
             group: group_for(name).to_owned(),
+            family: family_of(id).to_owned(),
             id: (*id).to_owned(),
             label: (*label).to_owned(),
             efforts: efforts_for(name),
@@ -378,6 +380,7 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
     ModelInfo {
         provider: providers::ANTIGRAVITY.to_owned(),
         group: "local".to_owned(),
+        family: family_of(&model.id).to_owned(),
         id: model.id.clone(),
         label: quota_label(&model.label, model.quota.as_ref(), today),
         efforts: efforts_for(providers::ANTIGRAVITY),
@@ -542,6 +545,7 @@ async fn public_models_for(
         .map(|(id, entry)| ModelInfo {
             provider: provider.to_owned(),
             group: group.to_owned(),
+            family: family_of(id).to_owned(),
             id: id.clone(),
             label: entry
                 .get("name")
@@ -598,6 +602,7 @@ fn parse_list(
                     Some(ModelInfo {
                         provider: provider.to_owned(),
                         group: group_for(provider).to_owned(),
+                        family: family_of(&id).to_owned(),
                         id,
                         label,
                         efforts: efforts_for(provider),
@@ -613,6 +618,37 @@ fn has_credentials(state: &AppState, provider: ProviderId) -> bool {
     credential(state, provider, Mode::OAuth).is_some()
         || credential(state, provider, Mode::ApiKey).is_some()
         || env_key(provider).is_some()
+}
+
+fn compatible_specs(state: &AppState, settings: &Settings) -> Vec<ProviderSpec> {
+    let mut specs = settings.custom_providers.clone();
+    for spec in presets::ready() {
+        if !specs.iter().any(|own| own.id == spec.id) {
+            specs.push(spec);
+        }
+    }
+    specs.retain(|spec| {
+        settings.enabled_providers.contains(&spec.id) || compatible_key_present(state, spec)
+    });
+    specs
+}
+
+fn compatible_key_present(state: &AppState, spec: &ProviderSpec) -> bool {
+    let stored = state
+        .store()
+        .get_compat(&spec.credential_key)
+        .ok()
+        .flatten();
+    let usable = matches!(
+        bh_compat::key_for(spec, stored.as_ref()),
+        KeyState::Usable(_) | KeyState::NotNeeded
+    );
+    let from_environment = spec
+        .env_var
+        .as_deref()
+        .and_then(|name| std::env::var(name).ok())
+        .is_some_and(|key| !key.trim().is_empty());
+    usable || from_environment
 }
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -730,6 +766,10 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
         .map(|model| ModelInfo {
             provider: spec.id.clone(),
             group: group.to_owned(),
+            family: model
+                .family
+                .clone()
+                .unwrap_or_else(|| family_of(&model.id).to_owned()),
             id: model.id,
             label: model.label,
             efforts: if model.efforts.is_empty() {
@@ -753,6 +793,7 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
             .map(|id| ModelInfo {
                 provider: spec.id.clone(),
                 group: group.to_owned(),
+                family: family_of(id).to_owned(),
                 id: id.clone(),
                 label: id.clone(),
                 efforts: efforts.clone(),
@@ -780,12 +821,8 @@ pub async fn models_list(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, E
         }
     }
     models.extend(antigravity_models().await);
-    for id in &settings.enabled_providers {
-        if let Some(spec) = providers::spec_for(&settings, id) {
-            models.extend(compatible_models(state, &spec).await);
-        } else {
-            tracing::warn!(provider = %id, "an enabled provider has no definition");
-        }
+    for spec in compatible_specs(state, &settings) {
+        models.extend(compatible_models(state, &spec).await);
     }
     let count = |provider: &str| {
         models
@@ -853,6 +890,8 @@ pub fn projects_list(state: State<'_, AppState>) -> Vec<ProjectEntry> {
 mod tests {
     use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
 
+    use bh_compat::family_of;
+
     use super::{
         ModelInfo, cached, compatible_efforts, group_for, group_name, invalidate, remember,
     };
@@ -861,6 +900,7 @@ mod tests {
         ModelInfo {
             provider: provider.to_owned(),
             group: group.to_owned(),
+            family: family_of(id).to_owned(),
             id: id.to_owned(),
             label: id.to_owned(),
             efforts: Vec::new(),
@@ -888,6 +928,8 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            models_url: None,
+            filter_models_by_protocol: false,
             session_header: None,
             notes_url: None,
         }

@@ -6,7 +6,7 @@ use bh_auth::CompatCredential;
 use bh_types::{AuthStyle, ProviderSpec};
 
 pub use build::build;
-pub use models::{ListedModel, list_models};
+pub use models::{ListedModel, family_of, list_models};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyState {
@@ -65,6 +65,8 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            models_url: None,
+            filter_models_by_protocol: false,
             session_header: None,
             notes_url: None,
         }

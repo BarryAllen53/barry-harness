@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Configurable providers: ready-made gateways (OpenRouter, OpenCode, OpenCode Go, OpenKodo on both its chat and its Anthropic endpoint, Groq, DeepSeek, Mistral, xAI, Together), two local servers (Ollama, LM Studio) and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol.
 - A provider definition can name a session header; the app fills it with an identifier generated once per conversation, which is what OpenCode Go requires before it routes a request.
-- OpenCode is reachable on both of its families, the chat endpoint and the Anthropic messages endpoint, from one stored key.
+- OpenCode is reachable on all three of its families, chat, messages and responses, from one stored key, and each entry offers only the models that endpoint serves.
+- The model picker groups by family, so Claude, GPT, Gemini and the rest are separate groups, and it drops decision, embedding and media models that a chat window cannot use.
+- A configurable provider whose key comes from the environment lists its models without being switched on first.
 - Gateway reasoning streams into the reasoning pane: the gateways that report `reasoning_content` say so in their definition, so a thinking-heavy model shows its thought instead of an empty answer.
 - Saving a key for a provider also switches that provider on, so its models appear without a second step.
 - Per-model limits from the gateway's model list: the picker shows each context window and a turn uses the model's own output limit instead of a fixed default, and the reasoning levels the list names become the effort menu.

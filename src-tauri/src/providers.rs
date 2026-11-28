@@ -545,6 +545,8 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            models_url: None,
+            filter_models_by_protocol: false,
             session_header: None,
             notes_url: None,
         }

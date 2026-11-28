@@ -190,6 +190,8 @@ pub struct ModelInfo {
     pub provider: String,
     #[serde(default)]
     pub group: String,
+    #[serde(default)]
+    pub family: String,
     pub id: String,
     pub label: String,
     #[serde(default)]

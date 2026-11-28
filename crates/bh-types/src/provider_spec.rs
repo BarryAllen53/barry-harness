@@ -64,6 +64,10 @@ pub struct ProviderSpec {
     #[serde(default)]
     pub max_output: Option<u32>,
     #[serde(default)]
+    pub models_url: Option<String>,
+    #[serde(default)]
+    pub filter_models_by_protocol: bool,
+    #[serde(default)]
     pub session_header: Option<String>,
     #[serde(default)]
     pub notes_url: Option<String>,
@@ -202,6 +206,9 @@ impl ProviderSpec {
         }
         if let Some(notes_url) = &self.notes_url {
             validate_notes_url(notes_url)?;
+        }
+        if let Some(models_url) = &self.models_url {
+            validate_https_url(models_url)?;
         }
         Ok(())
     }
@@ -390,6 +397,20 @@ fn hex_value(digit: u8) -> Option<u8> {
     char::from(digit)
         .to_digit(16)
         .and_then(|value| u8::try_from(value).ok())
+}
+
+fn validate_https_url(url: &str) -> Result<(), SpecError> {
+    let well_formed = url.len() <= MAX_URL_LEN
+        && url.bytes().all(|byte| byte.is_ascii_graphic())
+        && url
+            .get(..HTTPS_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(HTTPS_PREFIX))
+        && url.len() > HTTPS_PREFIX.len();
+    if well_formed {
+        Ok(())
+    } else {
+        Err(SpecError::InvalidNotesUrl)
+    }
 }
 
 fn validate_notes_url(url: &str) -> Result<(), SpecError> {

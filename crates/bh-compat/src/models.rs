@@ -4,7 +4,7 @@ use bh_provider::{
     ProviderError,
     http::{bearer_header, client_builder, read_limited, sensitive_header, validate_base_url},
 };
-use bh_types::{AuthStyle, ModelSource, ProviderSpec};
+use bh_types::{AuthStyle, ModelSource, Protocol, ProviderSpec};
 use reqwest::{
     Url,
     header::{HeaderMap, HeaderName, HeaderValue},
@@ -19,9 +19,50 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ListedModel {
     pub id: String,
     pub label: String,
+    pub family: Option<String>,
     pub context_window: Option<u32>,
     pub max_output: Option<u32>,
     pub efforts: Vec<String>,
+}
+
+pub fn family_of(id: &str) -> &'static str {
+    const FAMILIES: [(&str, &str); 27] = [
+        ("claude", "Claude"),
+        ("gpt", "GPT"),
+        ("gemini", "Gemini"),
+        ("gemma", "Gemma"),
+        ("deepseek", "DeepSeek"),
+        ("glm", "GLM"),
+        ("kimi", "Kimi"),
+        ("qwen", "Qwen"),
+        ("minimax", "MiniMax"),
+        ("grok", "Grok"),
+        ("mimo", "MiMo"),
+        ("mistral", "Mistral"),
+        ("magistral", "Mistral"),
+        ("llama", "Llama"),
+        ("command", "Cohere"),
+        ("hunyuan", "Hunyuan"),
+        ("longcat", "LongCat"),
+        ("step", "Step"),
+        ("olmo", "OLMo"),
+        ("nemotron", "Nemotron"),
+        ("sonar", "Perplexity"),
+        ("codestral", "Mistral"),
+        ("muse", "Muse"),
+        ("beam", "Beam"),
+        ("flint", "Flint"),
+        ("north", "North"),
+        ("solar", "Upstage"),
+    ];
+    if id.eq_ignore_ascii_case("big-pickle") {
+        return "OpenCode";
+    }
+    let lowered = id.to_ascii_lowercase();
+    FAMILIES
+        .iter()
+        .find(|(prefix, _)| lowered.starts_with(prefix))
+        .map_or("Other", |(_, family)| *family)
 }
 
 pub async fn list_models(
@@ -41,7 +82,12 @@ pub async fn list_models(
     else {
         return Ok(static_models(spec));
     };
-    let Some(url) = models_url(&spec.base_url, path) else {
+    let Some(url) = spec
+        .models_url
+        .as_deref()
+        .and_then(|listed| Url::parse(listed).ok())
+        .or_else(|| models_url(&spec.base_url, path))
+    else {
         tracing::warn!(provider = %spec.id, "the model list URL cannot be built");
         return Ok(static_models(spec));
     };
@@ -73,7 +119,10 @@ pub async fn list_models(
         return Ok(static_models(spec));
     }
     let body = read_limited(response, BODY_LIMIT, BODY_TIMEOUT).await;
-    let parsed = parse(&body, list_key, id_key, label_key.as_deref());
+    let required_api = spec
+        .filter_models_by_protocol
+        .then(|| api_name(spec.protocol));
+    let parsed = parse(&body, list_key, id_key, label_key.as_deref(), required_api);
     if parsed.is_empty() {
         tracing::warn!(provider = %spec.id, "the model list was empty");
         return Ok(static_models(spec));
@@ -129,7 +178,89 @@ fn headers(spec: &ProviderSpec, key: Option<&str>) -> HeaderMap {
     headers
 }
 
-fn parse(body: &[u8], list_key: &str, id_key: &str, label_key: Option<&str>) -> Vec<ListedModel> {
+fn api_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::OpenAiChat => "chat-completions",
+        Protocol::OpenAiResponses => "responses",
+        Protocol::AnthropicMessages => "messages",
+    }
+}
+
+const OTHER_KINDS: [&str; 8] = [
+    "decision",
+    "embedding",
+    "image",
+    "realtime",
+    "transcription",
+    "video",
+    "audio",
+    "moderation",
+];
+
+fn is_chat_entry(item: &serde_json::Value) -> bool {
+    match item.get("type").and_then(serde_json::Value::as_str) {
+        Some(kind) => !OTHER_KINDS
+            .iter()
+            .any(|other| kind.eq_ignore_ascii_case(other)),
+        None => true,
+    }
+}
+
+const MEDIA_MARKERS: [&str; 22] = [
+    "embedding",
+    "image",
+    "video",
+    "i2v",
+    "r2v",
+    "t2v",
+    "seedance",
+    "kling",
+    "vidu",
+    "wan2",
+    "wan3",
+    "dall-e",
+    "sora",
+    "veo",
+    "tts",
+    "whisper",
+    "transcribe",
+    "audio",
+    "realtime",
+    "moderation",
+    "motion-control",
+    "upscale",
+];
+
+fn is_chat_id(id: &str) -> bool {
+    let lowered = id.to_ascii_lowercase();
+    !MEDIA_MARKERS.iter().any(|marker| lowered.contains(marker))
+}
+
+fn family_of_entry(item: &serde_json::Value, id: &str) -> String {
+    let listed = item.get("family").and_then(serde_json::Value::as_str);
+    if let Some(listed) = listed {
+        let mapped = family_of(listed);
+        if mapped != "Other" {
+            return mapped.to_owned();
+        }
+    }
+    family_of(id).to_owned()
+}
+
+fn served_here(item: &serde_json::Value, required_api: &str) -> bool {
+    let Some(api) = item.get("api").and_then(serde_json::Value::as_object) else {
+        return true;
+    };
+    api.contains_key(required_api)
+}
+
+fn parse(
+    body: &[u8],
+    list_key: &str,
+    id_key: &str,
+    label_key: Option<&str>,
+    required_api: Option<&str>,
+) -> Vec<ListedModel> {
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
         return Vec::new();
     };
@@ -138,9 +269,11 @@ fn parse(body: &[u8], list_key: &str, id_key: &str, label_key: Option<&str>) -> 
     };
     items
         .iter()
+        .filter(|item| is_chat_entry(item))
+        .filter(|item| required_api.is_none_or(|required| served_here(item, required)))
         .filter_map(|item| {
             let id = item.get(id_key)?.as_str()?.trim();
-            if id.is_empty() {
+            if id.is_empty() || !is_chat_id(id) {
                 return None;
             }
             let label = label_key
@@ -150,6 +283,7 @@ fn parse(body: &[u8], list_key: &str, id_key: &str, label_key: Option<&str>) -> 
             Some(ListedModel {
                 id: id.to_owned(),
                 label,
+                family: Some(family_of_entry(item, id)),
                 context_window: number(
                     item,
                     &["context_window", "context_length", "max_context_length"],
@@ -170,6 +304,7 @@ fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
         .map(|id| ListedModel {
             id: id.clone(),
             label: id.clone(),
+            family: Some(family_of(id).to_owned()),
             context_window: spec.context_window,
             max_output: spec.max_output,
             efforts: Vec::new(),
@@ -242,6 +377,8 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            models_url: None,
+            filter_models_by_protocol: false,
             session_header: None,
             notes_url: None,
         }
@@ -283,6 +420,7 @@ mod tests {
             [ListedModel {
                 id: "a-model".to_owned(),
                 label: "A Model".to_owned(),
+                family: Some("Other".to_owned()),
                 context_window: None,
                 max_output: None,
                 efforts: Vec::new(),
@@ -330,6 +468,7 @@ mod tests {
             "data",
             "id",
             Some("name"),
+            None,
         );
         assert_eq!(listed[0].context_window, Some(1_000_000));
         assert_eq!(listed[0].max_output, Some(131_072));
@@ -337,6 +476,38 @@ mod tests {
         assert_eq!(listed[1].context_window, Some(200_000));
         assert_eq!(listed[1].max_output, Some(8_192));
         assert_eq!(listed[1].efforts, Vec::<String>::new());
+        assert_eq!(listed[0].family.as_deref(), Some("GLM"));
+        assert_eq!(super::family_of("claude-sonnet-5-5"), "Claude");
+        assert_eq!(super::family_of("gpt-6-luna"), "GPT");
+        assert_eq!(super::family_of("gemini-4-argon"), "Gemini");
+        assert_eq!(super::family_of("unknown-model"), "Other");
+        assert!(super::is_chat_id("glm-5.3"));
+        assert!(!super::is_chat_id("kling-3.0-i2v"));
+        assert!(!super::is_chat_id("qwen3.7-text-embedding"));
+        assert!(!super::is_chat_id("wan3.0-video"));
+    }
+
+    #[test]
+    fn only_chat_entries_that_serve_this_protocol_are_kept() {
+        let body = serde_json::json!({
+            "data": [
+                { "id": "glm-5.3", "type": "chat", "api": { "chat-completions": {} } },
+                { "id": "claude-sonnet-5-5", "type": "chat", "api": { "messages": {} } },
+                { "id": "gpt-6.1-sol", "type": "chat", "api": { "responses": {} } },
+                { "id": "text-embedding-3-small", "type": "embedding" },
+                { "id": "jev-1.14", "type": "decision" },
+                { "id": "no-metadata" }
+            ]
+        });
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let chat = super::parse(&bytes, "data", "id", None, Some("chat-completions"));
+        let ids: Vec<&str> = chat.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["glm-5.3", "no-metadata"]);
+        let messages = super::parse(&bytes, "data", "id", None, Some("messages"));
+        let ids: Vec<&str> = messages.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["claude-sonnet-5-5", "no-metadata"]);
+        let unfiltered = super::parse(&bytes, "data", "id", None, None);
+        assert_eq!(unfiltered.len(), 4);
     }
 
     #[tokio::test]
