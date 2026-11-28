@@ -24,13 +24,14 @@ pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>
         })?;
     let origin = canonical_origin(&spec.base_url);
     let capabilities = spec_capabilities(spec);
+    let extra_headers = extra_headers(spec);
     match spec.protocol {
         Protocol::OpenAiChat | Protocol::OpenAiResponses => {
             let config = OpenAiConfig {
                 base_url: spec.base_url.clone(),
                 protocol: openai_protocol(spec.protocol),
                 auth: openai_auth(spec, key)?,
-                extra_headers: spec.extra_headers.clone(),
+                extra_headers: extra_headers.clone(),
                 reasoning: spec.reasoning.clone(),
                 reasoning_delta_fields: spec.reasoning_delta_fields.clone(),
                 token_limit: bh_openai::TokenLimitField::MaxTokens,
@@ -63,7 +64,7 @@ pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>
                 kind: ProviderKind::Compatible,
                 origin,
                 auth,
-                extra_headers: spec.extra_headers.clone(),
+                extra_headers: extra_headers.clone(),
                 send_version: spec.send_version,
                 capabilities_override: capabilities,
             };
@@ -72,6 +73,24 @@ pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>
                 .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
         }
     }
+}
+
+fn extra_headers(spec: &ProviderSpec) -> Vec<(String, String)> {
+    let mut headers = spec.extra_headers.clone();
+    if let Some(name) = &spec.session_header {
+        headers.push((name.clone(), session_id().to_owned()));
+    }
+    headers
+}
+
+fn session_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        format!("{nanos:032x}")
+    })
 }
 
 fn openai_protocol(protocol: Protocol) -> OpenAiProtocol {
@@ -167,6 +186,7 @@ mod tests {
             send_version: true,
             context_window: None,
             max_output: None,
+            session_header: None,
             notes_url: None,
         }
     }
@@ -238,6 +258,28 @@ mod tests {
             None,
         );
         assert!(missing_key.is_err());
+    }
+
+    #[test]
+    fn a_session_header_carries_a_generated_id_and_a_reserved_name_is_refused() {
+        let mut spec = spec(
+            Protocol::OpenAiChat,
+            AuthStyle::Bearer,
+            "https://api.example.com/v1",
+        );
+        spec.session_header = Some("x-opencode-session".to_owned());
+        let headers = super::extra_headers(&spec);
+        let session = headers
+            .iter()
+            .find(|(name, _)| name == "x-opencode-session")
+            .expect("the session header is added");
+        assert!(!session.1.is_empty(), "{session:?}");
+        assert_eq!(session.1, super::session_id());
+        build(&spec, Some("sk-1")).expect("a provider starts");
+        spec.session_header = Some("authorization".to_owned());
+        assert!(build(&spec, Some("sk-1")).is_err());
+        spec.session_header = Some("host".to_owned());
+        assert!(build(&spec, Some("sk-1")).is_err());
     }
 
     #[test]

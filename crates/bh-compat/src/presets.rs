@@ -28,6 +28,7 @@ fn gateway(id: &str, name: &str, base_url: &str) -> ProviderSpec {
         send_version: false,
         context_window: None,
         max_output: None,
+        session_header: None,
         notes_url: None,
     }
 }
@@ -60,8 +61,14 @@ fn fallback(mut spec: ProviderSpec, models: &[&str]) -> ProviderSpec {
     spec
 }
 
+fn session(mut spec: ProviderSpec, header: &str) -> ProviderSpec {
+    spec.session_header = Some(header.to_owned());
+    spec
+}
+
 pub fn ready() -> Vec<ProviderSpec> {
     let mut specs = gateways();
+    specs.extend(open_code());
     specs.extend(locals());
     specs
 }
@@ -128,6 +135,11 @@ fn gateways() -> Vec<ProviderSpec> {
             ),
             "https://docs.together.ai",
         ),
+    ]
+}
+
+fn open_code() -> Vec<ProviderSpec> {
+    vec![
         notes(
             env(
                 gateway(
@@ -138,6 +150,20 @@ fn gateways() -> Vec<ProviderSpec> {
                 "OPENCODE_API_KEY",
             ),
             "https://opencode.ai/docs/console/api/inference",
+        ),
+        notes(
+            env(
+                session(
+                    gateway(
+                        "opencode-go",
+                        "OpenCode Go",
+                        "https://opencode.ai/inference/go/openai/v1",
+                    ),
+                    "x-opencode-session",
+                ),
+                "OPENCODE_API_KEY",
+            ),
+            "https://opencode.ai/docs/console/go",
         ),
         notes(
             env(
@@ -224,5 +250,16 @@ mod tests {
                 _ => assert_ne!(spec.auth, AuthStyle::None),
             }
         }
+    }
+
+    #[test]
+    fn only_the_go_gateway_names_a_session_header() {
+        let specs = ready();
+        let with_session: Vec<&str> = specs
+            .iter()
+            .filter(|spec| spec.session_header.is_some())
+            .map(|spec| spec.id.as_str())
+            .collect();
+        assert_eq!(with_session, ["opencode-go"]);
     }
 }

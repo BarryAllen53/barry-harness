@@ -64,6 +64,8 @@ pub struct ProviderSpec {
     #[serde(default)]
     pub max_output: Option<u32>,
     #[serde(default)]
+    pub session_header: Option<String>,
+    #[serde(default)]
     pub notes_url: Option<String>,
 }
 
@@ -185,6 +187,15 @@ impl ProviderSpec {
         }
         if let ModelSource::Live { path, .. } = &self.models {
             validate_models_path(path)?;
+        }
+        if let Some(name) = &self.session_header {
+            validate_header_name(name)?;
+            if name.eq_ignore_ascii_case("authorization")
+                || is_reserved_header(name)
+                || is_adapter_header(name)
+            {
+                return Err(SpecError::ReservedHeader { name: name.clone() });
+            }
         }
         if let Some(env_var) = &self.env_var {
             validate_env_var(env_var)?;

@@ -65,6 +65,7 @@ mod tests {
             send_version: false,
             context_window: None,
             max_output: None,
+            session_header: None,
             notes_url: None,
         }
     }
