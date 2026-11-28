@@ -275,12 +275,13 @@ fn usage(response: Option<&serde_json::Value>) -> Usage {
     let Some(usage) = response.and_then(|value| value.get("usage")) else {
         return Usage::default();
     };
+    let cached = usage
+        .get("input_tokens_details")
+        .map_or(0, |details| number(details, "cached_tokens"));
     Usage {
-        input_tokens: number(usage, "input_tokens"),
+        input_tokens: number(usage, "input_tokens").saturating_sub(cached),
         output_tokens: number(usage, "output_tokens"),
-        cache_read_tokens: usage
-            .get("input_tokens_details")
-            .map_or(0, |details| number(details, "cached_tokens")),
+        cache_read_tokens: cached,
         cache_write_5m_tokens: 0,
         cache_write_1h_tokens: 0,
         reasoning_tokens: usage

@@ -1,4 +1,4 @@
-use bh_provider::{BlockKind, ProviderError, ProviderEvent, SseEvent, redact_secrets};
+use bh_provider::{BlockKind, ProviderError, ProviderEvent, SseEvent};
 use bh_types::{ContentBlock, ProviderKind, ReasoningBlock, StopReason, TextBlock, Usage};
 use serde_json::{Value, json};
 
@@ -167,7 +167,9 @@ impl Decode for ChatDecoder {
             return Vec::new();
         }
         if event.data.trim() == DONE_MARKER {
-            return self.complete();
+            let items = self.end_of_stream();
+            self.completed = true;
+            return items;
         }
         let Ok(data) = serde_json::from_str::<Value>(&event.data) else {
             return vec![Ok(ProviderEvent::Warning {
@@ -206,7 +208,7 @@ fn stream_error(error: &Value) -> ProviderError {
         .unwrap_or("the provider reported an error mid-stream");
     ProviderError::Stream {
         kind,
-        message: redact_secrets(message),
+        message: message.to_owned(),
     }
 }
 

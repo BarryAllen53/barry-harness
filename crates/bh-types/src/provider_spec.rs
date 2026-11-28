@@ -33,6 +33,7 @@ const RESERVED_HEADERS: &[&str] = &[
     "proxy-authorization",
 ];
 const RESERVED_HEADER_PREFIX: &str = "x-forwarded-";
+const ADAPTER_HEADERS: &[&str] = &["content-type", "accept"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSpec {
@@ -131,7 +132,9 @@ pub enum SpecError {
     InvalidHeaderValue { name: String },
     #[error("extra header {name:?} looks like a credential and must not be stored in the spec")]
     SecretHeader { name: String },
-    #[error("extra header {name:?} is managed by the HTTP client and must not be set in the spec")]
+    #[error(
+        "header {name:?} is managed by the HTTP client or the adapter and must not be set in the spec"
+    )]
     ReservedHeader { name: String },
     #[error("only local providers may skip authentication")]
     UnauthenticatedRemote,
@@ -154,6 +157,9 @@ impl ProviderSpec {
         validate_base_url(&self.base_url)?;
         if let AuthStyle::Header { name } = &self.auth {
             validate_header_name(name)?;
+            if is_reserved_header(name) || is_adapter_header(name) {
+                return Err(SpecError::ReservedHeader { name: name.clone() });
+            }
         }
         if self.auth == AuthStyle::None && self.group != ProviderGroup::Local {
             return Err(SpecError::UnauthenticatedRemote);
@@ -300,6 +306,12 @@ fn validate_header_name(name: &str) -> Result<(), SpecError> {
 fn is_reserved_header(name: &str) -> bool {
     let lowered = name.to_ascii_lowercase();
     RESERVED_HEADERS.contains(&lowered.as_str()) || lowered.starts_with(RESERVED_HEADER_PREFIX)
+}
+
+fn is_adapter_header(name: &str) -> bool {
+    ADAPTER_HEADERS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
 }
 
 fn is_secret_header(name: &str, auth: &AuthStyle) -> bool {

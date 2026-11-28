@@ -12,15 +12,13 @@ use bh_provider::{
         bearer_header, client_builder, rate_limit_info, read_error_body, redact_exact,
         sensitive_header, transport, validate_base_url,
     },
+    redact_secrets,
 };
 use bh_types::{Effort, ProviderKind, ReasoningStyle};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     RequestBuilder, Response, Url,
-    header::{
-        ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
-        HeaderValue, USER_AGENT,
-    },
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +26,22 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.20.0";
 const CHATGPT_HEADERS: [&str; 3] = ["chatgpt-account-id", "originator", "session_id"];
+const RESERVED_HEADERS: [&str; 13] = [
+    "authorization",
+    "content-type",
+    "accept",
+    "content-length",
+    "host",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-connection",
+];
+const FORWARDED_PREFIX: &str = "x-forwarded-";
 
 #[derive(Clone)]
 pub enum OpenAiAuth {
@@ -118,7 +132,14 @@ impl std::fmt::Debug for OpenAiConfig {
             .field("base_url", &self.base_url)
             .field("protocol", &self.protocol)
             .field("auth", &self.auth)
-            .field("extra_headers", &self.extra_headers)
+            .field(
+                "extra_headers",
+                &self
+                    .extra_headers
+                    .iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>(),
+            )
             .field("reasoning", &self.reasoning)
             .field("reasoning_delta_fields", &self.reasoning_delta_fields)
             .field("token_limit", &self.token_limit)
@@ -309,7 +330,9 @@ impl OpenAiProvider {
             .and_then(|value| value.to_str().ok())
             .and_then(bh_provider::parse_retry_after);
         let rate_limit = rate_limit_info(response.headers());
-        let body = self.redact(&String::from_utf8_lossy(&read_error_body(response).await));
+        let body = self
+            .redactor()
+            .exact(&String::from_utf8_lossy(&read_error_body(response).await));
         Err(
             ProviderError::http(status.as_u16(), body.as_bytes(), request_id, retry_after)
                 .with_rate_limit(rate_limit),
@@ -333,10 +356,8 @@ impl OpenAiProvider {
         })
     }
 
-    fn redact(&self, text: &str) -> String {
-        self.credential
-            .secret()
-            .map_or_else(|| text.to_owned(), |secret| redact_exact(text, secret))
+    fn redactor(&self) -> Redactor {
+        Redactor(self.credential.secret().map(str::to_owned))
     }
 
     fn encode(&self, request: &ProviderRequest) -> Result<Vec<u8>, ProviderError> {
@@ -361,11 +382,19 @@ fn credential(auth: &OpenAiAuth) -> Result<Credential, ProviderError> {
             access_token: access_token.clone(),
             account_id: account_id.clone(),
         },
-        OpenAiAuth::Header { name, key } => Credential::Header {
-            name: HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| invalid(format!("auth header name {name:?} is not valid")))?,
-            key: key.clone(),
-        },
+        OpenAiAuth::Header { name, key } => {
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| invalid(format!("auth header name {name:?} is not valid")))?;
+            if is_reserved(&header_name) {
+                return Err(invalid(format!(
+                    "auth header {name:?} would replace a header the adapter or the HTTP client sets"
+                )));
+            }
+            Credential::Header {
+                name: header_name,
+                key: key.clone(),
+            }
+        }
         OpenAiAuth::None => Credential::None,
     })
 }
@@ -374,7 +403,7 @@ fn extra_headers(
     configured: &[(String, String)],
     credential: &Credential,
 ) -> Result<HeaderMap, ProviderError> {
-    let mut reserved = vec![AUTHORIZATION, CONTENT_TYPE, ACCEPT, CONTENT_LENGTH, HOST];
+    let mut reserved = Vec::new();
     match credential {
         Credential::Header { name, .. } => reserved.push(name.clone()),
         Credential::ChatGpt { .. } => {
@@ -387,7 +416,7 @@ fn extra_headers(
     for (name, value) in configured {
         let header_name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| invalid(format!("extra header name {name:?} is not valid")))?;
-        if reserved.contains(&header_name) {
+        if is_reserved(&header_name) || reserved.contains(&header_name) {
             return Err(invalid(format!(
                 "extra header {name:?} would replace a header the adapter sets"
             )));
@@ -397,6 +426,10 @@ fn extra_headers(
         headers.append(header_name, header_value);
     }
     Ok(headers)
+}
+
+fn is_reserved(name: &HeaderName) -> bool {
+    RESERVED_HEADERS.contains(&name.as_str()) || name.as_str().starts_with(FORWARDED_PREFIX)
 }
 
 fn session_id() -> String {
@@ -442,23 +475,26 @@ impl Provider for OpenAiProvider {
                 first_event,
                 idle: self.timeouts.idle,
             };
-            Ok(match self.protocol {
+            let events = match self.protocol {
                 OpenAiProtocol::Responses => {
                     stream::provider_events(chunks, stream::ResponsesDecoder, cancel, deadlines)
                 }
-                OpenAiProtocol::Chat => {
-                    let decoder = chat_stream::ChatDecoder::new(
+                OpenAiProtocol::Chat => stream::provider_events(
+                    chunks,
+                    chat_stream::ChatDecoder::new(
                         request.model,
                         self.reasoning_delta_fields.clone(),
                         self.kind,
                         self.origin.clone(),
-                    );
-                    let redactor = Redactor(self.credential.secret().map(str::to_owned));
-                    stream::provider_events(chunks, decoder, cancel, deadlines)
-                        .map(move |item| item.map_err(|error| redactor.apply(error)))
-                        .boxed()
-                }
-            })
+                    ),
+                    cancel,
+                    deadlines,
+                ),
+            };
+            let redactor = self.redactor();
+            Ok(events
+                .map(move |item| item.map_err(|error| redactor.stream_error(error)))
+                .boxed())
         })
     }
 }
@@ -466,13 +502,19 @@ impl Provider for OpenAiProvider {
 struct Redactor(Option<String>);
 
 impl Redactor {
-    fn apply(&self, error: ProviderError) -> ProviderError {
-        match (error, &self.0) {
-            (ProviderError::Stream { kind, message }, Some(secret)) => ProviderError::Stream {
-                kind,
-                message: redact_exact(&message, secret),
+    fn exact(&self, text: &str) -> String {
+        self.0
+            .as_deref()
+            .map_or_else(|| text.to_owned(), |secret| redact_exact(text, secret))
+    }
+
+    fn stream_error(&self, error: ProviderError) -> ProviderError {
+        match error {
+            ProviderError::Stream { kind, message } => ProviderError::Stream {
+                kind: redact_secrets(&self.exact(&kind)),
+                message: redact_secrets(&self.exact(&message)),
             },
-            (other, _) => other,
+            other => other,
         }
     }
 }
