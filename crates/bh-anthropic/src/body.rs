@@ -8,15 +8,17 @@ use bh_types::{
 use serde::Serialize;
 use serde_json::value::RawValue;
 
-use crate::assembler::ReasoningOrigin;
+use crate::{Dialect, assembler::ReasoningOrigin};
 
 #[derive(Serialize)]
 struct MessagesBody<'a> {
     model: &'a str,
     max_tokens: u32,
     stream: bool,
-    thinking: Thinking,
-    output_config: OutputConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<Thinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<OutputConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -117,6 +119,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[derive(Default)]
 struct Markers {
     last_tool: Option<CacheControl>,
     system: Vec<(usize, CacheControl)>,
@@ -143,10 +146,13 @@ pub(crate) fn encode(
     request: &ProviderRequest,
     capabilities: &ProviderCapabilities,
     reasoning_origin: &ReasoningOrigin,
+    dialect: Dialect,
 ) -> Result<Vec<u8>, ProviderError> {
-    let effort = effort_value(request.reasoning.effort, capabilities)?;
-    let display = display_value(request.reasoning.display, capabilities)?;
-    let markers = markers(&request.cache, request, capabilities)?;
+    let reasoning = reasoning_config(request, capabilities, dialect)?;
+    let markers = match dialect {
+        Dialect::Official => markers(&request.cache, request, capabilities)?,
+        Dialect::Compatible => Markers::default(),
+    };
     let tool_count = request.tools.len();
     let tools = request
         .tools
@@ -175,15 +181,13 @@ pub(crate) fn encode(
         })
         .collect();
     let messages = wire_messages(&request.messages, &markers, reasoning_origin)?;
+    let (thinking, output_config) = reasoning.unzip();
     let body = MessagesBody {
         model: &request.model,
         max_tokens: request.max_output_tokens,
         stream: true,
-        thinking: Thinking {
-            kind: "adaptive",
-            display,
-        },
-        output_config: OutputConfig { effort },
+        thinking,
+        output_config,
         tools,
         system,
         messages,
@@ -191,6 +195,27 @@ pub(crate) fn encode(
     serde_json::to_vec(&body).map_err(|error| ProviderError::InvalidRequest {
         reason: format!("request body could not be serialized: {error}"),
     })
+}
+
+fn reasoning_config(
+    request: &ProviderRequest,
+    capabilities: &ProviderCapabilities,
+    dialect: Dialect,
+) -> Result<Option<(Thinking, OutputConfig)>, ProviderError> {
+    let reasoning_disabled =
+        capabilities.efforts.is_empty() || request.reasoning.effort == Effort::None;
+    if dialect == Dialect::Compatible && reasoning_disabled {
+        return Ok(None);
+    }
+    let effort = effort_value(request.reasoning.effort, capabilities)?;
+    let display = display_value(request.reasoning.display, capabilities)?;
+    Ok(Some((
+        Thinking {
+            kind: "adaptive",
+            display,
+        },
+        OutputConfig { effort },
+    )))
 }
 
 fn effort_value(

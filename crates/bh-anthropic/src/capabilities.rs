@@ -9,14 +9,29 @@ const CURRENT_FAMILY_PREFIXES: [&str; 4] = [
 ];
 
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
+    official_capabilities(model, None)
+}
+
+pub(crate) fn official_capabilities(
+    model: &str,
+    configured: Option<&ProviderCapabilities>,
+) -> ProviderCapabilities {
     if CURRENT_FAMILY_PREFIXES
         .iter()
         .any(|prefix| model.starts_with(prefix))
     {
         current_family()
     } else {
-        unknown_model()
+        configured.cloned().unwrap_or_else(unknown_model)
     }
+}
+
+pub(crate) fn compatible_capabilities(
+    configured: Option<&ProviderCapabilities>,
+) -> ProviderCapabilities {
+    let mut capabilities = configured.cloned().unwrap_or_else(compatible_default);
+    capabilities.cache = without_cache();
+    capabilities
 }
 
 fn current_family() -> ProviderCapabilities {
@@ -62,5 +77,29 @@ fn unknown_model() -> ProviderCapabilities {
             lookback_blocks: 20,
         },
         streaming_tool_args: true,
+    }
+}
+
+fn compatible_default() -> ProviderCapabilities {
+    ProviderCapabilities {
+        context_window: 200_000,
+        max_output_tokens: 32_000,
+        efforts: Vec::new(),
+        reasoning_display: Vec::new(),
+        tools: true,
+        parallel_tool_calls: true,
+        vision_input: false,
+        cache: without_cache(),
+        streaming_tool_args: true,
+    }
+}
+
+fn without_cache() -> CacheCapabilities {
+    CacheCapabilities {
+        mode: CacheMode::ExplicitBreakpoints,
+        max_breakpoints: 0,
+        min_prefix_tokens: 0,
+        ttls: Vec::new(),
+        lookback_blocks: 0,
     }
 }

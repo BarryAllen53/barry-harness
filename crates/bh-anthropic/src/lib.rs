@@ -19,7 +19,10 @@ use bh_types::{Effort, ProviderKind, Stability, SystemSegment};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     Response, Url,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, LOCATION, RETRY_AFTER},
+    header::{
+        ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+        HeaderValue, LOCATION, PROXY_AUTHORIZATION, RETRY_AFTER, TRANSFER_ENCODING, USER_AGENT,
+    },
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +32,7 @@ pub use capabilities::capabilities_for;
 
 use crate::{
     assembler::ReasoningOrigin,
+    capabilities::{compatible_capabilities, official_capabilities},
     stream::{Deadlines, deadline_after, provider_events},
 };
 
@@ -38,6 +42,12 @@ const MESSAGES_PATH: &str = "/v1/messages";
 pub const OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 pub const CLAUDE_CODE_AGENT: &str = "claude-cli/2.1.290";
+const API_KEY_HEADER: &str = "x-api-key";
+const VERSION_HEADER: &str = "anthropic-version";
+const BETA_HEADER: &str = "anthropic-beta";
+const APP_HEADER: &str = "x-app";
+const PROVIDER_MANAGED_HEADERS: [&str; 4] =
+    [API_KEY_HEADER, VERSION_HEADER, BETA_HEADER, APP_HEADER];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
@@ -58,13 +68,46 @@ impl Default for Timeouts {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnthropicAuth {
+    #[default]
+    XApiKey,
+    Bearer,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct AnthropicConfig {
     pub base_url: String,
     pub retry: RetryPolicy,
     pub timeouts: Timeouts,
     pub kind: ProviderKind,
     pub origin: Option<String>,
+    pub auth: AnthropicAuth,
+    pub extra_headers: Vec<(String, String)>,
+    pub send_version: bool,
+    pub capabilities_override: Option<ProviderCapabilities>,
+}
+
+impl std::fmt::Debug for AnthropicConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let extra_header_names: Vec<&str> = self
+            .extra_headers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        formatter
+            .debug_struct("AnthropicConfig")
+            .field("base_url", &self.base_url)
+            .field("retry", &self.retry)
+            .field("timeouts", &self.timeouts)
+            .field("kind", &self.kind)
+            .field("origin", &self.origin)
+            .field("auth", &self.auth)
+            .field("extra_header_names", &extra_header_names)
+            .field("send_version", &self.send_version)
+            .field("capabilities_override", &self.capabilities_override)
+            .finish()
+    }
 }
 
 impl Default for AnthropicConfig {
@@ -75,6 +118,26 @@ impl Default for AnthropicConfig {
             timeouts: Timeouts::default(),
             kind: ProviderKind::Anthropic,
             origin: None,
+            auth: AnthropicAuth::default(),
+            extra_headers: Vec::new(),
+            send_version: true,
+            capabilities_override: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    Official,
+    Compatible,
+}
+
+impl Dialect {
+    fn of(kind: ProviderKind) -> Self {
+        if kind == ProviderKind::Compatible {
+            Self::Compatible
+        } else {
+            Self::Official
         }
     }
 }
@@ -86,6 +149,10 @@ pub struct AnthropicProvider {
     header: HeaderValue,
     secret: String,
     beta: bool,
+    dialect: Dialect,
+    extra_headers: HeaderMap,
+    send_version: bool,
+    capabilities_override: Option<ProviderCapabilities>,
     retry: RetryPolicy,
     timeouts: Timeouts,
     reasoning_origin: ReasoningOrigin,
@@ -99,6 +166,13 @@ impl std::fmt::Debug for AnthropicProvider {
             .field("header_name", &self.header_name)
             .field("secret", &"<redacted>")
             .field("beta", &self.beta)
+            .field("dialect", &self.dialect)
+            .field(
+                "extra_header_names",
+                &self.extra_headers.keys().collect::<Vec<_>>(),
+            )
+            .field("send_version", &self.send_version)
+            .field("capabilities_override", &self.capabilities_override)
             .field("retry", &self.retry)
             .field("timeouts", &self.timeouts)
             .field("reasoning_origin", &self.reasoning_origin)
@@ -109,11 +183,19 @@ impl std::fmt::Debug for AnthropicProvider {
 impl AnthropicProvider {
     pub fn new(api_key: &ApiKey, config: &AnthropicConfig) -> Result<Self, ProviderError> {
         let secret = api_key.expose().to_owned();
-        let header = sensitive_header(&secret)?;
-        Self::build(config, "x-api-key", header, secret, false)
+        let (header_name, header) = match config.auth {
+            AnthropicAuth::XApiKey => (API_KEY_HEADER, sensitive_header(&secret)?),
+            AnthropicAuth::Bearer => (AUTHORIZATION.as_str(), bearer_header(&secret)?),
+        };
+        Self::build(config, header_name, header, secret, false)
     }
 
     pub fn with_oauth(access_token: &str, config: &AnthropicConfig) -> Result<Self, ProviderError> {
+        if Dialect::of(config.kind) == Dialect::Compatible {
+            return Err(ProviderError::InvalidRequest {
+                reason: "Anthropic OAuth tokens are only sent to Anthropic".to_owned(),
+            });
+        }
         let header = bearer_header(access_token)?;
         Self::build(
             config,
@@ -132,6 +214,7 @@ impl AnthropicProvider {
         beta: bool,
     ) -> Result<Self, ProviderError> {
         let endpoint = messages_endpoint(&config.base_url)?;
+        let extra_headers = extra_header_map(&config.extra_headers)?;
         let http = client_builder(&endpoint, config.timeouts.connect)
             .build()
             .map_err(transport)?;
@@ -142,6 +225,10 @@ impl AnthropicProvider {
             header,
             secret,
             beta,
+            dialect: Dialect::of(config.kind),
+            extra_headers,
+            send_version: config.send_version,
+            capabilities_override: config.capabilities_override.clone(),
             retry: config.retry,
             timeouts: config.timeouts,
             reasoning_origin: ReasoningOrigin {
@@ -165,6 +252,13 @@ impl AnthropicProvider {
         Ok((response, deadline))
     }
 
+    fn resolve_capabilities(&self, model: &str) -> ProviderCapabilities {
+        match self.dialect {
+            Dialect::Official => official_capabilities(model, self.capabilities_override.as_ref()),
+            Dialect::Compatible => compatible_capabilities(self.capabilities_override.as_ref()),
+        }
+    }
+
     fn redact_key(&self, text: &str) -> String {
         redact_exact(text, &self.secret)
     }
@@ -177,16 +271,19 @@ impl AnthropicProvider {
         let mut request = self
             .http
             .post(endpoint)
+            .headers(self.extra_headers.clone())
             .header(self.header_name, self.header.clone())
-            .header("anthropic-version", ANTHROPIC_VERSION)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
             .body(body);
+        if self.send_version {
+            request = request.header(VERSION_HEADER, ANTHROPIC_VERSION);
+        }
         if self.beta {
             request = request
-                .header("anthropic-beta", OAUTH_BETA)
-                .header("x-app", "cli")
-                .header("user-agent", CLAUDE_CODE_AGENT);
+                .header(BETA_HEADER, OAUTH_BETA)
+                .header(APP_HEADER, "cli")
+                .header(USER_AGENT, CLAUDE_CODE_AGENT);
         }
         let response = request.send().await.map_err(transport)?;
         let request_id = response
@@ -273,7 +370,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
-        capabilities_for(model)
+        self.resolve_capabilities(model)
     }
 
     fn stream(
@@ -289,8 +386,9 @@ impl Provider for AnthropicProvider {
             };
             let body = body::encode(
                 &request,
-                &capabilities_for(&request.model),
+                &self.resolve_capabilities(&request.model),
                 &self.reasoning_origin,
+                self.dialect,
             )?;
             let first_event = if request.reasoning.effort >= Effort::High {
                 self.timeouts.first_event_high_effort
@@ -315,6 +413,38 @@ impl Provider for AnthropicProvider {
             ))
         })
     }
+}
+
+fn extra_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, ProviderError> {
+    let invalid = |reason: String| ProviderError::InvalidRequest { reason };
+    let reserved = [
+        AUTHORIZATION,
+        PROXY_AUTHORIZATION,
+        CONTENT_TYPE,
+        CONTENT_LENGTH,
+        TRANSFER_ENCODING,
+        ACCEPT,
+        HOST,
+        USER_AGENT,
+    ];
+    let mut headers = HeaderMap::with_capacity(pairs.len());
+    for (name, value) in pairs {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| invalid(format!("extra header {name:?} has an invalid name")))?;
+        if reserved.contains(&header_name)
+            || PROVIDER_MANAGED_HEADERS.contains(&header_name.as_str())
+        {
+            return Err(invalid(format!(
+                "extra header {name:?} is managed by the provider"
+            )));
+        }
+        let header_value = HeaderValue::from_str(value)
+            .map_err(|_| invalid(format!("extra header {name:?} has an invalid value")))?;
+        if headers.insert(header_name, header_value).is_some() {
+            return Err(invalid(format!("extra header {name:?} is repeated")));
+        }
+    }
+    Ok(headers)
 }
 
 fn messages_endpoint(base_url: &str) -> Result<Url, ProviderError> {
