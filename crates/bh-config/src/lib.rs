@@ -113,8 +113,8 @@ fn sanitized_custom_providers(specs: Vec<ProviderSpec>) -> Vec<ProviderSpec> {
     let mut seen: HashSet<String> = BUILT_IN_PROVIDERS.iter().map(|&id| id.to_owned()).collect();
     let mut kept = Vec::new();
     for (index, spec) in specs.into_iter().enumerate() {
-        if let Err(error) = spec.validate() {
-            tracing::warn!(index, %error, "dropping an invalid custom provider");
+        if spec.validate().is_err() {
+            tracing::warn!(index, "dropping an invalid custom provider");
         } else if !seen.insert(spec.id.clone()) {
             tracing::warn!(index, "dropping a custom provider with a duplicate id");
         } else if kept.len() == MAX_CUSTOM_PROVIDERS {
