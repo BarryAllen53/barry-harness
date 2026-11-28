@@ -440,6 +440,7 @@ pub fn custom_provider_save(
 
 fn prepare(mut spec: ProviderSpec, settings: &Settings) -> Result<ProviderSpec, ErrorEnvelope> {
     spec.id = spec.id.trim().to_ascii_lowercase();
+    spec.credential_key.clone_from(&spec.id);
     spec.name = spec.name.trim().to_owned();
     spec.base_url = spec.base_url.trim().to_owned();
     if spec.name.is_empty() {
@@ -520,7 +521,7 @@ mod tests {
     use bh_config::Settings;
     use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
 
-    use super::{provider_group, provider_id, spec_for};
+    use super::{prepare, provider_group, provider_id, spec_for};
 
     fn custom_base() -> ProviderSpec {
         ProviderSpec {
@@ -556,6 +557,22 @@ mod tests {
         assert_eq!(provider_id("openrouter"), None);
         assert_eq!(provider_group("antigravity"), "local");
         assert_eq!(provider_group("own"), "custom");
+    }
+
+    #[test]
+    fn a_saved_provider_keeps_its_own_key_and_cannot_take_a_built_in_id() {
+        let mut own = custom_base();
+        own.id = " Own-Provider ".to_owned();
+        own.credential_key = "openrouter".to_owned();
+        let prepared = prepare(own, &Settings::default()).expect("a valid provider is accepted");
+        assert_eq!(prepared.id, "own-provider");
+        assert_eq!(prepared.credential_key, "own-provider");
+        let mut stolen = custom_base();
+        stolen.id = "openai".to_owned();
+        assert!(prepare(stolen, &Settings::default()).is_err());
+        let mut preset = custom_base();
+        preset.id = "openrouter".to_owned();
+        assert!(prepare(preset, &Settings::default()).is_err());
     }
 
     #[test]
