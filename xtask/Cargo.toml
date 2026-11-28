@@ -14,7 +14,12 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+bh-auth.workspace = true
+bh-compat.workspace = true
+bh-config.workspace = true
+bh-types.workspace = true
 ra-ap-rustc_lexer.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 walkdir.workspace = true
 
 [lints]

@@ -41,5 +41,5 @@ jobs:
       - name: Check the frontend for wasm32
         run: cargo clippy --locked --package bh-frontend --target wasm32-unknown-unknown -- -D warnings
 
-      - name: Run fmt, clippy, lint-comments, machete and deny
-        run: cargo xtask check
+      - name: Run the offline self check
+        run: cargo xtask selfcheck

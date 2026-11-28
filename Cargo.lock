@@ -6383,7 +6383,12 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "bh-auth",
+ "bh-compat",
+ "bh-config",
+ "bh-types",
  "ra-ap-rustc_lexer",
+ "tokio",
  "walkdir",
 ]
 

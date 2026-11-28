@@ -2,20 +2,21 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
-use crate::{Outcome, lint};
+use crate::{Outcome, lint, secrets};
 
-enum GateKind {
+pub(crate) enum GateKind {
     Cargo(&'static [&'static str]),
     LintComments,
+    LintSecrets,
 }
 
-struct Gate {
-    name: &'static str,
-    kind: GateKind,
+pub(crate) struct Gate {
+    pub(crate) name: &'static str,
+    pub(crate) kind: GateKind,
 }
 
 const GATES: [Gate; 5] = [
@@ -58,12 +59,17 @@ const CARGO_RUN_VARIABLES: [&str; 5] = [
 ];
 
 pub fn run(root: &Path) -> io::Result<Outcome> {
+    run_gates(root, &GATES)
+}
+
+pub(crate) fn run_gates(root: &Path, gates: &[Gate]) -> io::Result<Outcome> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    for gate in &GATES {
+    for gate in gates {
         println!("==> {}", gate.name);
         let outcome = match gate.kind {
             GateKind::Cargo(arguments) => run_cargo(&cargo, root, arguments)?,
             GateKind::LintComments => lint::run(root),
+            GateKind::LintSecrets => secrets::run(root),
         };
         if let Outcome::Failed = outcome {
             eprintln!("gate failed: {}", gate.name);
@@ -77,6 +83,9 @@ pub fn run(root: &Path) -> io::Result<Outcome> {
 fn run_cargo(cargo: &OsStr, root: &Path, arguments: &[&str]) -> io::Result<Outcome> {
     let mut command = Command::new(cargo);
     command.args(arguments).current_dir(root);
+    if let Some(rc) = resource_compiler() {
+        command.env("RC_x86_64_pc_windows_msvc", rc);
+    }
     for (key, _) in env::vars_os() {
         if is_cargo_run_variable(&key) {
             command.env_remove(key);
@@ -97,6 +106,24 @@ fn run_cargo(cargo: &OsStr, root: &Path, arguments: &[&str]) -> io::Result<Outco
     } else {
         Outcome::Failed
     })
+}
+
+fn resource_compiler() -> Option<PathBuf> {
+    if env::var_os("RC_x86_64_pc_windows_msvc").is_some() {
+        return None;
+    }
+    let kits = PathBuf::from(env::var_os("ProgramFiles(x86)")?)
+        .join("Windows Kits")
+        .join("10")
+        .join("bin");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(kits)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("x64").join("rc.exe"))
+        .filter(|path| path.is_file())
+        .collect();
+    candidates.sort();
+    candidates.pop()
 }
 
 fn is_cargo_run_variable(key: &OsStr) -> bool {
