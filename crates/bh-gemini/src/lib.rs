@@ -6,9 +6,10 @@ use bh_provider::{
     CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderRequest,
     ProviderStream, ReasoningDisplay, RetryPolicy, TimeoutPhase,
     http::{
-        bearer_header, client_builder, rate_limit_info, read_error_body, sensitive_header,
-        transport, validate_base_url,
+        bearer_header, client_builder, rate_limit_info, read_error_body, read_limited,
+        redact_exact, sensitive_header, transport, validate_base_url,
     },
+    redact_secrets,
 };
 use bh_types::{Effort, ProviderKind};
 use futures_util::{StreamExt, future::BoxFuture};
@@ -22,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 
 pub const API_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const CLOUD_CODE_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
+const SETUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const SETUP_BODY_LIMIT: usize = 65_536;
+const LOGGED_BODY_CHARACTERS: usize = 300;
 
 #[derive(Clone)]
 pub enum GeminiAuth {
@@ -199,16 +203,24 @@ impl GeminiProvider {
             .header("authorization", authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .body(r#"{"metadata":{"pluginType":"GEMINI"}}"#)
+            .timeout(SETUP_REQUEST_TIMEOUT)
             .send()
-            .await
-            .ok()?;
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(error = %transport(error), "loadCodeAssist could not be reached");
+                return None;
+            }
+        };
         let status = response.status();
-        let body = response.text().await.ok()?;
         if !status.is_success() {
-            tracing::warn!(status = %status, body = %body.chars().take(300).collect::<String>(), "loadCodeAssist failed");
+            let body = read_error_body(response).await;
+            tracing::warn!(%status, body = %self.loggable(&body), "loadCodeAssist failed");
             return None;
         }
-        let parsed: Value = serde_json::from_str(&body).ok()?;
+        let body = read_limited(response, SETUP_BODY_LIMIT, SETUP_REQUEST_TIMEOUT).await;
+        let parsed: Value = serde_json::from_slice(&body).ok()?;
         parsed.get("cloudaicompanionProject").and_then(|value| {
             value
                 .as_str()
@@ -227,22 +239,31 @@ impl GeminiProvider {
             .header("authorization", authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .body("{}")
+            .timeout(SETUP_REQUEST_TIMEOUT)
             .send()
             .await;
         match response {
             Ok(response) => {
                 let status = response.status();
-                let body = response.text().await.unwrap_or_default();
-                tracing::warn!(
-                    %status,
-                    body = %body.chars().take(300).collect::<String>(),
-                    "onboardUser answered"
-                );
+                let body = read_error_body(response).await;
+                tracing::warn!(%status, body = %self.loggable(&body), "onboardUser answered");
             }
             Err(error) => {
-                tracing::warn!(error = %error.without_url(), "onboardUser could not be reached");
+                tracing::warn!(error = %transport(error), "onboardUser could not be reached");
             }
         }
+    }
+
+    fn loggable(&self, body: &[u8]) -> String {
+        let text = String::from_utf8_lossy(body);
+        let text = match &self.auth {
+            GeminiAuth::Google { access_token, .. } => redact_exact(&text, access_token),
+            GeminiAuth::ApiKey(key) => redact_exact(&text, key),
+        };
+        redact_secrets(&text)
+            .chars()
+            .take(LOGGED_BODY_CHARACTERS)
+            .collect()
     }
 
     async fn attempt(

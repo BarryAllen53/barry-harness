@@ -12,7 +12,7 @@ use futures_util::{future::BoxFuture, stream::BoxStream};
 use tokio_util::sync::CancellationToken;
 
 pub use capabilities::{CacheCapabilities, CacheMode, ProviderCapabilities};
-pub use error::{ProviderError, RateLimitInfo, TimeoutPhase, parse_retry_after};
+pub use error::{ProviderError, RateLimitInfo, TimeoutPhase, parse_retry_after, redact_secrets};
 pub use event::{BlockKind, ProviderEvent};
 pub use request::{
     Breakpoint, BreakpointAt, CachePlan, CacheTtl, ProviderRequest, ReasoningConfig,

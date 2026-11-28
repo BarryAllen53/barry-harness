@@ -9,7 +9,7 @@ use reqwest::{
 use crate::{ProviderError, RateLimitInfo, parse_retry_after};
 
 const USER_AGENT: &str = concat!("BarryHarness/", env!("CARGO_PKG_VERSION"));
-const ERROR_BODY_LIMIT: usize = 4_096;
+pub const ERROR_BODY_LIMIT: usize = 4_096;
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const REDACTED_SECRET: &str = "[REDACTED]";
 
@@ -33,7 +33,7 @@ pub fn validate_base_url(base_url: &str) -> Result<Url, ProviderError> {
     Ok(url)
 }
 
-pub fn is_loopback(url: &Url) -> bool {
+fn is_loopback(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("localhost")
             || host
@@ -45,15 +45,22 @@ pub fn is_loopback(url: &Url) -> bool {
 }
 
 pub fn client_builder(endpoint: &Url, connect_timeout: Duration) -> ClientBuilder {
-    let builder = reqwest::Client::builder()
+    if is_loopback(endpoint) {
+        loopback_client_builder(connect_timeout)
+    } else {
+        hardened_client_builder(connect_timeout)
+    }
+}
+
+pub fn loopback_client_builder(connect_timeout: Duration) -> ClientBuilder {
+    hardened_client_builder(connect_timeout).no_proxy()
+}
+
+fn hardened_client_builder(connect_timeout: Duration) -> ClientBuilder {
+    reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .redirect(redirect::Policy::none())
-        .user_agent(USER_AGENT);
-    if is_loopback(endpoint) {
-        builder.no_proxy()
-    } else {
-        builder
-    }
+        .user_agent(USER_AGENT)
 }
 
 pub fn transport(error: reqwest::Error) -> ProviderError {
@@ -68,27 +75,28 @@ pub fn transport(error: reqwest::Error) -> ProviderError {
     ProviderError::Transport { message }
 }
 
-pub async fn read_error_body(mut response: Response) -> Vec<u8> {
+pub async fn read_error_body(response: Response) -> Vec<u8> {
+    read_limited(response, ERROR_BODY_LIMIT, ERROR_BODY_TIMEOUT).await
+}
+
+pub async fn read_limited(mut response: Response, limit: usize, timeout: Duration) -> Vec<u8> {
     let mut body = Vec::new();
     let collect = async {
-        while body.len() < ERROR_BODY_LIMIT {
+        while body.len() < limit {
             match response.chunk().await {
                 Ok(Some(chunk)) => body.extend_from_slice(&chunk),
                 Ok(None) => break,
                 Err(error) => {
-                    tracing::warn!(error = %transport(error), "error response body was cut short");
+                    tracing::warn!(error = %transport(error), "a response body was cut short");
                     break;
                 }
             }
         }
     };
-    if tokio::time::timeout(ERROR_BODY_TIMEOUT, collect)
-        .await
-        .is_err()
-    {
-        tracing::warn!("error response body timed out");
+    if tokio::time::timeout(timeout, collect).await.is_err() {
+        tracing::warn!("a response body took too long and was cut short");
     }
-    body.truncate(ERROR_BODY_LIMIT);
+    body.truncate(limit);
     body
 }
 

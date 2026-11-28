@@ -9,6 +9,7 @@ use std::{collections::VecDeque, path::PathBuf, time::Duration};
 use bh_provider::{
     CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderEvent,
     ProviderRequest, ProviderStream, ReasoningDisplay,
+    http::{loopback_client_builder, transport},
 };
 use bh_types::{ContentBlock, Effort, ErrorCode, ProviderKind, Role, Usage};
 use futures_util::{StreamExt, future::BoxFuture};
@@ -18,11 +19,10 @@ use tokio_util::sync::CancellationToken;
 pub use catalog::{Catalog, CatalogModel, Quota};
 
 use crate::{
-    rpc::{HubClient, transport},
+    rpc::HubClient,
     stream::{CascadeGuard, Pump, Turn, Updates, await_snapshot, deadline_after},
 };
 
-const USER_AGENT: &str = concat!("BarryHarness/", env!("CARGO_PKG_VERSION"));
 const CASCADE_SOURCE_CLIENT: u32 = 1;
 const UNKNOWN_CONTEXT_WINDOW: u64 = 128_000;
 const UNKNOWN_MAX_OUTPUT_TOKENS: u32 = 8_192;
@@ -89,11 +89,7 @@ impl AntigravityProvider {
         if files.is_empty() {
             return Err(hub::not_running());
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(config.timeouts.connect)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(USER_AGENT)
+        let http = loopback_client_builder(config.timeouts.connect)
             .build()
             .map_err(transport)?;
         let servers = hub::language_servers(&config.server_image).await;

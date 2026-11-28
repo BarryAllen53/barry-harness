@@ -97,7 +97,7 @@ fn presentable_message(code: ErrorCode) -> &'static str {
         ErrorCode::PermissionDenied => "This API key is not allowed to use the selected model.",
         ErrorCode::RateLimited => "Too many requests right now. Wait a moment, then send again.",
         ErrorCode::QuotaExceeded => {
-            "The Anthropic account has no remaining credit. Check billing, then send again."
+            "The account has no remaining credit or quota for this provider. Check billing, then send again."
         }
         ErrorCode::Overloaded => "The provider is overloaded. Wait a moment, then send again.",
         ErrorCode::ContextExceeded => {

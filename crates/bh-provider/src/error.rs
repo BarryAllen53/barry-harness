@@ -4,9 +4,7 @@ use bh_types::{ErrorCode, ToolCallId};
 
 const BODY_EXCERPT_LIMIT: usize = 2048;
 const LONG_SECRET_TAIL: usize = 20;
-const SECRET_PREFIXES: [(&str, usize); 10] = [
-    ("sk-ant-", 1),
-    ("sk-or-", 1),
+const SECRET_PREFIXES: [(&str, usize); 8] = [
     ("sk-", 1),
     ("AIza", 1),
     ("ya29.", 1),
@@ -100,7 +98,7 @@ impl ProviderError {
     ) -> Self {
         Self::Http {
             status,
-            body_excerpt: redact_secrets(&excerpt(body)),
+            body_excerpt: excerpt(&redact_secrets(&String::from_utf8_lossy(body))),
             request_id,
             retry_after,
             rate_limit: None,
@@ -198,10 +196,9 @@ fn mentions_quota(body: &str) -> bool {
         .any(|needle| body.contains(needle))
 }
 
-fn excerpt(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
+fn excerpt(text: &str) -> String {
     if text.len() <= BODY_EXCERPT_LIMIT {
-        return text.into_owned();
+        return text.to_owned();
     }
     let mut end = BODY_EXCERPT_LIMIT;
     while !text.is_char_boundary(end) {
@@ -210,7 +207,7 @@ fn excerpt(body: &[u8]) -> String {
     text[..end].to_owned()
 }
 
-fn redact_secrets(text: &str) -> String {
+pub fn redact_secrets(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((start, prefix)) = find_secret_start(rest) {
@@ -234,11 +231,16 @@ fn find_secret_start(text: &str) -> Option<(usize, &'static str)> {
                         .chars()
                         .next_back()
                         .is_none_or(|previous| !is_secret_character(previous))
-                        && secret_tail_len(&text[position + prefix.len()..]) >= *min_tail
+                        && qualifies_as_secret(&text[position + prefix.len()..], *min_tail)
                 })
                 .map(|position| (position, *prefix))
         })
         .min_by_key(|(position, prefix)| (*position, usize::MAX - prefix.len()))
+}
+
+fn qualifies_as_secret(after_prefix: &str, min_tail: usize) -> bool {
+    let tail_len = secret_tail_len(after_prefix);
+    tail_len >= min_tail || (tail_len > 0 && tail_len == after_prefix.len())
 }
 
 fn secret_tail_len(text: &str) -> usize {

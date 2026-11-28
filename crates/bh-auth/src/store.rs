@@ -1,9 +1,12 @@
+use std::net::IpAddr;
+
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::{AuthError, AuthErrorKind, ProviderId, Tokens};
 
 pub const SERVICE: &str = "com.barryharness.desktop";
-pub const MAX_SECRET_BYTES: usize = 2_000;
+const MAX_SECRET_UTF16_UNITS: usize = 1_280;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -142,6 +145,44 @@ fn validate_compat_slug(slug: &str) -> Result<(), AuthError> {
     }
 }
 
+fn exceeds_store_limit(secret: &str) -> bool {
+    secret.encode_utf16().count() > MAX_SECRET_UTF16_UNITS
+}
+
+fn validate_origin(origin: &str) -> Result<(), AuthError> {
+    let invalid = || {
+        AuthError::configuration(
+            "an origin must be written as scheme://host[:port] with no path, query or fragment, and use https unless the host is loopback",
+        )
+    };
+    let url = Url::parse(origin).map_err(|_| invalid())?;
+    let bare = url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && !origin.ends_with('/')
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let secure = match url.scheme() {
+        "https" => url.host_str().is_some(),
+        "http" => url.host_str().is_some_and(is_loopback_host),
+        _ => false,
+    };
+    if bare && secure {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 fn decode(secret: &str) -> Result<Wire, AuthError> {
     serde_json::from_str(secret).map_err(|error| {
         AuthError::new(
@@ -223,7 +264,7 @@ impl CredentialStore {
         };
         let mut wire = wire;
         let mut secret = encode(&wire)?;
-        if secret.len() > MAX_SECRET_BYTES
+        if exceeds_store_limit(&secret)
             && let Wire::OAuth { access, .. } = &mut wire
         {
             *access = None;
@@ -256,14 +297,19 @@ impl CredentialStore {
 
     pub fn set_compat(&self, slug: &str, key: &str, origin: Option<&str>) -> Result<(), AuthError> {
         let user = Self::compat_user(slug)?;
+        if let Some(origin) = origin {
+            validate_origin(origin)?;
+        }
         let secret = encode(&Wire::ApiKey {
             key: key.to_owned(),
             origin: origin.map(str::to_owned),
         })?;
-        if secret.len() > MAX_SECRET_BYTES {
+        if exceeds_store_limit(&secret) {
             return Err(AuthError::new(
                 AuthErrorKind::Store,
-                format!("the api key and origin exceed the {MAX_SECRET_BYTES} byte store limit"),
+                format!(
+                    "the api key and origin exceed the credential store limit of {MAX_SECRET_UTF16_UNITS} utf-16 code units"
+                ),
             ));
         }
         self.backend.write(&user, &secret)

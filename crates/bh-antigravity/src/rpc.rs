@@ -1,12 +1,14 @@
-use std::{error::Error as _, time::Duration};
+use std::time::Duration;
 
-use bh_provider::ProviderError;
+use bh_provider::{
+    ProviderError,
+    http::{ERROR_BODY_LIMIT, read_limited, transport},
+};
 use reqwest::{Response, header::CONTENT_TYPE};
 use serde_json::Value;
 
 use crate::{envelope, hub::Hub};
 
-const ERROR_BODY_LIMIT: usize = 4_096;
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
@@ -39,7 +41,7 @@ impl HubClient {
             .map_err(transport)?;
         let status = response.status();
         if !status.is_success() {
-            let body = read_error_body(response).await;
+            let body = read_limited(response, ERROR_BODY_LIMIT, ERROR_BODY_TIMEOUT).await;
             return Err(ProviderError::http(status.as_u16(), &body, None, None));
         }
         response
@@ -91,42 +93,9 @@ impl HubClient {
             .map_err(transport)?;
         let status = response.status();
         if !status.is_success() {
-            let body = read_error_body(response).await;
+            let body = read_limited(response, ERROR_BODY_LIMIT, ERROR_BODY_TIMEOUT).await;
             return Err(ProviderError::http(status.as_u16(), &body, None, None));
         }
         Ok(response)
     }
-}
-
-async fn read_error_body(mut response: Response) -> Vec<u8> {
-    let deadline = tokio::time::Instant::now() + ERROR_BODY_TIMEOUT;
-    let mut body = Vec::new();
-    while body.len() < ERROR_BODY_LIMIT {
-        match tokio::time::timeout_at(deadline, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
-            Ok(Ok(None)) => break,
-            Ok(Err(error)) => {
-                tracing::warn!(error = %transport(error), "an antigravity error body was cut short");
-                break;
-            }
-            Err(_) => {
-                tracing::warn!("an antigravity error body took too long and was cut short");
-                break;
-            }
-        }
-    }
-    body.truncate(ERROR_BODY_LIMIT);
-    body
-}
-
-pub(crate) fn transport(error: reqwest::Error) -> ProviderError {
-    let error = error.without_url();
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    ProviderError::Transport { message }
 }
