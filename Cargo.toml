@@ -5,6 +5,7 @@ members = [
     "crates/bh-antigravity",
     "crates/bh-auth",
     "crates/bh-cli",
+    "crates/bh-compat",
     "crates/bh-config",
     "crates/bh-gemini",
     "crates/bh-openai",
@@ -46,6 +47,7 @@ base64 = "0.23.1"
 bh-anthropic = { path = "crates/bh-anthropic" }
 bh-antigravity = { path = "crates/bh-antigravity" }
 bh-auth = { path = "crates/bh-auth" }
+bh-compat = { path = "crates/bh-compat" }
 bh-config = { path = "crates/bh-config" }
 bh-gemini = { path = "crates/bh-gemini" }
 bh-openai = { path = "crates/bh-openai" }

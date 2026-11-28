@@ -234,6 +234,7 @@ dependencies = [
  "bh-anthropic",
  "bh-antigravity",
  "bh-auth",
+ "bh-compat",
  "bh-config",
  "bh-gemini",
  "bh-openai",
@@ -279,6 +280,21 @@ dependencies = [
  "futures-util",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "bh-compat"
+version = "0.1.0"
+dependencies = [
+ "bh-anthropic",
+ "bh-auth",
+ "bh-openai",
+ "bh-provider",
+ "bh-types",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

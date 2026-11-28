@@ -1,0 +1,269 @@
+use std::sync::Arc;
+
+use bh_anthropic::{
+    AnthropicAuth, AnthropicConfig, AnthropicProvider, Timeouts as AnthropicTimeouts,
+};
+use bh_openai::{
+    OpenAiAuth, OpenAiConfig, OpenAiProtocol, OpenAiProvider, Timeouts as OpenAiTimeouts,
+};
+use bh_provider::{
+    ApiKey, CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError,
+    ReasoningDisplay, RetryPolicy,
+};
+use bh_types::{AuthStyle, Effort, Protocol, ProviderKind, ProviderSpec, ReasoningStyle};
+
+use crate::canonical_origin;
+
+const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+const DEFAULT_MAX_OUTPUT: u32 = 32_000;
+
+pub fn build(spec: &ProviderSpec, key: Option<&str>) -> Result<Arc<dyn Provider>, ProviderError> {
+    spec.validate()
+        .map_err(|error| ProviderError::InvalidRequest {
+            reason: error.to_string(),
+        })?;
+    let origin = canonical_origin(&spec.base_url);
+    let capabilities = spec_capabilities(spec);
+    match spec.protocol {
+        Protocol::OpenAiChat | Protocol::OpenAiResponses => {
+            let config = OpenAiConfig {
+                base_url: spec.base_url.clone(),
+                protocol: openai_protocol(spec.protocol),
+                auth: openai_auth(spec, key)?,
+                extra_headers: spec.extra_headers.clone(),
+                reasoning: spec.reasoning.clone(),
+                reasoning_delta_fields: spec.reasoning_delta_fields.clone(),
+                token_limit: bh_openai::TokenLimitField::MaxTokens,
+                kind: ProviderKind::Compatible,
+                origin,
+                capabilities_override: capabilities,
+                retry: RetryPolicy::default(),
+                timeouts: OpenAiTimeouts::default(),
+            };
+            OpenAiProvider::new(&config).map(|provider| Arc::new(provider) as Arc<dyn Provider>)
+        }
+        Protocol::AnthropicMessages => {
+            let auth = match spec.auth {
+                AuthStyle::Bearer => AnthropicAuth::Bearer,
+                AuthStyle::XApiKey => AnthropicAuth::XApiKey,
+                AuthStyle::Header { .. } => {
+                    return Err(invalid(
+                        "the Anthropic protocol has no configurable auth header",
+                    ));
+                }
+                AuthStyle::None => {
+                    return Err(invalid("the Anthropic protocol always needs a key"));
+                }
+            };
+            let key = key.ok_or_else(|| invalid("a key is required for this provider"))?;
+            let config = AnthropicConfig {
+                base_url: spec.base_url.clone(),
+                retry: RetryPolicy::default(),
+                timeouts: AnthropicTimeouts::default(),
+                kind: ProviderKind::Compatible,
+                origin,
+                auth,
+                extra_headers: spec.extra_headers.clone(),
+                send_version: spec.send_version,
+                capabilities_override: capabilities,
+            };
+            let api_key = ApiKey::new(key.to_owned())?;
+            AnthropicProvider::new(&api_key, &config)
+                .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
+        }
+    }
+}
+
+fn openai_protocol(protocol: Protocol) -> OpenAiProtocol {
+    match protocol {
+        Protocol::OpenAiChat => OpenAiProtocol::Chat,
+        _ => OpenAiProtocol::Responses,
+    }
+}
+
+fn openai_auth(spec: &ProviderSpec, key: Option<&str>) -> Result<OpenAiAuth, ProviderError> {
+    match &spec.auth {
+        AuthStyle::Bearer => Ok(OpenAiAuth::ApiKey(
+            key.ok_or_else(|| invalid("a key is required for this provider"))?
+                .to_owned(),
+        )),
+        AuthStyle::Header { name } => Ok(OpenAiAuth::Header {
+            name: name.clone(),
+            key: key
+                .ok_or_else(|| invalid("a key is required for this provider"))?
+                .to_owned(),
+        }),
+        AuthStyle::None => Ok(OpenAiAuth::None),
+        AuthStyle::XApiKey => Err(invalid(
+            "the x-api-key style is only used with the Anthropic protocol",
+        )),
+    }
+}
+
+fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
+    let reasons = spec.reasoning != ReasoningStyle::None;
+    if spec.context_window.is_none() && spec.max_output.is_none() && !reasons {
+        return None;
+    }
+    let efforts = if reasons {
+        vec![Effort::None, Effort::Low, Effort::Medium, Effort::High]
+    } else {
+        Vec::new()
+    };
+    let reasoning_display = if reasons {
+        vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted]
+    } else {
+        Vec::new()
+    };
+    Some(ProviderCapabilities {
+        context_window: spec
+            .context_window
+            .map_or(DEFAULT_CONTEXT_WINDOW, u64::from),
+        max_output_tokens: spec.max_output.unwrap_or(DEFAULT_MAX_OUTPUT),
+        efforts,
+        reasoning_display,
+        tools: true,
+        parallel_tool_calls: true,
+        vision_input: false,
+        cache: CacheCapabilities {
+            mode: CacheMode::ExplicitBreakpoints,
+            max_breakpoints: 0,
+            min_prefix_tokens: 0,
+            ttls: Vec::new(),
+            lookback_blocks: 0,
+        },
+        streaming_tool_args: true,
+    })
+}
+
+fn invalid(reason: &str) -> ProviderError {
+    ProviderError::InvalidRequest {
+        reason: reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+
+    use super::build;
+
+    fn spec(protocol: Protocol, auth: AuthStyle, base_url: &str) -> ProviderSpec {
+        ProviderSpec {
+            id: "example".to_owned(),
+            name: "Example".to_owned(),
+            group: ProviderGroup::Gateway,
+            base_url: base_url.to_owned(),
+            protocol,
+            auth,
+            extra_headers: Vec::new(),
+            models: ModelSource::Static,
+            fallback_models: vec!["a-model".to_owned()],
+            models_dev_key: None,
+            reasoning: ReasoningStyle::None,
+            reasoning_delta_fields: Vec::new(),
+            credential_key: "example".to_owned(),
+            env_var: None,
+            send_version: true,
+            context_window: None,
+            max_output: None,
+            notes_url: None,
+        }
+    }
+
+    #[test]
+    fn every_protocol_builds_a_compatible_provider() {
+        let chat = build(
+            &spec(
+                Protocol::OpenAiChat,
+                AuthStyle::Bearer,
+                "https://api.example.com/v1",
+            ),
+            Some("sk-1"),
+        )
+        .expect("an openai chat provider starts");
+        assert_eq!(chat.kind(), bh_types::ProviderKind::Compatible);
+        let responses = build(
+            &spec(
+                Protocol::OpenAiResponses,
+                AuthStyle::Header {
+                    name: "x-api-key".to_owned(),
+                },
+                "https://api.example.com/v1",
+            ),
+            Some("sk-1"),
+        )
+        .expect("an openai responses provider starts");
+        assert_eq!(responses.kind(), bh_types::ProviderKind::Compatible);
+        let messages = build(
+            &spec(
+                Protocol::AnthropicMessages,
+                AuthStyle::XApiKey,
+                "https://api.example.com",
+            ),
+            Some("sk-1"),
+        )
+        .expect("an anthropic messages provider starts");
+        assert_eq!(messages.kind(), bh_types::ProviderKind::Compatible);
+    }
+
+    #[test]
+    fn a_keyless_remote_is_never_used_and_an_unknown_auth_style_is_refused() {
+        let unauthenticated = build(
+            &spec(
+                Protocol::OpenAiChat,
+                AuthStyle::None,
+                "https://api.example.com/v1",
+            ),
+            None,
+        );
+        assert!(unauthenticated.is_err());
+        let mismatched = build(
+            &spec(
+                Protocol::AnthropicMessages,
+                AuthStyle::Header {
+                    name: "x-key".to_owned(),
+                },
+                "https://api.example.com",
+            ),
+            Some("sk-1"),
+        );
+        assert!(mismatched.is_err());
+        let missing_key = build(
+            &spec(
+                Protocol::OpenAiChat,
+                AuthStyle::Bearer,
+                "https://api.example.com/v1",
+            ),
+            None,
+        );
+        assert!(missing_key.is_err());
+    }
+
+    #[test]
+    fn declared_limits_become_the_capabilities() {
+        let mut declared = spec(
+            Protocol::OpenAiChat,
+            AuthStyle::Bearer,
+            "https://api.example.com/v1",
+        );
+        declared.context_window = Some(1_000_000);
+        declared.max_output = Some(64_000);
+        declared.reasoning = ReasoningStyle::EffortField("reasoning_effort".to_owned());
+        let provider = build(&declared, Some("sk-1")).expect("a provider starts");
+        let capabilities = provider.capabilities("anything");
+        assert_eq!(capabilities.context_window, 1_000_000);
+        assert_eq!(capabilities.max_output_tokens, 64_000);
+        assert_eq!(capabilities.efforts.len(), 4);
+        let default = build(
+            &spec(
+                Protocol::OpenAiChat,
+                AuthStyle::Bearer,
+                "https://api.example.com/v1",
+            ),
+            Some("sk-1"),
+        )
+        .expect("a provider starts");
+        assert_eq!(default.capabilities("anything").context_window, 128_000);
+    }
+}
