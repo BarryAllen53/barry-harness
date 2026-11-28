@@ -68,6 +68,8 @@ fn main() -> ExitCode {
             account::sign_in_code,
             account::sign_out,
             catalog::models_list,
+            catalog::models_refresh,
+            catalog::provider_status,
             providers::providers_list,
             providers::custom_provider_save,
             providers::custom_provider_delete,

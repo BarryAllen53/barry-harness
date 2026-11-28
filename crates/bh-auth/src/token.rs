@@ -73,11 +73,15 @@ pub async fn exchange(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = post(endpoints, &form).await?;
+    let response = post(endpoints, endpoints.token, &form).await?;
     Tokens::from_response(response)
 }
 
-pub async fn refresh(endpoints: &Endpoints, refresh_token: &str) -> Result<Tokens, AuthError> {
+pub async fn refresh(
+    endpoints: &Endpoints,
+    token_url: &str,
+    refresh_token: &str,
+) -> Result<Tokens, AuthError> {
     let client_secret = endpoints.refresh_secret()?;
     let mut form = vec![
         ("grant_type", "refresh_token"),
@@ -87,7 +91,7 @@ pub async fn refresh(endpoints: &Endpoints, refresh_token: &str) -> Result<Token
     if let Some(secret) = client_secret.as_deref() {
         form.push(("client_secret", secret));
     }
-    let response = post(endpoints, &form).await?;
+    let response = post(endpoints, token_url, &form).await?;
     let mut tokens = Tokens::from_response(response)?;
     if tokens.refresh.is_none() {
         tokens.refresh = Some(refresh_token.to_owned());
@@ -95,7 +99,11 @@ pub async fn refresh(endpoints: &Endpoints, refresh_token: &str) -> Result<Token
     Ok(tokens)
 }
 
-async fn post(endpoints: &Endpoints, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
+async fn post(
+    endpoints: &Endpoints,
+    token_url: &str,
+    form: &[(&str, &str)],
+) -> Result<TokenResponse, AuthError> {
     let (body, content_type) = match endpoints.token_format {
         crate::endpoints::TokenFormat::Form => (
             form.iter()
@@ -120,18 +128,20 @@ async fn post(endpoints: &Endpoints, form: &[(&str, &str)]) -> Result<TokenRespo
             (body, "application/json")
         }
     };
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(TOKEN_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| {
-            AuthError::network(format!(
-                "token client could not start: {}",
-                error.without_url()
-            ))
-        })?;
+        .redirect(reqwest::redirect::Policy::none());
+    if is_loopback(token_url) {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|error| {
+        AuthError::network(format!(
+            "token client could not start: {}",
+            error.without_url()
+        ))
+    })?;
     let response = client
-        .post(endpoints.token)
+        .post(token_url)
         .header("accept", "application/json")
         .header("content-type", content_type)
         .body(body)
@@ -148,6 +158,12 @@ async fn post(endpoints: &Endpoints, form: &[(&str, &str)]) -> Result<TokenRespo
         ))
     })?;
     let parsed: TokenResponse = serde_json::from_str(&body).unwrap_or_default();
+    if is_transient(status) {
+        return Err(AuthError::network(format!(
+            "token request failed: status {}",
+            status.as_u16()
+        )));
+    }
     if !status.is_success() {
         let detail = error_detail(&body, status.as_u16());
         return Err(AuthError::provider(format!(
@@ -155,6 +171,25 @@ async fn post(endpoints: &Endpoints, form: &[(&str, &str)]) -> Result<TokenRespo
         )));
     }
     Ok(parsed)
+}
+
+fn is_loopback(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost")
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|address| address.is_loopback())
+        })
+    })
+}
+
+fn is_transient(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
 }
 
 fn error_detail(body: &str, status: u16) -> String {

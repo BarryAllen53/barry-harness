@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 20] = [
+pub const APP_COMMANDS: [&str; 22] = [
     "send_prompt",
     "cancel_turn",
     "new_chat",
@@ -12,6 +12,8 @@ pub const APP_COMMANDS: [&str; 20] = [
     "sign_in_code",
     "sign_out",
     "models_list",
+    "models_refresh",
+    "provider_status",
     "providers_list",
     "custom_provider_save",
     "custom_provider_delete",

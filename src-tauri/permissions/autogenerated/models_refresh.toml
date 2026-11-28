@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-refresh"
+description = "Enables the models_refresh command without any pre-configured scope."
+commands.allow = ["models_refresh"]
+
+[[permission]]
+identifier = "deny-models-refresh"
+description = "Denies the models_refresh command without any pre-configured scope."
+commands.deny = ["models_refresh"]

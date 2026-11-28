@@ -100,7 +100,7 @@ struct UnusableSecret {
 }
 
 impl ProviderId {
-    fn account_name(self) -> &'static str {
+    pub(crate) fn account_name(self) -> &'static str {
         match self {
             Self::Anthropic => "Claude",
             Self::OpenAi => "ChatGPT",

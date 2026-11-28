@@ -78,16 +78,23 @@ pub fn auth_envelope(error: AuthError) -> ErrorEnvelope {
     }
 }
 
-fn store_tokens(
-    store: &CredentialStore,
+async fn forget_sign_in(state: &AppState, provider: ProviderId) {
+    state.refresher().forget(provider).await;
+    state.catalog().invalidate(provider_name(provider));
+}
+
+async fn store_tokens(
+    state: &AppState,
     provider: ProviderId,
     tokens: Tokens,
 ) -> Result<SignInOutcome, ErrorEnvelope> {
     let account_label = tokens.account_label.clone();
     let expires_at = tokens.expires_at;
-    store
+    state
+        .store()
         .set(provider, Mode::OAuth, &Credential::OAuth(tokens))
         .map_err(auth_envelope)?;
+    forget_sign_in(state, provider).await;
     tracing::info!(
         provider = provider_name(provider),
         "oauth credential stored"
@@ -147,7 +154,7 @@ pub fn credential_set(
             .store()
             .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
             .map_err(auth_envelope)?;
-        crate::catalog::invalidate(provider_name(id));
+        state.catalog().invalidate(provider_name(id));
         return Ok(status(state.store(), id));
     }
     let mut settings = state.settings();
@@ -166,7 +173,7 @@ pub fn credential_set(
         .store()
         .set_compat(&spec.credential_key, &trimmed, Some(&origin))
         .map_err(auth_envelope)?;
-    crate::catalog::invalidate(&spec.id);
+    state.catalog().invalidate(&spec.id);
     if !settings.enabled_providers.contains(&spec.id) {
         settings.enabled_providers.push(spec.id.clone());
         state.replace_settings(settings)?;
@@ -206,7 +213,7 @@ pub fn credential_delete(
             .store()
             .delete(id, Mode::ApiKey)
             .map_err(auth_envelope)?;
-        crate::catalog::invalidate(provider_name(id));
+        state.catalog().invalidate(provider_name(id));
         return Ok(status(state.store(), id));
     }
     let settings = state.settings();
@@ -217,7 +224,7 @@ pub fn credential_delete(
         .store()
         .delete_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
-    crate::catalog::invalidate(&spec.id);
+    state.catalog().invalidate(&spec.id);
     Ok(compatible_status(&spec, false))
 }
 
@@ -271,7 +278,7 @@ async fn start_sign_in(
         "sign-in finished"
     );
     let tokens = outcome.map_err(auth_envelope)?;
-    store_tokens(state.store(), provider, tokens)
+    store_tokens(state.inner(), provider, tokens).await
 }
 
 #[tauri::command]
@@ -306,11 +313,11 @@ pub async fn sign_in_code(
         .finish_with_code(&code)
         .await
         .map_err(auth_envelope)?;
-    store_tokens(state.store(), provider, tokens)
+    store_tokens(state.inner(), provider, tokens).await
 }
 
 #[tauri::command]
-pub fn sign_out(
+pub async fn sign_out(
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<SignInStatus, ErrorEnvelope> {
@@ -319,6 +326,7 @@ pub fn sign_out(
         .store()
         .delete(provider, Mode::OAuth)
         .map_err(auth_envelope)?;
+    forget_sign_in(state.inner(), provider).await;
     Ok(status(state.store(), provider))
 }
 

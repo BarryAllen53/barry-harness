@@ -2,16 +2,17 @@
 
 use std::{collections::HashMap, sync::Arc, sync::Mutex, sync::PoisonError};
 
-use bh_auth::{CredentialStore, Pending, ProviderId};
+use bh_auth::{CredentialStore, Pending, ProviderId, Refresher};
 use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
     ipc::{ErrorEnvelope, StreamFrame},
 };
-use tauri::{Window, ipc::Channel};
+use tauri::{Manager, Window, ipc::Channel};
 
 use crate::{
+    catalog::Catalog,
     errors,
     guard::{Conversations, StoreHook, TurnGuard},
     providers, turn,
@@ -22,6 +23,8 @@ pub const PROMPT_MAX_CHARS: usize = 200_000;
 pub struct AppState {
     settings: Mutex<Settings>,
     store: CredentialStore,
+    refresher: Refresher,
+    catalog: Catalog,
     conversations: Conversations,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     sessions: Mutex<HashMap<String, String>>,
@@ -33,6 +36,8 @@ impl AppState {
         Self {
             settings: Mutex::new(bh_config::load()),
             store: CredentialStore::new(),
+            refresher: Refresher::new(),
+            catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
             pending: tokio::sync::Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
@@ -89,6 +94,14 @@ impl AppState {
 
     pub fn store(&self) -> &CredentialStore {
         &self.store
+    }
+
+    pub fn refresher(&self) -> &Refresher {
+        &self.refresher
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
     }
 
     pub fn pending(&self) -> &tokio::sync::Mutex<Option<(ProviderId, Pending)>> {
@@ -156,7 +169,8 @@ pub async fn send_prompt(
     let settings = state.settings();
     let label = window.label().to_owned();
     let session = state.session(&label);
-    let provider = providers::resolve(&settings, state.store(), &session).await?;
+    let resolved = providers::resolve(state.inner(), &settings, &session).await?;
+    let provider = resolved.provider;
     let ticket = state
         .conversations
         .lock()
@@ -185,7 +199,9 @@ pub async fn send_prompt(
         });
     }
     let capabilities = provider.capabilities(&settings.model);
-    let max_output_tokens = crate::catalog::output_limit(&settings.provider, &settings.model)
+    let max_output_tokens = state
+        .catalog()
+        .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
     let system = system_prompt(&settings);
     let cache = bh_anthropic::plan_cache(&[], &system, &ticket.history, &capabilities.cache);
@@ -201,13 +217,29 @@ pub async fn send_prompt(
         },
         cache,
     };
+    let app = window.app_handle().clone();
+    let signed_in = resolved.signed_in;
     tauri::async_runtime::spawn(async move {
+        let renew = async || {
+            let (id, rejected) = signed_in?;
+            let state = app.state::<AppState>();
+            providers::renewed(state.inner(), id, &rejected)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        code = error.code.as_str(),
+                        "the sign-in could not be renewed"
+                    );
+                })
+                .ok()
+        };
         let run = turn::drive(
             provider.as_ref(),
             request,
             ticket.cancel,
             guard.correlation_id(),
             guard.sink(),
+            renew,
         )
         .await;
         guard.settle(run);

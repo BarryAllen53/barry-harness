@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use bh_provider::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
 use bh_types::{
@@ -58,15 +58,39 @@ impl BlockCollector {
     }
 }
 
+fn credential_rejected(error: &ProviderError) -> bool {
+    matches!(error, ProviderError::Http { status: 401, .. })
+}
+
+async fn open(
+    provider: &dyn Provider,
+    request: ProviderRequest,
+    cancel: &CancellationToken,
+    correlation_id: &str,
+    renew: impl AsyncFnOnce() -> Option<Arc<dyn Provider>>,
+) -> Result<ProviderStream, ProviderError> {
+    match provider.stream(request.clone(), cancel.clone()).await {
+        Err(error) if credential_rejected(&error) => {
+            tracing::info!(correlation_id, "the sign-in was refused, renewing it once");
+            match renew().await {
+                Some(renewed) => renewed.stream(request, cancel.clone()).await,
+                None => Err(error),
+            }
+        }
+        opened => opened,
+    }
+}
+
 pub async fn drive(
     provider: &dyn Provider,
     request: ProviderRequest,
     cancel: CancellationToken,
     correlation_id: &str,
     sink: &impl FrameSink,
+    renew: impl AsyncFnOnce() -> Option<Arc<dyn Provider>>,
 ) -> TurnRun {
     let mut collector = BlockCollector::default();
-    let outcome = match provider.stream(request, cancel.clone()).await {
+    let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
         Ok(events) => pump(events, &cancel, &mut collector, sink).await,
         Err(error) => Err(error),
     };
@@ -174,5 +198,173 @@ fn to_ui_event(event: ProviderEvent) -> Option<UiEvent> {
         | ProviderEvent::ToolArgumentsDelta { .. }
         | ProviderEvent::UsageUpdate { .. }
         | ProviderEvent::MessageStop { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use bh_provider::{
+        CacheCapabilities, CacheMode, CachePlan, Provider, ProviderCapabilities, ProviderError,
+        ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
+    };
+    use bh_types::{Effort, ProviderKind, SystemPrompt};
+    use futures_util::{StreamExt, future::BoxFuture};
+    use tokio_util::sync::CancellationToken;
+
+    use super::open;
+
+    struct Scripted {
+        refusal: Option<u16>,
+        calls: AtomicUsize,
+    }
+
+    impl Scripted {
+        fn new(refusal: Option<u16>) -> Arc<Self> {
+            Arc::new(Self {
+                refusal,
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Provider for Scripted {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Anthropic
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                context_window: 1,
+                max_output_tokens: 1,
+                efforts: Vec::new(),
+                reasoning_display: Vec::new(),
+                tools: false,
+                parallel_tool_calls: false,
+                vision_input: false,
+                cache: CacheCapabilities {
+                    mode: CacheMode::ExplicitBreakpoints,
+                    max_breakpoints: 0,
+                    min_prefix_tokens: 0,
+                    ttls: Vec::new(),
+                    lookback_blocks: 0,
+                },
+                streaming_tool_args: false,
+            }
+        }
+
+        fn stream(
+            &self,
+            _request: ProviderRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let refusal = self.refusal;
+            Box::pin(async move {
+                match refusal {
+                    Some(status) => Err(ProviderError::http(status, b"{}", None, None)),
+                    None => Ok(futures_util::stream::empty().boxed()),
+                }
+            })
+        }
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            model: "model".to_owned(),
+            system: SystemPrompt::default(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: 1,
+            reasoning: ReasoningConfig {
+                effort: Effort::None,
+                display: ReasoningDisplay::Summarized,
+            },
+            cache: CachePlan::default(),
+        }
+    }
+
+    fn status(outcome: Result<ProviderStream, ProviderError>) -> Option<u16> {
+        match outcome {
+            Ok(_) => None,
+            Err(ProviderError::Http { status, .. }) => Some(status),
+            Err(other) => panic!("unexpected error {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_is_renewed_once_and_the_turn_opens() {
+        let refused = Scripted::new(Some(401));
+        let renewed = Scripted::new(None);
+        let renewals = AtomicUsize::new(0);
+        let handed = Arc::clone(&renewed);
+        let outcome = open(
+            refused.as_ref(),
+            request(),
+            &CancellationToken::new(),
+            "test",
+            async || {
+                renewals.fetch_add(1, Ordering::SeqCst);
+                Some(handed as Arc<dyn Provider>)
+            },
+        )
+        .await;
+        assert_eq!(status(outcome), None);
+        assert_eq!(refused.calls(), 1);
+        assert_eq!(renewed.calls(), 1);
+        assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_that_cannot_be_renewed_is_reported() {
+        let refused = Scripted::new(Some(401));
+        let outcome = open(
+            refused.as_ref(),
+            request(),
+            &CancellationToken::new(),
+            "test",
+            async || None,
+        )
+        .await;
+        assert_eq!(status(outcome), Some(401));
+    }
+
+    #[tokio::test]
+    async fn a_renewed_sign_in_that_is_refused_again_is_not_renewed_twice() {
+        let refused = Scripted::new(Some(401));
+        let still_refused = Scripted::new(Some(401));
+        let handed = Arc::clone(&still_refused);
+        let outcome = open(
+            refused.as_ref(),
+            request(),
+            &CancellationToken::new(),
+            "test",
+            async || Some(handed as Arc<dyn Provider>),
+        )
+        .await;
+        assert_eq!(status(outcome), Some(401));
+        assert_eq!(still_refused.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn other_failures_never_renew_the_sign_in() {
+        let failing = Scripted::new(Some(500));
+        let outcome = open(
+            failing.as_ref(),
+            request(),
+            &CancellationToken::new(),
+            "test",
+            async || panic!("a server error does not renew the sign-in"),
+        )
+        .await;
+        assert_eq!(status(outcome), Some(500));
     }
 }

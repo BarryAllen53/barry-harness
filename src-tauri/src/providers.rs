@@ -5,7 +5,8 @@ use std::sync::Arc;
 use bh_anthropic::{AnthropicConfig, AnthropicProvider};
 use bh_antigravity::{AntigravityConfig, AntigravityProvider};
 use bh_auth::{
-    AuthErrorKind, CompatCredential, Credential, CredentialStore, Mode, ProviderId, Tokens,
+    AuthError, AuthErrorKind, CompatCredential, Credential, CredentialStore, Mode, ProviderId,
+    Refresher, TokenVault, Tokens,
 };
 use bh_compat::{KeyState, canonical_origin, key_for, presets};
 use bh_config::Settings;
@@ -133,6 +134,14 @@ fn protocol_name(spec: &ProviderSpec) -> &'static str {
     }
 }
 
+pub fn built_in_key(id: ProviderId) -> &'static str {
+    match id {
+        ProviderId::Anthropic => "anthropic",
+        ProviderId::OpenAi => "openai",
+        ProviderId::Gemini => "gemini",
+    }
+}
+
 pub fn provider_id(id: &str) -> Option<ProviderId> {
     match id {
         "anthropic" => Some(ProviderId::Anthropic),
@@ -158,49 +167,145 @@ fn not_configured(id: &str) -> ErrorEnvelope {
     }
 }
 
+pub enum Access {
+    OAuth(Tokens),
+    ApiKey(String),
+}
+
+pub struct Resolved {
+    pub provider: Arc<dyn Provider>,
+    pub signed_in: Option<(ProviderId, Tokens)>,
+}
+
 pub async fn resolve(
+    state: &AppState,
     settings: &Settings,
-    store: &CredentialStore,
     conversation: &str,
-) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+) -> Result<Resolved, ErrorEnvelope> {
     if settings.provider == ANTIGRAVITY {
-        return antigravity().await;
+        return Ok(Resolved {
+            provider: antigravity().await?,
+            signed_in: None,
+        });
     }
-    match provider_id(&settings.provider) {
-        Some(id) => built_in(id, store).await,
-        None => compatible(settings, store, &settings.provider, conversation),
+    let Some(id) = provider_id(&settings.provider) else {
+        return Ok(Resolved {
+            provider: compatible(settings, state.store(), &settings.provider, conversation)?,
+            signed_in: None,
+        });
+    };
+    let api_key = stored_api_key(state.store(), id).map_err(auth_envelope)?;
+    let access = access(state.refresher(), state.store(), id, api_key)
+        .await
+        .map_err(auth_envelope)?
+        .ok_or_else(|| missing(id))?;
+    let provider = build(id, &access)?;
+    let signed_in = match access {
+        Access::OAuth(tokens) => Some((id, tokens)),
+        Access::ApiKey(_) => None,
+    };
+    Ok(Resolved {
+        provider,
+        signed_in,
+    })
+}
+
+pub async fn renewed(
+    state: &AppState,
+    id: ProviderId,
+    rejected: &Tokens,
+) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    let tokens = state
+        .refresher()
+        .renew(state.store(), id, rejected)
+        .await
+        .map_err(auth_envelope)?;
+    build(id, &Access::OAuth(tokens))
+}
+
+pub async fn access(
+    refresher: &Refresher,
+    vault: &dyn TokenVault,
+    id: ProviderId,
+    api_key: Option<String>,
+) -> Result<Option<Access>, AuthError> {
+    match refresher.tokens(vault, id).await {
+        Ok(Some(tokens)) => Ok(Some(Access::OAuth(tokens))),
+        Ok(None) => Ok(api_key.map(Access::ApiKey)),
+        Err(error)
+            if matches!(
+                error.kind,
+                AuthErrorKind::Configuration | AuthErrorKind::Revoked
+            ) =>
+        {
+            match api_key {
+                Some(key) => {
+                    tracing::info!(
+                        provider = built_in_key(id),
+                        "the stored sign-in cannot be refreshed, using the API key instead"
+                    );
+                    Ok(Some(Access::ApiKey(key)))
+                }
+                None => Err(error),
+            }
+        }
+        Err(error) => Err(error),
     }
 }
 
-async fn built_in(
-    id: ProviderId,
+pub fn stored_api_key(
     store: &CredentialStore,
-) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    let (oauth, unrefreshable) = match bh_auth::usable_tokens(store, id).await {
-        Ok(tokens) => (tokens, None),
-        Err(error) if error.kind == AuthErrorKind::Configuration => {
-            tracing::info!(
-                provider = ?id,
-                "the stored sign-in cannot be refreshed, trying the API key instead"
-            );
-            (None, Some(error))
-        }
-        Err(error) => return Err(envelope(error.kind, error.message)),
-    };
-    let api_key = store
-        .get(id, Mode::ApiKey)
-        .map_err(|error| envelope(error.kind, error.message))?;
-    let resolved = match id {
-        ProviderId::Anthropic => anthropic(oauth, api_key),
-        ProviderId::OpenAi => openai(oauth, api_key),
-        ProviderId::Gemini => gemini(oauth, api_key),
-    };
-    match (resolved, unrefreshable) {
-        (Err(missing), Some(error)) if missing.code == ErrorCode::AuthMissing => {
-            Err(envelope(error.kind, error.message))
-        }
-        (resolved, _) => resolved,
+    id: ProviderId,
+) -> Result<Option<String>, AuthError> {
+    Ok(match store.get(id, Mode::ApiKey)? {
+        Some(Credential::ApiKey(key)) => Some(key),
+        Some(Credential::OAuth(_)) | None => environment_api_key(id),
+    })
+}
+
+pub fn environment_api_key(id: ProviderId) -> Option<String> {
+    environment_key(key_variable(id))
+}
+
+fn key_variable(id: ProviderId) -> &'static str {
+    match id {
+        ProviderId::Anthropic => ANTHROPIC_KEY_VARIABLE,
+        ProviderId::OpenAi => OPENAI_KEY_VARIABLE,
+        ProviderId::Gemini => GEMINI_KEY_VARIABLE,
     }
+}
+
+fn build(id: ProviderId, access: &Access) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    match (id, access) {
+        (ProviderId::Anthropic, Access::OAuth(tokens)) => boxed(AnthropicProvider::with_oauth(
+            &tokens.access,
+            &AnthropicConfig::default(),
+        )),
+        (ProviderId::Anthropic, Access::ApiKey(key)) => boxed(AnthropicProvider::new(
+            &ApiKey::new(key.clone()).map_err(provider_envelope)?,
+            &AnthropicConfig::default(),
+        )),
+        (ProviderId::OpenAi, Access::OAuth(tokens)) => {
+            boxed(OpenAiProvider::new(&chatgpt_config(tokens)?))
+        }
+        (ProviderId::OpenAi, Access::ApiKey(key)) => {
+            boxed(OpenAiProvider::new(&OpenAiConfig::api_key(key)))
+        }
+        (ProviderId::Gemini, Access::OAuth(tokens)) => {
+            boxed(GeminiProvider::new(&GeminiConfig::google(&tokens.access)))
+        }
+        (ProviderId::Gemini, Access::ApiKey(key)) => {
+            boxed(GeminiProvider::new(&GeminiConfig::api_key(key)))
+        }
+    }
+}
+
+fn boxed<P: Provider + 'static>(
+    provider: Result<P, bh_provider::ProviderError>,
+) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    provider
+        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
+        .map_err(provider_envelope)
 }
 
 fn compatible(
@@ -265,47 +370,6 @@ fn environment_key(name: &str) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-fn anthropic(
-    oauth: Option<Tokens>,
-    api_key: Option<Credential>,
-) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    let config = AnthropicConfig::default();
-    let provider = match (oauth, api_key) {
-        (Some(tokens), _) if !tokens.access.is_empty() => {
-            AnthropicProvider::with_oauth(&tokens.access, &config)
-        }
-        (_, Some(Credential::ApiKey(key))) => {
-            AnthropicProvider::new(&ApiKey::new(key).map_err(provider_envelope)?, &config)
-        }
-        _ => match environment_key(ANTHROPIC_KEY_VARIABLE) {
-            Some(key) => {
-                AnthropicProvider::new(&ApiKey::new(key).map_err(provider_envelope)?, &config)
-            }
-            None => return Err(missing(ProviderId::Anthropic, ANTHROPIC_KEY_VARIABLE)),
-        },
-    };
-    provider
-        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
-        .map_err(provider_envelope)
-}
-
-fn openai(
-    oauth: Option<Tokens>,
-    api_key: Option<Credential>,
-) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    let config = match (oauth, api_key) {
-        (Some(tokens), _) if !tokens.access.is_empty() => chatgpt_config(&tokens)?,
-        (_, Some(Credential::ApiKey(key))) => OpenAiConfig::api_key(&key),
-        _ => match environment_key(OPENAI_KEY_VARIABLE) {
-            Some(key) => OpenAiConfig::api_key(&key),
-            None => return Err(missing(ProviderId::OpenAi, OPENAI_KEY_VARIABLE)),
-        },
-    };
-    OpenAiProvider::new(&config)
-        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
-        .map_err(provider_envelope)
-}
-
 fn chatgpt_config(tokens: &Tokens) -> Result<OpenAiConfig, ErrorEnvelope> {
     let Some(account_id) = tokens.account_id.clone() else {
         return Err(ErrorEnvelope {
@@ -321,36 +385,13 @@ fn chatgpt_config(tokens: &Tokens) -> Result<OpenAiConfig, ErrorEnvelope> {
     Ok(OpenAiConfig::chatgpt(&tokens.access, &account_id))
 }
 
-fn gemini(
-    oauth: Option<Tokens>,
-    api_key: Option<Credential>,
-) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    let config = match (oauth, api_key) {
-        (Some(tokens), _) if !tokens.access.is_empty() => GeminiConfig::google(&tokens.access),
-        (_, Some(Credential::ApiKey(key))) => GeminiConfig::api_key(&key),
-        _ => match environment_key(GEMINI_KEY_VARIABLE) {
-            Some(key) => GeminiConfig::api_key(&key),
-            None => return Err(missing(ProviderId::Gemini, GEMINI_KEY_VARIABLE)),
-        },
-    };
-    GeminiProvider::new(&config)
-        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
-        .map_err(provider_envelope)
-}
-
 async fn antigravity() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    AntigravityProvider::connect(&AntigravityConfig::default())
-        .await
-        .map(|provider| Arc::new(provider) as Arc<dyn Provider>)
-        .map_err(provider_envelope)
+    boxed(AntigravityProvider::connect(&AntigravityConfig::default()).await)
 }
 
-fn missing(provider: ProviderId, variable: &str) -> ErrorEnvelope {
-    let name = match provider {
-        ProviderId::Anthropic => "Anthropic",
-        ProviderId::OpenAi => "OpenAI",
-        ProviderId::Gemini => "Google",
-    };
+fn missing(provider: ProviderId) -> ErrorEnvelope {
+    let variable = key_variable(provider);
+    let name = built_in_name(built_in_key(provider)).unwrap_or("provider");
     ErrorEnvelope {
         code: ErrorCode::AuthMissing,
         message: format!(
@@ -380,18 +421,35 @@ fn provider_envelope(error: bh_provider::ProviderError) -> ErrorEnvelope {
 }
 
 fn envelope(kind: AuthErrorKind, message: String) -> ErrorEnvelope {
+    let (code, retryable, user_action) = match kind {
+        AuthErrorKind::Store => (ErrorCode::Internal, false, None),
+        AuthErrorKind::Network | AuthErrorKind::Timeout => {
+            (ErrorCode::NetworkUnreachable, true, Some(UserAction::Retry))
+        }
+        AuthErrorKind::Revoked => (
+            ErrorCode::AuthInvalid,
+            false,
+            Some(UserAction::OpenSettings),
+        ),
+        AuthErrorKind::Provider | AuthErrorKind::StateMismatch => {
+            (ErrorCode::AuthInvalid, false, None)
+        }
+        AuthErrorKind::CodeRequired | AuthErrorKind::Configuration => {
+            (ErrorCode::AuthMissing, false, None)
+        }
+    };
     ErrorEnvelope {
-        code: match kind {
-            AuthErrorKind::Store => ErrorCode::Internal,
-            AuthErrorKind::Provider | AuthErrorKind::StateMismatch => ErrorCode::AuthInvalid,
-            _ => ErrorCode::AuthMissing,
-        },
+        code,
         message,
-        retryable: false,
-        user_action: None,
+        retryable,
+        user_action,
         request_id: None,
         correlation_id: "auth".to_owned(),
     }
+}
+
+fn auth_envelope(error: AuthError) -> ErrorEnvelope {
+    envelope(error.kind, error.message)
 }
 
 fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
@@ -410,12 +468,7 @@ fn built_in_key_source(state: &AppState, id: &str) -> Option<KeySource> {
     if state.store().get(id, Mode::ApiKey).ok().flatten().is_some() {
         return Some(KeySource::Stored);
     }
-    let variable = match id {
-        ProviderId::Anthropic => ANTHROPIC_KEY_VARIABLE,
-        ProviderId::OpenAi => OPENAI_KEY_VARIABLE,
-        ProviderId::Gemini => GEMINI_KEY_VARIABLE,
-    };
-    environment_key(variable).map(|_| KeySource::Environment)
+    environment_api_key(id).map(|_| KeySource::Environment)
 }
 
 pub fn list(state: &AppState) -> Vec<ProviderInfo> {
@@ -492,7 +545,7 @@ pub fn custom_provider_save(
         .disabled_providers
         .retain(|entry| *entry != spec.id);
     state.replace_settings(settings)?;
-    crate::catalog::invalidate(&spec.id);
+    state.catalog().invalidate(&spec.id);
     tracing::info!(provider = %spec.id, "custom provider saved");
     Ok(list(state.inner()))
 }
@@ -552,7 +605,7 @@ pub fn custom_provider_delete(
         tracing::warn!(provider = %id, "the stored key could not be erased");
         return Err(envelope(error.kind, error.message));
     }
-    crate::catalog::invalidate(&id);
+    state.catalog().invalidate(&id);
     tracing::info!(provider = %id, "custom provider deleted");
     Ok(list(state.inner()))
 }
