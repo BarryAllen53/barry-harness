@@ -362,10 +362,11 @@ fn stored_key(state: &AppState, id: &str, spec: Option<&ProviderSpec>) -> bool {
         .get_compat(&spec.credential_key)
         .ok()
         .flatten();
-    matches!(
+    let usable = matches!(
         key_for(spec, stored.as_ref()),
         KeyState::Usable(_) | KeyState::NotNeeded
-    )
+    );
+    usable || spec.env_var.as_deref().and_then(environment_key).is_some()
 }
 
 pub fn list(state: &AppState) -> Vec<ProviderInfo> {
