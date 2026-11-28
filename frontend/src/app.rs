@@ -227,7 +227,11 @@ pub fn App() -> impl IntoView {
             </h1>
             <ProjectBar settings=settings projects=projects />
             <Conversation entries=chat.entries />
-            <ComposerToolbar settings=settings models=models />
+            <ComposerToolbar
+                settings=settings
+                models=models
+                on_open_settings=Callback::new(move |()| show_settings.set(true))
+            />
             <Composer
                 generating=chat.generating.into()
                 input=input

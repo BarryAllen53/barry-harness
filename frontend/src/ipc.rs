@@ -186,16 +186,20 @@ pub struct ProjectEntry {
     pub path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub provider: String,
+    #[serde(default)]
+    pub provider_name: String,
     #[serde(default)]
     pub group: String,
     #[serde(default)]
     pub family: String,
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub free: bool,
     #[serde(default)]
     pub efforts: Vec<String>,
     #[serde(default)]
@@ -345,7 +349,7 @@ async fn invoke_value<T: DeserializeOwned>(
     args: &impl Serialize,
 ) -> Result<T, ErrorEnvelope> {
     if in_browser_only() {
-        return preview_value(command);
+        return preview_value(command, args);
     }
     let raw = invoke_raw(command, args).await?;
     serde_wasm_bindgen::from_value(raw).map_err(|error| internal_error(&error.to_string()))
@@ -357,13 +361,20 @@ fn in_browser_only() -> bool {
         .map_or(true, |bridge| bridge.is_undefined() || bridge.is_null())
 }
 
-fn preview_value<T: DeserializeOwned>(command: &str) -> Result<T, ErrorEnvelope> {
+fn preview_value<T: DeserializeOwned>(
+    command: &str,
+    args: &impl Serialize,
+) -> Result<T, ErrorEnvelope> {
     let value = match command {
-        "settings_get" | "settings_set" => serde_wasm_bindgen::to_value(&Settings::default())
+        "settings_get" => serde_wasm_bindgen::to_value(&Settings::default())
+            .map_err(|error| internal_error(&error.to_string()))?,
+        "settings_set" => serde_wasm_bindgen::to_value(&preview_saved_settings(args))
             .map_err(|error| internal_error(&error.to_string()))?,
         "credential_state" => serde_wasm_bindgen::to_value(&preview_statuses())
             .map_err(|error| internal_error(&error.to_string()))?,
         "providers_list" => serde_wasm_bindgen::to_value(&preview_providers())
+            .map_err(|error| internal_error(&error.to_string()))?,
+        "models_list" => serde_wasm_bindgen::to_value(&preview_models())
             .map_err(|error| internal_error(&error.to_string()))?,
         other => {
             return Err(ErrorEnvelope {
@@ -381,6 +392,14 @@ fn preview_value<T: DeserializeOwned>(command: &str) -> Result<T, ErrorEnvelope>
     serde_wasm_bindgen::from_value(value).map_err(|error| internal_error(&error.to_string()))
 }
 
+fn preview_saved_settings(args: &impl Serialize) -> Settings {
+    serde_json::to_value(args)
+        .ok()
+        .and_then(|payload| payload.get("settings").cloned())
+        .and_then(|settings| serde_json::from_value(settings).ok())
+        .unwrap_or_default()
+}
+
 fn preview_statuses() -> Vec<SignInStatus> {
     ["anthropic", "openai", "gemini"]
         .into_iter()
@@ -391,6 +410,294 @@ fn preview_statuses() -> Vec<SignInStatus> {
             expires_at: None,
             has_api_key: false,
         })
+        .collect()
+}
+
+const PREVIEW_MODELS: [(&str, &str, &str, &str, &str, u32, bool); 31] = [
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "DeepSeek",
+        "deepseek-v4-pro",
+        "DeepSeek V4 Pro",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "DeepSeek",
+        "deepseek-v4-flash",
+        "DeepSeek V4 Flash",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "DeepSeek",
+        "deepseek-r2",
+        "DeepSeek R2",
+        256_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "GLM",
+        "glm-5",
+        "GLM 5",
+        200_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "GLM",
+        "glm-5-air",
+        "GLM 5 Air",
+        128_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "GLM",
+        "glm-4.7",
+        "GLM 4.7",
+        128_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Kimi",
+        "kimi-k3",
+        "Kimi K3",
+        512_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Kimi",
+        "kimi-k2-thinking",
+        "Kimi K2 Thinking",
+        256_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Qwen",
+        "qwen3-max",
+        "Qwen3 Max",
+        262_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Qwen",
+        "qwen3-coder-plus",
+        "Qwen3 Coder Plus",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Qwen",
+        "qwen3-coder-flash",
+        "Qwen3 Coder Flash",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "MiniMax",
+        "minimax-m3",
+        "MiniMax M3",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "MiniMax",
+        "minimax-m2.5",
+        "MiniMax M2.5",
+        204_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "DeepSeek",
+        "deepseek-v3.2",
+        "DeepSeek V3.2",
+        128_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "GLM",
+        "glm-4.6v",
+        "GLM 4.6V",
+        128_000,
+        false,
+    ),
+    (
+        "opencode-go",
+        "OpenCode Go",
+        "Kimi",
+        "kimi-k2",
+        "Kimi K2",
+        128_000,
+        false,
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "Big Pickle",
+        "big-pickle",
+        "Big Pickle",
+        200_000,
+        true,
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "Grok",
+        "grok-code-fast-2",
+        "Grok Code Fast 2",
+        256_000,
+        true,
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "GLM",
+        "glm-5-free",
+        "GLM 5 Free",
+        200_000,
+        true,
+    ),
+    (
+        "opencode",
+        "OpenCode",
+        "Claude",
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+        1_000_000,
+        false,
+    ),
+    (
+        "opencode", "OpenCode", "GPT", "gpt-5.5", "GPT 5.5", 400_000, false,
+    ),
+    (
+        "openrouter",
+        "OpenRouter",
+        "Llama",
+        "meta-llama/llama-4-maverick",
+        "Llama 4 Maverick",
+        1_000_000,
+        false,
+    ),
+    (
+        "openrouter",
+        "OpenRouter",
+        "Mistral",
+        "mistralai/mistral-large-3",
+        "Mistral Large 3",
+        128_000,
+        false,
+    ),
+    (
+        "openrouter",
+        "OpenRouter",
+        "Qwen",
+        "qwen/qwen3-coder:free",
+        "Qwen3 Coder",
+        262_000,
+        true,
+    ),
+    (
+        "openrouter",
+        "OpenRouter",
+        "DeepSeek",
+        "deepseek/deepseek-r2:free",
+        "DeepSeek R2",
+        128_000,
+        true,
+    ),
+    (
+        "anthropic",
+        "",
+        "Claude",
+        "claude-opus-5-5",
+        "Claude Opus 5.5",
+        1_000_000,
+        false,
+    ),
+    (
+        "anthropic",
+        "",
+        "Claude",
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+        1_000_000,
+        false,
+    ),
+    (
+        "anthropic",
+        "",
+        "Claude",
+        "claude-haiku-5",
+        "Claude Haiku 5",
+        200_000,
+        false,
+    ),
+    ("openai", "", "GPT", "gpt-5.5", "GPT 5.5", 400_000, false),
+    (
+        "gemini",
+        "",
+        "Gemini",
+        "gemini-3-pro",
+        "Gemini 3 Pro",
+        1_000_000,
+        false,
+    ),
+    (
+        "gemini",
+        "",
+        "Gemini",
+        "gemini-3-flash",
+        "Gemini 3 Flash",
+        1_000_000,
+        false,
+    ),
+];
+
+fn preview_models() -> Vec<ModelInfo> {
+    PREVIEW_MODELS
+        .iter()
+        .map(
+            |&(provider, provider_name, family, id, label, context, free)| ModelInfo {
+                provider: provider.to_owned(),
+                provider_name: provider_name.to_owned(),
+                group: String::new(),
+                family: family.to_owned(),
+                id: id.to_owned(),
+                label: label.to_owned(),
+                free,
+                efforts: Vec::new(),
+                context_window: Some(context),
+                max_output: None,
+            },
+        )
         .collect()
 }
 
