@@ -11,6 +11,7 @@ The desktop app is built with [Tauri 2](https://tauri.app) and a [Leptos](https:
 
 - **Four providers behind one interface.** Anthropic Messages API, OpenAI Responses API, Gemini API and the local Antigravity hub, each as its own crate implementing the `Provider` trait.
 - **Sign in or bring a key.** OAuth 2.0 with PKCE for Claude, ChatGPT and Google accounts, including a paste-code flow for Claude, or API keys entered in the app or read from environment variables. Tokens refresh automatically.
+- **Bring your own provider.** Six ready-made gateways, two local servers and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol. A key is stored for the host you entered it for and is never sent to another one.
 - **Streaming with reasoning.** Text and thinking stream as they arrive. Reasoning blocks are replayed to the provider byte for byte on follow-up turns, and blocks from another provider are left out.
 - **Prompt caching.** Anthropic cache breakpoints are planned from the request structure so the cached prefix stays byte-stable across turns; cache reads, writes and the hit ratio are reported.
 - **Resilient transport.** rustls TLS, HTTP/2, bounded retries with exponential backoff and jitter, `Retry-After` support, connect, first-event and idle timeouts, and cancellation that aborts the request.
@@ -73,11 +74,34 @@ Signing in with a Claude account uses the OAuth client of Anthropic's Claude Cod
 
 Select **Antigravity** as the provider while Antigravity is running and signed in. Barry Harness finds its local language server through `%USERPROFILE%\.gemini\antigravity\daemon\hub_*.json` and uses the account's model catalog; it never reads Google credentials. See [docs/design/antigravity.md](docs/design/antigravity.md).
 
+### Providers
+
+The four providers below are part of the app. Open **Settings > Providers** to switch on one of the ready-made gateways or local servers, or to add an endpoint of your own.
+
+| Provider | Group | Protocol | Key |
+| --- | --- | --- | --- |
+| Anthropic | First party | Anthropic messages | API key or Claude sign-in |
+| OpenAI | First party | OpenAI responses | API key or ChatGPT sign-in |
+| Google | First party | Gemini API | API key or Google sign-in |
+| Antigravity | Local | Antigravity hub | none, talks to the local server |
+| OpenRouter | Gateway | OpenAI chat | `OPENROUTER_API_KEY` or a key in Settings |
+| Groq | Gateway | OpenAI chat | `GROQ_API_KEY` |
+| DeepSeek | Gateway | OpenAI chat | `DEEPSEEK_API_KEY` |
+| Mistral | Gateway | OpenAI chat | `MISTRAL_API_KEY` |
+| xAI | Gateway | OpenAI chat | `XAI_API_KEY` |
+| Together | Gateway | OpenAI chat | `TOGETHER_API_KEY` |
+| Ollama | Local | OpenAI chat | none |
+| LM Studio | Local | OpenAI chat | none |
+
+A gateway lists its own models when it is enabled and keyed; when that request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
+
+To add your own provider, fill in the id, the display name, the base URL, the protocol, the header that carries the key, and either the path that lists models or a comma separated list of model ids. Ids are lowercase letters, digits and hyphens. Base URLs must be https unless the host is loopback, a keyless provider must be in the local group, and a custom auth header must not be named `Authorization`: use the bearer style for that. The provider definition lives in `settings.json`; the key does not.
+
 ### Files
 
 | Path | Content |
 | --- | --- |
-| `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale and projects. |
+| `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale, projects, the provider definitions you added and the ones you switched on. Never a key. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
 | `%LOCALAPPDATA%\BarryHarness\logs\` | Application log. Keys and tokens are never logged. |
 
@@ -101,6 +125,7 @@ Get-Content prompt.txt | bh chat --show-thinking
 | `crates/bh-openai` | OpenAI Responses API adapter, API key or ChatGPT sign-in. |
 | `crates/bh-gemini` | Gemini adapter, API key or Google sign-in. |
 | `crates/bh-antigravity` | Provider that drives the local Antigravity language server. |
+| `crates/bh-compat` | Turns a provider definition into one of the adapters, lists its models and binds a stored key to the host it was entered for. |
 | `crates/bh-auth` | OAuth with PKCE, loopback redirect listener, token refresh and credential storage. |
 | `crates/bh-config` | Versioned settings file. |
 | `crates/bh-store` | Chat history store. |
@@ -114,6 +139,7 @@ Get-Content prompt.txt | bh chat --show-thinking
 
 - Credentials live only in the Windows Credential Manager or in environment variables you set. Keys are never printed by `Debug`, travel only in HTTP headers marked sensitive, never in URLs, and are redacted from provider error messages.
 - Provider base URLs must use https; plain http is accepted only for loopback addresses. Redirects are never followed, so a key cannot leak to another host.
+- A key entered for a configurable provider is stored with the canonical origin of that provider's base URL. Changing the base URL to another host does not move the key with it: requests are refused until you enter the key again.
 - No OAuth client secret is embedded in the code. Google sign-in reads its secret from `BH_GEMINI_CLIENT_SECRET` at run time.
 - Signing in with a consumer account (Claude, ChatGPT, Google, Antigravity) uses the same OAuth clients or local endpoints as the vendors' own tools. Check that this use is allowed by the terms of your plan.
 

@@ -234,3 +234,11 @@ Status: planned. None of the checks in this section ship in release 0.1.0; the r
 8. MCP: tool description change flips server to untrusted; stdio server env contains only configured vars.
 9. Fuzz: path parser, PowerShell classification wrapper, SSE parsers, JSON canonicalizer.
 10. Threat-model review at each milestone; a regression test accompanies every security bug.
+
+## 13. Configurable providers
+
+A provider definition (`ProviderSpec` in `bh-types`) names an id, a base URL, a protocol, the header that carries the key, the model source and optional limits. It is user input, so it is validated before it is used and before it is written to `settings.json`: the id and the credential key are slugs, the base URL is https or loopback http with no credentials, query, fragment, backslash or dot segment, header names are HTTP tokens, header values are printable ASCII, a header whose name looks like a credential cannot be stored in the definition, `Authorization` is reserved for the bearer style, the model path is absolute and free of dot segments and unsafe percent escapes, and only a provider in the local group may skip authentication.
+
+The key for such a provider is stored in the Windows Credential Manager together with the canonical origin of the base URL it was entered for. Resolution compares that origin with the definition's base URL origin before the key is read; a mismatch fails the turn with `AuthMissing` and a message that names the host, so editing a base URL cannot send an existing key to a new host. Redirects are never followed by the adapters, so a redirect response cannot move the key either. The key travels only in a header marked sensitive, is redacted from provider errors, and is never part of the settings file, the model cache or the frontend payload.
+
+`cargo xtask lint-secrets` scans the tree for pasted credentials and fails the build on a hit without echoing the value.

@@ -341,6 +341,7 @@ No N+1: the session list uses the denormalized totals; the history loader reads 
 - Not stored anywhere else: not in `config.toml`, not in `project.settings_json`, not in logs, not in events, not in crash dumps (panic hook scrubs; `RUST_BACKTRACE` output contains no secret because keys live only in `SecretString`). MCP server credentials follow the same rule: MCP server configs reference a keyring entry (`mcp/<server>/<var>`) for each secret env var or header, never the literal value. Exporting a project or session (backup, transcript) excludes `provider_accounts` and everything keyring-related by construction (export only reads `events`, `blobs`, `media_*`).
 - Keyring failure (locked, unavailable) yields `ErrorCode::KeyringUnavailable` with `UserAction::OpenSettings`; there is no plaintext fallback, deliberately.
 - A key removed from the keyring behind the app's back is detected at use (`NoEntry`) and surfaces `AuthMissing`.
+- A configurable provider stores its key in the same service under `<id>:api_key` behind the `compat` prefix, and the entry keeps the canonical origin of the base URL the key was entered for. A request whose base URL leads to another origin is refused before the key is read, so editing a base URL cannot move a key to a different host. The provider definition and the list of enabled ids live in `settings.json`; the key never does.
 
 ## 8. Retention defaults
 
