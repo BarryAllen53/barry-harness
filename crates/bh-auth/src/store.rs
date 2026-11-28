@@ -152,22 +152,17 @@ fn exceeds_store_limit(secret: &str) -> bool {
 fn validate_origin(origin: &str) -> Result<(), AuthError> {
     let invalid = || {
         AuthError::configuration(
-            "an origin must be written as scheme://host[:port] with no path, query or fragment, and use https unless the host is loopback",
+            "an origin must be written in canonical form as scheme://host[:port] in lowercase, with no default or zero port, path, query or fragment, and use https unless the host is loopback",
         )
     };
     let url = Url::parse(origin).map_err(|_| invalid())?;
-    let bare = url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/"
-        && !origin.ends_with('/')
-        && url.query().is_none()
-        && url.fragment().is_none();
+    let canonical = url.origin().ascii_serialization() == origin && url.port() != Some(0);
     let secure = match url.scheme() {
         "https" => url.host_str().is_some(),
         "http" => url.host_str().is_some_and(is_loopback_host),
         _ => false,
     };
-    if bare && secure {
+    if canonical && secure {
         Ok(())
     } else {
         Err(invalid())
