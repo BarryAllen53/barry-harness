@@ -1,4 +1,6 @@
 mod body;
+mod chat_body;
+mod chat_stream;
 mod stream;
 
 use std::time::Duration;
@@ -7,21 +9,25 @@ use bh_provider::{
     CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderRequest,
     ProviderStream, ReasoningDisplay, RetryPolicy, TimeoutPhase,
     http::{
-        bearer_header, client_builder, rate_limit_info, read_error_body, transport,
-        validate_base_url,
+        bearer_header, client_builder, rate_limit_info, read_error_body, redact_exact,
+        sensitive_header, transport, validate_base_url,
     },
 };
-use bh_types::{Effort, ProviderKind};
+use bh_types::{Effort, ProviderKind, ReasoningStyle};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
-    Response, Url,
-    header::{ACCEPT, CONTENT_TYPE},
+    RequestBuilder, Response, Url,
+    header::{
+        ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+        HeaderValue, USER_AGENT,
+    },
 };
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.20.0";
+const CHATGPT_HEADERS: [&str; 3] = ["chatgpt-account-id", "originator", "session_id"];
 
 #[derive(Clone)]
 pub enum OpenAiAuth {
@@ -30,6 +36,11 @@ pub enum OpenAiAuth {
         access_token: String,
         account_id: String,
     },
+    Header {
+        name: String,
+        key: String,
+    },
+    None,
 }
 
 impl std::fmt::Debug for OpenAiAuth {
@@ -43,8 +54,28 @@ impl std::fmt::Debug for OpenAiAuth {
                 .debug_struct("ChatGpt")
                 .field("access_token", &"<redacted>")
                 .finish_non_exhaustive(),
+            Self::Header { name, .. } => formatter
+                .debug_struct("Header")
+                .field("name", name)
+                .field("key", &"<redacted>")
+                .finish(),
+            Self::None => formatter.write_str("None"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenAiProtocol {
+    Chat,
+    #[default]
+    Responses,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TokenLimitField {
+    #[default]
+    MaxTokens,
+    MaxCompletionTokens,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,7 +98,15 @@ impl Default for Timeouts {
 #[derive(Clone)]
 pub struct OpenAiConfig {
     pub base_url: String,
+    pub protocol: OpenAiProtocol,
     pub auth: OpenAiAuth,
+    pub extra_headers: Vec<(String, String)>,
+    pub reasoning: ReasoningStyle,
+    pub reasoning_delta_fields: Vec<String>,
+    pub token_limit: TokenLimitField,
+    pub kind: ProviderKind,
+    pub origin: Option<String>,
+    pub capabilities_override: Option<ProviderCapabilities>,
     pub retry: RetryPolicy,
     pub timeouts: Timeouts,
 }
@@ -77,7 +116,15 @@ impl std::fmt::Debug for OpenAiConfig {
         formatter
             .debug_struct("OpenAiConfig")
             .field("base_url", &self.base_url)
+            .field("protocol", &self.protocol)
             .field("auth", &self.auth)
+            .field("extra_headers", &self.extra_headers)
+            .field("reasoning", &self.reasoning)
+            .field("reasoning_delta_fields", &self.reasoning_delta_fields)
+            .field("token_limit", &self.token_limit)
+            .field("kind", &self.kind)
+            .field("origin", &self.origin)
+            .field("capabilities_override", &self.capabilities_override)
             .field("retry", &self.retry)
             .field("timeouts", &self.timeouts)
             .finish()
@@ -86,23 +133,77 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub fn api_key(key: &str) -> Self {
+        Self::with_auth(DEFAULT_BASE_URL, OpenAiAuth::ApiKey(key.to_owned()))
+    }
+
+    pub fn chatgpt(access_token: &str, account_id: &str) -> Self {
+        Self::with_auth(
+            CHATGPT_BASE_URL,
+            OpenAiAuth::ChatGpt {
+                access_token: access_token.to_owned(),
+                account_id: account_id.to_owned(),
+            },
+        )
+    }
+
+    fn with_auth(base_url: &str, auth: OpenAiAuth) -> Self {
         Self {
-            base_url: DEFAULT_BASE_URL.to_owned(),
-            auth: OpenAiAuth::ApiKey(key.to_owned()),
+            base_url: base_url.to_owned(),
+            protocol: OpenAiProtocol::default(),
+            auth,
+            extra_headers: Vec::new(),
+            reasoning: ReasoningStyle::default(),
+            reasoning_delta_fields: Vec::new(),
+            token_limit: TokenLimitField::default(),
+            kind: ProviderKind::OpenAi,
+            origin: None,
+            capabilities_override: None,
             retry: RetryPolicy::default(),
             timeouts: Timeouts::default(),
         }
     }
+}
 
-    pub fn chatgpt(access_token: &str, account_id: &str) -> Self {
-        Self {
-            base_url: CHATGPT_BASE_URL.to_owned(),
-            auth: OpenAiAuth::ChatGpt {
-                access_token: access_token.to_owned(),
-                account_id: account_id.to_owned(),
-            },
-            retry: RetryPolicy::default(),
-            timeouts: Timeouts::default(),
+enum Credential {
+    Bearer(String),
+    ChatGpt {
+        access_token: String,
+        account_id: String,
+    },
+    Header {
+        name: HeaderName,
+        key: String,
+    },
+    None,
+}
+
+impl Credential {
+    fn secret(&self) -> Option<&str> {
+        match self {
+            Self::Bearer(key) | Self::Header { key, .. } => Some(key),
+            Self::ChatGpt { access_token, .. } => Some(access_token),
+            Self::None => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bearer(_) => formatter
+                .debug_tuple("Bearer")
+                .field(&"<redacted>")
+                .finish(),
+            Self::ChatGpt { .. } => formatter
+                .debug_struct("ChatGpt")
+                .field("access_token", &"<redacted>")
+                .finish_non_exhaustive(),
+            Self::Header { name, .. } => formatter
+                .debug_struct("Header")
+                .field("name", name)
+                .field("key", &"<redacted>")
+                .finish(),
+            Self::None => formatter.write_str("None"),
         }
     }
 }
@@ -110,7 +211,15 @@ impl OpenAiConfig {
 pub struct OpenAiProvider {
     http: reqwest::Client,
     endpoint: Url,
-    auth: OpenAiAuth,
+    protocol: OpenAiProtocol,
+    credential: Credential,
+    extra_headers: HeaderMap,
+    reasoning: ReasoningStyle,
+    reasoning_delta_fields: Vec<String>,
+    token_limit: TokenLimitField,
+    kind: ProviderKind,
+    origin: Option<String>,
+    capabilities_override: Option<ProviderCapabilities>,
     retry: RetryPolicy,
     timeouts: Timeouts,
 }
@@ -120,21 +229,43 @@ impl std::fmt::Debug for OpenAiProvider {
         formatter
             .debug_struct("OpenAiProvider")
             .field("endpoint", &self.endpoint.as_str())
-            .field("auth", &self.auth)
+            .field("protocol", &self.protocol)
+            .field("credential", &self.credential)
+            .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
 }
 
 impl OpenAiProvider {
     pub fn new(config: &OpenAiConfig) -> Result<Self, ProviderError> {
-        let endpoint = responses_endpoint(&config.base_url)?;
+        let path = match (config.protocol, &config.auth) {
+            (OpenAiProtocol::Chat, OpenAiAuth::ChatGpt { .. }) => {
+                return Err(invalid(
+                    "the chatgpt subscription only speaks the responses protocol".to_owned(),
+                ));
+            }
+            (OpenAiProtocol::Chat, _) => "chat/completions",
+            (OpenAiProtocol::Responses, _) => "responses",
+        };
+        chat_body::check_reasoning(&config.reasoning)?;
+        let credential = credential(&config.auth)?;
+        let extra_headers = extra_headers(&config.extra_headers, &credential)?;
+        let endpoint = endpoint(&config.base_url, path)?;
         let http = client_builder(&endpoint, config.timeouts.connect)
             .build()
             .map_err(transport)?;
         Ok(Self {
             http,
             endpoint,
-            auth: config.auth.clone(),
+            protocol: config.protocol,
+            credential,
+            extra_headers,
+            reasoning: config.reasoning.clone(),
+            reasoning_delta_fields: config.reasoning_delta_fields.clone(),
+            token_limit: config.token_limit,
+            kind: config.kind,
+            origin: config.origin.clone(),
+            capabilities_override: config.capabilities_override.clone(),
             retry: config.retry,
             timeouts: config.timeouts,
         })
@@ -155,25 +286,14 @@ impl OpenAiProvider {
     }
 
     async fn send(&self, body: Vec<u8>) -> Result<Response, ProviderError> {
-        let mut request = self
+        let request = self
             .http
             .post(self.endpoint.clone())
+            .headers(self.extra_headers.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
             .body(body);
-        request = match &self.auth {
-            OpenAiAuth::ApiKey(key) => request.header("authorization", bearer_header(key)?),
-            OpenAiAuth::ChatGpt {
-                access_token,
-                account_id,
-            } => request
-                .header("authorization", bearer_header(access_token)?)
-                .header("chatgpt-account-id", account_id)
-                .header("originator", "codex_cli_rs")
-                .header("session_id", session_id())
-                .header("user-agent", CHATGPT_USER_AGENT),
-        };
-        let response = request.send().await.map_err(transport)?;
+        let response = self.authorize(request)?.send().await.map_err(transport)?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -189,12 +309,94 @@ impl OpenAiProvider {
             .and_then(|value| value.to_str().ok())
             .and_then(bh_provider::parse_retry_after);
         let rate_limit = rate_limit_info(response.headers());
-        let body = read_error_body(response).await;
+        let body = self.redact(&String::from_utf8_lossy(&read_error_body(response).await));
         Err(
-            ProviderError::http(status.as_u16(), &body, request_id, retry_after)
+            ProviderError::http(status.as_u16(), body.as_bytes(), request_id, retry_after)
                 .with_rate_limit(rate_limit),
         )
     }
+
+    fn authorize(&self, request: RequestBuilder) -> Result<RequestBuilder, ProviderError> {
+        Ok(match &self.credential {
+            Credential::Bearer(key) => request.header(AUTHORIZATION, bearer_header(key)?),
+            Credential::ChatGpt {
+                access_token,
+                account_id,
+            } => request
+                .header(AUTHORIZATION, bearer_header(access_token)?)
+                .header("chatgpt-account-id", account_id)
+                .header("originator", "codex_cli_rs")
+                .header("session_id", session_id())
+                .header("user-agent", CHATGPT_USER_AGENT),
+            Credential::Header { name, key } => request.header(name, sensitive_header(key)?),
+            Credential::None => request,
+        })
+    }
+
+    fn redact(&self, text: &str) -> String {
+        self.credential
+            .secret()
+            .map_or_else(|| text.to_owned(), |secret| redact_exact(text, secret))
+    }
+
+    fn encode(&self, request: &ProviderRequest) -> Result<Vec<u8>, ProviderError> {
+        match self.protocol {
+            OpenAiProtocol::Responses => body::encode(request),
+            OpenAiProtocol::Chat => chat_body::encode(request, &self.reasoning, self.token_limit),
+        }
+    }
+}
+
+fn invalid(reason: String) -> ProviderError {
+    ProviderError::InvalidRequest { reason }
+}
+
+fn credential(auth: &OpenAiAuth) -> Result<Credential, ProviderError> {
+    Ok(match auth {
+        OpenAiAuth::ApiKey(key) => Credential::Bearer(key.clone()),
+        OpenAiAuth::ChatGpt {
+            access_token,
+            account_id,
+        } => Credential::ChatGpt {
+            access_token: access_token.clone(),
+            account_id: account_id.clone(),
+        },
+        OpenAiAuth::Header { name, key } => Credential::Header {
+            name: HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| invalid(format!("auth header name {name:?} is not valid")))?,
+            key: key.clone(),
+        },
+        OpenAiAuth::None => Credential::None,
+    })
+}
+
+fn extra_headers(
+    configured: &[(String, String)],
+    credential: &Credential,
+) -> Result<HeaderMap, ProviderError> {
+    let mut reserved = vec![AUTHORIZATION, CONTENT_TYPE, ACCEPT, CONTENT_LENGTH, HOST];
+    match credential {
+        Credential::Header { name, .. } => reserved.push(name.clone()),
+        Credential::ChatGpt { .. } => {
+            reserved.push(USER_AGENT);
+            reserved.extend(CHATGPT_HEADERS.map(HeaderName::from_static));
+        }
+        Credential::Bearer(_) | Credential::None => {}
+    }
+    let mut headers = HeaderMap::with_capacity(configured.len());
+    for (name, value) in configured {
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| invalid(format!("extra header name {name:?} is not valid")))?;
+        if reserved.contains(&header_name) {
+            return Err(invalid(format!(
+                "extra header {name:?} would replace a header the adapter sets"
+            )));
+        }
+        let header_value = HeaderValue::from_str(value)
+            .map_err(|_| invalid(format!("extra header {name:?} has an invalid value")))?;
+        headers.append(header_name, header_value);
+    }
+    Ok(headers)
 }
 
 fn session_id() -> String {
@@ -209,11 +411,17 @@ fn session_id() -> String {
 
 impl Provider for OpenAiProvider {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::OpenAi
+        self.kind
     }
 
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
-        capabilities_for(model)
+        if let Some(capabilities) = &self.capabilities_override {
+            return capabilities.clone();
+        }
+        match self.protocol {
+            OpenAiProtocol::Responses => capabilities_for(model),
+            OpenAiProtocol::Chat => chat_capabilities(model, &self.reasoning),
+        }
     }
 
     fn stream(
@@ -222,7 +430,7 @@ impl Provider for OpenAiProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let body = body::encode(&request, &self.auth)?;
+            let body = self.encode(&request)?;
             let (response, first_event) = bh_provider::retry(&self.retry, &cancel, || {
                 self.attempt(body.clone(), self.timeouts.first_event)
             })
@@ -230,15 +438,42 @@ impl Provider for OpenAiProvider {
             let chunks = response
                 .bytes_stream()
                 .map(|chunk| chunk.map_err(transport));
-            Ok(stream::provider_events(
-                chunks,
-                cancel,
-                stream::Deadlines {
-                    first_event,
-                    idle: self.timeouts.idle,
-                },
-            ))
+            let deadlines = stream::Deadlines {
+                first_event,
+                idle: self.timeouts.idle,
+            };
+            Ok(match self.protocol {
+                OpenAiProtocol::Responses => {
+                    stream::provider_events(chunks, stream::ResponsesDecoder, cancel, deadlines)
+                }
+                OpenAiProtocol::Chat => {
+                    let decoder = chat_stream::ChatDecoder::new(
+                        request.model,
+                        self.reasoning_delta_fields.clone(),
+                        self.kind,
+                        self.origin.clone(),
+                    );
+                    let redactor = Redactor(self.credential.secret().map(str::to_owned));
+                    stream::provider_events(chunks, decoder, cancel, deadlines)
+                        .map(move |item| item.map_err(|error| redactor.apply(error)))
+                        .boxed()
+                }
+            })
         })
+    }
+}
+
+struct Redactor(Option<String>);
+
+impl Redactor {
+    fn apply(&self, error: ProviderError) -> ProviderError {
+        match (error, &self.0) {
+            (ProviderError::Stream { kind, message }, Some(secret)) => ProviderError::Stream {
+                kind,
+                message: redact_exact(&message, secret),
+            },
+            (other, _) => other,
+        }
     }
 }
 
@@ -268,13 +503,26 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     }
 }
 
-fn responses_endpoint(base_url: &str) -> Result<Url, ProviderError> {
+fn chat_capabilities(model: &str, reasoning: &ReasoningStyle) -> ProviderCapabilities {
+    let base = capabilities_for(model);
+    let efforts = match reasoning {
+        ReasoningStyle::None => vec![Effort::None],
+        ReasoningStyle::EffortField(_)
+        | ReasoningStyle::NestedEffort(_)
+        | ReasoningStyle::ThinkingToggle(_) => base.efforts,
+    };
+    ProviderCapabilities {
+        efforts,
+        tools: false,
+        parallel_tool_calls: false,
+        vision_input: false,
+        streaming_tool_args: false,
+        ..base
+    }
+}
+
+fn endpoint(base_url: &str, path: &str) -> Result<Url, ProviderError> {
     let base = validate_base_url(base_url)?;
-    Url::parse(&format!(
-        "{}/responses",
-        base.as_str().trim_end_matches('/')
-    ))
-    .map_err(|error| ProviderError::InvalidRequest {
-        reason: format!("base URL cannot be joined: {error}"),
-    })
+    Url::parse(&format!("{}/{path}", base.as_str().trim_end_matches('/')))
+        .map_err(|error| invalid(format!("base URL cannot be joined: {error}")))
 }

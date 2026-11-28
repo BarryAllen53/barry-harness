@@ -21,10 +21,31 @@ pub(crate) struct Deadlines {
     pub(crate) idle: Duration,
 }
 
-struct Pump<S> {
+pub(crate) type Item = Result<ProviderEvent, ProviderError>;
+
+pub(crate) trait Decode {
+    fn decode(&mut self, event: &SseEvent) -> Vec<Item>;
+
+    fn end_of_stream(&mut self) -> Vec<Item>;
+}
+
+pub(crate) struct ResponsesDecoder;
+
+impl Decode for ResponsesDecoder {
+    fn decode(&mut self, event: &SseEvent) -> Vec<Item> {
+        decode(event)
+    }
+
+    fn end_of_stream(&mut self) -> Vec<Item> {
+        Vec::new()
+    }
+}
+
+struct Pump<S, D> {
     chunks: Pin<Box<S>>,
+    events: D,
     decoder: SseDecoder,
-    pending: VecDeque<Result<ProviderEvent, ProviderError>>,
+    pending: VecDeque<Item>,
     cancel: CancellationToken,
     idle: Duration,
     deadline: Instant,
@@ -32,17 +53,20 @@ struct Pump<S> {
     finished: bool,
 }
 
-pub(crate) fn provider_events<S, B>(
+pub(crate) fn provider_events<S, B, D>(
     chunks: S,
+    events: D,
     cancel: CancellationToken,
     deadlines: Deadlines,
 ) -> ProviderStream
 where
     S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
     B: AsRef<[u8]>,
+    D: Decode + Send + 'static,
 {
     let pump = Pump {
         chunks: Box::pin(chunks),
+        events,
         decoder: SseDecoder::new(),
         pending: VecDeque::new(),
         cancel,
@@ -58,12 +82,13 @@ where
     .boxed()
 }
 
-impl<S, B> Pump<S>
+impl<S, B, D> Pump<S, D>
 where
     S: Stream<Item = Result<B, ProviderError>>,
     B: AsRef<[u8]>,
+    D: Decode,
 {
-    async fn next_item(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
+    async fn next_item(&mut self) -> Option<Item> {
         loop {
             if self.finished && self.pending.is_empty() {
                 return None;
@@ -88,6 +113,7 @@ where
                 Err(_) => return Some(Err(ProviderError::Timeout { phase })),
                 Ok(None) => {
                     self.finished = true;
+                    self.pending.extend(self.events.end_of_stream());
                     if !self.pending.is_empty() {
                         continue;
                     }
@@ -116,7 +142,7 @@ where
         self.received_event = true;
         self.deadline = deadline_after(self.idle);
         for event in events {
-            for item in decode(&event) {
+            for item in self.events.decode(&event) {
                 if matches!(item, Ok(ProviderEvent::MessageStop { .. })) {
                     self.finished = true;
                 }
@@ -127,7 +153,7 @@ where
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) fn decode(event: &SseEvent) -> Vec<Result<ProviderEvent, ProviderError>> {
+fn decode(event: &SseEvent) -> Vec<Item> {
     let Ok(data) = serde_json::from_str::<serde_json::Value>(&event.data) else {
         return vec![Ok(ProviderEvent::Warning {
             code: "unreadable_event".to_owned(),

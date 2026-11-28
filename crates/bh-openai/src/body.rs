@@ -2,9 +2,7 @@ use bh_provider::{ProviderError, ProviderRequest};
 use bh_types::{ContentBlock, Effort, Role};
 use serde_json::{Value, json};
 
-use crate::OpenAiAuth;
-
-pub fn encode(request: &ProviderRequest, auth: &OpenAiAuth) -> Result<Vec<u8>, ProviderError> {
+pub fn encode(request: &ProviderRequest) -> Result<Vec<u8>, ProviderError> {
     let mut input = Vec::new();
     for message in &request.messages {
         let kind = match message.role {
@@ -43,17 +41,19 @@ pub fn encode(request: &ProviderRequest, auth: &OpenAiAuth) -> Result<Vec<u8>, P
     if !instructions.is_empty() {
         body["instructions"] = Value::String(instructions);
     }
-    if let Some(effort) = effort(request.reasoning.effort)
-        && matches!(auth, OpenAiAuth::ApiKey(_) | OpenAiAuth::ChatGpt { .. })
-    {
+    if let Some(effort) = effort(request.reasoning.effort) {
         body["reasoning"] = json!({ "effort": effort });
     }
-    serde_json::to_vec(&body).map_err(|error| ProviderError::InvalidRequest {
+    to_bytes(&body)
+}
+
+pub(crate) fn to_bytes(body: &Value) -> Result<Vec<u8>, ProviderError> {
+    serde_json::to_vec(body).map_err(|error| ProviderError::InvalidRequest {
         reason: format!("the request body could not be encoded: {error}"),
     })
 }
 
-fn effort(effort: Effort) -> Option<&'static str> {
+pub(crate) fn effort(effort: Effort) -> Option<&'static str> {
     match effort {
         Effort::None => None,
         Effort::Minimal | Effort::Low => Some("low"),
