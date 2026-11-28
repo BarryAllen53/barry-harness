@@ -5,6 +5,7 @@ mod json_text;
 mod message;
 mod model;
 mod prompt;
+mod provider_spec;
 mod stop;
 mod usage;
 
@@ -17,5 +18,8 @@ pub use message::{
 };
 pub use model::{Effort, ModelRef, ProviderKind};
 pub use prompt::{Stability, SystemPrompt, SystemSegment, ToolOrigin, ToolSpec};
+pub use provider_spec::{
+    AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle, SpecError,
+};
 pub use stop::StopReason;
 pub use usage::Usage;

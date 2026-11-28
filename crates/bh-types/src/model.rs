@@ -9,6 +9,7 @@ pub enum ProviderKind {
     #[serde(rename = "gemini")]
     Gemini,
     Antigravity,
+    Compatible,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

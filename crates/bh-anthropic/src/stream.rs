@@ -5,7 +5,7 @@ use futures_util::{Stream, StreamExt, stream};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::assembler::{Assembler, Flow, StreamItem};
+use crate::assembler::{Assembler, Flow, ReasoningOrigin, StreamItem};
 
 const FAR_FUTURE: Duration = Duration::from_hours(24 * 365 * 30);
 
@@ -36,6 +36,7 @@ pub(crate) fn provider_events<S, B>(
     chunks: S,
     cancel: CancellationToken,
     deadlines: Deadlines,
+    reasoning_origin: ReasoningOrigin,
 ) -> ProviderStream
 where
     S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
@@ -44,7 +45,7 @@ where
     let pump = EventPump {
         chunks: Box::pin(chunks),
         decoder: SseDecoder::new(),
-        assembler: Assembler::default(),
+        assembler: Assembler::new(reasoning_origin),
         pending: VecDeque::new(),
         cancel,
         idle: deadlines.idle,

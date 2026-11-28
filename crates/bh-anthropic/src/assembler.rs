@@ -205,8 +205,29 @@ enum PartialBlock {
     Ignored,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug)]
+pub(crate) struct ReasoningOrigin {
+    pub(crate) kind: ProviderKind,
+    pub(crate) origin: Option<String>,
+}
+
+impl ReasoningOrigin {
+    pub(crate) fn owns(&self, block: &ReasoningBlock) -> bool {
+        block.provider == self.kind && block.origin == self.origin
+    }
+
+    fn stamp(&self, raw: Box<RawValue>, summary: Option<String>) -> ReasoningBlock {
+        ReasoningBlock {
+            provider: self.kind,
+            origin: self.origin.clone(),
+            raw,
+            summary,
+        }
+    }
+}
+
 pub(crate) struct Assembler {
+    reasoning_origin: ReasoningOrigin,
     open_blocks: BTreeMap<u32, PartialBlock>,
     started: HashSet<u32>,
     usage: WireUsage,
@@ -217,6 +238,19 @@ pub(crate) struct Assembler {
 }
 
 impl Assembler {
+    pub(crate) fn new(reasoning_origin: ReasoningOrigin) -> Self {
+        Self {
+            reasoning_origin,
+            open_blocks: BTreeMap::new(),
+            started: HashSet::new(),
+            usage: WireUsage::default(),
+            stop_reason: None,
+            warned: HashSet::new(),
+            started_message: false,
+            complete: false,
+        }
+    }
+
     pub(crate) fn is_complete(&self) -> bool {
         self.complete
     }
@@ -419,12 +453,14 @@ impl Assembler {
             PartialBlock::Thinking {
                 thinking,
                 signature,
-            } => ContentBlock::Reasoning(thinking_block(thinking, &signature)?),
-            PartialBlock::RedactedThinking(raw) => ContentBlock::Reasoning(ReasoningBlock {
-                provider: ProviderKind::Anthropic,
-                raw,
-                summary: None,
-            }),
+            } => ContentBlock::Reasoning(thinking_block(
+                &self.reasoning_origin,
+                thinking,
+                &signature,
+            )?),
+            PartialBlock::RedactedThinking(raw) => {
+                ContentBlock::Reasoning(self.reasoning_origin.stamp(raw, None))
+            }
             PartialBlock::ToolUse {
                 call_id,
                 name,
@@ -496,7 +532,11 @@ fn protocol(message: impl Into<String>) -> ProviderError {
     }
 }
 
-fn thinking_block(thinking: String, signature: &str) -> Result<ReasoningBlock, ProviderError> {
+fn thinking_block(
+    reasoning_origin: &ReasoningOrigin,
+    thinking: String,
+    signature: &str,
+) -> Result<ReasoningBlock, ProviderError> {
     let raw = serde_json::to_string(&ThinkingRaw {
         kind: "thinking",
         thinking: &thinking,
@@ -504,11 +544,8 @@ fn thinking_block(thinking: String, signature: &str) -> Result<ReasoningBlock, P
     })
     .and_then(RawValue::from_string)
     .map_err(|error| protocol(format!("thinking block could not be encoded: {error}")))?;
-    Ok(ReasoningBlock {
-        provider: ProviderKind::Anthropic,
-        raw,
-        summary: (!thinking.is_empty()).then_some(thinking),
-    })
+    let summary = (!thinking.is_empty()).then_some(thinking);
+    Ok(reasoning_origin.stamp(raw, summary))
 }
 
 fn tool_use_block(

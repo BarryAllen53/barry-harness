@@ -27,7 +27,10 @@ use tokio_util::sync::CancellationToken;
 pub use cache_plan::plan_cache;
 pub use capabilities::capabilities_for;
 
-use crate::stream::{Deadlines, deadline_after, provider_events};
+use crate::{
+    assembler::ReasoningOrigin,
+    stream::{Deadlines, deadline_after, provider_events},
+};
 
 pub const ANTHROPIC_API_URL: &str = "https://api.anthropic.com";
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -60,6 +63,8 @@ pub struct AnthropicConfig {
     pub base_url: String,
     pub retry: RetryPolicy,
     pub timeouts: Timeouts,
+    pub kind: ProviderKind,
+    pub origin: Option<String>,
 }
 
 impl Default for AnthropicConfig {
@@ -68,6 +73,8 @@ impl Default for AnthropicConfig {
             base_url: ANTHROPIC_API_URL.to_owned(),
             retry: RetryPolicy::default(),
             timeouts: Timeouts::default(),
+            kind: ProviderKind::Anthropic,
+            origin: None,
         }
     }
 }
@@ -81,6 +88,7 @@ pub struct AnthropicProvider {
     beta: bool,
     retry: RetryPolicy,
     timeouts: Timeouts,
+    reasoning_origin: ReasoningOrigin,
 }
 
 impl std::fmt::Debug for AnthropicProvider {
@@ -93,6 +101,7 @@ impl std::fmt::Debug for AnthropicProvider {
             .field("beta", &self.beta)
             .field("retry", &self.retry)
             .field("timeouts", &self.timeouts)
+            .field("reasoning_origin", &self.reasoning_origin)
             .finish_non_exhaustive()
     }
 }
@@ -135,6 +144,10 @@ impl AnthropicProvider {
             beta,
             retry: config.retry,
             timeouts: config.timeouts,
+            reasoning_origin: ReasoningOrigin {
+                kind: config.kind,
+                origin: config.origin.clone(),
+            },
         })
     }
 
@@ -256,7 +269,7 @@ fn with_claude_code_identity(mut request: ProviderRequest) -> ProviderRequest {
 }
 impl Provider for AnthropicProvider {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::Anthropic
+        self.reasoning_origin.kind
     }
 
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
@@ -274,7 +287,11 @@ impl Provider for AnthropicProvider {
             } else {
                 request
             };
-            let body = body::encode(&request, &capabilities_for(&request.model))?;
+            let body = body::encode(
+                &request,
+                &capabilities_for(&request.model),
+                &self.reasoning_origin,
+            )?;
             let first_event = if request.reasoning.effort >= Effort::High {
                 self.timeouts.first_event_high_effort
             } else {
@@ -294,6 +311,7 @@ impl Provider for AnthropicProvider {
                     first_event: first_event_deadline,
                     idle: self.timeouts.idle,
                 },
+                self.reasoning_origin.clone(),
             ))
         })
     }

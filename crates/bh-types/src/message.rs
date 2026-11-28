@@ -60,6 +60,8 @@ pub struct TextBlock {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReasoningBlock {
     pub provider: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub raw: Box<RawValue>,
     pub summary: Option<String>,
 }

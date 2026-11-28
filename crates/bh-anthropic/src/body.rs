@@ -3,11 +3,12 @@ use bh_provider::{
     ReasoningDisplay,
 };
 use bh_types::{
-    ContentBlock, Effort, Message, ProviderKind, Role, ToolResultBlock, ToolResultPart,
-    ToolUseBlock,
+    ContentBlock, Effort, Message, Role, ToolResultBlock, ToolResultPart, ToolUseBlock,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
+
+use crate::assembler::ReasoningOrigin;
 
 #[derive(Serialize)]
 struct MessagesBody<'a> {
@@ -141,6 +142,7 @@ impl Markers {
 pub(crate) fn encode(
     request: &ProviderRequest,
     capabilities: &ProviderCapabilities,
+    reasoning_origin: &ReasoningOrigin,
 ) -> Result<Vec<u8>, ProviderError> {
     let effort = effort_value(request.reasoning.effort, capabilities)?;
     let display = display_value(request.reasoning.display, capabilities)?;
@@ -172,7 +174,7 @@ pub(crate) fn encode(
             cache_control: markers.system(index),
         })
         .collect();
-    let messages = wire_messages(&request.messages, &markers)?;
+    let messages = wire_messages(&request.messages, &markers, reasoning_origin)?;
     let body = MessagesBody {
         model: &request.model,
         max_tokens: request.max_output_tokens,
@@ -310,10 +312,11 @@ fn markers(
 fn wire_messages<'a>(
     messages: &'a [Message],
     markers: &Markers,
+    reasoning_origin: &ReasoningOrigin,
 ) -> Result<Vec<WireMessage<'a>>, ProviderError> {
     let mut wire_messages: Vec<WireMessage<'a>> = Vec::with_capacity(messages.len());
     for (index, message) in messages.iter().enumerate() {
-        let wire = wire_message(index, message, markers)?;
+        let wire = wire_message(index, message, markers, reasoning_origin)?;
         if wire.content.is_empty() {
             continue;
         }
@@ -329,6 +332,7 @@ fn wire_message<'a>(
     message_index: usize,
     message: &'a Message,
     markers: &Markers,
+    reasoning_origin: &ReasoningOrigin,
 ) -> Result<WireMessage<'a>, ProviderError> {
     let mut content = Vec::with_capacity(message.blocks.len());
     for (block_index, block) in message.blocks.iter().enumerate() {
@@ -340,7 +344,7 @@ fn wire_message<'a>(
                 cache_control,
             }),
             ContentBlock::Reasoning(reasoning) => {
-                if reasoning.provider != ProviderKind::Anthropic {
+                if !reasoning_origin.owns(reasoning) {
                     continue;
                 }
                 WireBlock::Reasoning(&reasoning.raw)

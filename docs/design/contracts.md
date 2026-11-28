@@ -54,7 +54,13 @@ pub struct BlobHash(String);
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProviderKind { Anthropic, OpenAi }
+pub enum ProviderKind {
+    Anthropic,
+    #[serde(rename = "openai")] OpenAi,
+    #[serde(rename = "gemini")] Gemini,
+    Antigravity,
+    Compatible,
+}
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef { pub provider: ProviderKind, pub model: String }
@@ -133,6 +139,8 @@ pub enum ToolResultPart {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReasoningBlock {
     pub provider: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub raw: Box<RawValue>,
     pub summary: Option<String>,
 }
@@ -150,8 +158,69 @@ Rules enforced in `bh-agent` and to be verified by tests once it exists:
 1. Block order inside an assistant message is exactly provider emission order. Adapters append blocks at `content_block_stop` / `output_item.done` in index order.
 2. No filter in the codebase may match on `ContentBlock::Text`-style variants and drop the rest. The only code that inspects `Reasoning` is: persistence, replay serialization, and UI summary rendering.
 3. Within one logical assistant turn that spans tool calls (assistant -> tool_result -> assistant), all reasoning blocks of every step are replayed, in original order, unmodified.
-4. Cross-provider switch: reasoning blocks whose `provider` differs from the target adapter are omitted from the outgoing request (they are meaningless and rejected cross-provider). A switch is only permitted at a turn boundary (no pending tool calls). The agent rejects a mid-turn switch with `AgentError::ProviderSwitchMidTurn`. The omission invalidates the cache epoch, which the planner records.
+4. Cross-provider switch: reasoning blocks whose `provider` or `origin` differs from the target adapter are omitted from the outgoing request (they are meaningless and rejected cross-provider). A switch is only permitted at a turn boundary (no pending tool calls). The agent rejects a mid-turn switch with `AgentError::ProviderSwitchMidTurn`. The omission invalidates the cache epoch, which the planner records.
 5. Compaction (summarizing old history) replaces whole turns, never part of a turn, and only turns that are complete. Reasoning inside a replaced span is dropped with the span.
+
+Reasoning origin. `origin` names the endpoint that signed a block, so a signature from one Anthropic-compatible endpoint is never replayed to another. `AnthropicConfig` carries `kind: ProviderKind` (default `Anthropic`) and `origin: Option<String>` (default `None`). The assembler stamps every `thinking` and `redacted_thinking` block with the config's `kind` and `origin`, and `AnthropicProvider::kind()` returns the configured `kind`. When encoding a request, a reasoning block is replayed only when `block.provider == config.kind` and `block.origin == config.origin`; every other reasoning block is dropped. Records written before the field existed deserialize with `origin: None` and therefore still replay to the native Anthropic endpoint. `None` is not serialized, so native records keep their previous shape.
+
+### 1.4a Configurable provider specs
+
+`bh_types::ProviderSpec` describes a provider that is reached through a known wire protocol instead of a dedicated adapter. It is plain serde data with no extra dependencies so it also builds for `wasm32-unknown-unknown`.
+
+```rust
+pub struct ProviderSpec {
+    pub id: String,
+    pub name: String,
+    pub group: ProviderGroup,
+    pub base_url: String,
+    pub protocol: Protocol,
+    pub auth: AuthStyle,
+    #[serde(default)] pub extra_headers: Vec<(String, String)>,
+    pub models: ModelSource,
+    #[serde(default)] pub fallback_models: Vec<String>,
+    #[serde(default)] pub models_dev_key: Option<String>,
+    #[serde(default)] pub reasoning: ReasoningStyle,
+    #[serde(default)] pub reasoning_delta_fields: Vec<String>,
+    pub credential_key: String,
+    #[serde(default)] pub env_var: Option<String>,
+    #[serde(default)] pub send_version: bool,
+    #[serde(default)] pub context_window: Option<u32>,
+    #[serde(default)] pub max_output: Option<u32>,
+    #[serde(default)] pub notes_url: Option<String>,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum ProviderGroup { Gateway, Lab, Local, Custom }
+
+pub enum Protocol {
+    #[serde(rename = "openai_chat")] OpenAiChat,
+    #[serde(rename = "openai_responses")] OpenAiResponses,
+    #[serde(rename = "anthropic_messages")] AnthropicMessages,
+}
+
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AuthStyle { Bearer, Header { name: String }, XApiKey, None }
+
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelSource {
+    Live { path: String, list_key: String, id_key: String, #[serde(default)] label_key: Option<String> },
+    Static,
+}
+
+#[serde(tag = "kind", content = "field", rename_all = "snake_case")]
+pub enum ReasoningStyle { #[default] None, EffortField(String), NestedEffort(String), ThinkingToggle(String) }
+```
+
+`ProviderSpec::validate(&self) -> Result<(), SpecError>` rejects a spec when:
+
+- `id` or `credential_key` does not match `^[a-z0-9][a-z0-9-]{0,39}$` (the same slug rule the credential store uses).
+- `base_url` is longer than 2048 bytes, is not printable ASCII, has a query, fragment, backslash, userinfo or `.`/`..` path segment, has a malformed host or a port outside 1..=65535, or uses a scheme other than `https`. `http` is accepted only for a loopback host: `localhost`, an IPv4 address in `127.0.0.0/8` or `[::1]`.
+- `AuthStyle::Header { name }` or an `extra_headers` name is not an RFC 9110 token of at most 128 bytes.
+- an `extra_headers` name contains `auth`, `key`, `token`, `secret`, `cookie`, `session`, `password`, `credential` or `signature` (case-insensitive), or equals the `AuthStyle::Header` name. Secrets live only in the credential store under `credential_key`.
+- an `extra_headers` value is longer than 1024 bytes or holds bytes other than tab and printable ASCII.
+- `auth` is `AuthStyle::None` and `group` is not `Local`.
+- a `ModelSource::Live` path does not start with `/` or has a query, fragment, backslash or dot segment.
+- `env_var` is not `^[A-Z_][A-Z0-9_]*$`, or `notes_url` is not printable ASCII starting with `https://`.
 
 ### 1.5 Request inputs
 
