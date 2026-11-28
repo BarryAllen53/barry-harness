@@ -85,9 +85,8 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | Google | First party | Gemini API | API key or Google sign-in |
 | Antigravity | Local | Antigravity hub | none, talks to the local server |
 | OpenRouter | Gateway | OpenAI chat | `OPENROUTER_API_KEY` or a key in Settings |
-| OpenCode | Gateway | OpenAI chat | `OPENCODE_API_KEY` |
-| OpenCode Claude | Gateway | Anthropic messages | `OPENCODE_API_KEY` with credit |
-| OpenCode Go | Gateway | OpenAI chat | `OPENCODE_API_KEY` with a Go subscription; models up to 1M context |
+| OpenCode | Gateway | OpenAI chat, OpenAI responses, Anthropic messages | `OPENCODE_API_KEY` with credit |
+| OpenCode Go | Gateway | OpenAI chat, OpenAI responses, Anthropic messages | `OPENCODE_API_KEY` with a Go subscription; models up to 1M context |
 | OpenKodo | Gateway | OpenAI chat | `OPENKODO_API_KEY` |
 | OpenKodo Claude | Gateway | Anthropic messages | `OPENKODO_API_KEY` |
 | Groq | Gateway | OpenAI chat | `GROQ_API_KEY` |
@@ -98,9 +97,9 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | Ollama | Local | OpenAI chat | none |
 | LM Studio | Local | OpenAI chat | none |
 
-A gateway lists its own models when it is enabled and keyed; when that request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
+A gateway lists its own models when you switched it on, chose one of its models or saved a key for it. A key in the environment is only where the key comes from: it never switches a provider on by itself, so one `OPENCODE_API_KEY` does not bring in both OpenCode and OpenCode Go, and Settings shows it as the `environment` source. When the listing request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
 
-OpenCode is one provider. It serves each model through one of three API families, so a provider definition can name extra routes next to its default: OpenCode's entry sends chat models to the chat endpoint, Claude models to the messages endpoint and GPT models to the responses endpoint, deciding per model from the `api` field of the model list. One key and one row, and a model never lands on an endpoint that cannot serve it. Open Code Go is a separate provider with its own key and its own base URL, so you can keep only that one switched on. The two OpenKodo entries share their key the same way.
+OpenCode is one provider. It serves each model through one of three API families, so a provider definition can name extra routes next to its default: OpenCode's entry sends chat models to the chat endpoint, Claude models to the messages endpoint and GPT models to the responses endpoint, deciding per model from the `api` field of the model list. One key and one row, and a model never lands on an endpoint that cannot serve it. OpenCode Go is a separate provider with its own key, its own model list (`go/v1/models`) and its own endpoints, routed the same way: chat to `go/openai/v1`, messages to `go/anthropic`, responses to `go/openai/v1`. You can keep only that one switched on. The two OpenKodo entries share their key the same way.
 
 The picker drops what a chat window cannot use: decision models, embeddings, image, video, audio, realtime and transcription models are filtered out before they reach the list, and a provider with routes drops models whose family none of its endpoints serves. The picker groups by provider, so every Open Code Go model sits under one heading, and each option carries the model's family and context window: `glm-5.3 (GLM) · 1.0M ctx`.
 

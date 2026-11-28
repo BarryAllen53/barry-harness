@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The model picker groups by provider instead of family, and each option names the model's family and context window.
 - Switching a provider off is remembered, so a key in the environment no longer brings back a provider the user turned off.
 - The model picker groups by family, so Claude, GPT, Gemini and the rest are separate groups, and it drops decision, embedding and media models that a chat window cannot use.
-- A configurable provider whose key comes from the environment lists its models without being switched on first.
+- A key in the environment is a key source, not a switch: a provider lists its models when the user switched it on, chose one of its models, or saved a key for it, so one `OPENCODE_API_KEY` no longer brings in both OpenCode and OpenCode Go. Settings shows such a key with the `environment` source.
+- OpenCode Go routes its three API families like OpenCode does: messages to `go/anthropic`, responses and chat to `go/openai/v1`, and models no Go endpoint serves are left out.
+- Each model in the list carries its provider's display name (`providerName`), whether its listed input and output prices are both zero (`free`) and an optional short `note`; OpenCode's free models note that they can answer `429` through an API key.
 - Gateway reasoning streams into the reasoning pane: the gateways that report `reasoning_content` say so in their definition, so a thinking-heavy model shows its thought instead of an empty answer.
 - Saving a key for a provider also switches that provider on, so its models appear without a second step.
 - Per-model limits from the gateway's model list: the picker shows each context window and a turn uses the model's own output limit instead of a fixed default, and the reasoning levels the list names become the effort menu.

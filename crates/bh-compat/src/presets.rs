@@ -210,13 +210,19 @@ fn open_code_go() -> Vec<ProviderSpec> {
     vec![notes(
         env(
             streamed(session(
-                models_at(
-                    gateway(
-                        "opencode-go",
-                        "OpenCode Go",
-                        "https://opencode.ai/inference/go/openai/v1",
+                routed(
+                    models_at(
+                        gateway(
+                            "opencode-go",
+                            "OpenCode Go",
+                            "https://opencode.ai/inference/go/openai/v1",
+                        ),
+                        "https://opencode.ai/inference/go/v1/models",
                     ),
-                    "https://opencode.ai/inference/go/v1/models",
+                    &[
+                        ("messages", "https://opencode.ai/inference/go/anthropic"),
+                        ("responses", "https://opencode.ai/inference/go/openai/v1"),
+                    ],
                 ),
                 "x-opencode-session",
             )),
@@ -284,6 +290,12 @@ pub fn find(id: &str) -> Option<ProviderSpec> {
     ready().into_iter().find(|spec| spec.id == id)
 }
 
+pub fn free_model_note(provider: &str) -> Option<&'static str> {
+    (provider == "opencode").then_some(
+        "Free models answer inside OpenCode itself; through an API key they can return 429.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -344,8 +356,42 @@ mod tests {
         assert_eq!(expect.base_url, "https://opencode.ai/inference/openai/v1");
         assert!(find("opencode-anthropic").is_none());
         assert!(find("opencode-responses").is_none());
+        assert_eq!(
+            expect.models_url.as_deref(),
+            Some("https://opencode.ai/inference/v1/models")
+        );
+    }
+
+    #[test]
+    fn open_code_go_routes_its_three_families_to_the_go_endpoints() {
         let go = find("opencode-go").expect("the go preset");
-        assert_eq!(go.routes.len(), 0);
+        let routes: Vec<(&str, &str)> = go
+            .routes
+            .iter()
+            .map(|route| (route.api.as_str(), route.base_url.as_str()))
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                ("messages", "https://opencode.ai/inference/go/anthropic"),
+                ("responses", "https://opencode.ai/inference/go/openai/v1"),
+            ]
+        );
         assert_eq!(go.base_url, "https://opencode.ai/inference/go/openai/v1");
+        assert_eq!(
+            go.models_url.as_deref(),
+            Some("https://opencode.ai/inference/go/v1/models")
+        );
+        assert_eq!(go.session_header.as_deref(), Some("x-opencode-session"));
+        assert_ne!(go.credential_key, find("opencode").unwrap().credential_key);
+        crate::build(&go, Some("sk-go"), Some("conversation-1"))
+            .expect("the routed go provider starts");
+    }
+
+    #[test]
+    fn only_open_code_free_models_carry_the_api_key_note() {
+        assert!(super::free_model_note("opencode").is_some());
+        assert!(super::free_model_note("opencode-go").is_none());
+        assert!(super::free_model_note("openrouter").is_none());
     }
 }

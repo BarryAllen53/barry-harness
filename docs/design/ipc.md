@@ -84,6 +84,10 @@ All commands are `#[tauri::command] async fn`, registered in one `generate_handl
 | `config_set` | `{ patch: ConfigPatch }` | `ConfigDto` (typed patch, unknown keys rejected) |
 | `price_table_get` / `price_table_set` | | per-model price entries |
 
+`models_list` returns `Vec<ModelInfo>` in camelCase: `provider` (id), `providerName` (display name: "OpenCode Go", "OpenCode", "OpenRouter", "Anthropic", "OpenAI", "Google", "Antigravity", or the name of a custom provider), `group` (`lab`, `gateway`, `local` or `custom`), `family`, `id`, `label`, `efforts`, `contextWindow`, `maxOutput`, `free` (true only when the listed input and output prices are both zero; false when no price is listed) and `note` (a short sentence for the picker, or null). A reader treats `providerName`, `free` and `note` as optional (`#[serde(default)]`) so an older backend still parses. A configurable provider's models are listed only when the provider is in `enabled_providers`, is the selected provider, or has a key stored under its own credential key or needs none, and it is not in `disabled_providers`; a key found only in the environment is used for a listed provider but never lists one.
+
+`providers_list` returns `Vec<ProviderInfo>`; next to `enabled` and `hasKey` it carries `keySource`: `stored`, `environment`, `not_needed` or null.
+
 `secret_set` is the only command that accepts a secret. Its argument struct implements `Debug` redacted; the IPC layer's tracing never logs args for this command. The frontend input is a password field, cleared immediately after the call resolves.
 
 ### 3.4 Tools, MCP, hooks, policy

@@ -40,7 +40,52 @@ pub struct ProviderInfo {
     pub base_url: String,
     pub enabled: bool,
     pub has_key: bool,
+    pub key_source: Option<KeySource>,
     pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeySource {
+    Stored,
+    Environment,
+    NotNeeded,
+}
+
+pub fn built_in_name(id: &str) -> Option<&'static str> {
+    BUILT_IN
+        .iter()
+        .find(|(built_in, _)| *built_in == id)
+        .map(|(_, name)| *name)
+}
+
+fn source_of(stored: &KeyState, in_environment: bool) -> Option<KeySource> {
+    match stored {
+        KeyState::Usable(_) => Some(KeySource::Stored),
+        KeyState::NotNeeded => Some(KeySource::NotNeeded),
+        KeyState::Missing => in_environment.then_some(KeySource::Environment),
+        KeyState::WrongOrigin => None,
+    }
+}
+
+pub fn key_source(state: &AppState, spec: &ProviderSpec) -> Option<KeySource> {
+    let stored = state
+        .store()
+        .get_compat(&spec.credential_key)
+        .ok()
+        .flatten();
+    let in_environment = spec.env_var.as_deref().and_then(environment_key).is_some();
+    source_of(&key_for(spec, stored.as_ref()), in_environment)
+}
+
+pub fn is_listed(settings: &Settings, id: &str, source: Option<KeySource>) -> bool {
+    if settings.enabled_providers.iter().any(|entry| entry == id) {
+        return true;
+    }
+    if settings.disabled_providers.iter().any(|entry| entry == id) {
+        return false;
+    }
+    settings.provider == id || matches!(source, Some(KeySource::Stored | KeySource::NotNeeded))
 }
 
 pub fn spec_for(settings: &Settings, id: &str) -> Option<ProviderSpec> {
@@ -360,29 +405,24 @@ fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
     }
 }
 
-fn stored_key(state: &AppState, id: &str, spec: Option<&ProviderSpec>) -> bool {
-    if let Some(id) = provider_id(id) {
-        return state.store().get(id, Mode::ApiKey).ok().flatten().is_some();
+fn built_in_key_source(state: &AppState, id: &str) -> Option<KeySource> {
+    let id = provider_id(id)?;
+    if state.store().get(id, Mode::ApiKey).ok().flatten().is_some() {
+        return Some(KeySource::Stored);
     }
-    let Some(spec) = spec else {
-        return false;
+    let variable = match id {
+        ProviderId::Anthropic => ANTHROPIC_KEY_VARIABLE,
+        ProviderId::OpenAi => OPENAI_KEY_VARIABLE,
+        ProviderId::Gemini => GEMINI_KEY_VARIABLE,
     };
-    let stored = state
-        .store()
-        .get_compat(&spec.credential_key)
-        .ok()
-        .flatten();
-    let usable = matches!(
-        key_for(spec, stored.as_ref()),
-        KeyState::Usable(_) | KeyState::NotNeeded
-    );
-    usable || spec.env_var.as_deref().and_then(environment_key).is_some()
+    environment_key(variable).map(|_| KeySource::Environment)
 }
 
 pub fn list(state: &AppState) -> Vec<ProviderInfo> {
     let settings = state.settings();
     let mut providers = Vec::new();
     for (id, name) in BUILT_IN {
+        let source = built_in_key_source(state, id);
         providers.push(ProviderInfo {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -390,7 +430,8 @@ pub fn list(state: &AppState) -> Vec<ProviderInfo> {
             protocol: "built_in".to_owned(),
             base_url: String::new(),
             enabled: true,
-            has_key: stored_key(state, id, None),
+            has_key: source.is_some(),
+            key_source: source,
             kind: "builtin".to_owned(),
         });
     }
@@ -416,16 +457,16 @@ fn describe(
     state: &AppState,
     custom: bool,
 ) -> ProviderInfo {
-    let keyed = stored_key(state, &spec.id, Some(spec));
+    let source = key_source(state, spec);
     ProviderInfo {
         id: spec.id.clone(),
         name: spec.name.clone(),
         group: group_name(spec.group).to_owned(),
         protocol: protocol_name(spec).to_owned(),
         base_url: spec.base_url.clone(),
-        enabled: settings.enabled_providers.contains(&spec.id)
-            || (keyed && !settings.disabled_providers.contains(&spec.id)),
-        has_key: keyed,
+        enabled: is_listed(settings, &spec.id, source),
+        has_key: source.is_some(),
+        key_source: source,
         kind: if custom { "custom" } else { "preset" }.to_owned(),
     }
 }
@@ -545,7 +586,94 @@ mod tests {
     use bh_config::Settings;
     use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
 
-    use super::{prepare, provider_group, provider_id, spec_for};
+    use bh_compat::KeyState;
+
+    use super::{
+        KeySource, built_in_name, is_listed, prepare, provider_group, provider_id, source_of,
+        spec_for,
+    };
+
+    #[test]
+    fn an_environment_key_is_a_source_but_never_switches_a_provider_on() {
+        assert_eq!(
+            source_of(&KeyState::Missing, true),
+            Some(KeySource::Environment)
+        );
+        assert_eq!(source_of(&KeyState::Missing, false), None);
+        assert_eq!(source_of(&KeyState::WrongOrigin, true), None);
+        assert_eq!(
+            source_of(&KeyState::Usable("sk-1".to_owned()), true),
+            Some(KeySource::Stored)
+        );
+        assert_eq!(
+            source_of(&KeyState::NotNeeded, false),
+            Some(KeySource::NotNeeded)
+        );
+        let settings = Settings::default();
+        assert!(!is_listed(
+            &settings,
+            "opencode",
+            Some(KeySource::Environment)
+        ));
+        assert!(!is_listed(
+            &settings,
+            "opencode-go",
+            Some(KeySource::Environment)
+        ));
+        assert!(!is_listed(&settings, "opencode-go", None));
+    }
+
+    #[test]
+    fn only_the_switched_on_or_keyed_provider_is_listed() {
+        let settings = Settings {
+            enabled_providers: vec!["opencode-go".to_owned()],
+            ..Settings::default()
+        };
+        assert!(is_listed(
+            &settings,
+            "opencode-go",
+            Some(KeySource::Environment)
+        ));
+        assert!(!is_listed(
+            &settings,
+            "opencode",
+            Some(KeySource::Environment)
+        ));
+        assert!(is_listed(&settings, "opencode", Some(KeySource::Stored)));
+        let switched_off = Settings {
+            disabled_providers: vec!["opencode".to_owned()],
+            provider: "opencode".to_owned(),
+            ..Settings::default()
+        };
+        assert!(!is_listed(
+            &switched_off,
+            "opencode",
+            Some(KeySource::Stored)
+        ));
+        let chosen = Settings {
+            provider: "opencode-go".to_owned(),
+            ..Settings::default()
+        };
+        assert!(is_listed(
+            &chosen,
+            "opencode-go",
+            Some(KeySource::Environment)
+        ));
+        assert!(!is_listed(
+            &chosen,
+            "opencode",
+            Some(KeySource::Environment)
+        ));
+    }
+
+    #[test]
+    fn built_in_providers_have_display_names() {
+        assert_eq!(built_in_name("anthropic"), Some("Anthropic"));
+        assert_eq!(built_in_name("openai"), Some("OpenAI"));
+        assert_eq!(built_in_name("gemini"), Some("Google"));
+        assert_eq!(built_in_name("antigravity"), Some("Antigravity"));
+        assert_eq!(built_in_name("opencode-go"), None);
+    }
 
     fn custom_base() -> ProviderSpec {
         ProviderSpec {

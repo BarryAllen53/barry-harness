@@ -24,6 +24,7 @@ pub struct ListedModel {
     pub context_window: Option<u32>,
     pub max_output: Option<u32>,
     pub efforts: Vec<String>,
+    pub free: bool,
 }
 
 pub fn family_of(id: &str) -> &'static str {
@@ -362,9 +363,23 @@ fn parse(
                     .or_else(|| nested_number(item, "limit", "output"))
                     .or_else(|| nested_number(item, "top_provider", "max_completion_tokens")),
                 efforts: efforts_of(item),
+                free: is_free(item),
             })
         })
         .collect()
+}
+
+fn is_free(item: &serde_json::Value) -> bool {
+    let Some(text) = item.get("cost").and_then(|cost| cost.get("text")) else {
+        return false;
+    };
+    let costs_nothing = |side: &str| {
+        text.get(side)
+            .and_then(|entry| entry.get("price"))
+            .and_then(serde_json::Value::as_f64)
+            .is_some_and(|price| price.abs() < f64::EPSILON)
+    };
+    costs_nothing("input") && costs_nothing("output")
 }
 
 fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
@@ -378,6 +393,7 @@ fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
             context_window: spec.context_window,
             max_output: spec.max_output,
             efforts: Vec::new(),
+            free: false,
         })
         .collect()
 }
@@ -496,7 +512,55 @@ mod tests {
                 context_window: None,
                 max_output: None,
                 efforts: Vec::new(),
+                free: false,
             }]
+        );
+    }
+
+    #[test]
+    fn a_model_is_free_only_when_both_listed_prices_are_zero() {
+        let body = serde_json::json!({
+            "data": [
+                {
+                    "id": "big-pickle",
+                    "cost": { "text": { "input": { "price": 0, "cache": { "read": 0 } }, "output": { "price": 0 } } }
+                },
+                {
+                    "id": "glm-5.3",
+                    "cost": { "text": { "input": { "price": 0.56 }, "output": { "price": 1.76 } } }
+                },
+                {
+                    "id": "half-priced",
+                    "cost": { "text": { "input": { "price": 0 }, "output": { "price": 2 } } }
+                },
+                {
+                    "id": "input-only",
+                    "cost": { "text": { "input": { "price": 0 } } }
+                },
+                { "id": "no-cost" }
+            ]
+        });
+        let listed = super::parse(
+            &serde_json::to_vec(&body).unwrap(),
+            "data",
+            "id",
+            None,
+            None,
+            false,
+        );
+        let free: Vec<(&str, bool)> = listed
+            .iter()
+            .map(|model| (model.id.as_str(), model.free))
+            .collect();
+        assert_eq!(
+            free,
+            [
+                ("big-pickle", true),
+                ("glm-5.3", false),
+                ("half-priced", false),
+                ("input-only", false),
+                ("no-cost", false),
+            ]
         );
     }
 

@@ -8,7 +8,7 @@ use std::{
 
 use bh_antigravity::{AntigravityConfig, AntigravityProvider, CatalogModel, Quota};
 use bh_auth::{Credential, Mode, ProviderId};
-use bh_compat::{KeyState, family_of, presets};
+use bh_compat::{KeyState, ListedModel, family_of, presets};
 use bh_config::{ProjectEntry, Settings};
 use bh_types::{ProviderGroup, ProviderSpec, ReasoningStyle, ipc::ErrorEnvelope};
 use reqwest::{RequestBuilder, header::HeaderValue};
@@ -21,6 +21,7 @@ use crate::{commands::AppState, providers};
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub provider: String,
+    pub provider_name: String,
     pub group: String,
     pub family: String,
     pub id: String,
@@ -28,6 +29,32 @@ pub struct ModelInfo {
     pub efforts: Vec<String>,
     pub context_window: Option<u32>,
     pub max_output: Option<u32>,
+    pub free: bool,
+    pub note: Option<String>,
+}
+
+fn built_in_name(provider: &str) -> String {
+    providers::built_in_name(provider)
+        .unwrap_or(provider)
+        .to_owned()
+}
+
+fn note_for(provider: &str, free: bool) -> Option<String> {
+    free.then(|| presets::free_model_note(provider))
+        .flatten()
+        .map(str::to_owned)
+}
+
+fn costs_nothing(price: Option<&serde_json::Value>) -> bool {
+    price
+        .and_then(serde_json::Value::as_f64)
+        .is_some_and(|price| price.abs() < f64::EPSILON)
+}
+
+fn public_free(entry: &serde_json::Value) -> bool {
+    let cost = entry.get("cost");
+    costs_nothing(cost.and_then(|cost| cost.get("input")))
+        && costs_nothing(cost.and_then(|cost| cost.get("output")))
 }
 
 fn group_for(provider: &str) -> &'static str {
@@ -89,6 +116,7 @@ fn defaults(provider: ProviderId) -> Vec<ModelInfo> {
         .iter()
         .map(|(id, label)| ModelInfo {
             provider: name.to_owned(),
+            provider_name: built_in_name(name),
             group: group_for(name).to_owned(),
             family: family_of(id).to_owned(),
             id: (*id).to_owned(),
@@ -96,6 +124,8 @@ fn defaults(provider: ProviderId) -> Vec<ModelInfo> {
             efforts: efforts_for(name),
             context_window: None,
             max_output: None,
+            free: false,
+            note: None,
         })
         .collect()
 }
@@ -379,6 +409,7 @@ async fn antigravity_models() -> Vec<ModelInfo> {
 fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
     ModelInfo {
         provider: providers::ANTIGRAVITY.to_owned(),
+        provider_name: built_in_name(providers::ANTIGRAVITY),
         group: "local".to_owned(),
         family: family_of(&model.id).to_owned(),
         id: model.id.clone(),
@@ -386,6 +417,8 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         efforts: efforts_for(providers::ANTIGRAVITY),
         context_window: None,
         max_output: None,
+        free: false,
+        note: None,
     }
 }
 
@@ -498,6 +531,7 @@ async fn public_models(provider: ProviderId) -> Vec<ModelInfo> {
     public_models_for(
         provider_key(provider),
         name,
+        &built_in_name(name),
         group_for(name),
         &efforts_for(provider_key(provider)),
     )
@@ -507,6 +541,7 @@ async fn public_models(provider: ProviderId) -> Vec<ModelInfo> {
 async fn public_models_for(
     dev_key: &str,
     provider: &str,
+    provider_name: &str,
     group: &str,
     efforts: &[String],
 ) -> Vec<ModelInfo> {
@@ -542,27 +577,33 @@ async fn public_models_for(
     models
         .iter()
         .filter(|(id, _)| is_chat_model(id))
-        .map(|(id, entry)| ModelInfo {
-            provider: provider.to_owned(),
-            group: group.to_owned(),
-            family: family_of(id).to_owned(),
-            id: id.clone(),
-            label: entry
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(id)
-                .to_owned(),
-            efforts: efforts.to_vec(),
-            context_window: entry
-                .get("limit")
-                .and_then(|limit| limit.get("context"))
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok()),
-            max_output: entry
-                .get("limit")
-                .and_then(|limit| limit.get("output"))
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok()),
+        .map(|(id, entry)| {
+            let free = public_free(entry);
+            ModelInfo {
+                provider: provider.to_owned(),
+                provider_name: provider_name.to_owned(),
+                group: group.to_owned(),
+                family: family_of(id).to_owned(),
+                id: id.clone(),
+                label: entry
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(id)
+                    .to_owned(),
+                efforts: efforts.to_vec(),
+                context_window: entry
+                    .get("limit")
+                    .and_then(|limit| limit.get("context"))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok()),
+                max_output: entry
+                    .get("limit")
+                    .and_then(|limit| limit.get("output"))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok()),
+                free,
+                note: note_for(provider, free),
+            }
         })
         .collect()
 }
@@ -601,6 +642,7 @@ fn parse_list(
                         .to_owned();
                     Some(ModelInfo {
                         provider: provider.to_owned(),
+                        provider_name: built_in_name(provider),
                         group: group_for(provider).to_owned(),
                         family: family_of(&id).to_owned(),
                         id,
@@ -608,6 +650,8 @@ fn parse_list(
                         efforts: efforts_for(provider),
                         context_window: None,
                         max_output: None,
+                        free: false,
+                        note: None,
                     })
                 })
                 .collect()
@@ -628,29 +672,9 @@ fn compatible_specs(state: &AppState, settings: &Settings) -> Vec<ProviderSpec> 
         }
     }
     specs.retain(|spec| {
-        settings.enabled_providers.contains(&spec.id)
-            || (compatible_key_present(state, spec)
-                && !settings.disabled_providers.contains(&spec.id))
+        providers::is_listed(settings, &spec.id, providers::key_source(state, spec))
     });
     specs
-}
-
-fn compatible_key_present(state: &AppState, spec: &ProviderSpec) -> bool {
-    let stored = state
-        .store()
-        .get_compat(&spec.credential_key)
-        .ok()
-        .flatten();
-    let usable = matches!(
-        bh_compat::key_for(spec, stored.as_ref()),
-        KeyState::Usable(_) | KeyState::NotNeeded
-    );
-    let from_environment = spec
-        .env_var
-        .as_deref()
-        .and_then(|name| std::env::var(name).ok())
-        .is_some_and(|key| !key.trim().is_empty());
-    usable || from_environment
 }
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -729,6 +753,28 @@ async fn built_in_models(state: &AppState, id: ProviderId) -> Vec<ModelInfo> {
     models
 }
 
+fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel) -> ModelInfo {
+    ModelInfo {
+        provider: spec.id.clone(),
+        provider_name: spec.name.clone(),
+        group: group_name(spec.group).to_owned(),
+        family: model
+            .family
+            .unwrap_or_else(|| family_of(&model.id).to_owned()),
+        note: note_for(&spec.id, model.free),
+        free: model.free,
+        id: model.id,
+        label: model.label,
+        efforts: if model.efforts.is_empty() {
+            efforts.to_vec()
+        } else {
+            model.efforts
+        },
+        context_window: model.context_window.or(spec.context_window),
+        max_output: model.max_output.or(spec.max_output),
+    }
+}
+
 async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelInfo> {
     if let Some(models) = cached(&spec.id) {
         return models;
@@ -765,28 +811,12 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
     let efforts = compatible_efforts(spec);
     let mut models: Vec<ModelInfo> = listed
         .into_iter()
-        .map(|model| ModelInfo {
-            provider: spec.id.clone(),
-            group: group.to_owned(),
-            family: model
-                .family
-                .clone()
-                .unwrap_or_else(|| family_of(&model.id).to_owned()),
-            id: model.id,
-            label: model.label,
-            efforts: if model.efforts.is_empty() {
-                efforts.clone()
-            } else {
-                model.efforts
-            },
-            context_window: model.context_window.or(spec.context_window),
-            max_output: model.max_output.or(spec.max_output),
-        })
+        .map(|model| listed_model_info(spec, &efforts, model))
         .collect();
     if models.is_empty()
         && let Some(dev_key) = &spec.models_dev_key
     {
-        models = public_models_for(dev_key, &spec.id, group, &efforts).await;
+        models = public_models_for(dev_key, &spec.id, &spec.name, group, &efforts).await;
     }
     if models.is_empty() {
         models = spec
@@ -794,6 +824,7 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
             .iter()
             .map(|id| ModelInfo {
                 provider: spec.id.clone(),
+                provider_name: spec.name.clone(),
                 group: group.to_owned(),
                 family: family_of(id).to_owned(),
                 id: id.clone(),
@@ -801,6 +832,8 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
                 efforts: efforts.clone(),
                 context_window: spec.context_window,
                 max_output: spec.max_output,
+                free: false,
+                note: None,
             })
             .collect();
     }
@@ -892,15 +925,17 @@ pub fn projects_list(state: State<'_, AppState>) -> Vec<ProjectEntry> {
 mod tests {
     use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
 
-    use bh_compat::family_of;
+    use bh_compat::{ListedModel, family_of, presets};
 
     use super::{
-        ModelInfo, cached, compatible_efforts, group_for, group_name, invalidate, remember,
+        ModelInfo, cached, compatible_efforts, group_for, group_name, invalidate,
+        listed_model_info, public_free, remember,
     };
 
     fn model(provider: &str, group: &str, id: &str) -> ModelInfo {
         ModelInfo {
             provider: provider.to_owned(),
+            provider_name: provider.to_owned(),
             group: group.to_owned(),
             family: family_of(id).to_owned(),
             id: id.to_owned(),
@@ -908,7 +943,83 @@ mod tests {
             efforts: Vec::new(),
             context_window: None,
             max_output: None,
+            free: false,
+            note: None,
         }
+    }
+
+    fn listed(id: &str, free: bool) -> ListedModel {
+        ListedModel {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            family: None,
+            api: None,
+            context_window: None,
+            max_output: None,
+            efforts: Vec::new(),
+            free,
+        }
+    }
+
+    #[test]
+    fn a_listed_model_carries_its_provider_name_and_price_tier() {
+        let zen = presets::find("opencode").expect("the open code preset");
+        let go = presets::find("opencode-go").expect("the go preset");
+        let efforts = compatible_efforts(&zen);
+        let free = listed_model_info(&zen, &efforts, listed("big-pickle", true));
+        assert_eq!(free.provider, "opencode");
+        assert_eq!(free.provider_name, "OpenCode");
+        assert_eq!(free.group, "gateway");
+        assert!(free.free);
+        assert!(free.note.is_some());
+        let paid = listed_model_info(&zen, &efforts, listed("glm-5.3", false));
+        assert!(!paid.free);
+        assert_eq!(paid.note, None);
+        let go_free = listed_model_info(&go, &efforts, listed("beam-free", true));
+        assert_eq!(go_free.provider, "opencode-go");
+        assert_eq!(go_free.provider_name, "OpenCode Go");
+        assert!(go_free.free);
+        assert_eq!(go_free.note, None);
+    }
+
+    #[test]
+    fn built_in_models_are_named_after_their_provider() {
+        let listed = super::parse_list(
+            &serde_json::json!({ "data": [{ "id": "claude-opus-5-5" }] }),
+            "data",
+            "id",
+            "display_name",
+            "anthropic",
+        );
+        assert_eq!(listed[0].provider_name, "Anthropic");
+        assert_eq!(
+            super::defaults(bh_auth::ProviderId::Gemini)[0].provider_name,
+            "Google"
+        );
+        assert_eq!(super::built_in_name("antigravity"), "Antigravity");
+    }
+
+    #[test]
+    fn a_public_catalog_entry_is_free_only_when_both_prices_are_zero() {
+        assert!(public_free(
+            &serde_json::json!({ "cost": { "input": 0, "output": 0 } })
+        ));
+        assert!(!public_free(
+            &serde_json::json!({ "cost": { "input": 0, "output": 1.5 } })
+        ));
+        assert!(!public_free(&serde_json::json!({ "name": "no cost" })));
+    }
+
+    #[test]
+    fn the_model_info_wire_shape_names_the_new_fields() {
+        let mut free = model("opencode", "gateway", "big-pickle");
+        free.provider_name = "OpenCode".to_owned();
+        free.free = true;
+        let wire = serde_json::to_value(&free).expect("a model serializes");
+        assert_eq!(wire["providerName"], "OpenCode");
+        assert_eq!(wire["free"], true);
+        assert!(wire["note"].is_null());
+        assert_eq!(wire["group"], "gateway");
     }
 
     fn spec(reasoning: ReasoningStyle) -> ProviderSpec {
