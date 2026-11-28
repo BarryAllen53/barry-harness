@@ -18,12 +18,23 @@ const PERMISSIONS: [(&str, &str); 3] = [
     ("deny", "No tools"),
 ];
 
-fn provider_label(provider: &str) -> &'static str {
+fn provider_name(provider: &str) -> String {
     match provider {
-        "openai" => "OpenAI",
-        "gemini" => "Google",
-        "antigravity" => "Antigravity",
-        _ => "Anthropic",
+        "anthropic" => "Anthropic".to_owned(),
+        "openai" => "OpenAI".to_owned(),
+        "gemini" => "Google".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn group_name(group: &str) -> &'static str {
+    match group {
+        "lab" => "First party",
+        "gateway" => "Gateways",
+        "local" => "On this machine",
+        "custom" => "Your providers",
+        _ => "Other",
     }
 }
 
@@ -101,16 +112,36 @@ pub fn ComposerToolbar(
                             }
                                 .into_any();
                         }
-                        list
+                        let mut groups: Vec<(String, Vec<ipc::ModelInfo>)> = Vec::new();
+                        for model in list {
+                            match groups
+                                .iter()
+                                .position(|(group, _)| group == &model.group)
+                            {
+                                Some(index) => groups[index].1.push(model),
+                                None => groups.push((model.group.clone(), vec![model])),
+                            }
+                        }
+                        groups
                             .into_iter()
-                            .map(|model| {
-                                let value = format!("{}|{}", model.provider, model.id);
-                                let label = format!(
-                                    "{} / {}",
-                                    provider_label(&model.provider),
-                                    model.label
-                                );
-                                view! { <option value=value>{label}</option> }
+                            .map(|(group, items)| {
+                                let label = group_name(&group);
+                                view! {
+                                    <optgroup label=label>
+                                        {items
+                                            .into_iter()
+                                            .map(|model| {
+                                                let value = format!("{}|{}", model.provider, model.id);
+                                                let text = format!(
+                                                    "{} / {}",
+                                                    provider_name(&model.provider),
+                                                    model.label
+                                                );
+                                                view! { <option value=value>{text}</option> }
+                                            })
+                                            .collect_view()}
+                                    </optgroup>
+                                }
                             })
                             .collect_view()
                             .into_any()

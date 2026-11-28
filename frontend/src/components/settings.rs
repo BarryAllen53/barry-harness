@@ -42,6 +42,26 @@ pub fn SettingsView(
     let sign_in_url = RwSignal::new(String::new());
     let code = RwSignal::new(String::new());
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
+    let providers = RwSignal::new(Vec::<ipc::ProviderInfo>::new());
+    let provider_error = RwSignal::new(None::<String>);
+    let new_id = RwSignal::new(String::new());
+    let new_name = RwSignal::new(String::new());
+    let new_base = RwSignal::new(String::new());
+    let new_protocol = RwSignal::new("openai_chat".to_owned());
+    let new_auth = RwSignal::new("bearer".to_owned());
+    let new_header = RwSignal::new(String::new());
+    let new_models_path = RwSignal::new("/models".to_owned());
+    let new_model_ids = RwSignal::new(String::new());
+
+    let refresh_providers = move || {
+        spawn_local(async move {
+            match ipc::providers_list().await {
+                Ok(list) => providers.set(list),
+                Err(error) => provider_error.set(Some(error.message)),
+            }
+        });
+    };
+    Effect::new(move |_| refresh_providers());
 
     let refresh = move || {
         spawn_local(async move {
@@ -95,12 +115,26 @@ pub fn SettingsView(
                                 draft.update(|current| current.provider = value);
                             }
                         >
-                            {PROVIDERS
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    view! { <option value=value selected=move || draft.get().provider == value>{label}</option> }
-                                })
-                                .collect_view()}
+                            {move || {
+                                let list = providers.get();
+                                let options: Vec<(String, String)> = if list.is_empty() {
+                                    PROVIDERS
+                                        .iter()
+                                        .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                                        .collect()
+                                } else {
+                                    list.into_iter().map(|provider| (provider.id, provider.name)).collect()
+                                };
+                                options
+                                    .into_iter()
+                                    .map(|(value, label)| {
+                                        let selected_for = value.clone();
+                                        view! {
+                                            <option value=value.clone() selected=move || draft.get().provider == selected_for>{label}</option>
+                                        }
+                                    })
+                                    .collect_view()
+                            }}
                         </select>
                     </label>
                     <label class="field">
@@ -347,6 +381,262 @@ pub fn SettingsView(
                             </button>
                         </form>
                     </Show>
+                </fieldset>
+
+
+                <fieldset class="settings-group">
+                    <legend>"Providers"</legend>
+                    <p class="settings-note">
+                        "A gateway, a local server or one you define yourself. A key is kept for the exact host you entered it for, and it is never sent to another one."
+                    </p>
+                    {move || {
+                        providers
+                            .get()
+                            .into_iter()
+                            .filter(|provider| !provider.built_in())
+                            .map(|provider| {
+                                let name = provider.name.clone();
+                                let protocol = provider.protocol.clone();
+                                let base_url = provider.base_url.clone();
+                                let enabled = provider.enabled;
+                                let has_key = provider.has_key;
+                                let deletable = provider.custom();
+                                let toggle_id = provider.id.clone();
+                                let key_id = provider.id.clone();
+                                let remove_id = provider.id.clone();
+                                let delete_id = provider.id.clone();
+                                let key_input = RwSignal::new(String::new());
+                                view! {
+                                    <div class="account">
+                                        <h2 class="account-name">{name.clone()}</h2>
+                                        <p class="account-status">
+                                            {format!("{protocol} - {base_url}")}
+                                        </p>
+                                        <div class="account-row">
+                                            <label class="field">
+                                                <span>"Show its models"</span>
+                                                <input
+                                                    type="checkbox"
+                                                    prop:checked=enabled
+                                                    on:change=move |event| {
+                                                        let on = event_target_checked(&event);
+                                                        let id = toggle_id.clone();
+                                                        spawn_local(async move {
+                                                            match ipc::provider_enable(&id, on).await {
+                                                                Ok(list) => providers.set(list),
+                                                                Err(error) => provider_error.set(Some(error.message)),
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                            </label>
+                                            <span class="account-status">
+                                                {if has_key { "API key saved" } else { "No key stored" }}
+                                            </span>
+                                        </div>
+                                        <div class="account-row">
+                                            <label class="field">
+                                                <span>{format!("{name} API key")}</span>
+                                                <input
+                                                    type="password"
+                                                    autocomplete="off"
+                                                    prop:value=move || key_input.get()
+                                                    on:input=move |event| key_input.set(event_target_value(&event))
+                                                />
+                                            </label>
+                                            <button
+                                                type="button"
+                                                class="button"
+                                                on:click=move |_| {
+                                                    let id = key_id.clone();
+                                                    let key = key_input.get_untracked();
+                                                    spawn_local(async move {
+                                                        match ipc::credential_set(&id, &key).await {
+                                                            Ok(_) => {
+                                                                key_input.set(String::new());
+                                                                message.set(Some("API key saved.".to_owned()));
+                                                                refresh_providers();
+                                                            }
+                                                            Err(error) => message.set(Some(error.message)),
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                "Save key"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="button"
+                                                on:click=move |_| {
+                                                    let id = remove_id.clone();
+                                                    spawn_local(async move {
+                                                        match ipc::credential_delete(&id).await {
+                                                            Ok(_) => {
+                                                                message.set(Some("API key removed.".to_owned()));
+                                                                refresh_providers();
+                                                            }
+                                                            Err(error) => message.set(Some(error.message)),
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                "Remove key"
+                                            </button>
+                                        </div>
+                                        {move || {
+                                            let delete_id = delete_id.clone();
+                                            deletable
+                                                .then(|| {
+                                                    view! {
+                                                        <div class="account-row">
+                                                            <button
+                                                                type="button"
+                                                                class="button"
+                                                                on:click=move |_| {
+                                                                    let id = delete_id.clone();
+                                                                    spawn_local(async move {
+                                                                        match ipc::custom_provider_delete(&id).await {
+                                                                            Ok(list) => {
+                                                                                providers.set(list);
+                                                                                message.set(Some("Provider deleted.".to_owned()));
+                                                                            }
+                                                                            Err(error) => message.set(Some(error.message)),
+                                                                        }
+                                                                    });
+                                                                }
+                                                            >
+                                                                "Delete provider"
+                                                            </button>
+                                                        </div>
+                                                    }
+                                                })
+                                        }}
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                    {move || provider_error.get().map(|text| view! { <p class="settings-message" role="status">{text}</p> })}
+                    <details>
+                        <summary>"Add a provider"</summary>
+                        <div class="account">
+                            <div class="account-row">
+                                <label class="field">
+                                    <span>"Id"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || new_id.get()
+                                        on:input=move |event| new_id.set(event_target_value(&event))
+                                    />
+                                </label>
+                                <label class="field">
+                                    <span>"Name"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || new_name.get()
+                                        on:input=move |event| new_name.set(event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span>"Base URL"</span>
+                                <input
+                                    type="text"
+                                    autocomplete="off"
+                                    prop:value=move || new_base.get()
+                                    on:input=move |event| new_base.set(event_target_value(&event))
+                                />
+                            </label>
+                            <div class="account-row">
+                                <label class="field">
+                                    <span>"Protocol"</span>
+                                    <select
+                                        prop:value=move || new_protocol.get()
+                                        on:change=move |event| new_protocol.set(event_target_value(&event))
+                                    >
+                                        <option value="openai_chat" selected=move || new_protocol.get() == "openai_chat">"OpenAI chat"</option>
+                                        <option value="openai_responses" selected=move || new_protocol.get() == "openai_responses">"OpenAI responses"</option>
+                                        <option value="anthropic_messages" selected=move || new_protocol.get() == "anthropic_messages">"Anthropic messages"</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>"Key header"</span>
+                                    <select
+                                        prop:value=move || new_auth.get()
+                                        on:change=move |event| new_auth.set(event_target_value(&event))
+                                    >
+                                        <option value="bearer" selected=move || new_auth.get() == "bearer">"Bearer"</option>
+                                        <option value="x_api_key" selected=move || new_auth.get() == "x_api_key">"x-api-key"</option>
+                                        <option value="header" selected=move || new_auth.get() == "header">"Own header"</option>
+                                        <option value="none" selected=move || new_auth.get() == "none">"No key"</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <Show when=move || new_auth.get() == "header">
+                                <label class="field">
+                                    <span>"Header name"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || new_header.get()
+                                        on:input=move |event| new_header.set(event_target_value(&event))
+                                    />
+                                </label>
+                            </Show>
+                            <div class="account-row">
+                                <label class="field">
+                                    <span>"Model list path"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || new_models_path.get()
+                                        on:input=move |event| new_models_path.set(event_target_value(&event))
+                                    />
+                                </label>
+                                <label class="field">
+                                    <span>"Model ids, comma separated"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || new_model_ids.get()
+                                        on:input=move |event| new_model_ids.set(event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                            <button
+                                type="button"
+                                class="button button-primary"
+                                on:click=move |_| {
+                                    let draft = ipc::CustomProviderDraft {
+                                        id: new_id.get_untracked(),
+                                        name: new_name.get_untracked(),
+                                        base_url: new_base.get_untracked(),
+                                        protocol: new_protocol.get_untracked(),
+                                        auth: new_auth.get_untracked(),
+                                        auth_header: new_header.get_untracked(),
+                                        models_path: new_models_path.get_untracked(),
+                                        model_ids: new_model_ids.get_untracked(),
+                                    };
+                                    spawn_local(async move {
+                                        match ipc::custom_provider_save(&draft).await {
+                                            Ok(list) => {
+                                                providers.set(list);
+                                                new_id.set(String::new());
+                                                new_name.set(String::new());
+                                                new_base.set(String::new());
+                                                new_model_ids.set(String::new());
+                                                message.set(Some("Provider saved.".to_owned()));
+                                            }
+                                            Err(error) => provider_error.set(Some(error.message)),
+                                        }
+                                    });
+                                }
+                            >
+                                "Save provider"
+                            </button>
+                        </div>
+                    </details>
                 </fieldset>
 
                 <fieldset class="settings-group">

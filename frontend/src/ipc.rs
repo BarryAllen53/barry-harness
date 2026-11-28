@@ -170,6 +170,10 @@ pub struct Settings {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
+    #[serde(default)]
+    pub custom_providers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub enabled_providers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -184,10 +188,47 @@ pub struct ProjectEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub provider: String,
+    #[serde(default)]
+    pub group: String,
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub has_key: bool,
+    pub kind: String,
+}
+
+impl ProviderInfo {
+    pub fn built_in(&self) -> bool {
+        self.kind == "builtin"
+    }
+
+    pub fn custom(&self) -> bool {
+        self.kind == "custom"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomProviderDraft {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub protocol: String,
+    pub auth: String,
+    pub auth_header: String,
+    pub models_path: String,
+    pub model_ids: String,
 }
 
 impl Default for Settings {
@@ -203,6 +244,8 @@ impl Default for Settings {
             permission_mode: "ask".to_owned(),
             projects: Vec::new(),
             active_project: None,
+            custom_providers: Vec::new(),
+            enabled_providers: Vec::new(),
         }
     }
 }
@@ -311,6 +354,8 @@ fn preview_value<T: DeserializeOwned>(command: &str) -> Result<T, ErrorEnvelope>
             .map_err(|error| internal_error(&error.to_string()))?,
         "credential_state" => serde_wasm_bindgen::to_value(&preview_statuses())
             .map_err(|error| internal_error(&error.to_string()))?,
+        "providers_list" => serde_wasm_bindgen::to_value(&preview_providers())
+            .map_err(|error| internal_error(&error.to_string()))?,
         other => {
             return Err(ErrorEnvelope {
                 code: ErrorCode::Internal,
@@ -336,6 +381,22 @@ fn preview_statuses() -> Vec<SignInStatus> {
             account_label: None,
             expires_at: None,
             has_api_key: false,
+        })
+        .collect()
+}
+
+fn preview_providers() -> Vec<ProviderInfo> {
+    ["anthropic", "openai", "gemini", "antigravity"]
+        .into_iter()
+        .map(|id| ProviderInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            group: "lab".to_owned(),
+            protocol: "built_in".to_owned(),
+            base_url: String::new(),
+            enabled: true,
+            has_key: false,
+            kind: "builtin".to_owned(),
         })
         .collect()
 }
@@ -391,6 +452,72 @@ pub fn listen_menu(handler: impl Fn(String) + 'static) {
 
 pub async fn models_list() -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     invoke_value("models_list", &()).await
+}
+
+pub async fn providers_list() -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    invoke_value("providers_list", &()).await
+}
+
+pub async fn custom_provider_save(
+    draft: &CustomProviderDraft,
+) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    let models = if draft.models_path.trim().is_empty() {
+        serde_json::json!({ "kind": "static" })
+    } else {
+        serde_json::json!({
+            "kind": "live",
+            "path": draft.models_path.trim(),
+            "list_key": "data",
+            "id_key": "id",
+            "label_key": "name"
+        })
+    };
+    let auth = match draft.auth.as_str() {
+        "header" => serde_json::json!({ "kind": "header", "name": draft.auth_header.trim() }),
+        "x_api_key" => serde_json::json!({ "kind": "x_api_key" }),
+        "none" => serde_json::json!({ "kind": "none" }),
+        _ => serde_json::json!({ "kind": "bearer" }),
+    };
+    let fallback: Vec<String> = draft
+        .model_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let spec = serde_json::json!({
+        "id": draft.id.trim(),
+        "name": draft.name.trim(),
+        "group": "custom",
+        "base_url": draft.base_url.trim(),
+        "protocol": draft.protocol,
+        "auth": auth,
+        "extra_headers": [],
+        "models": models,
+        "fallback_models": fallback,
+        "models_dev_key": serde_json::Value::Null,
+        "reasoning": { "kind": "none" },
+        "reasoning_delta_fields": [],
+        "credential_key": draft.id.trim(),
+        "env_var": serde_json::Value::Null,
+        "send_version": draft.protocol == "anthropic_messages",
+        "context_window": serde_json::Value::Null,
+        "max_output": serde_json::Value::Null,
+        "notes_url": serde_json::Value::Null
+    });
+    invoke_value("custom_provider_save", &serde_json::json!({ "spec": spec })).await
+}
+
+pub async fn custom_provider_delete(id: &str) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    invoke_value("custom_provider_delete", &serde_json::json!({ "id": id })).await
+}
+
+pub async fn provider_enable(id: &str, enabled: bool) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
+    invoke_value(
+        "provider_enable",
+        &serde_json::json!({ "id": id, "enabled": enabled }),
+    )
+    .await
 }
 
 pub async fn project_pick() -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
