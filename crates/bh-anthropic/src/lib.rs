@@ -214,6 +214,7 @@ impl AnthropicProvider {
         beta: bool,
     ) -> Result<Self, ProviderError> {
         let endpoint = messages_endpoint(&config.base_url)?;
+        let reasoning_origin = reasoning_origin_for(&endpoint, config)?;
         let extra_headers = extra_header_map(&config.extra_headers)?;
         let http = client_builder(&endpoint, config.timeouts.connect)
             .build()
@@ -225,16 +226,13 @@ impl AnthropicProvider {
             header,
             secret,
             beta,
-            dialect: Dialect::of(config.kind),
+            dialect: Dialect::of(reasoning_origin.kind),
             extra_headers,
             send_version: config.send_version,
             capabilities_override: config.capabilities_override.clone(),
             retry: config.retry,
             timeouts: config.timeouts,
-            reasoning_origin: ReasoningOrigin {
-                kind: config.kind,
-                origin: config.origin.clone(),
-            },
+            reasoning_origin,
         })
     }
 
@@ -413,6 +411,34 @@ impl Provider for AnthropicProvider {
             ))
         })
     }
+}
+
+fn reasoning_origin_for(
+    endpoint: &Url,
+    config: &AnthropicConfig,
+) -> Result<ReasoningOrigin, ProviderError> {
+    let serialized = endpoint.origin().ascii_serialization();
+    let origin = (serialized != ANTHROPIC_API_URL).then_some(serialized);
+    let kind = if origin.is_some() {
+        ProviderKind::Compatible
+    } else {
+        ProviderKind::Anthropic
+    };
+    let shown_origin = origin.as_deref().unwrap_or(ANTHROPIC_API_URL);
+    if config.kind != kind {
+        return Err(ProviderError::InvalidRequest {
+            reason: format!(
+                "provider kind {:?} does not match base URL origin {shown_origin}, which requires {kind:?}",
+                config.kind
+            ),
+        });
+    }
+    if config.origin.is_some() && config.origin != origin {
+        return Err(ProviderError::InvalidRequest {
+            reason: format!("configured origin does not match base URL origin {shown_origin}"),
+        });
+    }
+    Ok(ReasoningOrigin { kind, origin })
 }
 
 fn extra_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, ProviderError> {
