@@ -38,6 +38,22 @@ impl std::fmt::Debug for Credential {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct CompatCredential {
+    pub key: String,
+    pub origin: Option<String>,
+}
+
+impl std::fmt::Debug for CompatCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompatCredential")
+            .field("key", &"<redacted>")
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInState {
     pub account_label: Option<String>,
@@ -103,7 +119,45 @@ enum Wire {
     },
     ApiKey {
         key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
+}
+
+const COMPAT_SLUG_MAX_BYTES: usize = 40;
+
+fn validate_compat_slug(slug: &str) -> Result<(), AuthError> {
+    let bytes = slug.as_bytes();
+    let well_formed = matches!(bytes.first(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.len() <= COMPAT_SLUG_MAX_BYTES
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if well_formed {
+        Ok(())
+    } else {
+        Err(AuthError::configuration(
+            "a provider slug must start with a lowercase letter or digit and hold at most 40 lowercase letters, digits or hyphens",
+        ))
+    }
+}
+
+fn decode(secret: &str) -> Result<Wire, AuthError> {
+    serde_json::from_str(secret).map_err(|error| {
+        AuthError::new(
+            AuthErrorKind::Store,
+            format!("the stored credential is unreadable: {error}"),
+        )
+    })
+}
+
+fn encode(wire: &Wire) -> Result<String, AuthError> {
+    serde_json::to_string(wire).map_err(|error| {
+        AuthError::new(
+            AuthErrorKind::Store,
+            format!("the credential could not be encoded: {error}"),
+        )
+    })
 }
 
 pub struct CredentialStore {
@@ -130,13 +184,7 @@ impl CredentialStore {
         let Some(secret) = self.backend.read(&Self::user(provider, mode))? else {
             return Ok(None);
         };
-        let wire: Wire = serde_json::from_str(&secret).map_err(|error| {
-            AuthError::new(
-                AuthErrorKind::Store,
-                format!("the stored credential is unreadable: {error}"),
-            )
-        })?;
-        Ok(Some(match wire {
+        Ok(Some(match decode(&secret)? {
             Wire::OAuth {
                 access,
                 refresh,
@@ -150,7 +198,7 @@ impl CredentialStore {
                 account_label,
                 account_id,
             }),
-            Wire::ApiKey { key } => Credential::ApiKey(key),
+            Wire::ApiKey { key, .. } => Credential::ApiKey(key),
         }))
     }
 
@@ -168,31 +216,61 @@ impl CredentialStore {
                 account_label: tokens.account_label.clone(),
                 account_id: tokens.account_id.clone(),
             },
-            Credential::ApiKey(key) => Wire::ApiKey { key: key.clone() },
+            Credential::ApiKey(key) => Wire::ApiKey {
+                key: key.clone(),
+                origin: None,
+            },
         };
         let mut wire = wire;
-        let mut secret = serde_json::to_string(&wire).map_err(|error| {
-            AuthError::new(
-                AuthErrorKind::Store,
-                format!("the credential could not be encoded: {error}"),
-            )
-        })?;
+        let mut secret = encode(&wire)?;
         if secret.len() > MAX_SECRET_BYTES
             && let Wire::OAuth { access, .. } = &mut wire
         {
             *access = None;
-            secret = serde_json::to_string(&wire).map_err(|error| {
-                AuthError::new(
-                    AuthErrorKind::Store,
-                    format!("the credential could not be encoded: {error}"),
-                )
-            })?;
+            secret = encode(&wire)?;
         }
         self.backend.write(&Self::user(provider, mode), &secret)
     }
 
     pub fn delete(&self, provider: ProviderId, mode: Mode) -> Result<(), AuthError> {
         self.backend.erase(&Self::user(provider, mode))
+    }
+
+    fn compat_user(slug: &str) -> Result<String, AuthError> {
+        validate_compat_slug(slug)?;
+        Ok(format!("compat:{slug}:{}", Mode::ApiKey.as_str()))
+    }
+
+    pub fn get_compat(&self, slug: &str) -> Result<Option<CompatCredential>, AuthError> {
+        let Some(secret) = self.backend.read(&Self::compat_user(slug)?)? else {
+            return Ok(None);
+        };
+        match decode(&secret)? {
+            Wire::ApiKey { key, origin } => Ok(Some(CompatCredential { key, origin })),
+            Wire::OAuth { .. } => Err(AuthError::new(
+                AuthErrorKind::Store,
+                "the stored credential for this provider is not an api key",
+            )),
+        }
+    }
+
+    pub fn set_compat(&self, slug: &str, key: &str, origin: Option<&str>) -> Result<(), AuthError> {
+        let user = Self::compat_user(slug)?;
+        let secret = encode(&Wire::ApiKey {
+            key: key.to_owned(),
+            origin: origin.map(str::to_owned),
+        })?;
+        if secret.len() > MAX_SECRET_BYTES {
+            return Err(AuthError::new(
+                AuthErrorKind::Store,
+                format!("the api key and origin exceed the {MAX_SECRET_BYTES} byte store limit"),
+            ));
+        }
+        self.backend.write(&user, &secret)
+    }
+
+    pub fn delete_compat(&self, slug: &str) -> Result<(), AuthError> {
+        self.backend.erase(&Self::compat_user(slug)?)
     }
 
     pub fn state(

@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub use endpoints::ProviderId;
-pub use store::{Credential, CredentialStore, Mode, SignInState};
+pub use store::{CompatCredential, Credential, CredentialStore, Mode, SignInState};
 pub use token::Tokens;
 
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
