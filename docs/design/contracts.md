@@ -217,7 +217,7 @@ pub enum ReasoningStyle { #[default] None, EffortField(String), NestedEffort(Str
 - `base_url` is longer than 2048 bytes, is not printable ASCII, has a query, fragment, backslash or userinfo, has an unsafe path (see below), has a malformed host or a port outside 1..=65535, or uses a scheme other than `https`. `http` is accepted only for a loopback host: `localhost`, an IPv4 address in `127.0.0.0/8` or `[::1]`.
 - `AuthStyle::Header { name }` or an `extra_headers` name is not an RFC 9110 token of at most 128 bytes.
 - an `extra_headers` name is one the HTTP client manages: `host`, `content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`, `trailer`, `upgrade`, `proxy-authorization`, or any name starting with `x-forwarded-` (case-insensitive).
-- the `AuthStyle::Header` name is one of those client-managed names, or `content-type` or `accept`, which the adapter sets on every request (case-insensitive).
+- the `AuthStyle::Header` name is one of those client-managed names, or `content-type` or `accept`, which the adapter sets on every request, or `authorization`, which `AuthStyle::Bearer` covers (case-insensitive).
 - an `extra_headers` name contains `auth`, `key`, `token`, `secret`, `cookie`, `session`, `pass`, `pwd`, `credential`, `sig`, `jwt` or `bearer` (case-insensitive substring), or equals the `AuthStyle::Header` name. Secrets live only in the credential store under `credential_key`. Substring matching also refuses some harmless names such as `x-passthrough`; `http-referer`, `x-title`, `anthropic-version` and `openai-organization` pass.
 - an `extra_headers` value is longer than 1024 bytes or holds bytes other than tab and printable ASCII.
 - `auth` is `AuthStyle::None` and `group` is not `Local`.

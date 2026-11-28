@@ -136,6 +136,10 @@ pub enum SpecError {
         "header {name:?} is managed by the HTTP client or the adapter and must not be set in the spec"
     )]
     ReservedHeader { name: String },
+    #[error(
+        "a custom auth header must not be named Authorization; use the bearer style for Authorization"
+    )]
+    AuthorizationHeader,
     #[error("only local providers may skip authentication")]
     UnauthenticatedRemote,
     #[error(
@@ -157,6 +161,9 @@ impl ProviderSpec {
         validate_base_url(&self.base_url)?;
         if let AuthStyle::Header { name } = &self.auth {
             validate_header_name(name)?;
+            if name.eq_ignore_ascii_case("authorization") {
+                return Err(SpecError::AuthorizationHeader);
+            }
             if is_reserved_header(name) || is_adapter_header(name) {
                 return Err(SpecError::ReservedHeader { name: name.clone() });
             }
