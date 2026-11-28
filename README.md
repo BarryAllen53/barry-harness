@@ -11,7 +11,7 @@ The desktop app is built with [Tauri 2](https://tauri.app) and a [Leptos](https:
 
 - **Four providers behind one interface.** Anthropic Messages API, OpenAI Responses API, Gemini API and the local Antigravity hub, each as its own crate implementing the `Provider` trait.
 - **Sign in or bring a key.** OAuth 2.0 with PKCE for Claude, ChatGPT and Google accounts, including a paste-code flow for Claude, or API keys entered in the app or read from environment variables. Tokens refresh automatically.
-- **Bring your own provider.** Six ready-made gateways, two local servers and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol. A key is stored for the host you entered it for and is never sent to another one.
+- **Bring your own provider.** Nine ready-made gateways, two local servers and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol. A key is stored for the host you entered it for and is never sent to another one.
 - **Streaming with reasoning.** Text and thinking stream as they arrive. Reasoning blocks are replayed to the provider byte for byte on follow-up turns, and blocks from another provider are left out.
 - **Prompt caching.** Anthropic cache breakpoints are planned from the request structure so the cached prefix stays byte-stable across turns; cache reads, writes and the hit ratio are reported.
 - **Resilient transport.** rustls TLS, HTTP/2, bounded retries with exponential backoff and jitter, `Retry-After` support, connect, first-event and idle timeouts, and cancellation that aborts the request.
@@ -85,6 +85,9 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | Google | First party | Gemini API | API key or Google sign-in |
 | Antigravity | Local | Antigravity hub | none, talks to the local server |
 | OpenRouter | Gateway | OpenAI chat | `OPENROUTER_API_KEY` or a key in Settings |
+| OpenCode | Gateway | OpenAI chat | `OPENCODE_API_KEY` |
+| OpenKodo | Gateway | OpenAI chat | `OPENKODO_API_KEY` |
+| OpenKodo Claude | Gateway | Anthropic messages | `OPENKODO_API_KEY` |
 | Groq | Gateway | OpenAI chat | `GROQ_API_KEY` |
 | DeepSeek | Gateway | OpenAI chat | `DEEPSEEK_API_KEY` |
 | Mistral | Gateway | OpenAI chat | `MISTRAL_API_KEY` |
@@ -94,6 +97,8 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | LM Studio | Local | OpenAI chat | none |
 
 A gateway lists its own models when it is enabled and keyed; when that request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
+
+OpenCode serves each model through one API family: a key lists its models and reaches the paid models, but its free-tier models answer only inside OpenCode itself and the API answers `429` elsewhere. A model a gateway does not route on that endpoint comes back as the provider's own error, in the transcript, unchanged. OpenKodo answers on both the chat and the Anthropic endpoint, hence the two rows.
 
 To add your own provider, fill in the id, the display name, the base URL, the protocol, the header that carries the key, and either the path that lists models or a comma separated list of model ids. Ids are lowercase letters, digits and hyphens. Base URLs must be https unless the host is loopback, a keyless provider must be in the local group, and a custom auth header must not be named `Authorization`: use the bearer style for that. The provider definition lives in `settings.json`; the key does not.
 

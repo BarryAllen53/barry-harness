@@ -61,6 +61,12 @@ fn fallback(mut spec: ProviderSpec, models: &[&str]) -> ProviderSpec {
 }
 
 pub fn ready() -> Vec<ProviderSpec> {
+    let mut specs = gateways();
+    specs.extend(locals());
+    specs
+}
+
+fn gateways() -> Vec<ProviderSpec> {
     vec![
         notes(
             catalog(
@@ -122,6 +128,49 @@ pub fn ready() -> Vec<ProviderSpec> {
             ),
             "https://docs.together.ai",
         ),
+        notes(
+            env(
+                gateway(
+                    "opencode",
+                    "OpenCode",
+                    "https://opencode.ai/inference/openai/v1",
+                ),
+                "OPENCODE_API_KEY",
+            ),
+            "https://opencode.ai/docs/console/api/inference",
+        ),
+        notes(
+            env(
+                gateway("openkodo", "OpenKodo", "https://api.openkodo.dev/v1"),
+                "OPENKODO_API_KEY",
+            ),
+            "https://openkodo.dev",
+        ),
+        notes(
+            env(
+                ProviderSpec {
+                    protocol: Protocol::AnthropicMessages,
+                    models: ModelSource::Live {
+                        path: "/v1/models".to_owned(),
+                        list_key: "data".to_owned(),
+                        id_key: "id".to_owned(),
+                        label_key: Some("name".to_owned()),
+                    },
+                    ..gateway(
+                        "openkodo-anthropic",
+                        "OpenKodo Claude",
+                        "https://api.openkodo.dev",
+                    )
+                },
+                "OPENKODO_API_KEY",
+            ),
+            "https://openkodo.dev",
+        ),
+    ]
+}
+
+fn locals() -> Vec<ProviderSpec> {
+    vec![
         notes(
             fallback(
                 local("ollama", "Ollama", "http://127.0.0.1:11434/v1"),

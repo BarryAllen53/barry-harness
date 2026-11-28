@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Configurable providers: six ready-made gateways (OpenRouter, Groq, DeepSeek, Mistral, xAI, Together), two local servers (Ollama, LM Studio) and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol.
+- Configurable providers: ready-made gateways (OpenRouter, OpenCode, OpenKodo on both its chat and its Anthropic endpoint, Groq, DeepSeek, Mistral, xAI, Together), two local servers (Ollama, LM Studio) and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol.
 - `crates/bh-compat`: builds an adapter from a provider definition, lists that provider's models from its own endpoint with a static fallback, and refuses a stored key that belongs to another origin.
 - Provider management in Settings: enable a provider, save or remove its key, add a provider of your own and delete one. The model picker groups its options by where the provider comes from.
 - Model catalog: configurable providers list their models live, fall back to models.dev and then to their static list, and the result is cached for ten minutes and dropped when a key changes.
