@@ -106,8 +106,9 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn settings_set(
     state: State<'_, AppState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> Result<Settings, ErrorEnvelope> {
+    providers::adopt(&mut settings);
     state.replace_settings(settings)?;
     Ok(state.settings())
 }

@@ -53,6 +53,16 @@ pub fn spec_for(settings: &Settings, id: &str) -> Option<ProviderSpec> {
         .filter(|spec| spec.id == id)
 }
 
+pub fn adopt(settings: &mut Settings) {
+    let id = settings.provider.clone();
+    if id == ANTIGRAVITY || provider_id(&id).is_some() || spec_for(settings, &id).is_some() {
+        if !settings.enabled_providers.contains(&id) {
+            settings.enabled_providers.push(id.clone());
+        }
+        settings.disabled_providers.retain(|entry| *entry != id);
+    }
+}
+
 pub fn provider_group(id: &str) -> &'static str {
     match id {
         "anthropic" | "openai" | "gemini" => "lab",
@@ -562,6 +572,31 @@ mod tests {
             session_header: None,
             notes_url: None,
         }
+    }
+
+    #[test]
+    fn choosing_a_model_keeps_its_provider_switched_on() {
+        let mut settings = Settings {
+            provider: "opencode-go".to_owned(),
+            ..Settings::default()
+        };
+        super::adopt(&mut settings);
+        assert!(
+            settings
+                .enabled_providers
+                .contains(&"opencode-go".to_owned())
+        );
+        assert!(
+            !settings
+                .disabled_providers
+                .contains(&"opencode-go".to_owned())
+        );
+        let mut stale = Settings {
+            provider: "opencode-gone".to_owned(),
+            ..Settings::default()
+        };
+        super::adopt(&mut stale);
+        assert_eq!(stale.enabled_providers, Vec::<String>::new());
     }
 
     #[test]
