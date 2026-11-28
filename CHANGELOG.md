@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OpenCode is reachable on both of its families, the chat endpoint and the Anthropic messages endpoint, from one stored key.
 - Gateway reasoning streams into the reasoning pane: the gateways that report `reasoning_content` say so in their definition, so a thinking-heavy model shows its thought instead of an empty answer.
 - Saving a key for a provider also switches that provider on, so its models appear without a second step.
+- Per-model limits from the gateway's model list: the picker shows each context window and a turn uses the model's own output limit instead of a fixed default, and the reasoning levels the list names become the effort menu.
+- Gateways that publish reasoning levels accept `reasoning_effort`, which the OpenCode and OpenKodo entries now send.
 - `crates/bh-compat`: builds an adapter from a provider definition, lists that provider's models from its own endpoint with a static fallback, and refuses a stored key that belongs to another origin.
 - Provider management in Settings: enable a provider, save or remove its key, add a provider of your own and delete one. The model picker groups its options by where the provider comes from.
 - Model catalog: configurable providers list their models live, fall back to models.dev and then to their static list, and the result is cached for ten minutes and dropped when a key changes.

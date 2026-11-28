@@ -185,6 +185,8 @@ pub async fn send_prompt(
         });
     }
     let capabilities = provider.capabilities(&settings.model);
+    let max_output_tokens = crate::catalog::output_limit(&settings.provider, &settings.model)
+        .unwrap_or(capabilities.max_output_tokens);
     let system = system_prompt(&settings);
     let cache = bh_anthropic::plan_cache(&[], &system, &ticket.history, &capabilities.cache);
     let request = ProviderRequest {
@@ -192,7 +194,7 @@ pub async fn send_prompt(
         system,
         messages: ticket.history,
         tools: Vec::new(),
-        max_output_tokens: capabilities.max_output_tokens,
+        max_output_tokens,
         reasoning: ReasoningConfig {
             effort: parse_effort(&settings.effort),
             display: ReasoningDisplay::Summarized,

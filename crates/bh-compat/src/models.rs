@@ -19,6 +19,9 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ListedModel {
     pub id: String,
     pub label: String,
+    pub context_window: Option<u32>,
+    pub max_output: Option<u32>,
+    pub efforts: Vec<String>,
 }
 
 pub async fn list_models(
@@ -147,6 +150,15 @@ fn parse(body: &[u8], list_key: &str, id_key: &str, label_key: Option<&str>) -> 
             Some(ListedModel {
                 id: id.to_owned(),
                 label,
+                context_window: number(
+                    item,
+                    &["context_window", "context_length", "max_context_length"],
+                )
+                .or_else(|| nested_number(item, "limit", "context")),
+                max_output: number(item, &["max_output_tokens", "max_completion_tokens"])
+                    .or_else(|| nested_number(item, "limit", "output"))
+                    .or_else(|| nested_number(item, "top_provider", "max_completion_tokens")),
+                efforts: efforts_of(item),
             })
         })
         .collect()
@@ -158,7 +170,44 @@ fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
         .map(|id| ListedModel {
             id: id.clone(),
             label: id.clone(),
+            context_window: spec.context_window,
+            max_output: spec.max_output,
+            efforts: Vec::new(),
         })
+        .collect()
+}
+
+fn number(item: &serde_json::Value, names: &[&str]) -> Option<u32> {
+    names
+        .iter()
+        .find_map(|name| item.get(name))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+fn nested_number(item: &serde_json::Value, object: &str, field: &str) -> Option<u32> {
+    item.get(object)?
+        .get(field)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+const KNOWN_EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn efforts_of(item: &serde_json::Value) -> Vec<String> {
+    let listed = item
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("reasoning"))
+        .and_then(|reasoning| reasoning.get("effort"))
+        .and_then(serde_json::Value::as_array);
+    let Some(listed) = listed else {
+        return Vec::new();
+    };
+    listed
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .filter(|effort| KNOWN_EFFORTS.contains(&effort.as_str()))
         .collect()
 }
 
@@ -233,7 +282,10 @@ mod tests {
             listed,
             [ListedModel {
                 id: "a-model".to_owned(),
-                label: "A Model".to_owned()
+                label: "A Model".to_owned(),
+                context_window: None,
+                max_output: None,
+                efforts: Vec::new(),
             }]
         );
     }
@@ -254,6 +306,37 @@ mod tests {
             .await
             .expect("an unreadable body falls back");
         assert_eq!(listed[0].id, "fallback");
+    }
+
+    #[test]
+    fn limits_and_efforts_are_read_from_the_list_entry() {
+        let body = serde_json::json!({
+            "data": [
+                {
+                    "id": "glm-5.3",
+                    "name": "GLM-5.3",
+                    "limit": { "context": 1_000_000, "output": 131_072 },
+                    "capabilities": { "reasoning": { "effort": ["low", "high", "max"] } }
+                },
+                {
+                    "id": "plain",
+                    "limit": { "context": 200_000 },
+                    "max_output_tokens": 8192
+                }
+            ]
+        });
+        let listed = super::parse(
+            &serde_json::to_vec(&body).unwrap(),
+            "data",
+            "id",
+            Some("name"),
+        );
+        assert_eq!(listed[0].context_window, Some(1_000_000));
+        assert_eq!(listed[0].max_output, Some(131_072));
+        assert_eq!(listed[0].efforts, ["low", "high", "max"]);
+        assert_eq!(listed[1].context_window, Some(200_000));
+        assert_eq!(listed[1].max_output, Some(8_192));
+        assert_eq!(listed[1].efforts, Vec::<String>::new());
     }
 
     #[tokio::test]

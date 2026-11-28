@@ -71,6 +71,11 @@ fn reasoning_delta(mut spec: ProviderSpec, field: &str) -> ProviderSpec {
     spec
 }
 
+fn effort_field(mut spec: ProviderSpec, field: &str) -> ProviderSpec {
+    spec.reasoning = ReasoningStyle::EffortField(field.to_owned());
+    spec
+}
+
 pub fn ready() -> Vec<ProviderSpec> {
     let mut specs = gateways();
     specs.extend(open_code());
@@ -150,13 +155,16 @@ fn open_code() -> Vec<ProviderSpec> {
     vec![
         notes(
             env(
-                reasoning_delta(
-                    gateway(
-                        "opencode",
-                        "OpenCode",
-                        "https://opencode.ai/inference/openai/v1",
+                effort_field(
+                    reasoning_delta(
+                        gateway(
+                            "opencode",
+                            "OpenCode",
+                            "https://opencode.ai/inference/openai/v1",
+                        ),
+                        "reasoning_content",
                     ),
-                    "reasoning_content",
+                    "reasoning_effort",
                 ),
                 "OPENCODE_API_KEY",
             ),
@@ -164,16 +172,19 @@ fn open_code() -> Vec<ProviderSpec> {
         ),
         notes(
             env(
-                reasoning_delta(
-                    session(
-                        gateway(
-                            "opencode-go",
-                            "OpenCode Go",
-                            "https://opencode.ai/inference/go/openai/v1",
+                effort_field(
+                    reasoning_delta(
+                        session(
+                            gateway(
+                                "opencode-go",
+                                "OpenCode Go",
+                                "https://opencode.ai/inference/go/openai/v1",
+                            ),
+                            "x-opencode-session",
                         ),
-                        "x-opencode-session",
+                        "reasoning_content",
                     ),
-                    "reasoning_content",
+                    "reasoning_effort",
                 ),
                 "OPENCODE_API_KEY",
             ),
@@ -181,9 +192,12 @@ fn open_code() -> Vec<ProviderSpec> {
         ),
         notes(
             env(
-                reasoning_delta(
-                    gateway("openkodo", "OpenKodo", "https://api.openkodo.dev/v1"),
-                    "reasoning_content",
+                effort_field(
+                    reasoning_delta(
+                        gateway("openkodo", "OpenKodo", "https://api.openkodo.dev/v1"),
+                        "reasoning_content",
+                    ),
+                    "reasoning_effort",
                 ),
                 "OPENKODO_API_KEY",
             ),

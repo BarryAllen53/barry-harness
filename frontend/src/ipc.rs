@@ -194,6 +194,10 @@ pub struct ModelInfo {
     pub label: String,
     #[serde(default)]
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    #[serde(default)]
+    pub max_output: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

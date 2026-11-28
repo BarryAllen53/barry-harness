@@ -25,6 +25,8 @@ pub struct ModelInfo {
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
+    pub context_window: Option<u32>,
+    pub max_output: Option<u32>,
 }
 
 fn group_for(provider: &str) -> &'static str {
@@ -90,6 +92,8 @@ fn defaults(provider: ProviderId) -> Vec<ModelInfo> {
             id: (*id).to_owned(),
             label: (*label).to_owned(),
             efforts: efforts_for(name),
+            context_window: None,
+            max_output: None,
         })
         .collect()
 }
@@ -377,6 +381,8 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         id: model.id.clone(),
         label: quota_label(&model.label, model.quota.as_ref(), today),
         efforts: efforts_for(providers::ANTIGRAVITY),
+        context_window: None,
+        max_output: None,
     }
 }
 
@@ -543,6 +549,16 @@ async fn public_models_for(
                 .unwrap_or(id)
                 .to_owned(),
             efforts: efforts.to_vec(),
+            context_window: entry
+                .get("limit")
+                .and_then(|limit| limit.get("context"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
+            max_output: entry
+                .get("limit")
+                .and_then(|limit| limit.get("output"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok()),
         })
         .collect()
 }
@@ -585,6 +601,8 @@ fn parse_list(
                         id,
                         label,
                         efforts: efforts_for(provider),
+                        context_window: None,
+                        max_output: None,
                     })
                 })
                 .collect()
@@ -626,6 +644,19 @@ fn remember(provider: &str, models: &[ModelInfo]) {
             },
         );
     }
+}
+
+pub fn output_limit(provider: &str, model: &str) -> Option<u32> {
+    let cache = cache().lock().ok()?;
+    let entry = cache.get(provider)?;
+    if entry.at.elapsed() >= CACHE_TTL {
+        return None;
+    }
+    entry
+        .models
+        .iter()
+        .find(|listed| listed.id == model)?
+        .max_output
 }
 
 pub fn invalidate(provider: &str) {
@@ -701,7 +732,13 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
             group: group.to_owned(),
             id: model.id,
             label: model.label,
-            efforts: efforts.clone(),
+            efforts: if model.efforts.is_empty() {
+                efforts.clone()
+            } else {
+                model.efforts
+            },
+            context_window: model.context_window.or(spec.context_window),
+            max_output: model.max_output.or(spec.max_output),
         })
         .collect();
     if models.is_empty()
@@ -719,6 +756,8 @@ async fn compatible_models(state: &AppState, spec: &ProviderSpec) -> Vec<ModelIn
                 id: id.clone(),
                 label: id.clone(),
                 efforts: efforts.clone(),
+                context_window: spec.context_window,
+                max_output: spec.max_output,
             })
             .collect();
     }
@@ -825,6 +864,8 @@ mod tests {
             id: id.to_owned(),
             label: id.to_owned(),
             efforts: Vec::new(),
+            context_window: None,
+            max_output: None,
         }
     }
 
@@ -873,6 +914,20 @@ mod tests {
         assert_eq!(cached(provider), Some(models));
         invalidate(provider);
         assert!(cached(provider).is_none());
+    }
+
+    #[test]
+    fn the_output_limit_of_a_listed_model_is_read_back() {
+        let provider = "limit-test-provider";
+        invalidate(provider);
+        let mut listed = model(provider, "gateway", "glm-5.3");
+        listed.max_output = Some(131_072);
+        remember(provider, &[listed]);
+        assert_eq!(super::output_limit(provider, "glm-5.3"), Some(131_072));
+        assert_eq!(super::output_limit(provider, "missing"), None);
+        assert_eq!(super::output_limit("nothing-here", "glm-5.3"), None);
+        invalidate(provider);
+        assert_eq!(super::output_limit(provider, "glm-5.3"), None);
     }
 
     #[test]

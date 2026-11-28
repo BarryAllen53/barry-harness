@@ -87,7 +87,7 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | OpenRouter | Gateway | OpenAI chat | `OPENROUTER_API_KEY` or a key in Settings |
 | OpenCode | Gateway | OpenAI chat | `OPENCODE_API_KEY` |
 | OpenCode Claude | Gateway | Anthropic messages | `OPENCODE_API_KEY` with credit |
-| OpenCode Go | Gateway | OpenAI chat | `OPENCODE_API_KEY` with a Go subscription |
+| OpenCode Go | Gateway | OpenAI chat | `OPENCODE_API_KEY` with a Go subscription; models up to 1M context |
 | OpenKodo | Gateway | OpenAI chat | `OPENKODO_API_KEY` |
 | OpenKodo Claude | Gateway | Anthropic messages | `OPENKODO_API_KEY` |
 | Groq | Gateway | OpenAI chat | `GROQ_API_KEY` |
@@ -101,6 +101,8 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 A gateway lists its own models when it is enabled and keyed; when that request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
 
 OpenCode serves each model through one API family, so it has two entries: the chat one for the open models and the Claude one for the messages endpoint. Both read the same stored key, and so do the two OpenKodo entries. A key lists the candidates and reaches the paid models, but the free-tier models answer only inside OpenCode itself and the API answers `429` elsewhere; a workspace with no credit answers `402` on every paid model. The Go subscription has its own base URL and refuses a request that does not carry the `x-opencode-session` header, so the OpenCode Go entry sends one generated per conversation; it is not a credential and does not change between turns of that conversation.
+
+When the gateway publishes a model list with limits, the picker shows each model's context window and the request uses the gateway's own output limit instead of a default of 32k tokens: OpenCode Go publishes windows of a million tokens and outputs up to a million. The reasoning levels the list names appear in the effort menu and travel as `reasoning_effort`; a model that names none still accepts the field, one that names a set rejects a level outside it, so only the listed ones are offered.
 
 A gateway that reports `reasoning_content` next to the answer gets `reasoning_content` named in its definition, so the thinking streams into the reasoning pane instead of being dropped. A model that spends its whole output budget thinking shows what it thought rather than an empty answer. A model a gateway does not route on that endpoint comes back as the provider's own error, in the transcript, unchanged.
 

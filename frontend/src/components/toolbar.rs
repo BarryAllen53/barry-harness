@@ -28,6 +28,16 @@ fn provider_name(provider: &str) -> String {
     }
 }
 
+fn context_label(context: u32) -> String {
+    if context >= 1_000_000 {
+        format!("{:.1}M ctx", f64::from(context) / 1_000_000.0)
+    } else if context >= 1_000 {
+        format!("{}k ctx", context / 1_000)
+    } else {
+        format!("{context} ctx")
+    }
+}
+
 fn group_name(group: &str) -> &'static str {
     match group {
         "lab" => "First party",
@@ -132,11 +142,15 @@ pub fn ComposerToolbar(
                                             .into_iter()
                                             .map(|model| {
                                                 let value = format!("{}|{}", model.provider, model.id);
-                                                let text = format!(
+                                                let mut text = format!(
                                                     "{} / {}",
                                                     provider_name(&model.provider),
                                                     model.label
                                                 );
+                                                if let Some(context) = model.context_window {
+                                                    text.push_str(" · ");
+                                                    text.push_str(&context_label(context));
+                                                }
                                                 view! { <option value=value>{text}</option> }
                                             })
                                             .collect_view()}
