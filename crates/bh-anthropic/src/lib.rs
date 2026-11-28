@@ -13,7 +13,7 @@ use bh_provider::{
         bearer_header, client_builder, rate_limit_info, read_error_body, redact_exact,
         sensitive_header, transport, validate_base_url,
     },
-    parse_retry_after, retry,
+    parse_retry_after, redact_secrets, retry,
 };
 use bh_types::{Effort, ProviderKind, Stability, SystemSegment};
 use futures_util::{StreamExt, future::BoxFuture};
@@ -400,6 +400,7 @@ impl Provider for AnthropicProvider {
             let chunks = response
                 .bytes_stream()
                 .map(|chunk| chunk.map_err(transport));
+            let secret = self.secret.clone();
             Ok(provider_events(
                 chunks,
                 cancel,
@@ -408,8 +409,24 @@ impl Provider for AnthropicProvider {
                     idle: self.timeouts.idle,
                 },
                 self.reasoning_origin.clone(),
-            ))
+            )
+            .map(move |item| item.map_err(|error| redact_stream_error(error, &secret)))
+            .boxed())
         })
+    }
+}
+
+fn redact_stream_error(error: ProviderError, secret: &str) -> ProviderError {
+    let redact = |text: &str| redact_secrets(&redact_exact(text, secret));
+    match error {
+        ProviderError::Stream { kind, message } => ProviderError::Stream {
+            kind: redact(&kind),
+            message: redact(&message),
+        },
+        ProviderError::Protocol { message } => ProviderError::Protocol {
+            message: redact(&message),
+        },
+        other => other,
     }
 }
 

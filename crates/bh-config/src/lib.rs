@@ -82,16 +82,23 @@ impl Settings {
             self.font_scale = 1.0;
         }
         self.font_scale = self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
-        if !is_provider_id(&self.provider) {
-            DEFAULT_PROVIDER.clone_into(&mut self.provider);
-        }
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
+        if !self.defines_provider(&self.provider) {
+            tracing::warn!("the selected provider is not defined, falling back to the default");
+            DEFAULT_PROVIDER.clone_into(&mut self.provider);
+        }
         self
+    }
+
+    fn defines_provider(&self, id: &str) -> bool {
+        BUILT_IN_PROVIDERS.contains(&id)
+            || self.custom_providers.iter().any(|spec| spec.id == id)
+            || self.enabled_providers.iter().any(|enabled| enabled == id)
     }
 }
 
-fn is_provider_id(id: &str) -> bool {
+pub fn is_provider_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() <= MAX_PROVIDER_ID_LEN
         && bytes
@@ -104,19 +111,39 @@ fn is_provider_id(id: &str) -> bool {
 
 fn sanitized_custom_providers(specs: Vec<ProviderSpec>) -> Vec<ProviderSpec> {
     let mut seen: HashSet<String> = BUILT_IN_PROVIDERS.iter().map(|&id| id.to_owned()).collect();
-    specs
-        .into_iter()
-        .filter(|spec| spec.validate().is_ok() && seen.insert(spec.id.clone()))
-        .take(MAX_CUSTOM_PROVIDERS)
-        .collect()
+    let mut kept = Vec::new();
+    for (index, spec) in specs.into_iter().enumerate() {
+        if let Err(error) = spec.validate() {
+            tracing::warn!(index, %error, "dropping an invalid custom provider");
+        } else if !seen.insert(spec.id.clone()) {
+            tracing::warn!(index, "dropping a custom provider with a duplicate id");
+        } else if kept.len() == MAX_CUSTOM_PROVIDERS {
+            tracing::warn!(index, "dropping a custom provider beyond the limit");
+        } else {
+            kept.push(spec);
+        }
+    }
+    kept
 }
 
 fn sanitized_enabled_providers(ids: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
-    ids.into_iter()
-        .filter(|id| is_provider_id(id) && seen.insert(id.clone()))
-        .take(MAX_ENABLED_PROVIDERS)
-        .collect()
+    let mut kept = Vec::new();
+    for (index, id) in ids.into_iter().enumerate() {
+        if !is_provider_id(&id) {
+            tracing::warn!(
+                index,
+                "dropping an enabled provider entry that is not a valid id"
+            );
+        } else if !seen.insert(id.clone()) {
+            tracing::warn!(index, "dropping a duplicate enabled provider entry");
+        } else if kept.len() == MAX_ENABLED_PROVIDERS {
+            tracing::warn!(index, "dropping an enabled provider entry beyond the limit");
+        } else {
+            kept.push(id);
+        }
+    }
+    kept
 }
 
 fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
@@ -125,11 +152,23 @@ where
     T: DeserializeOwned,
 {
     let serde_json::Value::Array(items) = serde_json::Value::deserialize(deserializer)? else {
+        tracing::warn!("dropping a settings list that is not an array");
         return Ok(Vec::new());
     };
     Ok(items
         .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
+        .enumerate()
+        .filter_map(|(index, item)| {
+            serde_json::from_value(item)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        index,
+                        category = ?error.classify(),
+                        "dropping a settings list entry that cannot be read"
+                    );
+                })
+                .ok()
+        })
         .collect())
 }
 

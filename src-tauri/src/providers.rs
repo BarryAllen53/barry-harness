@@ -16,11 +16,28 @@ pub const OPENAI_KEY_VARIABLE: &str = "OPENAI_API_KEY";
 pub const GEMINI_KEY_VARIABLE: &str = "GEMINI_API_KEY";
 pub const ANTIGRAVITY: &str = "antigravity";
 
-pub fn provider_id(settings: &Settings) -> ProviderId {
+pub fn provider_id(settings: &Settings) -> Result<ProviderId, ErrorEnvelope> {
     match settings.provider.as_str() {
-        "openai" => ProviderId::OpenAi,
-        "gemini" => ProviderId::Gemini,
-        _ => ProviderId::Anthropic,
+        "anthropic" => Ok(ProviderId::Anthropic),
+        "openai" => Ok(ProviderId::OpenAi),
+        "gemini" => Ok(ProviderId::Gemini),
+        other => Err(not_configured(other)),
+    }
+}
+
+fn not_configured(id: &str) -> ErrorEnvelope {
+    let message = if bh_config::is_provider_id(id) {
+        format!("Provider '{id}' is not configured.")
+    } else {
+        "The selected provider is not configured.".to_owned()
+    };
+    ErrorEnvelope {
+        code: ErrorCode::InvalidRequest,
+        message,
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "provider".to_owned(),
     }
 }
 
@@ -31,7 +48,7 @@ pub async fn resolve(
     if settings.provider == ANTIGRAVITY {
         return antigravity().await;
     }
-    let id = provider_id(settings);
+    let id = provider_id(settings)?;
     let (oauth, unrefreshable) = match bh_auth::usable_tokens(store, id).await {
         Ok(tokens) => (tokens, None),
         Err(error) if error.kind == AuthErrorKind::Configuration => {
