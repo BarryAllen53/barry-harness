@@ -70,6 +70,10 @@ Open a new terminal or sign out and back in so the app sees the variable. Withou
 
 Signing in with a Claude account uses the OAuth client of Anthropic's Claude Code command line. Claude subscription OAuth works with this identity, so on this path Barry Harness sends requests the way Claude Code does: it adds the system prompt line "You are Claude Code, Anthropic's official CLI for Claude." in front of your own system prompt and sends the `claude-cli` user agent together with the OAuth beta headers. Barry Harness is not an official Claude client and is not affiliated with or endorsed by Anthropic. You are responsible for making sure this use complies with Anthropic's terms for your plan. With an Anthropic API key none of this applies: requests carry only your own system prompt and the `BarryHarness/<version>` user agent.
 
+### Model list
+
+The Claude, ChatGPT, OpenAI, Gemini and Antigravity entries list only the models your signed-in account or saved API key can use right now, read from the provider itself; an expiring sign-in is refreshed before the list is read. There is no built-in or public fallback list: when an account cannot be listed its provider shows no models, and the provider status the backend keeps names the reason, for example that you need to sign in again (the picker does not show that status yet). The last list of each Claude, ChatGPT, OpenAI or Gemini account is kept in `%APPDATA%\BarryHarness\catalog-cache.json` for up to seven days and offered, marked stale, until a fresh one arrives; it holds model ids, names and limits only, under a hashed account fingerprint.
+
 ### Antigravity
 
 Select **Antigravity** as the provider while Antigravity is running and signed in. Barry Harness finds its local language server through `%USERPROFILE%\.gemini\antigravity\daemon\hub_*.json` and uses the account's model catalog; it never reads Google credentials. See [docs/design/antigravity.md](docs/design/antigravity.md).
@@ -97,7 +101,7 @@ The four providers below are part of the app. Open **Settings > Providers** to s
 | Ollama | Local | OpenAI chat | none |
 | LM Studio | Local | OpenAI chat | none |
 
-A gateway lists its own models when you switched it on, chose one of its models or saved a key for it. A key in the environment is only where the key comes from: it never switches a provider on by itself, so one `OPENCODE_API_KEY` does not bring in both OpenCode and OpenCode Go, and Settings shows it as the `environment` source. When the listing request fails the app falls back to the public catalog at [models.dev](https://models.dev), and to the ids written in the provider definition when even that is unavailable. The list is cached for ten minutes and dropped as soon as a key changes.
+A gateway lists its own models when you switched it on, chose one of its models or saved a key for it. A key in the environment is only where the key comes from: it never switches a provider on by itself, so one `OPENCODE_API_KEY` does not bring in both OpenCode and OpenCode Go, and Settings shows it as the `environment` source. When the listing request fails the app uses the ids written in the provider definition; the public catalog at [models.dev](https://models.dev) only fills in names and limits. The list is cached for ten minutes and dropped as soon as a key changes.
 
 OpenCode is one provider. It serves each model through one of three API families, so a provider definition can name extra routes next to its default: OpenCode's entry sends chat models to the chat endpoint, Claude models to the messages endpoint and GPT models to the responses endpoint, deciding per model from the `api` field of the model list. One key and one row, and a model never lands on an endpoint that cannot serve it. OpenCode Go is a separate provider with its own key, its own model list (`go/v1/models`) and its own endpoints, routed the same way: chat to `go/openai/v1`, messages to `go/anthropic`, responses to `go/openai/v1`. You can keep only that one switched on. The two OpenKodo entries share their key the same way.
 
@@ -117,6 +121,7 @@ To add your own provider, fill in the id, the display name, the base URL, the pr
 | --- | --- |
 | `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale, projects, the provider definitions you added and the ones you switched on. Never a key. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
+| `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each signed-in account: model ids, names and limits under a hashed account fingerprint. Never a key or token. |
 | `%LOCALAPPDATA%\BarryHarness\logs\` | Application log. Keys and tokens are never logged. |
 
 ## Command line

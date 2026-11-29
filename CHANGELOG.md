@@ -24,9 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gateways that publish reasoning levels accept `reasoning_effort`, which the OpenCode and OpenKodo entries now send.
 - `crates/bh-compat`: builds an adapter from a provider definition, lists that provider's models from its own endpoint with a static fallback, and refuses a stored key that belongs to another origin.
 - Provider management in Settings: enable a provider, save or remove its key, add a provider of your own and delete one. The model picker groups its options by where the provider comes from.
-- Model catalog: configurable providers list their models live, fall back to models.dev and then to their static list, and the result is cached for ten minutes and dropped when a key changes.
+- Model catalog: configurable providers list their models live and fall back to their static list; models.dev only fills in names and limits. The result is cached for ten minutes and dropped when a key changes.
 - `cargo xtask lint-secrets`, `cargo xtask selfcheck` and `cargo xtask smoke`; CI runs the offline self check.
 - `providers_list`, `custom_provider_save`, `custom_provider_delete` and `provider_enable` commands, granted in the main window capability.
+- `ModelInfo.stale`, the `models_refresh` and `provider_status` commands (status `ok`, `stale`, `needs_login`, `error` or `loading` with a message) and the `models-changed` event after a background list refresh. The frontend does not use them yet.
+- `%APPDATA%\BarryHarness\catalog-cache.json`: the last model list of each built-in account for up to seven days, keyed by a hashed account fingerprint and holding only model ids, names, efforts and limits.
+
+### Changed
+
+- The Claude, ChatGPT, OpenAI and Gemini model lists come only from the signed-in account or the saved API key: Anthropic active models with paging, the ChatGPT Codex list filtered by visibility, OpenAI chat models without a shutdown date, Gemini models that generate content with paging, and the Cloud Code list for a Google sign-in. The models.dev catalog and the curated default lists are no longer shown in their place; models.dev only fills in names and limits and, for OpenAI and Gemini API keys, drops models it marks deprecated.
+- A sign-in token is refreshed before it is used, once per provider even under concurrent calls; a passing outage keeps a token that has not expired, a refused refresh asks for a new sign-in, and a refused model list request (401 or 403) or turn (401) renews the sign-in once and retries.
 
 ## [0.1.0] - 2026-11-27
 
