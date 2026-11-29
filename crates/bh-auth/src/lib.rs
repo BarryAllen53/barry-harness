@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub use endpoints::ProviderId;
-pub use fingerprint::{FingerprintSalt, account_fingerprint};
+pub use fingerprint::{FingerprintSalt, account_fingerprint, compatible_fingerprint};
 pub use refresh::{Refresher, TokenVault};
 pub use store::{CompatCredential, Credential, CredentialStore, Mode, SignInState};
 pub use token::Tokens;

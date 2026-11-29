@@ -64,24 +64,48 @@ pub fn account_fingerprint(
             hasher.update(key.as_bytes());
         }
     }
-    Some(
-        hasher
-            .finalize()
-            .iter()
-            .take(12)
-            .fold(String::with_capacity(24), |mut hex, byte| {
-                hex.push(char::from(HEX[usize::from(byte >> 4)]));
-                hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
-                hex
-            }),
-    )
+    Some(short_hex(hasher))
+}
+
+pub fn compatible_fingerprint(
+    salt: &FingerprintSalt,
+    provider: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(salt.0);
+    hasher.update(b"barry-catalog-compatible\0");
+    hasher.update(provider.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(base_url.as_bytes());
+    match key {
+        Some(key) => {
+            hasher.update(b"\0api_key\0");
+            hasher.update(key.as_bytes());
+        }
+        None => hasher.update(b"\0keyless"),
+    }
+    short_hex(hasher)
+}
+
+fn short_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .take(12)
+        .fold(String::with_capacity(24), |mut hex, byte| {
+            hex.push(char::from(HEX[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
+            hex
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{FingerprintSalt, account_fingerprint};
+    use super::{FingerprintSalt, account_fingerprint, compatible_fingerprint};
     use crate::{Credential, ProviderId, Tokens};
 
     struct Scratch(PathBuf);
@@ -162,6 +186,38 @@ mod tests {
                 &Credential::ApiKey("sk-ant-2".to_owned())
             )
         );
+    }
+
+    #[test]
+    fn a_compatible_fingerprint_follows_the_provider_host_and_key_and_never_shows_them() {
+        let scratch = Scratch::new("compatible");
+        let salt = FingerprintSalt::load_or_create(&scratch.salt_path());
+        let base = "https://api.example.com/v1";
+        let first = compatible_fingerprint(&salt, "groq", base, Some("gsk_first"));
+        assert_eq!(
+            first,
+            compatible_fingerprint(&salt, "groq", base, Some("gsk_first"))
+        );
+        assert_eq!(first.len(), 24);
+        assert!(!first.contains("gsk"));
+        assert_ne!(
+            first,
+            compatible_fingerprint(&salt, "groq", base, Some("gsk_second"))
+        );
+        assert_ne!(
+            first,
+            compatible_fingerprint(&salt, "mistral", base, Some("gsk_first"))
+        );
+        assert_ne!(
+            first,
+            compatible_fingerprint(
+                &salt,
+                "groq",
+                "https://other.example.com/v1",
+                Some("gsk_first")
+            )
+        );
+        assert_ne!(first, compatible_fingerprint(&salt, "groq", base, None));
     }
 
     #[test]
