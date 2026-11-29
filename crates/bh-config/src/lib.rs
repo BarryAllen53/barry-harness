@@ -207,8 +207,28 @@ fn load_from(path: &Path) -> Settings {
     let Ok(text) = fs::read_to_string(path) else {
         return Settings::default();
     };
-    serde_json::from_str::<Settings>(&text)
-        .map_or_else(|_| Settings::default(), Settings::sanitized)
+    match serde_json::from_str::<Settings>(&text) {
+        Ok(settings) => settings.sanitized(),
+        Err(error) => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            let kept = path.with_extension(format!("unreadable-{stamp}.json"));
+            match fs::rename(path, &kept) {
+                Ok(()) => tracing::warn!(
+                    category = ?error.classify(),
+                    kept = %kept.display(),
+                    "the settings file could not be read and was set aside"
+                ),
+                Err(rename) => tracing::warn!(
+                    category = ?error.classify(),
+                    %rename,
+                    "the settings file could not be read or set aside"
+                ),
+            }
+            Settings::default()
+        }
+    }
 }
 
 fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
@@ -224,4 +244,42 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", temporary.display()))?;
     fs::rename(&temporary, path)
         .map_err(|error| format!("cannot replace {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{ProjectEntry, Settings, load_from, save_to};
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("bh-config-test-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_is_kept_aside_instead_of_overwritten() {
+        let directory = scratch("unreadable");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, "{ \"projects\": [ broken").unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        let mut settings = Settings::default();
+        settings.projects.push(ProjectEntry {
+            id: "p".to_owned(),
+            name: "p".to_owned(),
+            path: "p".to_owned(),
+        });
+        save_to(&path, &settings).unwrap();
+        let kept: Vec<String> = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| candidate != &path)
+            .map(|candidate| std::fs::read_to_string(candidate).unwrap())
+            .collect();
+        assert_eq!(kept, vec!["{ \"projects\": [ broken".to_owned()]);
+        std::fs::remove_dir_all(directory).ok();
+    }
 }

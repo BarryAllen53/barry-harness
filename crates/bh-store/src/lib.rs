@@ -42,6 +42,8 @@ struct Session {
     updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    detached: bool,
     messages: Vec<StoredMessage>,
 }
 
@@ -84,7 +86,20 @@ impl Store {
                 .map_err(|error| StoreError::Open(error.to_string()))?;
         }
         let data = match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(data) => data,
+                Err(error) => {
+                    let kept = path.with_extension(format!("unreadable-{}.json", now()));
+                    std::fs::rename(path, &kept)
+                        .map_err(|error| StoreError::Open(error.to_string()))?;
+                    tracing::warn!(
+                        category = ?error.classify(),
+                        kept = %kept.display(),
+                        "the session file could not be read and was set aside"
+                    );
+                    Data::default()
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(error) => return Err(StoreError::Open(error.to_string())),
         };
@@ -130,6 +145,7 @@ impl Store {
             created_at: now,
             updated_at: now,
             project: project.map(str::to_owned),
+            detached: false,
             messages: Vec::new(),
         });
         self.persist(&data)
@@ -147,7 +163,7 @@ impl Store {
         let mut data = self.lock();
         let index = entry_index(&mut data, session, title, now);
         let entry = &mut data.sessions[index];
-        if entry.title.is_empty() {
+        if entry.messages.is_empty() || entry.title.is_empty() {
             title.clone_into(&mut entry.title);
         }
         entry.updated_at = now;
@@ -178,8 +194,22 @@ impl Store {
             )));
         };
         entry.project = project.map(str::to_owned);
+        entry.detached = project.is_none();
         entry.updated_at = now();
         self.persist(&data)
+    }
+
+    pub fn adopt_project(&self, session: &str, project: &str) -> Result<bool, StoreError> {
+        let mut data = self.lock();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Ok(false);
+        };
+        if entry.project.is_some() || entry.detached {
+            return Ok(false);
+        }
+        entry.project = Some(project.to_owned());
+        self.persist(&data)?;
+        Ok(true)
     }
 
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
@@ -207,6 +237,7 @@ impl Store {
                 updated_at: entry.updated_at,
                 project: entry.project.clone(),
             })
+            .rev()
             .collect();
         summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
         summaries.truncate(limit);
@@ -245,6 +276,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         created_at: now,
         updated_at: now,
         project: None,
+        detached: false,
         messages: Vec::new(),
     });
     data.sessions.len() - 1
@@ -328,6 +360,68 @@ mod tests {
         store.create_session("s-1", "Second", Some("p")).unwrap();
         assert_eq!(store.list(10).unwrap().len(), 1);
         assert_eq!(store.view("s-1").unwrap().unwrap().title, "First");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside_instead_of_overwritten() {
+        let path = scratch();
+        std::fs::write(&path, "{ not json").unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.list(10).unwrap(), Vec::new());
+        store.create_session("s-1", "New", None).unwrap();
+        let directory = path.parent().unwrap();
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let kept: Vec<PathBuf> = std::fs::read_dir(directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate != &path
+                    && candidate
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with(&format!("{stem}.")))
+            })
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "{ not json");
+        std::fs::remove_file(&kept[0]).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sessions_changed_in_the_same_second_list_the_newest_first() {
+        let path = scratch();
+        let tied = r#"{"sessions":[{"id":"s-old","title":"Old","created_at":5,"updated_at":5,"messages":[]},{"id":"s-new","title":"New","created_at":5,"updated_at":5,"messages":[]}]}"#;
+        std::fs::write(&path, tied).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.list(10).unwrap()[0].id, "s-new");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn only_an_unbound_session_adopts_a_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-free", "", None).unwrap();
+        store.create_session("s-bound", "", Some("p-1")).unwrap();
+        store.create_session("s-none", "", Some("p-1")).unwrap();
+        store.set_project("s-none", None).unwrap();
+        assert!(store.adopt_project("s-free", "p-2").unwrap());
+        assert!(!store.adopt_project("s-bound", "p-2").unwrap());
+        assert!(!store.adopt_project("s-none", "p-2").unwrap());
+        assert!(!store.adopt_project("s-missing", "p-2").unwrap());
+        let reopened = Store::open(&path).unwrap();
+        let project = |id: &str| reopened.view(id).unwrap().unwrap().project;
+        assert_eq!(project("s-free").as_deref(), Some("p-2"));
+        assert_eq!(project("s-bound").as_deref(), Some("p-1"));
+        assert_eq!(project("s-none"), None);
+        assert!(!reopened.adopt_project("s-none", "p-2").unwrap());
+        store.set_project("s-none", Some("p-3")).unwrap();
+        assert_eq!(
+            store.view("s-none").unwrap().unwrap().project.as_deref(),
+            Some("p-3")
+        );
         std::fs::remove_file(path).ok();
     }
 
