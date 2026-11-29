@@ -71,11 +71,14 @@ fn names_another_volume(root: &Path, candidate: &Path) -> bool {
 }
 
 fn names_a_share(path: &Path) -> bool {
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix))
-            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    )
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => false,
+        Prefix::Verbatim(name) => !name.to_string_lossy().starts_with("Volume{"),
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_) => true,
+    }
 }
 
 fn leaves_through_a_link(path: &Path, hops: usize) -> bool {
