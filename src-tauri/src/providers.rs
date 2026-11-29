@@ -40,7 +40,6 @@ pub struct ProviderInfo {
     pub protocol: String,
     pub base_url: String,
     pub enabled: bool,
-    pub has_key: bool,
     pub key_source: Option<KeySource>,
     pub kind: String,
 }
@@ -491,7 +490,6 @@ pub fn list(state: &AppState) -> Vec<ProviderInfo> {
             protocol: "built_in".to_owned(),
             base_url: String::new(),
             enabled: true,
-            has_key: source.is_some(),
             key_source: source,
             kind: "builtin".to_owned(),
         });
@@ -526,7 +524,6 @@ fn describe(
         protocol: protocol_name(spec).to_owned(),
         base_url: spec.base_url.clone(),
         enabled: is_listed(settings, &spec.id, source),
-        has_key: source.is_some(),
         key_source: source,
         kind: if custom { "custom" } else { "preset" }.to_owned(),
     }
@@ -650,9 +647,27 @@ mod tests {
     use bh_compat::KeyState;
 
     use super::{
-        KeySource, built_in_name, is_listed, prepare, provider_group, provider_id, source_of,
-        spec_for,
+        KeySource, ProviderInfo, built_in_name, is_listed, prepare, provider_group, provider_id,
+        source_of, spec_for,
     };
+
+    #[test]
+    fn the_provider_wire_shape_names_the_key_source_only() {
+        let wire = serde_json::to_value(ProviderInfo {
+            id: "openrouter".to_owned(),
+            name: "OpenRouter".to_owned(),
+            group: "gateway".to_owned(),
+            protocol: "openai_chat".to_owned(),
+            base_url: "https://openrouter.ai/api/v1".to_owned(),
+            enabled: true,
+            key_source: Some(KeySource::Environment),
+            kind: "preset".to_owned(),
+        })
+        .expect("a provider serializes");
+        assert_eq!(wire["keySource"], "environment");
+        assert_eq!(wire["enabled"], true);
+        assert!(wire.get("hasKey").is_none());
+    }
 
     #[test]
     fn an_environment_key_is_a_source_but_never_switches_a_provider_on() {
