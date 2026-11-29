@@ -15,23 +15,89 @@ pub struct ErrorEnvelope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamFrame {
-    Batch { events: Vec<UiEvent> },
-    Closed { reason: CloseReason },
+    Batch {
+        events: Vec<UiEvent>,
+    },
+    Closed {
+        reason: CloseReason,
+    },
+    Approval {
+        call_id: String,
+        name: String,
+        preview: ToolPreview,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPreview {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolDecision {
+    Allow,
+    AllowSession,
+    Deny,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
-    TextDelta { index: u32, text: String },
-    ReasoningDelta { index: u32, text: String },
-    BlockDone { index: u32, block: CompletedBlock },
+    TextDelta {
+        index: u32,
+        text: String,
+    },
+    ReasoningDelta {
+        index: u32,
+        text: String,
+    },
+    BlockDone {
+        index: u32,
+        block: CompletedBlock,
+    },
+    ToolCall {
+        index: u32,
+        call_id: String,
+        name: String,
+        preview: ToolPreview,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        ok: bool,
+        preview: ToolPreview,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompletedBlock {
-    Text { text: String },
-    Reasoning { summary: String },
+    Text {
+        text: String,
+    },
+    Reasoning {
+        summary: String,
+    },
+    ToolUse {
+        call_id: String,
+        name: String,
+        input: String,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        ok: bool,
+        preview: ToolPreview,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,4 +106,25 @@ pub enum CloseReason {
     Completed { stop_reason: StopReason },
     Cancelled,
     Failed { error: ErrorEnvelope },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StreamFrame, ToolDecision, ToolPreview};
+
+    #[test]
+    fn the_wire_names_are_stable() {
+        assert_eq!(
+            serde_json::to_string(&ToolDecision::AllowSession).unwrap(),
+            "\"allow_session\""
+        );
+        let frame = StreamFrame::Approval {
+            call_id: "c1".to_owned(),
+            name: "write_file".to_owned(),
+            preview: ToolPreview::default(),
+        };
+        let json = serde_json::to_string(&frame).unwrap();
+        assert!(json.contains("\"type\":\"approval\""));
+        assert!(json.contains("\"call_id\":\"c1\""));
+    }
 }

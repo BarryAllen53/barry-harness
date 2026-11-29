@@ -44,6 +44,7 @@ impl TurnView {
                 self.outcome = Some(reason);
                 applied.closed = true;
             }
+            StreamFrame::Approval { .. } => {}
         }
         applied
     }
@@ -91,6 +92,7 @@ impl TurnView {
                         applied.reasoning_finished = true;
                         (BlockKind::Reasoning, summary)
                     }
+                    CompletedBlock::ToolUse { .. } | CompletedBlock::ToolResult { .. } => return,
                 };
                 self.blocks.insert(
                     index,
@@ -101,6 +103,7 @@ impl TurnView {
                     },
                 );
             }
+            UiEvent::ToolCall { .. } | UiEvent::ToolResult { .. } => {}
         }
     }
 

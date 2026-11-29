@@ -1,6 +1,6 @@
 use std::{mem, time::Duration};
 
-use bh_types::ipc::{CompletedBlock, StreamFrame, UiEvent};
+use bh_types::ipc::{CompletedBlock, StreamFrame, ToolPreview, UiEvent};
 use tokio::time::Instant;
 
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(16);
@@ -51,8 +51,20 @@ fn payload_len(event: &UiEvent) -> usize {
         UiEvent::BlockDone { block, .. } => match block {
             CompletedBlock::Text { text } => text.len(),
             CompletedBlock::Reasoning { summary } => summary.len(),
+            CompletedBlock::ToolUse { name, input, .. } => name.len() + input.len(),
+            CompletedBlock::ToolResult { preview, .. } => preview_len(preview),
         },
+        UiEvent::ToolCall { name, preview, .. } => name.len() + preview_len(preview),
+        UiEvent::ToolResult { name, preview, .. } => name.len() + preview_len(preview),
     }
+}
+
+fn preview_len(preview: &ToolPreview) -> usize {
+    preview.title.len()
+        + preview.path.as_ref().map_or(0, String::len)
+        + preview.command.as_ref().map_or(0, String::len)
+        + preview.diff.as_ref().map_or(0, String::len)
+        + preview.note.as_ref().map_or(0, String::len)
 }
 
 fn merge_into(last: Option<&mut UiEvent>, event: UiEvent) -> Option<UiEvent> {
