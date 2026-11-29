@@ -34,8 +34,14 @@ impl Conversations {
     }
 
     pub fn seed(&self, session: &str, messages: Vec<Message>) {
-        self.lock()
-            .insert(session.to_owned(), Conversation::seed(messages));
+        let mut conversations = self.lock();
+        if conversations
+            .get(session)
+            .is_some_and(Conversation::is_running)
+        {
+            return;
+        }
+        conversations.insert(session.to_owned(), Conversation::seed(messages));
     }
 }
 
@@ -111,5 +117,52 @@ impl<S: FrameSink> Drop for TurnGuard<S> {
         );
         let error = errors::internal(&self.correlation_id);
         self.close(Vec::new(), CloseReason::Failed { error });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::{ContentBlock, Message, ModelRef, ProviderKind, Role, TextBlock};
+
+    use super::Conversations;
+    use crate::session::Commit;
+
+    fn text(role: Role, text: &str) -> Message {
+        Message {
+            role,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: text.to_owned(),
+            })],
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn loading_a_session_does_not_replace_its_running_turn() {
+        let conversations = Conversations::default();
+        conversations.seed("s-1", vec![text(Role::User, "old")]);
+        let ticket = conversations
+            .lock()
+            .get_mut("s-1")
+            .unwrap()
+            .begin(
+                "next".to_owned(),
+                ModelRef {
+                    provider: ProviderKind::Anthropic,
+                    model: "m".to_owned(),
+                },
+            )
+            .unwrap();
+        conversations.seed("s-1", Vec::new());
+        let mut locked = conversations.lock();
+        let conversation = locked.get_mut("s-1").unwrap();
+        assert!(conversation.is_running());
+        assert_eq!(
+            conversation.finish(ticket.turn, vec![text(Role::Assistant, "done")]),
+            Commit::Appended
+        );
+        drop(locked);
+        conversations.seed("s-1", Vec::new());
+        assert!(!conversations.lock().get("s-1").unwrap().is_running());
     }
 }

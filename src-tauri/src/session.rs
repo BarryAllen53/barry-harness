@@ -79,6 +79,10 @@ impl Conversation {
         })
     }
 
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, TurnState::Running(_))
+    }
+
     pub fn cancel(&self) -> bool {
         match &self.state {
             TurnState::Running(running) => {
