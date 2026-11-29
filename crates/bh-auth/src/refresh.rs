@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tokio::sync::Mutex;
 
 use crate::{
@@ -10,6 +12,7 @@ const REFRESH_AHEAD_SECONDS: u64 = 120;
 pub trait TokenVault: Send + Sync {
     fn load(&self, provider: ProviderId) -> Result<Option<Tokens>, AuthError>;
     fn save(&self, provider: ProviderId, tokens: &Tokens) -> Result<(), AuthError>;
+    fn delete(&self, provider: ProviderId) -> Result<(), AuthError>;
 }
 
 impl TokenVault for CredentialStore {
@@ -23,11 +26,16 @@ impl TokenVault for CredentialStore {
     fn save(&self, provider: ProviderId, tokens: &Tokens) -> Result<(), AuthError> {
         self.set(provider, Mode::OAuth, &Credential::OAuth(tokens.clone()))
     }
+
+    fn delete(&self, provider: ProviderId) -> Result<(), AuthError> {
+        CredentialStore::delete(self, provider, Mode::OAuth)
+    }
 }
 
 pub struct Refresher {
     token_url: Option<String>,
     slots: [Mutex<Option<Tokens>>; 3],
+    revoked: [AtomicBool; 3],
 }
 
 impl Default for Refresher {
@@ -36,18 +44,27 @@ impl Default for Refresher {
     }
 }
 
+fn index(provider: ProviderId) -> usize {
+    match provider {
+        ProviderId::Anthropic => 0,
+        ProviderId::OpenAi => 1,
+        ProviderId::Gemini => 2,
+    }
+}
+
 impl Refresher {
     pub fn new() -> Self {
         Self {
             token_url: None,
             slots: Default::default(),
+            revoked: Default::default(),
         }
     }
 
     pub fn with_token_url(token_url: impl Into<String>) -> Self {
         Self {
             token_url: Some(token_url.into()),
-            slots: Default::default(),
+            ..Self::new()
         }
     }
 
@@ -56,7 +73,18 @@ impl Refresher {
         vault: &dyn TokenVault,
         provider: ProviderId,
     ) -> Result<Option<Tokens>, AuthError> {
-        let mut slot = self.slot(provider).lock().await;
+        let mut slot = self.slots[index(provider)].lock().await;
+        let outcome = self.usable(&mut slot, vault, provider).await;
+        self.note(provider, outcome.as_ref().map(|_| ()));
+        outcome
+    }
+
+    async fn usable(
+        &self,
+        slot: &mut Option<Tokens>,
+        vault: &dyn TokenVault,
+        provider: ProviderId,
+    ) -> Result<Option<Tokens>, AuthError> {
         let Some(current) = current(slot.as_ref(), vault, provider)? else {
             return Ok(None);
         };
@@ -84,7 +112,19 @@ impl Refresher {
         provider: ProviderId,
         rejected: &Tokens,
     ) -> Result<Tokens, AuthError> {
-        let mut slot = self.slot(provider).lock().await;
+        let mut slot = self.slots[index(provider)].lock().await;
+        let outcome = self.renewed(&mut slot, vault, provider, rejected).await;
+        self.note(provider, outcome.as_ref().map(|_| ()));
+        outcome
+    }
+
+    async fn renewed(
+        &self,
+        slot: &mut Option<Tokens>,
+        vault: &dyn TokenVault,
+        provider: ProviderId,
+        rejected: &Tokens,
+    ) -> Result<Tokens, AuthError> {
         let Some(current) = current(slot.as_ref(), vault, provider)? else {
             return Err(revoked(provider));
         };
@@ -98,15 +138,35 @@ impl Refresher {
         Ok(fresh)
     }
 
-    pub async fn forget(&self, provider: ProviderId) {
-        *self.slot(provider).lock().await = None;
+    pub async fn replace(
+        &self,
+        vault: &dyn TokenVault,
+        provider: ProviderId,
+        tokens: Option<&Tokens>,
+    ) -> Result<(), AuthError> {
+        let mut slot = self.slots[index(provider)].lock().await;
+        *slot = None;
+        match tokens {
+            Some(tokens) => vault.save(provider, tokens)?,
+            None => vault.delete(provider)?,
+        }
+        *slot = tokens.cloned();
+        self.revoked[index(provider)].store(false, Ordering::SeqCst);
+        Ok(())
     }
 
-    fn slot(&self, provider: ProviderId) -> &Mutex<Option<Tokens>> {
-        match provider {
-            ProviderId::Anthropic => &self.slots[0],
-            ProviderId::OpenAi => &self.slots[1],
-            ProviderId::Gemini => &self.slots[2],
+    pub fn is_revoked(&self, provider: ProviderId) -> bool {
+        self.revoked[index(provider)].load(Ordering::SeqCst)
+    }
+
+    fn note(&self, provider: ProviderId, outcome: Result<(), &AuthError>) {
+        let flag = &self.revoked[index(provider)];
+        match outcome {
+            Ok(()) => flag.store(false, Ordering::SeqCst),
+            Err(error) if error.kind == AuthErrorKind::Revoked => {
+                flag.store(true, Ordering::SeqCst);
+            }
+            Err(_) => {}
         }
     }
 
@@ -180,6 +240,7 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
+        sync::Notify,
     };
 
     use super::{Refresher, TokenVault};
@@ -207,6 +268,11 @@ mod tests {
         fn save(&self, _provider: ProviderId, tokens: &Tokens) -> Result<(), AuthError> {
             self.saves.fetch_add(1, Ordering::SeqCst);
             *self.tokens.lock().unwrap() = Some(tokens.clone());
+            Ok(())
+        }
+
+        fn delete(&self, _provider: ProviderId) -> Result<(), AuthError> {
+            *self.tokens.lock().unwrap() = None;
             Ok(())
         }
     }
@@ -365,21 +431,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forgetting_a_provider_reads_the_vault_again() {
+    async fn replacing_a_sign_in_is_what_the_next_caller_reads() {
         let (url, _) = token_server("200 OK", FRESH).await;
         let refresher = Refresher::with_token_url(url);
         let vault = MemoryVault::holding(tokens("access-1", 3_600));
         refresher.tokens(&vault, ProviderId::Gemini).await.unwrap();
-        *vault.tokens.lock().unwrap() = Some(tokens("access-9", 3_600));
-        refresher.forget(ProviderId::Gemini).await;
+        refresher
+            .replace(&vault, ProviderId::Gemini, Some(&tokens("access-9", 3_600)))
+            .await
+            .unwrap();
         let got = refresher
             .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(got.access, "access-9");
-        *vault.tokens.lock().unwrap() = None;
-        refresher.forget(ProviderId::Gemini).await;
+        refresher
+            .replace(&vault, ProviderId::Gemini, None)
+            .await
+            .unwrap();
+        assert!(vault.tokens.lock().unwrap().is_none());
         assert!(
             refresher
                 .tokens(&vault, ProviderId::Gemini)
@@ -387,5 +458,117 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    async fn held_token_server() -> (String, Arc<AtomicUsize>, Arc<Notify>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let counter = Arc::clone(&hits);
+        let gate = Arc::clone(&release);
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0_u8; 4096];
+            assert!(socket.read(&mut buffer).await.unwrap() > 0);
+            counter.fetch_add(1, Ordering::SeqCst);
+            gate.notified().await;
+            let response = format!(
+                "HTTP/1.1 200 OK
+content-type: application/json
+content-length: {}
+connection: close
+
+{FRESH}",
+                FRESH.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        (url, hits, release)
+    }
+
+    async fn while_a_refresh_is_in_flight(replacement: Option<Tokens>) -> MemoryVault {
+        let (url, hits, release) = held_token_server().await;
+        let refresher = Arc::new(Refresher::with_token_url(url));
+        let vault = Arc::new(MemoryVault::holding(tokens("access-old", -10)));
+        let refreshing = {
+            let refresher = Arc::clone(&refresher);
+            let vault = Arc::clone(&vault);
+            tokio::spawn(async move {
+                refresher
+                    .tokens(vault.as_ref(), ProviderId::Anthropic)
+                    .await
+                    .unwrap()
+            })
+        };
+        while hits.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let replacing = {
+            let refresher = Arc::clone(&refresher);
+            let vault = Arc::clone(&vault);
+            tokio::spawn(async move {
+                refresher
+                    .replace(vault.as_ref(), ProviderId::Anthropic, replacement.as_ref())
+                    .await
+                    .unwrap();
+            })
+        };
+        tokio::task::yield_now().await;
+        release.notify_one();
+        refreshing.await.unwrap();
+        replacing.await.unwrap();
+        let after = refresher
+            .tokens(vault.as_ref(), ProviderId::Anthropic)
+            .await
+            .unwrap();
+        assert_eq!(
+            after.map(|tokens| tokens.access),
+            vault
+                .tokens
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|tokens| tokens.access)
+        );
+        Arc::into_inner(vault).unwrap()
+    }
+
+    #[tokio::test]
+    async fn signing_out_during_a_refresh_stays_signed_out() {
+        let vault = while_a_refresh_is_in_flight(None).await;
+        assert!(vault.tokens.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn signing_in_elsewhere_during_a_refresh_keeps_the_new_account() {
+        let mut other = tokens("access-other", 3_600);
+        other.account_id = Some("other-account".to_owned());
+        let vault = while_a_refresh_is_in_flight(Some(other)).await;
+        let kept = vault.tokens.lock().unwrap().clone().unwrap();
+        assert_eq!(kept.access, "access-other");
+        assert_eq!(kept.account_id.as_deref(), Some("other-account"));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_sign_in_is_remembered_until_it_is_replaced() {
+        let (url, _) = token_server("400 Bad Request", r#"{"error":"invalid_grant"}"#).await;
+        let refresher = Refresher::with_token_url(url);
+        let vault = MemoryVault::holding(tokens("access-1", -10));
+        assert!(!refresher.is_revoked(ProviderId::OpenAi));
+        refresher
+            .tokens(&vault, ProviderId::OpenAi)
+            .await
+            .unwrap_err();
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(!refresher.is_revoked(ProviderId::Gemini));
+        refresher
+            .replace(&vault, ProviderId::OpenAi, Some(&tokens("access-2", 3_600)))
+            .await
+            .unwrap();
+        assert!(!refresher.is_revoked(ProviderId::OpenAi));
     }
 }

@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use bh_antigravity::Quota;
-use bh_auth::{AuthError, AuthErrorKind, ProviderId, Refresher, TokenVault, Tokens};
+use bh_auth::{AuthError, AuthErrorKind, Credential, ProviderId, Refresher, TokenVault, Tokens};
 use bh_provider::RetryPolicy;
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::Value;
@@ -16,6 +16,8 @@ use super::{
 use crate::providers::{self, Access};
 
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
+const PUBLIC_PATIENCE: Duration = Duration::from_secs(2);
+const REVOKED_NOTICE: &str = "Using your saved API key because the sign-in was revoked.";
 const MAX_PAGES: usize = 20;
 const LOAD_CODE_ASSIST: &str = r#"{"metadata":{"pluginType":"GEMINI"}}"#;
 const GEMINI_NOISE: [&str; 6] = ["embedding", "imagen", "tts", "veo", "lyria", "live"];
@@ -80,6 +82,13 @@ impl Listed {
     }
 }
 
+#[derive(Debug)]
+pub struct AccountList {
+    pub models: Vec<ModelInfo>,
+    pub credential: Credential,
+    pub notice: Option<&'static str>,
+}
+
 struct Page {
     models: Vec<Listed>,
     next: Option<String>,
@@ -96,7 +105,7 @@ impl Accounts {
     }
 
     pub async fn public(&self) -> Option<Arc<Value>> {
-        self.public.get().await
+        self.public.get(PUBLIC_PATIENCE).await
     }
 
     pub async fn models(
@@ -105,31 +114,46 @@ impl Accounts {
         vault: &dyn TokenVault,
         provider: ProviderId,
         api_key: Option<String>,
-    ) -> Result<Vec<ModelInfo>, Failure> {
+    ) -> Result<AccountList, Failure> {
         let name = display_name(provider);
-        let access = providers::access(refresher, vault, provider, api_key)
+        let granted = providers::access(refresher, vault, provider, api_key)
             .await
             .map_err(|error| auth_failure(name, error))?
             .ok_or_else(|| {
                 Failure::NeedsLogin(format!("Sign in to {name} or add an API key in Settings."))
             })?;
-        match (self.list(provider, &access).await, &access) {
+        let notice = granted.sign_in_revoked.then_some(REVOKED_NOTICE);
+        let (models, access) = match (self.list(provider, &granted.access).await, granted.access) {
             (Err(ListError::Rejected { .. }), Access::OAuth(rejected)) => {
                 tracing::info!(
                     provider = providers::built_in_key(provider),
                     "the sign-in was refused, renewing it once"
                 );
                 let renewed = refresher
-                    .renew(vault, provider, rejected)
+                    .renew(vault, provider, &rejected)
                     .await
                     .map_err(|error| auth_failure(name, error))?;
                 let access = Access::OAuth(renewed);
-                self.list(provider, &access)
+                let models = self
+                    .list(provider, &access)
                     .await
-                    .map_err(|error| list_failure(name, error, &access))
+                    .map_err(|error| list_failure(name, error, &access))?;
+                (models, access)
             }
-            (outcome, access) => outcome.map_err(|error| list_failure(name, error, access)),
-        }
+            (outcome, access) => (
+                outcome.map_err(|error| list_failure(name, error, &access))?,
+                access,
+            ),
+        };
+        let credential = match access {
+            Access::OAuth(tokens) => Credential::OAuth(tokens),
+            Access::ApiKey(key) => Credential::ApiKey(key),
+        };
+        Ok(AccountList {
+            models,
+            credential,
+            notice,
+        })
     }
 
     async fn list(
@@ -137,10 +161,12 @@ impl Accounts {
         provider: ProviderId,
         access: &Access,
     ) -> Result<Vec<ModelInfo>, ListError> {
-        let (listed, catalog) = tokio::join!(self.listed(provider, access), self.public.get());
+        self.public.warm();
+        let listed = self.listed(provider, access).await?;
+        let catalog = self.public.get(PUBLIC_PATIENCE).await;
         let key = providers::built_in_key(provider);
         let mut seen = HashSet::new();
-        let mut models: Vec<ModelInfo> = listed?
+        let mut models: Vec<ModelInfo> = listed
             .into_iter()
             .filter(|listed| seen.insert(listed.id.clone()))
             .map(|listed| built_in_model(key, listed))
@@ -607,7 +633,7 @@ mod tests {
         time::Duration,
     };
 
-    use bh_auth::{AuthError, ProviderId, Refresher, TokenVault, Tokens};
+    use bh_auth::{AuthError, Credential, ProviderId, Refresher, TokenVault, Tokens};
     use bh_provider::RetryPolicy;
     use serde_json::{Value, json};
 
@@ -631,6 +657,11 @@ mod tests {
 
         fn save(&self, _provider: ProviderId, tokens: &Tokens) -> Result<(), AuthError> {
             *self.0.lock().unwrap() = Some(tokens.clone());
+            Ok(())
+        }
+
+        fn delete(&self, _provider: ProviderId) -> Result<(), AuthError> {
+            *self.0.lock().unwrap() = None;
             Ok(())
         }
     }
@@ -709,7 +740,8 @@ mod tests {
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::Anthropic, None)
             .await
-            .expect("the list arrives after a refresh");
+            .expect("the list arrives after a refresh")
+            .models;
         assert_eq!(ids(&models), ["claude-opus-5-5"]);
         assert_eq!(server.hits_on("/token"), 1);
         assert_eq!(server.hits_on("/v1/models"), 1);
@@ -733,7 +765,8 @@ mod tests {
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::Anthropic, None)
             .await
-            .expect("the list arrives after one renewal");
+            .expect("the list arrives after one renewal")
+            .models;
         assert_eq!(ids(&models), ["claude-opus-5-5"]);
         assert_eq!(server.hits_on("/token"), 1);
         assert_eq!(server.hits_on("/v1/models"), 2);
@@ -802,7 +835,8 @@ mod tests {
                 Some("sk-ant-1".to_owned()),
             )
             .await
-            .expect("the api key lists the models");
+            .expect("the api key lists the models")
+            .models;
         assert_eq!(ids(&models), ["claude-opus-5-5"]);
     }
 
@@ -881,7 +915,8 @@ mod tests {
                 Some("sk-ant-1".to_owned()),
             )
             .await
-            .expect("the second attempt lists the models");
+            .expect("the second attempt lists the models")
+            .models;
         assert_eq!(ids(&models), ["claude-opus-5-5"]);
         assert_eq!(server.hits_on("/v1/models"), 2);
     }
@@ -926,7 +961,8 @@ mod tests {
                 Some("sk-ant-1".to_owned()),
             )
             .await
-            .expect("an empty list is a valid answer");
+            .expect("an empty list is a valid answer")
+            .models;
         assert_eq!(models, Vec::<crate::catalog::ModelInfo>::new());
     }
 
@@ -954,7 +990,8 @@ mod tests {
                 Some("sk-ant-1".to_owned()),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(
             ids(&models),
             ["claude-opus-5-5", "claude-2-1", "claude-private-preview"]
@@ -994,7 +1031,8 @@ mod tests {
                 Some("sk-test-key".to_owned()),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["gpt-5.5"]);
         assert_eq!(models[0].label, "GPT-5.5");
         assert_eq!(models[0].context_window, Some(400_000));
@@ -1016,7 +1054,8 @@ mod tests {
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["gpt-5.5-codex"]);
         assert_eq!(server.hits_on("/v1/models"), 0);
     }
@@ -1056,7 +1095,8 @@ mod tests {
                 Some("gemini-test-key".to_owned()),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["gemini-3-pro"]);
         assert_eq!(models[0].label, "Gemini 3 Pro");
         assert_eq!(server.hits_on("/v1beta/models"), 2);
@@ -1098,7 +1138,8 @@ mod tests {
                 Some("sk-ant-1".to_owned()),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["claude-a", "claude-b"]);
         let requests = server.requests.lock().unwrap();
         let first = requests
@@ -1127,7 +1168,8 @@ mod tests {
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["gpt-5.5-codex"]);
         let requests = server.requests.lock().unwrap();
         let listed = requests
@@ -1161,10 +1203,126 @@ mod tests {
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
-            .unwrap();
+            .unwrap()
+            .models;
         assert_eq!(ids(&models), ["gemini-3-pro"]);
         assert_eq!(models[0].label, "Gemini 3 Pro");
         assert_eq!(server.hits_on("/v1beta/models"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_sign_in_is_an_error_without_a_renewal() {
+        let server = serve(|request| {
+            no_public_catalog(request).unwrap_or_else(|| match request.path() {
+                "/token" => renewed_token(),
+                _ => Reply::json(403, &json!({})),
+            })
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = signed_in("access-1", 3_600);
+        let failure = accounts(&server.base)
+            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .await
+            .unwrap_err();
+        let Failure::Failed(message) = failure else {
+            panic!("a forbidden list is an error, not a sign-in");
+        };
+        assert!(message.contains("403"));
+        assert_eq!(server.hits_on("/token"), 0);
+        assert_eq!(server.hits_on("/v1/models"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_sign_in_says_the_api_key_is_used_and_names_it() {
+        let server = serve(|request| {
+            no_public_catalog(request).unwrap_or_else(|| match request.path() {
+                "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
+                _ => claude_list(),
+            })
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = signed_in("access-1", -30);
+        let listed = accounts(&server.base)
+            .models(
+                &refresher,
+                &vault,
+                ProviderId::Anthropic,
+                Some("sk-ant-1".to_owned()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            listed
+                .notice
+                .is_some_and(|notice| notice.contains("API key"))
+        );
+        assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
+        assert!(refresher.is_revoked(ProviderId::Anthropic));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_names_the_renewed_tokens_it_listed_with() {
+        let server = serve(|request| {
+            no_public_catalog(request).unwrap_or_else(|| match request.path() {
+                "/token" => renewed_token(),
+                _ => claude_list(),
+            })
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = signed_in("access-1", -30);
+        let listed = accounts(&server.base)
+            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .await
+            .unwrap();
+        assert_eq!(listed.notice, None);
+        let Credential::OAuth(tokens) = listed.credential else {
+            panic!("a sign-in lists with its tokens");
+        };
+        assert_eq!(tokens.access, "access-2");
+        assert_eq!(tokens.account_id.as_deref(), Some("account-1"));
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_public_catalog_does_not_hold_the_account_list() {
+        let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let silent_url = format!("http://{}/api.json", silent.local_addr().unwrap());
+        let server = serve(|_| claude_list()).await;
+        let mut accounts = accounts(&server.base);
+        accounts.public = PublicCatalog::new(silent_url);
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = MemoryVault(Mutex::new(None));
+        let started = std::time::Instant::now();
+        let models = accounts
+            .models(
+                &refresher,
+                &vault,
+                ProviderId::Anthropic,
+                Some("sk-ant-1".to_owned()),
+            )
+            .await
+            .unwrap()
+            .models;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(ids(&models), ["claude-opus-5-5"]);
+        assert_eq!(models[0].label, "Claude Opus 5.5");
+        assert_eq!(models[0].context_window, None);
+        drop(silent);
+    }
+
+    #[test]
+    fn the_codex_client_version_is_a_current_release() {
+        let version = super::codex_client_version();
+        assert_eq!(version, "0.172.0");
+        assert!(
+            version
+                .split('.')
+                .all(|part| !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit()))
+        );
     }
 
     fn listed_ids(listed: &[Listed]) -> Vec<&str> {

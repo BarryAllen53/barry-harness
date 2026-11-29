@@ -40,6 +40,22 @@ pub enum Failure {
     Failed(String),
 }
 
+pub struct Listing {
+    pub models: Vec<ModelInfo>,
+    pub account: Option<String>,
+    pub notice: Option<String>,
+}
+
+impl Listing {
+    pub fn of(models: Vec<ModelInfo>) -> Self {
+        Self {
+            models,
+            account: None,
+            notice: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub provider: String,
@@ -181,7 +197,7 @@ impl Registry {
     pub async fn refresh(
         &self,
         target: &Target,
-        fetch: impl Future<Output = Result<Vec<ModelInfo>, Failure>>,
+        fetch: impl Future<Output = Result<Listing, Failure>>,
     ) {
         let flight = Arc::clone(
             self.flights
@@ -204,7 +220,7 @@ impl Registry {
         self.settle(target, outcome);
     }
 
-    fn settle(&self, target: &Target, outcome: Result<Vec<ModelInfo>, Failure>) {
+    fn settle(&self, target: &Target, outcome: Result<Listing, Failure>) {
         let mut slots = self.slots();
         let Some(slot) = slots.get_mut(&target.provider) else {
             return;
@@ -213,13 +229,18 @@ impl Registry {
             return;
         }
         match outcome {
-            Ok(models) => {
-                if let Some(key) = target.disk_key() {
-                    self.disk
-                        .save(&key, models.iter().map(stored).collect(), unix_now());
+            Ok(listing) => {
+                if listing.account == target.account
+                    && let Some(key) = target.disk_key()
+                {
+                    self.disk.save(
+                        &key,
+                        listing.models.iter().map(stored).collect(),
+                        unix_now(),
+                    );
                 }
-                let empty = models.is_empty();
-                slot.models = models;
+                let empty = listing.models.is_empty();
+                slot.models = listing.models;
                 slot.fetched_at = Some(Instant::now());
                 slot.failed_at = None;
                 if empty {
@@ -228,7 +249,7 @@ impl Registry {
                     slot.message = Some(EMPTY_ACCOUNT.to_owned());
                 } else {
                     slot.state = ListState::Ok;
-                    slot.message = None;
+                    slot.message = listing.notice;
                 }
             }
             Err(failure) => {
@@ -272,18 +293,15 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use super::{Failure, ListState, Listing, Registry, Target};
+    use crate::catalog::{ModelInfo, built_in_model, disk::DiskCache, scratch::Scratch};
 
-    use super::{Failure, ListState, Registry, Target};
-    use crate::catalog::{ModelInfo, built_in_model, disk::DiskCache};
-
-    fn scratch(name: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "barry-catalog-registry-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&directory);
-        directory.join("catalog-cache.json")
+    fn listing(account: &str, models: Vec<ModelInfo>) -> Listing {
+        Listing {
+            models,
+            account: Some(account.to_owned()),
+            notice: None,
+        }
     }
 
     fn target(account: &str) -> Target {
@@ -308,7 +326,8 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_in_hand_is_loading_and_a_failure_shows_an_empty_error() {
-        let registry = Registry::new(DiskCache::new(scratch("empty")));
+        let scratch = Scratch::new("registry-empty");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
         let first = registry.view(&target("account-a"));
         assert_eq!(first.status.state, ListState::Loading);
         assert!(first.is_loading());
@@ -335,11 +354,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_listed_account_is_saved_and_shown_stale_after_a_restart_and_a_failure() {
-        let path = scratch("restart");
+        let scratch = Scratch::new("registry-restart");
+        let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
         registry
             .refresh(&target("account-a"), async {
-                Ok(vec![listed("claude-opus-5-5", Some(128_000))])
+                Ok(listing(
+                    "account-a",
+                    vec![listed("claude-opus-5-5", Some(128_000))],
+                ))
             })
             .await;
         let fresh = registry.view(&target("account-a"));
@@ -378,10 +401,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_sign_in_needs_a_login_even_with_a_saved_list() {
-        let registry = Registry::new(DiskCache::new(scratch("login")));
+        let scratch = Scratch::new("registry-login");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
         registry
             .refresh(&target("account-a"), async {
-                Ok(vec![listed("claude-opus-5-5", None)])
+                Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
             })
             .await;
         registry.expire(Some("anthropic"));
@@ -399,10 +423,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_list_that_is_current_is_not_fetched_again() {
-        let registry = Registry::new(DiskCache::new(scratch("current")));
+        let scratch = Scratch::new("registry-current");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
         registry
             .refresh(&target("account-a"), async {
-                Ok(vec![listed("claude-a", None)])
+                Ok(listing("account-a", vec![listed("claude-a", None)]))
             })
             .await;
         registry
@@ -415,14 +440,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_list_without_an_account_is_kept_in_memory_only() {
-        let path = scratch("memory");
+        let scratch = Scratch::new("registry-memory");
+        let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
         let compatible = Target {
             provider: "openrouter".to_owned(),
             account: None,
         };
         registry
-            .refresh(&compatible, async { Ok(vec![listed("model-a", None)]) })
+            .refresh(&compatible, async {
+                Ok(Listing::of(vec![listed("model-a", None)]))
+            })
             .await;
         assert_eq!(registry.view(&compatible).status.state, ListState::Ok);
         assert!(!path.exists());
@@ -433,16 +461,19 @@ mod tests {
 
     #[tokio::test]
     async fn an_account_that_lists_nothing_shows_no_models_and_says_why() {
-        let path = scratch("emptied");
+        let scratch = Scratch::new("registry-emptied");
+        let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
         registry
             .refresh(&target("account-a"), async {
-                Ok(vec![listed("claude-opus-5-5", None)])
+                Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
             })
             .await;
         registry.expire(Some("anthropic"));
         registry
-            .refresh(&target("account-a"), async { Ok(Vec::new()) })
+            .refresh(&target("account-a"), async {
+                Ok(listing("account-a", Vec::new()))
+            })
             .await;
         let emptied = registry.view(&target("account-a"));
         assert_eq!(emptied.status.state, ListState::Error);
@@ -454,6 +485,34 @@ mod tests {
             restarted.view(&target("account-a")).models,
             Vec::<ModelInfo>::new()
         );
+    }
+
+    #[tokio::test]
+    async fn a_list_read_with_another_credential_is_shown_but_not_saved() {
+        let scratch = Scratch::new("registry-switched");
+        let path = scratch.cache_file();
+        let registry = Registry::new(DiskCache::new(path.clone()));
+        registry
+            .refresh(&target("account-a"), async {
+                Ok(Listing {
+                    models: vec![listed("claude-opus-5-5", None)],
+                    account: Some("api-key-b".to_owned()),
+                    notice: Some(
+                        "Using your saved API key because the sign-in was revoked.".to_owned(),
+                    ),
+                })
+            })
+            .await;
+        let view = registry.view(&target("account-a"));
+        assert_eq!(view.status.state, ListState::Ok);
+        assert_eq!(view.models.len(), 1);
+        assert!(
+            view.status
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("API key"))
+        );
+        assert!(!path.exists());
     }
 
     #[test]

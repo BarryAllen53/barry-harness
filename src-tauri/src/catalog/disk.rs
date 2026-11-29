@@ -49,11 +49,6 @@ impl DiskCache {
         }
     }
 
-    pub fn in_app_data() -> Self {
-        let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
-        Self::new(base.join("BarryHarness").join("catalog-cache.json"))
-    }
-
     pub fn load(&self, key: &str, now: u64) -> Option<Vec<StoredModel>> {
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut file = read(&self.path)?;
@@ -80,6 +75,12 @@ impl DiskCache {
             tracing::warn!(%error, "the model list cache could not be written");
         }
     }
+}
+
+pub fn app_data_directory() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .join("BarryHarness")
 }
 
 fn is_recent(saved_at: u64, now: u64) -> bool {
@@ -109,16 +110,8 @@ fn write(path: &Path, file: &CacheFile) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::{DiskCache, MAX_AGE_SECONDS, StoredModel};
-
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("barry-catalog-cache-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        directory.join("catalog-cache.json")
-    }
+    use crate::catalog::scratch::Scratch;
 
     fn stored(id: &str) -> StoredModel {
         StoredModel {
@@ -132,7 +125,8 @@ mod tests {
 
     #[test]
     fn a_saved_list_is_read_back_by_its_key_only() {
-        let path = scratch("round-trip");
+        let scratch = Scratch::new("cache-round-trip");
+        let path = scratch.cache_file();
         let cache = DiskCache::new(path.clone());
         cache.save("anthropic:aaaa", vec![stored("claude-a")], 1_000);
         cache.save("openai:bbbb", vec![stored("gpt-b")], 1_000);
@@ -153,7 +147,8 @@ mod tests {
 
     #[test]
     fn a_list_older_than_a_week_is_not_used_and_is_pruned() {
-        let path = scratch("age");
+        let scratch = Scratch::new("cache-age");
+        let path = scratch.cache_file();
         let cache = DiskCache::new(path.clone());
         cache.save("gemini:aaaa", vec![stored("gemini-x")], 1_000);
         assert!(cache.load("gemini:aaaa", 1_000 + MAX_AGE_SECONDS).is_some());
@@ -173,7 +168,8 @@ mod tests {
 
     #[test]
     fn a_broken_or_foreign_file_is_ignored_and_replaced() {
-        let path = scratch("broken");
+        let scratch = Scratch::new("cache-broken");
+        let path = scratch.cache_file();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ not json").unwrap();
         let cache = DiskCache::new(path.clone());

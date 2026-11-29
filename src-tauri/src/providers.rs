@@ -172,6 +172,11 @@ pub enum Access {
     ApiKey(String),
 }
 
+pub struct Granted {
+    pub access: Access,
+    pub sign_in_revoked: bool,
+}
+
 pub struct Resolved {
     pub provider: Arc<dyn Provider>,
     pub signed_in: Option<(ProviderId, Tokens)>,
@@ -195,12 +200,12 @@ pub async fn resolve(
         });
     };
     let api_key = stored_api_key(state.store(), id).map_err(auth_envelope)?;
-    let access = access(state.refresher(), state.store(), id, api_key)
+    let granted = access(state.refresher(), state.store(), id, api_key)
         .await
         .map_err(auth_envelope)?
         .ok_or_else(|| missing(id))?;
-    let provider = build(id, &access)?;
-    let signed_in = match access {
+    let provider = build(id, &granted.access)?;
+    let signed_in = match granted.access {
         Access::OAuth(tokens) => Some((id, tokens)),
         Access::ApiKey(_) => None,
     };
@@ -228,10 +233,14 @@ pub async fn access(
     vault: &dyn TokenVault,
     id: ProviderId,
     api_key: Option<String>,
-) -> Result<Option<Access>, AuthError> {
+) -> Result<Option<Granted>, AuthError> {
+    let granted = |access, sign_in_revoked| Granted {
+        access,
+        sign_in_revoked,
+    };
     match refresher.tokens(vault, id).await {
-        Ok(Some(tokens)) => Ok(Some(Access::OAuth(tokens))),
-        Ok(None) => Ok(api_key.map(Access::ApiKey)),
+        Ok(Some(tokens)) => Ok(Some(granted(Access::OAuth(tokens), false))),
+        Ok(None) => Ok(api_key.map(|key| granted(Access::ApiKey(key), false))),
         Err(error)
             if matches!(
                 error.kind,
@@ -244,7 +253,10 @@ pub async fn access(
                         provider = built_in_key(id),
                         "the stored sign-in cannot be refreshed, using the API key instead"
                     );
-                    Ok(Some(Access::ApiKey(key)))
+                    Ok(Some(granted(
+                        Access::ApiKey(key),
+                        error.kind == AuthErrorKind::Revoked,
+                    )))
                 }
                 None => Err(error),
             }
@@ -319,7 +331,7 @@ fn compatible(
     };
     let stored = store
         .get_compat(&spec.credential_key)
-        .map_err(|error| envelope(error.kind, error.message))?;
+        .map_err(auth_envelope)?;
     let key = provider_key(&spec, stored.as_ref())?;
     bh_compat::build(&spec, key.as_deref(), Some(conversation)).map_err(provider_envelope)
 }
@@ -420,8 +432,8 @@ fn provider_envelope(error: bh_provider::ProviderError) -> ErrorEnvelope {
     }
 }
 
-fn envelope(kind: AuthErrorKind, message: String) -> ErrorEnvelope {
-    let (code, retryable, user_action) = match kind {
+pub fn auth_envelope(error: AuthError) -> ErrorEnvelope {
+    let (code, retryable, user_action) = match error.kind {
         AuthErrorKind::Store => (ErrorCode::Internal, false, None),
         AuthErrorKind::Network | AuthErrorKind::Timeout => {
             (ErrorCode::NetworkUnreachable, true, Some(UserAction::Retry))
@@ -432,24 +444,20 @@ fn envelope(kind: AuthErrorKind, message: String) -> ErrorEnvelope {
             Some(UserAction::OpenSettings),
         ),
         AuthErrorKind::Provider | AuthErrorKind::StateMismatch => {
-            (ErrorCode::AuthInvalid, false, None)
+            (ErrorCode::AuthInvalid, false, Some(UserAction::AddApiKey))
         }
         AuthErrorKind::CodeRequired | AuthErrorKind::Configuration => {
-            (ErrorCode::AuthMissing, false, None)
+            (ErrorCode::AuthMissing, false, Some(UserAction::AddApiKey))
         }
     };
     ErrorEnvelope {
         code,
-        message,
+        message: error.message,
         retryable,
         user_action,
         request_id: None,
         correlation_id: "auth".to_owned(),
     }
-}
-
-fn auth_envelope(error: AuthError) -> ErrorEnvelope {
-    envelope(error.kind, error.message)
 }
 
 fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
@@ -603,7 +611,7 @@ pub fn custom_provider_delete(
     state.replace_settings(settings)?;
     if let Err(error) = state.store().delete_compat(&spec.credential_key) {
         tracing::warn!(provider = %id, "the stored key could not be erased");
-        return Err(envelope(error.kind, error.message));
+        return Err(auth_envelope(error));
     }
     state.catalog().invalidate(&id);
     tracing::info!(provider = %id, "custom provider deleted");

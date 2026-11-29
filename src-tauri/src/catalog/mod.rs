@@ -7,15 +7,19 @@ mod public;
 mod quota;
 mod registry;
 #[cfg(test)]
+mod scratch;
+#[cfg(test)]
 mod test_server;
 
 use std::time::Duration;
 
 use bh_antigravity::{AntigravityConfig, AntigravityProvider, CatalogModel};
-use bh_auth::{Credential, Mode, ProviderId, account_fingerprint};
+use bh_auth::{Credential, FingerprintSalt, Mode, ProviderId, account_fingerprint};
 use bh_compat::{KeyState, ListedModel, family_of, presets};
 use bh_config::{ProjectEntry, Settings};
-use bh_types::{ProviderGroup, ProviderSpec, ReasoningStyle, ipc::ErrorEnvelope};
+use bh_types::{
+    ErrorCode, ProviderGroup, ProviderSpec, ReasoningStyle, UserAction, ipc::ErrorEnvelope,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -27,7 +31,7 @@ use self::{
     accounts::{Accounts, Listed, Sources},
     disk::{DiskCache, StoredModel},
     public::PublicCatalog,
-    registry::{Failure, Registry, Target},
+    registry::{Failure, Listing, Registry, Target},
 };
 
 pub const MODELS_CHANGED: &str = "models-changed";
@@ -54,13 +58,16 @@ pub struct ModelInfo {
 pub struct Catalog {
     registry: Registry,
     accounts: Accounts,
+    salt: FingerprintSalt,
 }
 
 impl Catalog {
     pub fn from_environment() -> Self {
+        let directory = disk::app_data_directory();
         Self {
-            registry: Registry::new(DiskCache::in_app_data()),
+            registry: Registry::new(DiskCache::new(directory.join("catalog-cache.json"))),
             accounts: Accounts::new(Sources::default(), PublicCatalog::new(MODELS_DEV_URL)),
+            salt: FingerprintSalt::load_or_create(&directory.join("catalog-salt.bin")),
         }
     }
 
@@ -310,12 +317,17 @@ fn stored_credential(state: &AppState, provider: ProviderId, mode: Mode) -> Opti
 }
 
 fn account_target(state: &AppState, provider: ProviderId) -> Option<Target> {
-    let credential = stored_credential(state, provider, Mode::OAuth)
-        .or_else(|| stored_credential(state, provider, Mode::ApiKey))
-        .or_else(|| providers::environment_api_key(provider).map(Credential::ApiKey))?;
+    let sign_in = stored_credential(state, provider, Mode::OAuth);
+    let api_key = stored_credential(state, provider, Mode::ApiKey)
+        .or_else(|| providers::environment_api_key(provider).map(Credential::ApiKey));
+    let credential = match (sign_in, api_key) {
+        (Some(_), Some(api_key)) if state.refresher().is_revoked(provider) => api_key,
+        (Some(sign_in), _) => sign_in,
+        (None, api_key) => api_key?,
+    };
     Some(Target {
         provider: providers::built_in_key(provider).to_owned(),
-        account: Some(account_fingerprint(provider, &credential)),
+        account: account_fingerprint(&state.catalog().salt, provider, &credential),
     })
 }
 
@@ -339,21 +351,43 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
     active
 }
 
-async fn fetch(state: &AppState, source: &Source) -> Result<Vec<ModelInfo>, Failure> {
+async fn fetch(state: &AppState, source: &Source) -> Result<Listing, Failure> {
     match source {
         Source::Account(provider) => {
             let api_key = providers::stored_api_key(state.store(), *provider).map_err(|error| {
                 tracing::warn!(kind = ?error.kind, "a stored api key could not be read");
                 Failure::Failed("The saved API key could not be read.".to_owned())
             })?;
-            state
+            let listed = state
                 .catalog()
                 .accounts
                 .models(state.refresher(), state.store(), *provider, api_key)
-                .await
+                .await?;
+            Ok(Listing {
+                account: account_fingerprint(&state.catalog().salt, *provider, &listed.credential),
+                models: listed.models,
+                notice: listed.notice.map(str::to_owned),
+            })
         }
-        Source::Compatible(spec) => compatible_models(state, spec).await,
+        Source::Compatible(spec) => compatible_models(state, spec).await.map(Listing::of),
     }
+}
+
+async fn active_off_thread(app: &AppHandle) -> Result<Vec<(Target, Source)>, ErrorEnvelope> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || active(app.state::<AppState>().inner()))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "the provider credentials could not be read");
+            ErrorEnvelope {
+                code: ErrorCode::Internal,
+                message: "The saved credentials could not be read. Try again.".to_owned(),
+                retryable: true,
+                user_action: Some(UserAction::Retry),
+                request_id: None,
+                correlation_id: "catalog".to_owned(),
+            }
+        })
 }
 
 fn spawn_refresh(
@@ -376,8 +410,8 @@ fn spawn_refresh(
     })
 }
 
-async fn collect(app: &AppHandle, state: &AppState) -> Vec<ModelInfo> {
-    let active = active(state);
+async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
+    let active = active_off_thread(app).await?;
     let registry = &state.catalog().registry;
     let mut loading = Vec::new();
     for (target, source) in &active {
@@ -421,7 +455,7 @@ async fn collect(app: &AppHandle, state: &AppState) -> Vec<ModelInfo> {
         stale = models.iter().filter(|model| model.stale).count(),
         "model list ready"
     );
-    models
+    Ok(models)
 }
 
 #[tauri::command]
@@ -429,7 +463,7 @@ pub async fn models_list(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
-    Ok(collect(&app, state.inner()).await)
+    collect(&app, state.inner()).await
 }
 
 #[tauri::command]
@@ -439,16 +473,20 @@ pub async fn models_refresh(
     provider: Option<String>,
 ) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     state.catalog().registry.expire(provider.as_deref());
-    Ok(collect(&app, state.inner()).await)
+    collect(&app, state.inner()).await
 }
 
 #[tauri::command]
-pub fn provider_status(state: State<'_, AppState>) -> Vec<ProviderStatus> {
-    let state = state.inner();
-    active(state)
+pub async fn provider_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProviderStatus>, ErrorEnvelope> {
+    let registry = &state.catalog().registry;
+    Ok(active_off_thread(&app)
+        .await?
         .iter()
-        .map(|(target, _)| state.catalog().registry.view(target).status)
-        .collect()
+        .map(|(target, _)| registry.view(target).status)
+        .collect())
 }
 
 #[tauri::command]

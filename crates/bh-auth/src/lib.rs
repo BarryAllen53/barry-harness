@@ -1,4 +1,5 @@
 mod endpoints;
+mod fingerprint;
 mod loopback;
 mod pkce;
 mod refresh;
@@ -8,7 +9,6 @@ mod token;
 use std::{fmt, time::Duration};
 
 use reqwest::Url;
-use sha2::{Digest, Sha256};
 
 use crate::{
     endpoints::{Endpoints, Redirect},
@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub use endpoints::ProviderId;
+pub use fingerprint::{FingerprintSalt, account_fingerprint};
 pub use refresh::{Refresher, TokenVault};
 pub use store::{CompatCredential, Credential, CredentialStore, Mode, SignInState};
 pub use token::Tokens;
@@ -204,37 +205,6 @@ impl Pending {
     }
 }
 
-pub fn account_fingerprint(provider: ProviderId, credential: &Credential) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hasher = Sha256::new();
-    hasher.update(b"barry-catalog-account\0");
-    hasher.update(provider.account_name().as_bytes());
-    match credential {
-        Credential::OAuth(tokens) => {
-            hasher.update(b"\0oauth\0");
-            let account = tokens
-                .account_id
-                .as_deref()
-                .or(tokens.account_label.as_deref())
-                .unwrap_or_default();
-            hasher.update(account.as_bytes());
-        }
-        Credential::ApiKey(key) => {
-            hasher.update(b"\0api_key\0");
-            hasher.update(key.as_bytes());
-        }
-    }
-    hasher
-        .finalize()
-        .iter()
-        .take(12)
-        .fold(String::with_capacity(24), |mut hex, byte| {
-            hex.push(char::from(HEX[usize::from(byte >> 4)]));
-            hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
-            hex
-        })
-}
-
 fn authorize_url(
     endpoints: &Endpoints,
     redirect_uri: &str,
@@ -256,44 +226,4 @@ fn authorize_url(
         }
     }
     url.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Credential, ProviderId, Tokens, account_fingerprint};
-
-    fn signed_in(account_id: Option<&str>, access: &str) -> Credential {
-        Credential::OAuth(Tokens {
-            access: access.to_owned(),
-            refresh: None,
-            expires_at: 0,
-            account_label: Some("person@example.com".to_owned()),
-            account_id: account_id.map(str::to_owned),
-        })
-    }
-
-    #[test]
-    fn a_fingerprint_follows_the_account_and_never_shows_it() {
-        let first = account_fingerprint(ProviderId::OpenAi, &signed_in(Some("acct-1"), "a"));
-        let renewed = account_fingerprint(ProviderId::OpenAi, &signed_in(Some("acct-1"), "b"));
-        let other = account_fingerprint(ProviderId::OpenAi, &signed_in(Some("acct-2"), "a"));
-        let elsewhere = account_fingerprint(ProviderId::Gemini, &signed_in(Some("acct-1"), "a"));
-        assert_eq!(first, renewed);
-        assert_ne!(first, other);
-        assert_ne!(first, elsewhere);
-        assert_eq!(first.len(), 24);
-        assert!(!first.contains("acct"));
-        let key = account_fingerprint(
-            ProviderId::Anthropic,
-            &Credential::ApiKey("sk-ant-1".to_owned()),
-        );
-        assert!(!key.contains("sk-ant"));
-        assert_ne!(
-            key,
-            account_fingerprint(
-                ProviderId::Anthropic,
-                &Credential::ApiKey("sk-ant-2".to_owned())
-            )
-        );
-    }
 }

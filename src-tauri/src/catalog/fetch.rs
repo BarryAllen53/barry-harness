@@ -125,7 +125,7 @@ async fn attempt(provider: &str, request: RequestBuilder, body_limit: usize) -> 
         status = status.as_u16(),
         "the model list request was refused"
     );
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+    if status == StatusCode::UNAUTHORIZED {
         return Attempt::Done(Err(ListError::Rejected {
             status: status.as_u16(),
         }));

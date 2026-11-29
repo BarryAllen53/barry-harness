@@ -1,15 +1,16 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use bh_auth::{
-    AuthError, Credential, CredentialStore, Mode, Pending, ProviderId, SIGN_IN_TIMEOUT, Tokens,
-};
+use bh_auth::{Credential, CredentialStore, Mode, Pending, ProviderId, SIGN_IN_TIMEOUT, Tokens};
 use bh_compat::canonical_origin;
 use bh_config::Settings;
 use bh_types::{ErrorCode, ProviderSpec, UserAction, ipc::ErrorEnvelope};
 use serde::Serialize;
 use tauri::State;
 
-use crate::{commands::AppState, providers};
+use crate::{
+    commands::AppState,
+    providers::{self, auth_envelope, built_in_key},
+};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,54 +34,19 @@ pub enum SignInOutcome {
     },
 }
 
-pub fn parse_provider(name: &str) -> Result<ProviderId, ErrorEnvelope> {
-    match name {
-        "anthropic" => Ok(ProviderId::Anthropic),
-        "openai" => Ok(ProviderId::OpenAi),
-        "gemini" => Ok(ProviderId::Gemini),
-        other => Err(parse_provider_error(other)),
-    }
-}
-
-fn provider_name(provider: ProviderId) -> &'static str {
-    match provider {
-        ProviderId::Anthropic => "anthropic",
-        ProviderId::OpenAi => "openai",
-        ProviderId::Gemini => "gemini",
-    }
+fn parse_provider(name: &str) -> Result<ProviderId, ErrorEnvelope> {
+    providers::provider_id(name).ok_or_else(|| parse_provider_error(name))
 }
 
 fn status(store: &CredentialStore, provider: ProviderId) -> SignInStatus {
     let state = store.state(provider, Mode::OAuth).ok().flatten();
     SignInStatus {
-        provider: provider_name(provider).to_owned(),
+        provider: built_in_key(provider).to_owned(),
         signed_in: state.is_some(),
         account_label: state.as_ref().and_then(|state| state.account_label.clone()),
         expires_at: state.map(|state| state.expires_at),
         has_api_key: store.get(provider, Mode::ApiKey).ok().flatten().is_some(),
     }
-}
-
-pub fn auth_envelope(error: AuthError) -> ErrorEnvelope {
-    ErrorEnvelope {
-        code: match error.kind {
-            bh_auth::AuthErrorKind::Store => ErrorCode::Internal,
-            bh_auth::AuthErrorKind::StateMismatch | bh_auth::AuthErrorKind::Provider => {
-                ErrorCode::AuthInvalid
-            }
-            _ => ErrorCode::AuthMissing,
-        },
-        message: error.message,
-        retryable: false,
-        user_action: Some(UserAction::AddApiKey),
-        request_id: None,
-        correlation_id: "auth".to_owned(),
-    }
-}
-
-async fn forget_sign_in(state: &AppState, provider: ProviderId) {
-    state.refresher().forget(provider).await;
-    state.catalog().invalidate(provider_name(provider));
 }
 
 async fn store_tokens(
@@ -91,14 +57,12 @@ async fn store_tokens(
     let account_label = tokens.account_label.clone();
     let expires_at = tokens.expires_at;
     state
-        .store()
-        .set(provider, Mode::OAuth, &Credential::OAuth(tokens))
+        .refresher()
+        .replace(state.store(), provider, Some(&tokens))
+        .await
         .map_err(auth_envelope)?;
-    forget_sign_in(state, provider).await;
-    tracing::info!(
-        provider = provider_name(provider),
-        "oauth credential stored"
-    );
+    state.catalog().invalidate(built_in_key(provider));
+    tracing::info!(provider = built_in_key(provider), "oauth credential stored");
     Ok(SignInOutcome::SignedIn {
         account_label,
         expires_at,
@@ -154,7 +118,7 @@ pub fn credential_set(
             .store()
             .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
             .map_err(auth_envelope)?;
-        state.catalog().invalidate(provider_name(id));
+        state.catalog().invalidate(built_in_key(id));
         return Ok(status(state.store(), id));
     }
     let mut settings = state.settings();
@@ -213,7 +177,7 @@ pub fn credential_delete(
             .store()
             .delete(id, Mode::ApiKey)
             .map_err(auth_envelope)?;
-        state.catalog().invalidate(provider_name(id));
+        state.catalog().invalidate(built_in_key(id));
         return Ok(status(state.store(), id));
     }
     let settings = state.settings();
@@ -272,7 +236,7 @@ async fn start_sign_in(
     }
     let outcome = pending.wait(SIGN_IN_TIMEOUT).await;
     tracing::info!(
-        provider = provider_name(provider),
+        provider = built_in_key(provider),
         ok = outcome.is_ok(),
         error = outcome.as_ref().err().map(|error| error.message.as_str()),
         "sign-in finished"
@@ -323,10 +287,11 @@ pub async fn sign_out(
 ) -> Result<SignInStatus, ErrorEnvelope> {
     let provider = parse_provider(&provider)?;
     state
-        .store()
-        .delete(provider, Mode::OAuth)
+        .refresher()
+        .replace(state.store(), provider, None)
+        .await
         .map_err(auth_envelope)?;
-    forget_sign_in(state.inner(), provider).await;
+    state.catalog().invalidate(built_in_key(provider));
     Ok(status(state.store(), provider))
 }
 

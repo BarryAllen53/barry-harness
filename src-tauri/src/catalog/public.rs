@@ -1,11 +1,11 @@
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use bh_provider::RetryPolicy;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
 use super::{ModelInfo, fetch};
 
@@ -22,60 +22,101 @@ const SINGLE_ATTEMPT: RetryPolicy = RetryPolicy {
 struct Held {
     catalog: Option<(Instant, Arc<Value>)>,
     failed_at: Option<Instant>,
+    downloading: bool,
+}
+
+impl Held {
+    fn due(&self) -> bool {
+        let fresh = self
+            .catalog
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < FRESH_FOR);
+        let resting = self
+            .failed_at
+            .is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE);
+        !fresh && !resting && !self.downloading
+    }
+
+    fn kept(&self) -> Option<Arc<Value>> {
+        self.catalog
+            .as_ref()
+            .map(|(_, catalog)| Arc::clone(catalog))
+    }
 }
 
 pub struct PublicCatalog {
-    url: String,
-    held: Mutex<Held>,
+    url: Arc<str>,
+    held: Arc<Mutex<Held>>,
+    arrived: Arc<Notify>,
 }
 
 impl PublicCatalog {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
-            url: url.into(),
-            held: Mutex::new(Held::default()),
+            url: Arc::from(url.into()),
+            held: Arc::new(Mutex::new(Held::default())),
+            arrived: Arc::new(Notify::new()),
         }
     }
 
-    pub async fn get(&self) -> Option<Arc<Value>> {
-        let mut held = self.held.lock().await;
-        let kept = held
-            .catalog
-            .as_ref()
-            .map(|(_, catalog)| Arc::clone(catalog));
-        let fresh = held
-            .catalog
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < FRESH_FOR);
-        let resting = held
-            .failed_at
-            .is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE);
-        if fresh || resting {
-            return kept;
-        }
-        match self.download().await {
-            Ok(catalog) => {
-                let catalog = Arc::new(catalog);
-                held.catalog = Some((Instant::now(), Arc::clone(&catalog)));
-                held.failed_at = None;
-                Some(catalog)
-            }
-            Err(error) => {
-                tracing::warn!(?error, "the public model catalog could not be read");
-                held.failed_at = Some(Instant::now());
-                kept
-            }
-        }
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn download(&self) -> Result<Value, fetch::ListError> {
-        let client = fetch::client(&self.url)?;
-        let url = reqwest::Url::parse(&self.url).map_err(|_| fetch::ListError::BadAddress)?;
-        fetch::json("models.dev", &SINGLE_ATTEMPT, BODY_LIMIT, || {
-            Ok(client.get(url.clone()))
-        })
-        .await
+    pub fn warm(&self) {
+        let mut held = self.held();
+        if !held.due() {
+            return;
+        }
+        held.downloading = true;
+        drop(held);
+        let url = Arc::clone(&self.url);
+        let shared = Arc::clone(&self.held);
+        let arrived = Arc::clone(&self.arrived);
+        tokio::spawn(async move {
+            let outcome = download(&url).await;
+            let mut held = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            held.downloading = false;
+            match outcome {
+                Ok(catalog) => {
+                    held.catalog = Some((Instant::now(), Arc::new(catalog)));
+                    held.failed_at = None;
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "the public model catalog could not be read");
+                    held.failed_at = Some(Instant::now());
+                }
+            }
+            drop(held);
+            arrived.notify_waiters();
+        });
     }
+
+    pub async fn get(&self, patience: Duration) -> Option<Arc<Value>> {
+        let arrival = self.arrived.notified();
+        tokio::pin!(arrival);
+        arrival.as_mut().enable();
+        self.warm();
+        {
+            let held = self.held();
+            if held.catalog.is_some() || !held.downloading {
+                return held.kept();
+            }
+        }
+        if tokio::time::timeout(patience, arrival).await.is_err() {
+            tracing::info!("the public model catalog is still downloading, listing without it");
+        }
+        self.held().kept()
+    }
+}
+
+async fn download(url: &str) -> Result<Value, fetch::ListError> {
+    let client = fetch::client(url)?;
+    let url = reqwest::Url::parse(url).map_err(|_| fetch::ListError::BadAddress)?;
+    fetch::json("models.dev", &SINGLE_ATTEMPT, BODY_LIMIT, || {
+        Ok(client.get(url.clone()))
+    })
+    .await
 }
 
 fn entry<'catalog>(catalog: &'catalog Value, dev_key: &str, id: &str) -> Option<&'catalog Value> {

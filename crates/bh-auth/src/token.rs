@@ -44,6 +44,25 @@ struct TokenResponse {
     expires_in: Option<u64>,
     #[serde(default)]
     id_token: Option<String>,
+    #[serde(default)]
+    account: Option<AccountReference>,
+    #[serde(default)]
+    organization: Option<AccountReference>,
+}
+
+#[derive(Default, Deserialize)]
+struct AccountReference {
+    #[serde(default)]
+    uuid: Option<String>,
+}
+
+impl TokenResponse {
+    fn account_uuid(&self) -> Option<String> {
+        [&self.account, &self.organization]
+            .into_iter()
+            .find_map(|reference| reference.as_ref()?.uuid.clone())
+            .filter(|uuid| !uuid.is_empty())
+    }
 }
 
 pub fn now_secs() -> u64 {
@@ -219,17 +238,22 @@ fn error_detail(body: &str, status: u16) -> String {
 
 impl Tokens {
     fn from_response(response: TokenResponse) -> Result<Self, AuthError> {
+        let account_uuid = response.account_uuid();
         let Some(access) = response.access_token else {
             return Err(AuthError::provider("token response had no access token"));
         };
         let lifetime = response.expires_in.unwrap_or(3_600);
         let claims = response.id_token.as_deref().and_then(claims);
+        let account_id = claims
+            .as_ref()
+            .and_then(chatgpt_account_id)
+            .or(account_uuid);
         Ok(Self {
             access,
             refresh: response.refresh_token.filter(|value| !value.is_empty()),
             expires_at: now_secs() + lifetime.saturating_sub(EXPIRY_SKEW_SECONDS),
             account_label: claims.as_ref().and_then(account_label),
-            account_id: claims.as_ref().and_then(chatgpt_account_id),
+            account_id,
         })
     }
 }
@@ -253,4 +277,32 @@ fn chatgpt_account_id(claims: &serde_json::Value) -> Option<String> {
         .and_then(|auth| auth.get("chatgpt_account_id"))
         .and_then(|value| value.as_str())
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TokenResponse, Tokens};
+
+    fn tokens(body: &str) -> Tokens {
+        Tokens::from_response(serde_json::from_str::<TokenResponse>(body).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_claude_token_names_its_account_by_uuid() {
+        let both = tokens(
+            r#"{"access_token":"a","account":{"uuid":"account-1","email_address":"p@example.com"},"organization":{"uuid":"org-1"}}"#,
+        );
+        assert_eq!(both.account_id.as_deref(), Some("account-1"));
+        let organization_only = tokens(r#"{"access_token":"a","organization":{"uuid":"org-1"}}"#);
+        assert_eq!(organization_only.account_id.as_deref(), Some("org-1"));
+        let empty = tokens(r#"{"access_token":"a","account":{"uuid":""}}"#);
+        assert_eq!(empty.account_id, None);
+    }
+
+    #[test]
+    fn a_token_without_an_account_names_none() {
+        let anonymous = tokens(r#"{"access_token":"a","refresh_token":"r","expires_in":60}"#);
+        assert_eq!(anonymous.account_id, None);
+        assert_eq!(anonymous.account_label, None);
+    }
 }
