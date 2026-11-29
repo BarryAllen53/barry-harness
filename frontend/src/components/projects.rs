@@ -9,6 +9,8 @@ use crate::{
 pub fn ProjectsView(
     settings: RwSignal<Option<ipc::Settings>>,
     projects: RwSignal<Vec<ipc::ProjectEntry>>,
+    session: RwSignal<Option<String>>,
+    session_project: RwSignal<Option<String>>,
     route: RwSignal<Route>,
 ) -> impl IntoView {
     let reload = move || {
@@ -29,7 +31,16 @@ pub fn ProjectsView(
             match ipc::project_pick().await {
                 Ok(list) => {
                     projects.set(list);
-                    reload();
+                    if let Ok(loaded) = ipc::settings_get().await {
+                        projects.set(loaded.projects.clone());
+                        settings.set(Some(loaded.clone()));
+                        if let (Some(open), Some(project)) =
+                            (session.get_untracked(), loaded.active_project.clone())
+                            && let Ok(view) = ipc::session_set_project(&open, Some(&project)).await
+                        {
+                            session_project.set(view.project.clone());
+                        }
+                    }
                 }
                 Err(error) => {
                     leptos::logging::warn!("project could not be added: {}", error.message);

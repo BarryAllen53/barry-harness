@@ -22,7 +22,7 @@ use crate::{
     catalog::Catalog,
     errors,
     guard::{Conversations, TurnGuard},
-    providers, session,
+    providers, session, sessions,
 };
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
@@ -199,12 +199,8 @@ fn turn_system(settings: &Settings, project: Option<&Path>, tools: bool) -> Syst
 }
 
 fn project_root(state: &AppState, session: &str) -> Option<PathBuf> {
-    let settings = state.settings();
     let store = state.history()?;
-    let project = store.view(session).ok().flatten()?.project?;
-    let entry = settings.projects.iter().find(|entry| entry.id == project)?;
-    let path = PathBuf::from(&entry.path);
-    path.is_dir().then_some(path)
+    sessions::turn_project(store, &state.settings(), session)
 }
 
 #[tauri::command]
@@ -371,4 +367,36 @@ fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {
         ));
     }
     Ok(prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use bh_config::Settings;
+
+    use super::{TOOL_GUIDANCE, turn_system};
+
+    #[test]
+    fn the_system_prompt_names_the_project_when_tools_are_on() {
+        let prompt = turn_system(&Settings::default(), Some(Path::new("D:/work/app")), true);
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains("D:/work/app"))
+        );
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .any(|segment| segment.text == TOOL_GUIDANCE)
+        );
+    }
+
+    #[test]
+    fn a_turn_without_tools_carries_no_project_segment() {
+        let prompt = turn_system(&Settings::default(), Some(Path::new("D:/work/app")), false);
+        assert!(prompt.segments.is_empty());
+    }
 }

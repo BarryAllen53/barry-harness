@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One model list refresh per provider at a time, and `models-changed` only for a visible change, so the UI reloading on each event no longer multiplies the refreshes.
 - Stored credentials for the model list and the token refresh are read on a blocking thread instead of an async worker.
 
+### Fixed
+
+- A project is now bound to the open session when it is added, and a session without a project adopts the active project when it loads or when its next message is sent. The folder reaches the model in the system prompt instead of the model answering that it sees no project.
+
 ### Removed
 
 - `ProviderInfo.hasKey`; `keySource` already says whether and where a key is found.

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bh_config::Settings;
 use bh_store::{SessionSummary, SessionView, Store, StoreError};
@@ -8,6 +8,29 @@ use tauri::State;
 use crate::commands::AppState;
 
 pub const LIST_LIMIT: usize = 200;
+
+pub fn turn_project(store: &Store, settings: &Settings, session: &str) -> Option<PathBuf> {
+    let view = store.view(session).ok().flatten()?;
+    let bound = view.project.as_deref();
+    let entry = bound
+        .and_then(|id| settings.projects.iter().find(|project| project.id == id))
+        .or_else(|| {
+            settings
+                .active_project
+                .as_deref()
+                .and_then(|id| settings.projects.iter().find(|project| project.id == id))
+        })?;
+    let path = PathBuf::from(entry.path.as_str());
+    if !path.is_dir() {
+        return None;
+    }
+    if bound != Some(entry.id.as_str())
+        && let Err(error) = store.set_project(session, Some(&entry.id))
+    {
+        tracing::warn!(%error, "the session project could not be saved");
+    }
+    Some(path)
+}
 
 #[tauri::command]
 pub fn session_new(
@@ -165,7 +188,7 @@ mod tests {
     use bh_config::{ProjectEntry, Settings};
     use bh_store::Store;
 
-    use super::{bind_project, create, delete, list, load};
+    use super::{bind_project, create, delete, list, load, turn_project};
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -231,6 +254,49 @@ mod tests {
         assert_eq!(list(&store, 10).unwrap().len(), 1);
         let remaining = delete(&store, &created.id).unwrap();
         assert!(remaining.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_unbound_session_uses_the_active_project_and_remembers_it() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let mut settings = settings_with_project(&folder);
+        settings.active_project = Some("p-1".to_owned());
+        store.create_session("s-1", "Old", None).unwrap();
+        let root = turn_project(&store, &settings, "s-1").unwrap();
+        assert_eq!(root, std::path::PathBuf::from(folder.display().to_string()));
+        assert_eq!(
+            store.view("s-1").unwrap().unwrap().project.as_deref(),
+            Some("p-1")
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_bound_session_keeps_its_own_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let first = std::env::temp_dir();
+        let second = std::env::temp_dir().join("bh-second-project");
+        std::fs::create_dir_all(&second).unwrap();
+        let mut settings = Settings::default();
+        settings.projects.push(ProjectEntry {
+            id: "p-1".to_owned(),
+            name: "First".to_owned(),
+            path: first.display().to_string(),
+        });
+        settings.projects.push(ProjectEntry {
+            id: "p-2".to_owned(),
+            name: "Second".to_owned(),
+            path: second.display().to_string(),
+        });
+        settings.active_project = Some("p-2".to_owned());
+        store.create_session("s-1", "Bound", Some("p-1")).unwrap();
+        let root = turn_project(&store, &settings, "s-1").unwrap();
+        assert_eq!(root, first);
+        std::fs::remove_dir_all(second).ok();
         std::fs::remove_file(path).ok();
     }
 }

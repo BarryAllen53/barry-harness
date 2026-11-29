@@ -287,7 +287,23 @@ pub fn App() -> impl IntoView {
                 spawn_local(async move {
                     match ipc::session_load(&id).await {
                         Ok(view) => {
-                            session_project.set(view.project.clone());
+                            let project = if let Some(project) = view.project.clone() {
+                                Some(project)
+                            } else {
+                                let active_project = settings
+                                    .get_untracked()
+                                    .and_then(|settings| settings.active_project.clone());
+                                match active_project {
+                                    Some(project) => {
+                                        ipc::session_set_project(&view.id, Some(&project))
+                                            .await
+                                            .ok()
+                                            .and_then(|updated| updated.project)
+                                    }
+                                    None => None,
+                                }
+                            };
+                            session_project.set(project);
                             hydrate(chat, &view.messages);
                         }
                         Err(error) => {
@@ -422,7 +438,13 @@ pub fn App() -> impl IntoView {
                 {move || match route.get() {
                     Route::Projects => view! {
                         <main id="main" class="screen">
-                            <ProjectsView settings=settings projects=projects route=route />
+                            <ProjectsView
+                                settings=settings
+                                projects=projects
+                                session=active
+                                session_project=session_project
+                                route=route
+                            />
                         </main>
                     }
                     .into_any(),
