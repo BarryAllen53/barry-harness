@@ -14,6 +14,7 @@ use super::{
 const FRESH_FOR: Duration = Duration::from_secs(600);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 const LIST_DEADLINE: Duration = Duration::from_secs(30);
+const EMPTY_ACCOUNT: &str = "This account has no models it can use right now.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -217,11 +218,18 @@ impl Registry {
                     self.disk
                         .save(&key, models.iter().map(stored).collect(), unix_now());
                 }
+                let empty = models.is_empty();
                 slot.models = models;
                 slot.fetched_at = Some(Instant::now());
                 slot.failed_at = None;
-                slot.state = ListState::Ok;
-                slot.message = None;
+                if empty {
+                    tracing::warn!(provider = %target.provider, "the account lists no models");
+                    slot.state = ListState::Error;
+                    slot.message = Some(EMPTY_ACCOUNT.to_owned());
+                } else {
+                    slot.state = ListState::Ok;
+                    slot.message = None;
+                }
             }
             Err(failure) => {
                 slot.failed_at = Some(Instant::now());
@@ -421,6 +429,31 @@ mod tests {
         registry.invalidate("openrouter");
         assert_eq!(registry.view(&compatible).status.state, ListState::Loading);
         assert_eq!(registry.output_limit("openrouter", "model-a"), None);
+    }
+
+    #[tokio::test]
+    async fn an_account_that_lists_nothing_shows_no_models_and_says_why() {
+        let path = scratch("emptied");
+        let registry = Registry::new(DiskCache::new(path.clone()));
+        registry
+            .refresh(&target("account-a"), async {
+                Ok(vec![listed("claude-opus-5-5", None)])
+            })
+            .await;
+        registry.expire(Some("anthropic"));
+        registry
+            .refresh(&target("account-a"), async { Ok(Vec::new()) })
+            .await;
+        let emptied = registry.view(&target("account-a"));
+        assert_eq!(emptied.status.state, ListState::Error);
+        assert_eq!(emptied.models, Vec::<ModelInfo>::new());
+        assert!(emptied.status.message.is_some());
+        assert!(!emptied.due);
+        let restarted = Registry::new(DiskCache::new(path));
+        assert_eq!(
+            restarted.view(&target("account-a")).models,
+            Vec::<ModelInfo>::new()
+        );
     }
 
     #[test]

@@ -147,7 +147,9 @@ impl Accounts {
             .collect();
         if let Some(catalog) = catalog {
             let dev_key = models_dev_key(provider);
-            public::drop_deprecated(&mut models, &catalog, dev_key);
+            if lists_retired_models(provider, access) {
+                public::drop_deprecated(&mut models, &catalog, dev_key);
+            }
             public::enrich(&mut models, &catalog, dev_key);
         }
         Ok(models)
@@ -293,6 +295,13 @@ fn models_dev_key(provider: ProviderId) -> &'static str {
         ProviderId::OpenAi => "openai",
         ProviderId::Gemini => "google",
     }
+}
+
+fn lists_retired_models(provider: ProviderId, access: &Access) -> bool {
+    matches!(
+        (provider, access),
+        (ProviderId::OpenAi | ProviderId::Gemini, Access::ApiKey(_))
+    )
 }
 
 fn auth_failure(name: &str, error: AuthError) -> Failure {
@@ -886,6 +895,15 @@ mod tests {
                     "claude-2-1": { "name": "Claude 2.1", "status": "deprecated" },
                     "claude-haiku-4-5": { "name": "Claude Haiku 4.5" },
                     "claude-sonnet-5-5": { "name": "Claude Sonnet 5.5" }
+                } },
+                "openai": { "models": {
+                    "gpt-5.5": { "name": "GPT-5.5", "limit": { "context": 400_000, "output": 128_000 } },
+                    "gpt-4-turbo": { "name": "GPT-4 Turbo", "status": "deprecated" },
+                    "gpt-5.5-codex": { "name": "GPT-5.5 Codex", "status": "deprecated" }
+                } },
+                "google": { "models": {
+                    "gemini-3-pro": { "name": "Gemini 3 Pro" },
+                    "gemini-1.5-pro": { "name": "Gemini 1.5 Pro", "status": "deprecated" }
                 } }
             }),
         )
@@ -913,7 +931,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_public_catalog_names_limits_and_retires_but_never_adds() {
+    async fn the_public_catalog_names_and_limits_anthropic_models_but_never_adds_or_retires() {
         let server = serve(|request| match request.path() {
             "/api.json" => public_catalog(),
             _ => Reply::json(
@@ -937,12 +955,119 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(ids(&models), ["claude-opus-5-5", "claude-private-preview"]);
+        assert_eq!(
+            ids(&models),
+            ["claude-opus-5-5", "claude-2-1", "claude-private-preview"]
+        );
         assert_eq!(models[0].label, "Claude Opus 5.5");
         assert_eq!(models[0].context_window, Some(1_000_000));
         assert_eq!(models[0].max_output, Some(128_000));
-        assert_eq!(models[1].label, "Private Preview");
-        assert_eq!(models[1].max_output, Some(32_000));
+        assert_eq!(models[2].label, "Private Preview");
+        assert_eq!(models[2].max_output, Some(32_000));
+    }
+
+    #[tokio::test]
+    async fn an_openai_key_lists_its_chat_models_without_retired_ones() {
+        let server = serve(|request| match request.path() {
+            "/api.json" => public_catalog(),
+            "/v1/models" if request.header("authorization") == Some("Bearer sk-test-key") => {
+                Reply::json(
+                    200,
+                    &json!({ "data": [
+                        { "id": "gpt-5.5" },
+                        { "id": "gpt-4-turbo" },
+                        { "id": "gpt-4-0613", "shutdown_date": "2026-06-01" },
+                        { "id": "text-embedding-3-large" }
+                    ] }),
+                )
+            }
+            _ => Reply::json(401, &json!({})),
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = MemoryVault(Mutex::new(None));
+        let models = accounts(&server.base)
+            .models(
+                &refresher,
+                &vault,
+                ProviderId::OpenAi,
+                Some("sk-test-key".to_owned()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&models), ["gpt-5.5"]);
+        assert_eq!(models[0].label, "GPT-5.5");
+        assert_eq!(models[0].context_window, Some(400_000));
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 0);
+    }
+
+    #[tokio::test]
+    async fn the_chatgpt_list_is_not_retired_by_the_public_catalog() {
+        let server = serve(|request| match request.path() {
+            "/api.json" => public_catalog(),
+            _ => Reply::json(
+                200,
+                &json!({ "models": [{ "slug": "gpt-5.5-codex", "visibility": "list" }] }),
+            ),
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = signed_in("access-1", 3_600);
+        let models = accounts(&server.base)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .await
+            .unwrap();
+        assert_eq!(ids(&models), ["gpt-5.5-codex"]);
+        assert_eq!(server.hits_on("/v1/models"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_gemini_key_follows_every_page_and_drops_retired_models() {
+        let server = serve(|request| match request.path() {
+            "/api.json" => public_catalog(),
+            "/v1beta/models" if request.header("x-goog-api-key") == Some("gemini-test-key") => {
+                if request.target.contains("pageToken=page-2") {
+                    Reply::json(
+                        200,
+                        &json!({ "models": [
+                            { "name": "models/gemini-1.5-pro", "supportedGenerationMethods": ["generateContent"] }
+                        ] }),
+                    )
+                } else {
+                    Reply::json(
+                        200,
+                        &json!({ "models": [
+                            { "name": "models/gemini-3-pro", "supportedGenerationMethods": ["generateContent"] },
+                            { "name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"] }
+                        ], "nextPageToken": "page-2" }),
+                    )
+                }
+            }
+            _ => Reply::json(401, &json!({})),
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = MemoryVault(Mutex::new(None));
+        let models = accounts(&server.base)
+            .models(
+                &refresher,
+                &vault,
+                ProviderId::Gemini,
+                Some("gemini-test-key".to_owned()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&models), ["gemini-3-pro"]);
+        assert_eq!(models[0].label, "Gemini 3 Pro");
+        assert_eq!(server.hits_on("/v1beta/models"), 2);
+        assert_eq!(server.hits_on("/v1internal:fetchAvailableModels"), 0);
+        let requests = server.requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .filter(|request| request.path() == "/v1beta/models")
+                .all(|request| !request.target.contains("gemini-test-key"))
+        );
     }
 
     #[tokio::test]
