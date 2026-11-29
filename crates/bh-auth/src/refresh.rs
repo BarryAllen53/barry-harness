@@ -244,11 +244,13 @@ impl Refresher {
                 _ => error,
             })?;
         let merged = Tokens {
+            access: refreshed.access,
+            refresh: refreshed.refresh.or_else(|| current.refresh.clone()),
+            expires_at: refreshed.expires_at,
             account_label: refreshed
                 .account_label
                 .or_else(|| current.account_label.clone()),
             account_id: refreshed.account_id.or_else(|| current.account_id.clone()),
-            ..refreshed
         };
         if let Err(error) = vault.save(provider, &merged) {
             tracing::warn!(
@@ -359,6 +361,7 @@ mod tests {
     const REFUSED: &str = r#"{"error":"invalid_grant"}"#;
     const FRESH: &str =
         r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#;
+    const KEPT_REFRESH: &str = r#"{"access_token":"access-2","expires_in":3600}"#;
 
     #[tokio::test]
     async fn a_token_that_is_still_fresh_is_used_without_a_request() {
@@ -389,6 +392,23 @@ mod tests {
         assert_eq!(got.account_id.as_deref(), Some("account"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(vault.saves.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_without_a_new_refresh_token_keeps_the_old_one() {
+        let (url, hits) = token_server("200 OK", KEPT_REFRESH).await;
+        let refresher = Refresher::with_token_url(url);
+        let vault = MemoryVault::holding(tokens("access-1", 60));
+        let got = refresher
+            .tokens(&vault, ProviderId::OpenAi)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.access, "access-2");
+        assert_eq!(got.refresh.as_deref(), Some("refresh-1"));
+        let saved = vault.tokens.lock().unwrap().clone().unwrap();
+        assert_eq!(saved.refresh.as_deref(), Some("refresh-1"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
