@@ -26,6 +26,8 @@ use crate::{
 };
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
+const PROJECT_NAME_MAX: usize = 120;
+const PROJECT_PATH_MAX: usize = 400;
 
 const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
@@ -194,24 +196,37 @@ fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> Sy
 }
 
 fn project_text(project: &ProjectContext, tools: bool) -> String {
-    match project {
-        ProjectContext::Open(entry) => {
-            let reach = if tools {
-                "Every path you pass to a tool is relative to it."
-            } else {
-                "You have no tools in this turn, so you cannot read or change its files; ask the user to paste what you need."
-            };
-            format!(
-                "This session works in the project \"{}\", in the folder {}. {reach}",
-                entry.name, entry.path
-            )
-        }
-        ProjectContext::Unreadable(entry) => format!(
-            "This session belongs to the project \"{}\" in the folder {}, but that folder cannot be read. Tell the user to pick the folder again from Projects.",
-            entry.name, entry.path
+    let (entry, readable) = match project {
+        ProjectContext::Open(entry) => (entry, true),
+        ProjectContext::Unreadable(entry) => (entry, false),
+        ProjectContext::Absent => return "No project is open for this session. If the user asks about a project or its files, tell them to choose one in the Project bar above the conversation, or to add a folder from Projects.".to_owned(),
+    };
+    let name = clipped(&entry.name, PROJECT_NAME_MAX);
+    let place = if tools {
+        format!(" in the folder {}", clipped(&entry.path, PROJECT_PATH_MAX))
+    } else {
+        String::new()
+    };
+    match (readable, tools) {
+        (true, true) => format!(
+            "This session works in the project \"{name}\"{place}. Every path you pass to a tool is relative to it."
         ),
-        ProjectContext::Absent => "No project is open for this session. If the user asks about a project or its files, tell them to choose one in the Project bar above the conversation, or to add a folder from Projects.".to_owned(),
+        (true, false) => format!(
+            "This session works in the project \"{name}\". You have no tools in this turn, so you cannot read or change its files; ask the user to paste what you need."
+        ),
+        (false, _) => format!(
+            "This session belongs to the project \"{name}\"{place}, but its folder cannot be read. Tell the user to pick the folder again from Projects."
+        ),
     }
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    kept.push('\u{2026}');
+    kept
 }
 
 fn project_context(state: &AppState, session: &str) -> ProjectContext {
@@ -398,7 +413,7 @@ mod tests {
     use bh_config::{ProjectEntry, Settings};
     use bh_types::Stability;
 
-    use super::{TOOL_GUIDANCE, turn_system};
+    use super::{PROJECT_NAME_MAX, TOOL_GUIDANCE, turn_system};
     use crate::sessions::ProjectContext;
 
     fn open() -> ProjectContext {
@@ -441,7 +456,7 @@ mod tests {
         );
         let text = project_segment(&open(), false);
         assert!(text.contains("\"app\""));
-        assert!(text.contains("D:/work/app"));
+        assert!(!text.contains("D:/work/app"));
         assert!(text.contains("no tools"));
     }
 
@@ -457,9 +472,25 @@ mod tests {
         let ProjectContext::Open(entry) = open() else {
             unreachable!()
         };
-        let text = project_segment(&ProjectContext::Unreadable(entry), true);
+        let text = project_segment(&ProjectContext::Unreadable(entry.clone()), true);
         assert!(text.contains("\"app\""));
+        assert!(text.contains("D:/work/app"));
         assert!(text.contains("cannot be read"));
+        let quiet = project_segment(&ProjectContext::Unreadable(entry), false);
+        assert!(!quiet.contains("D:/work/app"));
+    }
+
+    #[test]
+    fn a_long_name_and_folder_are_clipped() {
+        let context = ProjectContext::Open(ProjectEntry {
+            id: "long".to_owned(),
+            name: "n".repeat(500),
+            path: format!("D:/{}", "p".repeat(2_000)),
+        });
+        let text = project_segment(&context, true);
+        assert!(text.chars().count() < 700);
+        assert!(text.contains(&"n".repeat(PROJECT_NAME_MAX - 1)));
+        assert!(!text.contains(&"n".repeat(PROJECT_NAME_MAX)));
     }
 
     #[test]
