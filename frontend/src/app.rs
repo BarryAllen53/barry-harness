@@ -156,7 +156,7 @@ pub fn App() -> impl IntoView {
         chat.stop();
         focus_input();
     };
-    ipc::listen_menu(move |action| match action.as_str() {
+    StoredValue::new_local(ipc::listen_menu(move |action| match action.as_str() {
         "settings" => show_settings.set(true),
         "new_chat" => {
             show_settings.set(false);
@@ -170,7 +170,7 @@ pub fn App() -> impl IntoView {
             .announcements
             .say("Barry Harness, version 0.1.0", Urgency::Terminal),
         other => leptos::logging::warn!("unknown menu action: {other}"),
-    });
+    }));
     let close_settings = Callback::new(move |()| {
         show_settings.set(false);
         focus_input();

@@ -872,6 +872,11 @@ textarea {
   color: var(--color-text);
 }
 
+.model-notice-info {
+  border-color: var(--color-info);
+  background: var(--color-info-soft);
+}
+
 .model-notice p {
   flex: 1 1 14rem;
   margin: 0;

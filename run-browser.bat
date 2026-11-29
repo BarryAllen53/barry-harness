@@ -11,6 +11,6 @@ if errorlevel 1 (
 
 echo Building the frontend and opening it in your browser.
 echo Chat, sign-in and saved settings need the desktop app: run run.bat for those.
-trunk serve --release --port 8090 --open
+trunk serve --release --features preview --port 8090 --open
 
 endlocal

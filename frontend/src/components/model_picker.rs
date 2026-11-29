@@ -12,6 +12,15 @@ use crate::{
 
 const FOCUSABLE: &str = "button:not([tabindex='-1']), input:not([hidden])";
 const STALE_FALLBACK: &str = "The list could not be refreshed. Showing the last one that loaded.";
+const SIGN_IN_FALLBACK: &str =
+    "Your sign-in needs to be renewed. Showing the last list that loaded.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notice {
+    Cached,
+    SignIn,
+    Info,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Panel {
@@ -74,7 +83,11 @@ fn provider_tabs(
         if tabs.iter().all(|tab| tab.id != status.provider) {
             tabs.push(ProviderTab {
                 id: status.provider.clone(),
-                name: builtin_provider_name(&status.provider),
+                name: if status.provider_name.is_empty() {
+                    builtin_provider_name(&status.provider)
+                } else {
+                    status.provider_name.clone()
+                },
             });
         }
     }
@@ -96,8 +109,18 @@ fn option_id(index: usize) -> String {
     format!("model-option-{index}")
 }
 
-fn tab_id(index: usize) -> String {
-    format!("model-tab-{index}")
+fn tab_id(provider: &str) -> String {
+    let safe: String = provider
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("model-tab-{safe}")
 }
 
 fn note_id(index: usize) -> String {
@@ -177,15 +200,15 @@ fn trigger_label(
 }
 
 fn is_cached(catalog: Catalog, provider: &str) -> bool {
-    catalog.state_of(provider).map_or_else(
-        || {
-            catalog.models.with(|list| {
-                list.iter()
-                    .any(|model| model.provider == provider && model.stale)
-            })
-        },
-        |status| status.state == ipc::ListState::Stale,
-    )
+    let stale_models = catalog.models.with(|list| {
+        list.iter()
+            .any(|model| model.provider == provider && model.stale)
+    });
+    match catalog.state_of(provider).map(|status| status.state) {
+        Some(ipc::ListState::Stale) => true,
+        Some(ipc::ListState::NeedsLogin) | None => stale_models,
+        Some(_) => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +221,7 @@ struct Picker {
     list: NodeRef<html::Ul>,
     tabs: Memo<Vec<ProviderTab>>,
     panel: Memo<Panel>,
+    notice: Memo<Option<Notice>>,
     families: Memo<Vec<String>>,
     visible: Memo<Vec<ipc::ModelInfo>>,
 }
@@ -236,6 +260,25 @@ impl Picker {
                     Some(ipc::ListState::NeedsLogin) => Panel::NeedsLogin,
                     Some(ipc::ListState::Error) => Panel::Failed,
                     _ => Panel::Empty,
+                }
+            }),
+            notice: Memo::new(move |_| {
+                let provider = tab.get();
+                if !models.with(|list| list.iter().any(|model| model.provider == provider)) {
+                    return None;
+                }
+                let status = catalog.state_of(&provider);
+                if status
+                    .as_ref()
+                    .is_some_and(|known| known.state == ipc::ListState::NeedsLogin)
+                {
+                    Some(Notice::SignIn)
+                } else if is_cached(catalog, &provider) {
+                    Some(Notice::Cached)
+                } else if status.is_some_and(|known| known.message.is_some()) {
+                    Some(Notice::Info)
+                } else {
+                    None
                 }
             }),
             families: Memo::new(move |_| {
@@ -277,8 +320,8 @@ impl Picker {
     fn selected_tab_dom_id(self) -> Option<String> {
         self.tabs.with(|tabs| {
             tabs.iter()
-                .position(|known| self.tab.with(|current| *current == known.id))
-                .map(tab_id)
+                .find(|known| self.tab.with(|current| *current == known.id))
+                .map(|known| tab_id(&known.id))
         })
     }
 
@@ -325,15 +368,15 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
         event.prevent_default();
         if let Some(tab) = tabs.get(next) {
             picker.show_tab(tab.id.clone());
-            focus_element(&tab_id(next));
+            focus_element(&tab_id(&tab.id));
         }
     };
     view! {
         <div class="model-tabs" role="tablist" aria-label="Providers" on:keydown=on_keydown>
             <For
-                each=move || picker.tabs.get().into_iter().enumerate()
-                key=|(_, tab)| tab.clone()
-                children=move |(index, tab)| {
+                each=move || picker.tabs.get()
+                key=|tab| tab.clone()
+                children=move |tab| {
                     let id = tab.id.clone();
                     let selected = Memo::new({
                         let id = id.clone();
@@ -347,7 +390,7 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
                         <button
                             type="button"
                             role="tab"
-                            id=tab_id(index)
+                            id=tab_id(&id)
                             class="model-tab"
                             aria-selected=move || if selected.get() { "true" } else { "false" }
                             aria-controls="model-panel"
@@ -542,6 +585,48 @@ fn RetryButton(picker: Picker) -> impl IntoView {
 }
 
 #[component]
+fn ProviderNotice(picker: Picker, on_open_settings: Callback<()>) -> impl IntoView {
+    view! {
+        <div class="model-notices" role="status">
+            {move || {
+                picker
+                    .notice
+                    .get()
+                    .map(|notice| {
+                        let fallback = match notice {
+                            Notice::Cached => STALE_FALLBACK,
+                            Notice::SignIn => SIGN_IN_FALLBACK,
+                            Notice::Info => "",
+                        };
+                        let action = match notice {
+                            Notice::Cached => view! { <RetryButton picker=picker /> }.into_any(),
+                            Notice::SignIn => {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        on:click=move |_| on_open_settings.run(())
+                                    >
+                                        "Open Settings"
+                                    </button>
+                                }
+                                    .into_any()
+                            }
+                            Notice::Info => ().into_any(),
+                        };
+                        view! {
+                            <div class="model-notice" class:model-notice-info=notice == Notice::Info>
+                                <p>{move || picker.message().unwrap_or_else(|| fallback.to_owned())}</p>
+                                {action}
+                            </div>
+                        }
+                    })
+            }}
+        </div>
+    }
+}
+
+#[component]
 fn ProviderPanel(
     picker: Picker,
     current: Memo<Option<(String, String)>>,
@@ -550,12 +635,6 @@ fn ProviderPanel(
 ) -> impl IntoView {
     move || match picker.panel.get() {
         Panel::Models => view! {
-            <Show when=move || is_cached(picker.catalog, &picker.tab.get())>
-                <div class="model-notice">
-                    <p>{move || picker.message().unwrap_or_else(|| STALE_FALLBACK.to_owned())}</p>
-                    <RetryButton picker=picker />
-                </div>
-            </Show>
             <ModelRows picker=picker current=current on_choose=on_choose />
             <Show when=move || picker.visible.with(Vec::is_empty)>
                 <p class="model-empty-filter">"No models match"</p>
@@ -594,6 +673,7 @@ fn ProviderPanel(
         Panel::Empty => view! {
             <div class="model-empty">
                 <p class="model-empty-title">"No models available for this account"</p>
+                {move || picker.message().map(|message| view! { <p>{message}</p> })}
             </div>
         }
         .into_any(),
@@ -654,7 +734,7 @@ fn ModelDialog(
         >
             <div class="model-popover-header">
                 <h2 class="model-popover-title">"Choose a model"</h2>
-                <button type="button" class="model-close" on:click=move |_| on_close.run(())>
+                <button type="button" id="model-close" class="model-close" on:click=move |_| on_close.run(())>
                     "Close"
                 </button>
             </div>
@@ -685,6 +765,7 @@ fn ModelDialog(
                     aria-labelledby=move || picker.selected_tab_dom_id()
                     aria-busy=move || if picker.panel.get() == Panel::Loading { "true" } else { "false" }
                 >
+                    <ProviderNotice picker=picker on_open_settings=on_open_settings />
                     <ProviderPanel
                         picker=picker
                         current=current
@@ -697,6 +778,18 @@ fn ModelDialog(
                 </p>
             </Show>
         </div>
+    }
+}
+
+fn place_focus(picker: &Picker, input: Option<web_sys::HtmlInputElement>) {
+    if let Some(input) = input
+        && picker.panel.get() == Panel::Models
+    {
+        let _ = input.focus();
+    } else if let Some(id) = picker.selected_tab_dom_id() {
+        focus_element(&id);
+    } else {
+        focus_element("model-close");
     }
 }
 
@@ -752,14 +845,9 @@ pub fn ModelPicker(
         close();
     });
     Effect::new(move |_| {
-        if open.get()
-            && let Some(input) = search.get()
-        {
-            if picker.panel.get_untracked() == Panel::Models {
-                let _ = input.focus();
-            } else if let Some(id) = untrack(|| picker.selected_tab_dom_id()) {
-                focus_element(&id);
-            }
+        let input = search.get();
+        if open.get() && dialog.get().is_some() {
+            untrack(|| place_focus(&picker, input));
         }
     });
     Effect::new(move |_| {
