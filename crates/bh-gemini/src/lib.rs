@@ -1,5 +1,8 @@
 mod stream;
 
+#[cfg(test)]
+mod encode_tests;
+
 use std::{sync::Arc, time::Duration};
 
 use bh_provider::{
@@ -26,6 +29,7 @@ pub const CLOUD_CODE_BASE_URL: &str = "https://cloudcode-pa.googleapis.com";
 const SETUP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SETUP_BODY_LIMIT: usize = 65_536;
 const LOGGED_BODY_CHARACTERS: usize = 300;
+pub(crate) const SIGNATURE_SEPARATOR: char = '\u{1}';
 
 #[derive(Clone)]
 pub enum GeminiAuth {
@@ -377,7 +381,64 @@ fn encode(request: &ProviderRequest) -> Value {
     if !system.is_empty() {
         payload["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
+    if !request.tools.is_empty() {
+        payload["tools"] = json!([{ "functionDeclarations": declarations(request) }]);
+    }
     payload
+}
+
+fn declarations(request: &ProviderRequest) -> Vec<Value> {
+    request
+        .tools
+        .iter()
+        .map(|tool| {
+            let schema = serde_json::from_str::<Value>(tool.input_schema.get())
+                .unwrap_or_else(|_| json!({ "type": "object" }));
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": gemini_schema(&schema),
+            })
+        })
+        .collect()
+}
+
+fn gemini_schema(value: &Value) -> Value {
+    let Some(object) = value.as_object() else {
+        return Value::Null;
+    };
+    let mut mapped = serde_json::Map::new();
+    for (key, value) in object {
+        match key.as_str() {
+            "type" | "format" | "title" | "description" | "nullable" | "enum" | "required"
+            | "minItems" | "maxItems" | "minimum" | "maximum" | "minLength" | "maxLength"
+            | "pattern" | "default" | "example" | "propertyOrdering" => {
+                mapped.insert(key.clone(), value.clone());
+            }
+            "items" => {
+                mapped.insert(key.clone(), gemini_schema(value));
+            }
+            "properties" => {
+                let Some(properties) = value.as_object() else {
+                    continue;
+                };
+                let mut fields = serde_json::Map::new();
+                for (name, schema) in properties {
+                    fields.insert(name.clone(), gemini_schema(schema));
+                }
+                mapped.insert(key.clone(), Value::Object(fields));
+            }
+            "anyOf" => {
+                let Some(options) = value.as_array() else {
+                    continue;
+                };
+                let options: Vec<Value> = options.iter().map(gemini_schema).collect();
+                mapped.insert(key.clone(), Value::Array(options));
+            }
+            _ => {}
+        }
+    }
+    Value::Object(mapped)
 }
 
 fn encode_cloud(request: &ProviderRequest, project: &str) -> Value {
@@ -389,12 +450,38 @@ fn encode_cloud(request: &ProviderRequest, project: &str) -> Value {
 }
 
 fn contents(request: &ProviderRequest) -> Vec<Value> {
+    let mut names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     let mut contents = Vec::new();
     for message in &request.messages {
         let mut parts = Vec::new();
         for block in &message.blocks {
-            if let bh_types::ContentBlock::Text(text) = block {
-                parts.push(json!({ "text": text.text }));
+            match block {
+                bh_types::ContentBlock::Text(text) => parts.push(json!({ "text": text.text })),
+                bh_types::ContentBlock::ToolUse(call) => {
+                    names.insert(call.call_id.as_str(), call.name.as_str());
+                    let mut part = json!({
+                        "functionCall": {
+                            "name": call.name,
+                            "args": arguments(call),
+                        },
+                    });
+                    if let Some(signature) = replayable_signature(call, &request.model) {
+                        part["thoughtSignature"] = json!(signature);
+                    }
+                    parts.push(part);
+                }
+                bh_types::ContentBlock::ToolResult(result) => {
+                    let Some(name) = names.get(result.call_id.as_str()) else {
+                        continue;
+                    };
+                    parts.push(json!({
+                        "functionResponse": {
+                            "name": name,
+                            "response": response_body(result),
+                        },
+                    }));
+                }
+                bh_types::ContentBlock::Reasoning(_) | bh_types::ContentBlock::Image(_) => {}
             }
         }
         if parts.is_empty() {
@@ -407,6 +494,32 @@ fn contents(request: &ProviderRequest) -> Vec<Value> {
         contents.push(json!({ "role": role, "parts": parts }));
     }
     contents
+}
+
+fn arguments(call: &bh_types::ToolUseBlock) -> Value {
+    serde_json::from_str(call.arguments.as_str()).unwrap_or_else(|_| json!({}))
+}
+
+fn replayable_signature<'a>(call: &'a bh_types::ToolUseBlock, model: &str) -> Option<&'a str> {
+    let stored = call.provider_item_id.as_deref()?;
+    let (origin, signature) = stored.split_once(SIGNATURE_SEPARATOR)?;
+    (origin == model).then_some(signature)
+}
+
+fn response_body(result: &bh_types::ToolResultBlock) -> Value {
+    let text = result
+        .content
+        .iter()
+        .map(|part| match part {
+            bh_types::ToolResultPart::Text { text } => text.as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if result.is_error {
+        json!({ "error": text })
+    } else {
+        json!({ "result": text })
+    }
 }
 
 fn system_text(request: &ProviderRequest) -> String {
@@ -426,7 +539,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         max_output_tokens: if known { 65_536 } else { 8_192 },
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
-        tools: false,
+        tools: known,
         parallel_tool_calls: false,
         vision_input: known,
         cache: CacheCapabilities {

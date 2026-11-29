@@ -1,11 +1,13 @@
 use std::{collections::VecDeque, pin::Pin, time::Duration};
 
 use bh_provider::{ProviderError, ProviderEvent, ProviderStream, SseDecoder, TimeoutPhase};
-use bh_types::{ContentBlock, StopReason, TextBlock, Usage};
+use bh_types::{ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage};
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+use crate::SIGNATURE_SEPARATOR;
 
 const FAR_FUTURE: Duration = Duration::from_hours(24 * 365 * 30);
 const REASONING_INDEX: u32 = 0;
@@ -35,6 +37,8 @@ struct Pump<S> {
     text: String,
     reasoning: String,
     started: bool,
+    calls: u32,
+    next_index: u32,
 }
 
 pub(crate) fn provider_events<S, B>(
@@ -60,6 +64,8 @@ where
         text: String::new(),
         reasoning: String::new(),
         started: false,
+        calls: 0,
+        next_index: TEXT_INDEX + 1,
     };
     stream::unfold(pump, |mut pump| async move {
         let item = pump.next_item().await?;
@@ -169,6 +175,10 @@ where
             .and_then(Value::as_array)
         {
             for part in parts {
+                if let Some(call) = part.get("functionCall") {
+                    self.push_call(call, signature_of(part));
+                    continue;
+                }
                 let Some(text) = part.get("text").and_then(Value::as_str) else {
                     continue;
                 };
@@ -191,18 +201,24 @@ where
         let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) else {
             return;
         };
-        let stop_reason = match reason {
-            "MAX_TOKENS" => StopReason::MaxTokens,
-            "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" => StopReason::Refusal,
-            _ => StopReason::EndTurn,
+        let stop_reason = if self.calls > 0 {
+            StopReason::ToolUse
+        } else {
+            match reason {
+                "MAX_TOKENS" => StopReason::MaxTokens,
+                "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" => StopReason::Refusal,
+                _ => StopReason::EndTurn,
+            }
         };
         let usage = data.get("usageMetadata").map_or(Usage::default(), usage_of);
-        self.pending.push_back(Ok(ProviderEvent::BlockDone {
-            index: TEXT_INDEX,
-            block: ContentBlock::Text(TextBlock {
-                text: self.text.clone(),
-            }),
-        }));
+        if !self.text.is_empty() {
+            self.pending.push_back(Ok(ProviderEvent::BlockDone {
+                index: TEXT_INDEX,
+                block: ContentBlock::Text(TextBlock {
+                    text: std::mem::take(&mut self.text),
+                }),
+            }));
+        }
         self.pending.push_back(Ok(ProviderEvent::MessageStop {
             stop_reason,
             raw_stop: Some(reason.to_owned()),
@@ -210,6 +226,55 @@ where
         }));
         self.finished = true;
     }
+
+    fn push_call(&mut self, call: &Value, signature: Option<&str>) {
+        let Some(name) = call
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        else {
+            self.pending.push_back(Err(ProviderError::Protocol {
+                message: "a function call arrived without a name".to_owned(),
+            }));
+            return;
+        };
+        let call_id = ToolCallId::new(format!("gemini-call-{}", self.calls));
+        self.calls += 1;
+        let arguments = match call.get("args") {
+            None | Some(Value::Null) => "{}".to_owned(),
+            Some(Value::Object(fields)) => Value::Object(fields.clone()).to_string(),
+            Some(other) => {
+                self.pending
+                    .push_back(Err(ProviderError::MalformedToolArguments {
+                        call_id,
+                        raw: other.to_string(),
+                    }));
+                return;
+            }
+        };
+        let Ok(arguments) = JsonText::new(arguments) else {
+            return;
+        };
+        let index = self.next_index;
+        self.next_index += 1;
+        self.pending.push_back(Ok(ProviderEvent::BlockDone {
+            index,
+            block: ContentBlock::ToolUse(ToolUseBlock {
+                call_id,
+                name: name.to_owned(),
+                arguments,
+                provider_item_id: signature
+                    .map(|signature| format!("{}{SIGNATURE_SEPARATOR}{signature}", self.model)),
+            }),
+        }));
+    }
+}
+
+fn signature_of(part: &Value) -> Option<&str> {
+    part.get("thoughtSignature")
+        .or_else(|| part.get("thought_signature"))
+        .and_then(Value::as_str)
+        .filter(|signature| !signature.is_empty())
 }
 
 fn usage_of(usage: &Value) -> Usage {
@@ -221,5 +286,239 @@ fn usage_of(usage: &Value) -> Usage {
         cache_write_5m_tokens: 0,
         cache_write_1h_tokens: 0,
         reasoning_tokens: number("thoughtsTokenCount"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bh_types::ToolUseBlock;
+    use futures_util::StreamExt;
+    use serde_json::json;
+
+    use super::*;
+
+    fn sse(data: &Value) -> String {
+        format!("data: {data}\n\n")
+    }
+
+    fn answer(parts: &Value, finish: &str) -> Value {
+        json!({
+            "candidates": [{
+                "content": {"role": "model", "parts": parts},
+                "finishReason": finish,
+            }],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+        })
+    }
+
+    async fn events(chunks: Vec<String>) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let chunks: Vec<Result<Vec<u8>, ProviderError>> = chunks
+            .into_iter()
+            .map(|chunk| Ok(chunk.into_bytes()))
+            .collect();
+        let mut stream = provider_events(
+            stream::iter(chunks),
+            CancellationToken::new(),
+            Deadlines {
+                first_event: deadline_after(Duration::from_secs(10)),
+                idle: Duration::from_secs(10),
+            },
+            "gemini-2.5-pro".to_owned(),
+        );
+        let mut items = Vec::new();
+        while let Some(item) = stream.next().await {
+            items.push(item);
+        }
+        items
+    }
+
+    fn calls(items: &[Result<ProviderEvent, ProviderError>]) -> Vec<(u32, ToolUseBlock)> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ProviderEvent::BlockDone {
+                    index,
+                    block: ContentBlock::ToolUse(call),
+                }) => Some((*index, call.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stop_reason(items: &[Result<ProviderEvent, ProviderError>]) -> Option<StopReason> {
+        items.iter().find_map(|item| match item {
+            Ok(ProviderEvent::MessageStop { stop_reason, .. }) => Some(*stop_reason),
+            _ => None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_function_call_becomes_a_tool_use_block_and_stops_as_a_tool_use() {
+        let items = events(vec![sse(&answer(
+            &json!([{"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}}]),
+            "STOP",
+        ))])
+        .await;
+        let calls = calls(&items);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, TEXT_INDEX + 1);
+        assert_eq!(calls[0].1.call_id.as_str(), "gemini-call-0");
+        assert_eq!(calls[0].1.name, "read_file");
+        assert_eq!(calls[0].1.arguments.as_str(), r#"{"path":"a.txt"}"#);
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+        assert!(
+            !items.iter().any(|item| matches!(
+                item,
+                Ok(ProviderEvent::BlockDone {
+                    block: ContentBlock::Text(_),
+                    ..
+                })
+            )),
+            "a call-only answer carries no empty text block"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_before_a_call_keeps_its_block_and_the_call_comes_after_it() {
+        let items = events(vec![sse(&answer(
+            &json!([
+                {"text": "Reading the file."},
+                {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}},
+            ]),
+            "STOP",
+        ))])
+        .await;
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Ok(ProviderEvent::BlockDone {
+                index,
+                block: ContentBlock::Text(text),
+            }) if *index == TEXT_INDEX && text.text == "Reading the file."
+        )));
+        let calls = calls(&items);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, TEXT_INDEX + 1);
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn two_calls_in_one_answer_get_distinct_ids_and_indexes() {
+        let items = events(vec![sse(&answer(
+            &json!([
+                {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}},
+                {"functionCall": {"name": "list_dir", "args": {"path": "."}}},
+            ]),
+            "STOP",
+        ))])
+        .await;
+        let calls = calls(&items);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1.call_id.as_str(), "gemini-call-0");
+        assert_eq!(calls[1].1.call_id.as_str(), "gemini-call-1");
+        assert_eq!(calls[0].0 + 1, calls[1].0);
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn a_call_without_arguments_becomes_an_empty_object() {
+        let items = events(vec![sse(&answer(
+            &json!([{"functionCall": {"name": "list_dir"}}]),
+            "STOP",
+        ))])
+        .await;
+        let calls = calls(&items);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1.arguments.as_str(), "{}");
+    }
+
+    #[tokio::test]
+    async fn arguments_that_are_not_an_object_fail_the_call_without_dropping_the_stop() {
+        let items = events(vec![sse(&answer(
+            &json!([{"functionCall": {"name": "read_file", "args": "a.txt"}}]),
+            "STOP",
+        ))])
+        .await;
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Err(ProviderError::MalformedToolArguments { call_id, .. })
+                if call_id.as_str() == "gemini-call-0"
+        )));
+        assert_eq!(calls(&items).len(), 0);
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn a_call_without_a_name_fails_the_stream() {
+        let items = events(vec![sse(&answer(
+            &json!([{"functionCall": {"args": {"path": "a.txt"}}}]),
+            "STOP",
+        ))])
+        .await;
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, Err(ProviderError::Protocol { .. })))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thought_signature_is_stored_with_the_model_that_made_it() {
+        let items = events(vec![sse(&answer(
+            &json!([{
+                "functionCall": {"name": "read_file", "args": {}},
+                "thoughtSignature": "opaque-signature",
+            }]),
+            "STOP",
+        ))])
+        .await;
+        let calls = calls(&items);
+        let expected = format!("gemini-2.5-pro{SIGNATURE_SEPARATOR}opaque-signature");
+        assert_eq!(
+            calls[0].1.provider_item_id.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thought_before_a_call_stays_in_the_reasoning_pane() {
+        let items = events(vec![sse(&answer(
+            &json!([
+                {"text": "I should read the file first.", "thought": true},
+                {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}},
+            ]),
+            "STOP",
+        ))])
+        .await;
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Ok(ProviderEvent::ReasoningSummaryDelta { index, text })
+                if *index == REASONING_INDEX && text.contains("read the file")
+        )));
+        assert_eq!(calls(&items).len(), 1);
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, Ok(ProviderEvent::TextDelta { .. }))),
+            "a thought is not answer text"
+        );
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn a_text_answer_still_maps_its_finish_reason() {
+        let refused = events(vec![sse(&answer(
+            &json!([{"text": "I cannot help with that."}]),
+            "SAFETY",
+        ))])
+        .await;
+        assert_eq!(stop_reason(&refused), Some(StopReason::Refusal));
+        let limited = events(vec![sse(&answer(
+            &json!([{"text": "Long."}]),
+            "MAX_TOKENS",
+        ))])
+        .await;
+        assert_eq!(stop_reason(&limited), Some(StopReason::MaxTokens));
     }
 }
