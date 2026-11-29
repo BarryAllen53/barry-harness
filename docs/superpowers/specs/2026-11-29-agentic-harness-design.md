@@ -270,3 +270,16 @@ The loop is provider agnostic; each adapter must carry the tool arc:
 - CSS for the approval card, the session rail and the projects screen, following `docs/design/design-system.md`.
 - The system prompt wording for tool guidance.
 - Whether the session rail collapses below 900 px or moves into a drawer.
+
+## Implementation status (2026-11-29)
+
+Built on branch `feat/agentic-harness`: routed sessions, the session rail with delete, project binding per session, the agent loop with approvals, the seven tools with the path guard and read-before-write check, tool rows and approval cards, and image and text attachments.
+
+Where the build differs from this document:
+
+- `SessionView` and the stored blocks live in `bh-store`, which now depends on `bh-types`.
+- The composer sends attachments inline as base64 or text, so the webview never needs filesystem access. The backend also accepts a path attachment, used by tests and any future drop handler from the operating system.
+- The projects screen adds and removes. Rename and reveal need commands that do not exist yet.
+- OpenAI, Gemini and OpenAI-compatible providers report `tools: false`. Their request bodies drop tool blocks, so claiming tool support would show the model work it cannot do. Anthropic carries the full tool arc; images serialize on Anthropic only.
+- The session rail stays a left column above 900 px and stacks above the chat below it.
+

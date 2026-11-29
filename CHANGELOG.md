@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sessions have addresses: the window parses `/conversation/<id>`, `/projects` and `/settings`, the rail lists recent sessions with delete, and a reload lands in the same transcript.- `session_new`, `session_load`, `session_list`, `session_delete` and `session_set_project` commands. A session keeps the project it was opened in.
+- The agent loop: a turn carries the project path and the seven built-in tools, runs approved tool calls, feeds results back to the model and stops at 50 iterations or 100 calls.
+- `crates/bh-tools`: `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` and `run_shell`, one path guard that rejects anything outside the project root, a read-before-write rule, and diff previews.
+- In-UI approvals: an approval card shows the command or the diff, with Allow, Allow for this session (shell only) and Deny, and `tool_decide` resolves it. `ask`, `allow` and `deny` permission modes are enforced.
+- Attachments: paste, drop or pick an image or a text file in the composer. Images go to vision-capable models as `image` blocks; text files arrive wrapped in an `<attachment>` block.
+- Tool calls and results render in the transcript, live and after a reload.
 - Configurable providers: ready-made gateways (OpenRouter, OpenCode, OpenCode Go, OpenKodo on both its chat and its Anthropic endpoint, Groq, DeepSeek, Mistral, xAI, Together), two local servers (Ollama, LM Studio) and any endpoint you define yourself, as long as it speaks the OpenAI chat, OpenAI responses or Anthropic messages protocol.
 - A provider definition can name a session header; the app fills it with an identifier generated once per conversation, which is what OpenCode Go requires before it routes a request.
 - OpenCode is one provider again: its definition names the messages and responses endpoints as routes, and a request goes to the endpoint the model's own family needs. Open Code Go stays a separate provider.
@@ -32,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- OpenAI, Gemini and OpenAI-compatible providers report `tools: false` in their capabilities until their request bodies carry tool specs and tool results. Only Anthropic runs the tool loop today, so the app sends no tools elsewhere instead of showing a model work it cannot do.
 - The Claude, ChatGPT, OpenAI and Gemini model lists come only from the signed-in account or the saved API key: Anthropic active models with paging, the ChatGPT Codex list filtered by visibility, OpenAI chat models without a shutdown date, Gemini models that generate content with paging, and the Cloud Code list for a Google sign-in. The models.dev catalog and the curated default lists are no longer shown in their place; models.dev only fills in names and limits and, for OpenAI and Gemini API keys, drops models it marks deprecated.
 - A sign-in token is refreshed before it is used, once per provider even under concurrent calls; a passing outage keeps a token that has not expired, a refused refresh asks for a new sign-in, and a model list request or turn answered with 401 renews the sign-in once and retries. A 403 is a refusal, not an expired sign-in.
 - Signing in and out replace the stored sign-in under the refresh lock, so a refresh in flight can no longer restore a signed-out or replaced account.

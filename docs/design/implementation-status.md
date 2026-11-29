@@ -1,6 +1,6 @@
 # Implementation status
 
-The documents in `docs/design/` describe the full target architecture. This page maps them to what the workspace implements in release 0.1.0 and lists the parts that are designed but not built yet. Crates named in the designs that do not exist in the workspace (`bh-agent`, `bh-tools`, `bh-mcp`, `bh-policy`, `bh-sandbox`, `bh-media`) are planned components.
+The documents in `docs/design/` describe the full target architecture. This page maps them to what the workspace implements in release 0.1.0 and lists the parts that are designed but not built yet. Crates named in the designs that do not exist in the workspace (`bh-agent`, `bh-mcp`, `bh-policy`, `bh-sandbox`, `bh-media`) are planned components.
 
 ## Implemented
 
@@ -14,17 +14,19 @@ The documents in `docs/design/` describe the full target architecture. This page
 | Antigravity | `bh-antigravity` | A provider that drives the local Antigravity language server; see `antigravity.md`. |
 | Sign-in | `bh-auth` | OAuth 2.0 authorization code flow with PKCE for Claude, ChatGPT and Google, a loopback redirect listener, a paste-code flow for Claude, token refresh, and credential storage in the Windows Credential Manager through `keyring`. |
 | Settings | `bh-config` | Versioned `settings.json` under `%APPDATA%\BarryHarness`: provider, model, effort, system prompt, font scale, theme, permission mode and projects, sanitized on load and save, unknown keys preserved. |
-| History | `bh-store` | Chat history in a JSON file under `%APPDATA%\BarryHarness`, written atomically through a temporary file. |
+| History | `bh-store` | Sessions in a JSON file under `%APPDATA%\BarryHarness`, written atomically through a temporary file. Each session keeps the project it was opened in and every message keeps its content blocks, so a reopened session continues a tool arc. Older files without blocks still load. |
+| Tools | `bh-tools` | `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` and `run_shell`, a path guard that resolves symlinks and rejects anything outside the project root, a read-before-write hash check, and a unified diff preview for approvals. |
 | Command line | `bh-cli` | `bh chat`, a streaming one-shot Anthropic chat with thinking display, usage and cache statistics. |
-| Desktop app | `src-tauri`, `frontend` | Tauri 2 shell and Leptos frontend: streaming chat with a frame coalescer, cancel, new chat, provider and model picker, sign-in and API key management, settings, project list, theme and font scaling, a screen reader announcer, a strict content security policy and a minimal capability file. |
+| Desktop app | `src-tauri`, `frontend` | Tauri 2 shell and Leptos frontend: streaming chat with a frame coalescer, cancel, routed sessions, a session rail, project binding, the agent loop with in-UI approvals, tool rows and diff cards, file and image attachments, provider and model picker, sign-in and API key management, settings, theme and font scaling, a screen reader announcer, a strict content security policy and a minimal capability file. |
 | Repository tooling | `xtask` | `cargo xtask lint-comments` and `cargo xtask check`. |
 
 ## Designed, not built yet
 
 | Design | Missing parts |
 | --- | --- |
-| `contracts.md` | UUIDv7 identifiers and `SessionSeq`; image blocks and the blob store; the tool trait and registry (section 3); permission and policy types (section 4); `AgentEvent` and the agent loop (section 5); `ToolError`, `PolicyError` and `AgentError`; the JSON log layer, rotation and metrics (section 7); per-provider circuit breaker; `list_models` and `count_tokens` on the provider trait. |
-| `caching.md` | Stateful cache planning in the agent (`CacheState`, epochs, idle expiry) and the OpenAI cache key planner. The stateless Anthropic planner exists. |
-| `security.md` | Permission modes beyond the stored setting, hooks, path rules, the sandbox, auditing, the outbound secret scanner and `web_fetch` egress rules. Network egress rules for provider clients are in place; secret handling covers keyring storage, the `ApiKey` wrapper, sensitive headers and redaction of keys in error messages (see section 9 of `security.md` for what is still planned). |
-| `storage.md` | The append-only event log and its projections. History is currently a JSON file. |
-| `ipc.md`, `ux.md`, `design-system.md`, `icons.md` | Tool call, diff, approval and media views, the command palette and the parts of the event protocol that depend on the agent loop. |
+| `contracts.md` | UUIDv7 identifiers and `SessionSeq`; the blob store; `ToolError`, `PolicyError` and `AgentError` as written (the tool layer uses `ErrorCode` values); the JSON log layer, rotation and metrics (section 7); per-provider circuit breaker; `list_models` and `count_tokens` on the provider trait. |
+| `caching.md` | Stateful cache planning in the agent (`CacheState`, epochs, idle expiry) and the OpenAI cache key planner. The stateless Anthropic planner exists and now sees tool specs and images. |
+| `security.md` | Hooks, the sandbox, auditing, the outbound secret scanner and `web_fetch` egress rules. Permission modes, the approval round trip and the workspace path rules are in place; `run_shell` still runs with the app's own rights and is controlled by the approval card (section 4.3 of `security.md`). Network egress rules for provider clients are in place; secret handling covers keyring storage, the `ApiKey` wrapper, sensitive headers and redaction of keys in error messages. |
+| `storage.md` | The append-only event log and its projections. Sessions are a JSON file with blocks per message. |
+| `ipc.md`, `ux.md`, `design-system.md`, `icons.md` | The command palette and media galleries. Tool call, diff, approval and session views are built. |
+| Provider tool parity | OpenAI (Responses and chat completions), Gemini and OpenAI-compatible providers report `tools: false` until their request bodies carry tool specs and tool results. The Anthropic adapter carries the full arc. |

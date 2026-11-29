@@ -237,6 +237,16 @@ Status: planned. None of the checks in this section ship in release 0.1.0; the r
 
 ## 13. Configurable providers
 
+## 14. Tool layer as built
+
+`bh-tools` holds every file and shell tool. One guard resolves each path argument against the session's project root, canonicalizes it, and rejects a result whose canonical form does not start with the canonical root. Absolute paths are accepted only inside the root. A violation returns an error tool result and one warning, never a write.
+
+`write_file` and `edit_file` refuse a file whose content hash does not match the last read in this session. A file that was never read cannot be overwritten. This keeps an approved diff and the bytes that land on disk in agreement.
+
+Permission evaluation, in order: `deny` sends no tools; read-only tools run without a prompt; `allow` runs file tools without a prompt; `run_shell` asks once per session in every mode until "Allow for this session" is chosen, and the allow list lives in memory only. `ask` sends an approval frame and waits for `tool_decide` or cancellation.
+
+`run_shell` is not sandboxed. It runs PowerShell with the app's own rights, `-NoProfile -NonInteractive`, a working directory of the project root, a default 120 second timeout, and `kill_on_drop`, so cancelling the turn kills the PowerShell process. Grandchildren it spawned can outlive the turn. The approval card shows the exact command before it runs, and the tool description tells the model not to start background processes.
+
 A provider definition (`ProviderSpec` in `bh-types`) names an id, a base URL, a protocol, the header that carries the key, the model source and optional limits. It is user input, so it is validated before it is used and before it is written to `settings.json`: the id and the credential key are slugs, the base URL is https or loopback http with no credentials, query, fragment, backslash or dot segment, header names are HTTP tokens, header values are printable ASCII, a header whose name looks like a credential cannot be stored in the definition, `Authorization` is reserved for the bearer style, a named session header must not be a reserved or adapter header, the model path is absolute and free of dot segments and unsafe percent escapes, and only a provider in the local group may skip authentication.
 
 A session header is the one header the app fills in itself: the value is an identifier for the conversation, not a credential, and the definition holds only its name.

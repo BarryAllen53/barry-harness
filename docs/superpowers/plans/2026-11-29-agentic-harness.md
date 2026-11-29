@@ -12,7 +12,7 @@
 
 ## Progress
 
-Design approved 2026-11-29. Nothing implemented yet. Tasks run in order; T1 to T5 are backend, T6 to T7 interface, T8 and T9 provider depth, T10 docs.
+Design approved 2026-11-29. Tasks 1 to 8 and 10 landed on branch `feat/agentic-harness`. Task 9 changed scope: instead of a half-built tool arc on the other providers, OpenAI, Gemini and the OpenAI-compatible adapters report `tools: false` until their bodies carry tool specs and tool results. See the ledger for every ruling.
 
 ## Global Constraints
 
