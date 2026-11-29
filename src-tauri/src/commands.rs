@@ -27,7 +27,7 @@ use crate::{
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, and use the git tools to inspect and record work. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
 pub struct AppState {
     settings: Mutex<Settings>,

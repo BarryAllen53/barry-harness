@@ -1,0 +1,283 @@
+use std::{path::Path, process::Stdio, time::Duration};
+
+use bh_types::ErrorCode;
+use serde_json::Value;
+use tokio::process::Command;
+
+use crate::{ToolContext, guard::ToolError, string_arg};
+
+const TIMEOUT: Duration = Duration::from_mins(15);
+const MAX_OUTPUT_CHARS: usize = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Fmt,
+    Lint,
+    Test,
+    Unused,
+    Outdated,
+}
+
+impl Kind {
+    pub fn parse(value: &str) -> Result<Self, ToolError> {
+        match value {
+            "fmt" => Ok(Self::Fmt),
+            "lint" => Ok(Self::Lint),
+            "test" => Ok(Self::Test),
+            "unused" => Ok(Self::Unused),
+            "outdated" => Ok(Self::Outdated),
+            other => Err(ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!("unknown check {other}; use fmt, lint, test, unused or outdated"),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ecosystem {
+    Rust,
+    Node,
+    Go,
+    Python,
+    None,
+}
+
+fn ecosystem(root: &Path) -> Ecosystem {
+    if root.join("Cargo.toml").is_file() {
+        Ecosystem::Rust
+    } else if root.join("package.json").is_file() {
+        Ecosystem::Node
+    } else if root.join("go.mod").is_file() {
+        Ecosystem::Go
+    } else if root.join("pyproject.toml").is_file() || root.join("requirements.txt").is_file() {
+        Ecosystem::Python
+    } else {
+        Ecosystem::None
+    }
+}
+
+fn cmd(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
+    let ecosystem = ecosystem(root);
+    match (ecosystem, kind) {
+        (Ecosystem::Rust, Kind::Fmt) => Ok(cmd(&["cargo", "fmt", "--check"])),
+        (Ecosystem::Rust, Kind::Lint) => Ok(cmd(&[
+            "cargo",
+            "clippy",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ])),
+        (Ecosystem::Rust, Kind::Test) => Ok(cmd(&["cargo", "test"])),
+        (Ecosystem::Rust, Kind::Unused) => {
+            if crate::which("cargo-machete") {
+                Ok(cmd(&["cargo", "machete"]))
+            } else {
+                Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "cargo machete is not installed; install it with cargo install cargo-machete to find unused dependencies. cargo check reports unused imports in the meantime.",
+                ))
+            }
+        }
+        (Ecosystem::Rust, Kind::Outdated) => {
+            if crate::which("cargo-outdated") {
+                Ok(cmd(&["cargo", "outdated"]))
+            } else {
+                Ok(cmd(&["cargo", "update", "--dry-run"]))
+            }
+        }
+        (Ecosystem::Node, Kind::Lint) => Ok(cmd(&["npm", "run", "lint", "--if-present"])),
+        (Ecosystem::Node, Kind::Test) => Ok(cmd(&["npm", "test", "--if-present"])),
+        (Ecosystem::Node, Kind::Outdated) => Ok(cmd(&["npm", "outdated"])),
+        (Ecosystem::Node | Ecosystem::Python, Kind::Unused) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no unused dependency checker is configured for this project",
+        )),
+        (Ecosystem::Node, Kind::Fmt) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no formatter is configured for this project",
+        )),
+        (Ecosystem::Go, Kind::Lint) => Ok(cmd(&["go", "vet", "./..."])),
+        (Ecosystem::Go, Kind::Test) => Ok(cmd(&["go", "test", "./..."])),
+        (Ecosystem::Go, Kind::Outdated) => Ok(cmd(&["go", "list", "-m", "-u", "all"])),
+        (Ecosystem::Go, Kind::Fmt) => Ok(cmd(&["gofmt", "-l", "."])),
+        (Ecosystem::Go, Kind::Unused) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "go vet reports unused code; there is no separate unused dependency check here",
+        )),
+        (Ecosystem::Python, Kind::Test) => Ok(cmd(&["python", "-m", "pytest"])),
+        (Ecosystem::Python, Kind::Outdated) => {
+            Ok(cmd(&["python", "-m", "pip", "list", "--outdated"]))
+        }
+        (Ecosystem::Python, Kind::Lint) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no linter is configured for this project; add ruff or flake8 first",
+        )),
+        (Ecosystem::Python, Kind::Fmt) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no formatter is configured for this project; add ruff or black first",
+        )),
+        (Ecosystem::None, _) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no Cargo.toml, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
+        )),
+    }
+}
+
+pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
+    match ecosystem(root) {
+        Ecosystem::Rust => Ok(cmd(&["cargo", "update"])),
+        Ecosystem::Node => Ok(cmd(&["npm", "update"])),
+        Ecosystem::Go => Ok(cmd(&["go", "get", "-u", "./..."])),
+        Ecosystem::Python => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "automatic updates are not supported for Python projects; update the requirements by hand",
+        )),
+        Ecosystem::None => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no Cargo.toml, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
+        )),
+    }
+}
+
+pub async fn check(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let kind = Kind::parse(&string_arg(args, "kind")?)?;
+    let built = argv(kind, context.root)?;
+    execute(context, &built).await
+}
+
+pub async fn update(context: &ToolContext<'_>) -> Result<String, ToolError> {
+    let built = update_argv(context.root)?;
+    execute(context, &built).await
+}
+
+async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
+    let Some((program, rest)) = argv.split_first() else {
+        return Err(ToolError::new(ErrorCode::ToolFailed, "empty command"));
+    };
+    let child = Command::new(program)
+        .args(rest)
+        .current_dir(context.root)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("CI", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            ToolError::new(
+                ErrorCode::ToolFailed,
+                format!("{program} could not start: {error}"),
+            )
+        })?;
+    let outcome = tokio::select! {
+        () = context.cancel.cancelled() => {
+            return Err(ToolError::new(ErrorCode::Cancelled, "the check was stopped"));
+        }
+        result = tokio::time::timeout(TIMEOUT, child.wait_with_output()) => result,
+    };
+    let output = match outcome {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            return Err(ToolError::new(
+                ErrorCode::ToolFailed,
+                format!("{program} failed: {error}"),
+            ));
+        }
+        Err(_) => {
+            return Err(ToolError::new(
+                ErrorCode::ToolTimeout,
+                "the check ran longer than 900 seconds and was stopped",
+            ));
+        }
+    };
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let text = truncate(&text);
+    let code = output.status.code().unwrap_or(-1);
+    let head = argv.join(" ");
+    if output.status.success() {
+        Ok(if text.trim().is_empty() {
+            format!("{head}: exit {code}, clean")
+        } else {
+            format!("{head}: exit {code}\n{text}")
+        })
+    } else {
+        Err(ToolError::new(
+            ErrorCode::ToolFailed,
+            format!("{head}: exit {code}\n{text}"),
+        ))
+    }
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= MAX_OUTPUT_CHARS {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(MAX_OUTPUT_CHARS).collect();
+    format!("{kept}\n[output truncated at {MAX_OUTPUT_CHARS} characters]")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{Kind, argv, update_argv};
+
+    fn scratch() -> std::path::PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bh-quality-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_rust_project_maps_every_check() {
+        let root = scratch();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        assert_eq!(argv(Kind::Fmt, &root).unwrap(), ["cargo", "fmt", "--check"]);
+        assert_eq!(argv(Kind::Test, &root).unwrap(), ["cargo", "test"]);
+        assert!(
+            argv(Kind::Lint, &root)
+                .unwrap()
+                .contains(&"clippy".to_owned())
+        );
+        assert_eq!(update_argv(&root).unwrap(), ["cargo", "update"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_project_without_a_manifest_is_refused() {
+        let root = scratch();
+        assert!(argv(Kind::Lint, &root).is_err());
+        assert!(update_argv(&root).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        assert!(Kind::parse("everything").is_err());
+    }
+
+    #[test]
+    fn a_node_project_maps_its_scripts() {
+        let root = scratch();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        assert_eq!(
+            argv(Kind::Lint, &root).unwrap(),
+            ["npm", "run", "lint", "--if-present"]
+        );
+        assert_eq!(argv(Kind::Outdated, &root).unwrap(), ["npm", "outdated"]);
+        assert_eq!(update_argv(&root).unwrap(), ["npm", "update"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+}

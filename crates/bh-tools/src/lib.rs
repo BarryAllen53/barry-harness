@@ -12,8 +12,10 @@ use tokio_util::sync::CancellationToken;
 use crate::guard::ToolError;
 
 mod git;
+mod github;
 mod guard;
 mod preview;
+mod quality;
 mod read;
 mod search;
 mod shell;
@@ -97,7 +99,11 @@ pub(crate) fn which(program: &str) -> bool {
 }
 
 pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read_file" | "list_dir" | "glob" | "grep") || git::is_read_only(name)
+    matches!(
+        name,
+        "read_file" | "list_dir" | "glob" | "grep" | "project_check"
+    ) || git::is_read_only(name)
+        || (name.starts_with("gh_") && github::is_read_only(name))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -198,6 +204,56 @@ pub fn builtins() -> Vec<ToolSpec> {
             "List the configured remotes.",
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         ),
+        (
+            "gh_status",
+            "Show whether the GitHub CLI is signed in.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "gh_pr_list",
+            "List pull requests of the current repository.",
+            r#"{"type":"object","properties":{"state":{"type":"string","enum":["open","closed","merged","all"]},"limit":{"type":"integer"}},"additionalProperties":false}"#,
+        ),
+        (
+            "gh_pr_view",
+            "Show one pull request.",
+            r#"{"type":"object","properties":{"number":{"type":"integer"}},"required":["number"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_pr_create",
+            "Open a pull request from the current branch.",
+            r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"base":{"type":"string"},"draft":{"type":"boolean"}},"required":["title"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_issue_list",
+            "List issues of the current repository.",
+            r#"{"type":"object","properties":{"state":{"type":"string","enum":["open","closed","all"]},"limit":{"type":"integer"}},"additionalProperties":false}"#,
+        ),
+        (
+            "gh_issue_create",
+            "Open an issue.",
+            r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_run_list",
+            "List recent GitHub Actions runs.",
+            r#"{"type":"object","properties":{"limit":{"type":"integer"}},"additionalProperties":false}"#,
+        ),
+        (
+            "gh_repo_view",
+            "Show the current repository.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "project_check",
+            "Run the project's own checks: fmt, lint, test, unused dependencies or outdated dependencies.",
+            r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"]}},"required":["kind"],"additionalProperties":false}"#,
+        ),
+        (
+            "deps_update",
+            "Update the project's dependencies to the latest allowed versions.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
     ]
     .into_iter()
     .map(|(name, description, schema)| ToolSpec {
@@ -227,7 +283,10 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
         "run_shell" => shell::run(context, &args).await,
+        "project_check" => quality::check(context, &args).await,
+        "deps_update" => quality::update(context).await,
         other if other.starts_with("git_") => git::run(other, context, &args).await,
+        other if other.starts_with("gh_") => github::run(other, context, &args).await,
         other => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             format!("there is no tool named {other}"),
@@ -349,7 +408,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 29);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

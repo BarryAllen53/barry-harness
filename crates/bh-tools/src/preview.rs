@@ -19,8 +19,58 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
         "run_shell" => shell(&args),
+        "project_check" => check(&args, root),
+        "deps_update" => update(root),
         git if git.starts_with("git_") => git_preview(git, &args),
+        gh if gh.starts_with("gh_") => gh_preview(gh, &args),
         _ => simple(name, &args, root),
+    }
+}
+
+fn check(args: &Value, root: &Path) -> ToolPreview {
+    let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
+    let command = crate::quality::Kind::parse(kind)
+        .ok()
+        .and_then(|kind| crate::quality::argv(kind, root).ok())
+        .map(|argv| argv.join(" "));
+    ToolPreview {
+        title: format!("Check {kind}"),
+        path: None,
+        command,
+        diff: None,
+        note: None,
+    }
+}
+
+fn update(root: &Path) -> ToolPreview {
+    ToolPreview {
+        title: "Update dependencies".to_owned(),
+        path: None,
+        command: crate::quality::update_argv(root)
+            .ok()
+            .map(|argv| argv.join(" ")),
+        diff: None,
+        note: None,
+    }
+}
+
+fn gh_preview(name: &str, args: &Value) -> ToolPreview {
+    let subcommand = name.trim_start_matches("gh_").replace('_', " ");
+    let mut command = format!("gh {subcommand}");
+    if let Some(title) = args.get("title").and_then(Value::as_str) {
+        command.push_str(" --title ");
+        command.push_str(title);
+    }
+    if let Some(number) = args.get("number").and_then(Value::as_u64) {
+        command.push(' ');
+        command.push_str(&number.to_string());
+    }
+    ToolPreview {
+        title: format!("Run gh {subcommand}"),
+        path: None,
+        command: Some(command),
+        diff: None,
+        note: None,
     }
 }
 
