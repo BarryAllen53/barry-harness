@@ -1,0 +1,549 @@
+use std::{path::Path, sync::Arc};
+
+use bh_provider::{Provider, ProviderRequest};
+use bh_types::{
+    ContentBlock, Message, Role, StopReason, TextBlock, ToolResultBlock, ToolResultPart, ToolSpec,
+    ToolUseBlock,
+    ipc::{CloseReason, StreamFrame, ToolDecision, ToolPreview, UiEvent},
+};
+use futures_util::future::BoxFuture;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    approvals::Approvals,
+    errors,
+    turn::{self, FrameSink},
+};
+
+pub const MAX_ITERATIONS: usize = 50;
+pub const MAX_CALLS: usize = 100;
+
+pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionMode {
+    Deny,
+    Ask,
+    Allow,
+}
+
+impl PermissionMode {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "allow" => Self::Allow,
+            "deny" => Self::Deny,
+            _ => Self::Ask,
+        }
+    }
+}
+
+pub struct AgentStore {
+    pub store: Arc<bh_store::Store>,
+    pub session: String,
+    pub title: String,
+}
+
+impl AgentStore {
+    pub fn record_user(&self, text: &str) {
+        self.record(
+            "user",
+            text,
+            vec![ContentBlock::Text(TextBlock {
+                text: text.to_owned(),
+            })],
+        );
+    }
+
+    fn record(&self, role: &str, text: &str, blocks: Vec<ContentBlock>) {
+        if let Err(error) =
+            self.store
+                .append_message(&self.session, &self.title, role, text, Some(blocks))
+        {
+            tracing::warn!(%error, "a turn message was not saved");
+        }
+    }
+}
+
+pub struct Agent<'a> {
+    pub session: &'a str,
+    pub project: Option<&'a Path>,
+    pub permission: PermissionMode,
+    pub approvals: &'a Approvals,
+    pub cancel: CancellationToken,
+    pub correlation: &'a str,
+    pub store: Option<&'a AgentStore>,
+}
+
+pub struct AgentRun {
+    pub messages: Vec<Message>,
+    pub close: CloseReason,
+}
+
+enum CallOutcome {
+    Result(ContentBlock),
+    Stopped,
+}
+
+pub async fn run(
+    provider: &dyn Provider,
+    request: ProviderRequest,
+    agent: &Agent<'_>,
+    sink: &impl FrameSink,
+    renew: &Renew,
+) -> AgentRun {
+    let mut messages: Vec<Message> = Vec::new();
+    let mut calls = 0_usize;
+    for _ in 0..MAX_ITERATIONS {
+        let iteration = ProviderRequest {
+            messages: request
+                .messages
+                .iter()
+                .cloned()
+                .chain(messages.iter().cloned())
+                .collect(),
+            ..request.clone()
+        };
+        let outcome = turn::drive(
+            provider,
+            iteration,
+            agent.cancel.clone(),
+            agent.correlation,
+            sink,
+            async || renew().await,
+        )
+        .await;
+        let uses = tool_calls(&outcome.blocks);
+        let assistant = Message {
+            role: Role::Assistant,
+            blocks: outcome.blocks,
+            origin: None,
+        };
+        let finished = !matches!(
+            outcome.close,
+            CloseReason::Completed {
+                stop_reason: StopReason::ToolUse
+            }
+        ) || uses.is_empty();
+        record(agent, &assistant);
+        messages.push(assistant);
+        if finished {
+            return AgentRun {
+                messages,
+                close: outcome.close,
+            };
+        }
+        let mut results = Vec::with_capacity(uses.len());
+        for call in uses {
+            calls += 1;
+            if calls > MAX_CALLS {
+                return stopped(
+                    agent,
+                    messages,
+                    "This turn reached the tool call limit. Send a shorter request.",
+                );
+            }
+            match execute_call(agent, &call, sink).await {
+                CallOutcome::Result(block) => results.push(block),
+                CallOutcome::Stopped => {
+                    return AgentRun {
+                        messages,
+                        close: CloseReason::Cancelled,
+                    };
+                }
+            }
+        }
+        let results = Message {
+            role: Role::User,
+            blocks: results,
+            origin: None,
+        };
+        record(agent, &results);
+        messages.push(results);
+    }
+    stopped(
+        agent,
+        messages,
+        "This turn reached the tool iteration limit. Send a shorter request.",
+    )
+}
+
+fn stopped(agent: &Agent<'_>, messages: Vec<Message>, message: &str) -> AgentRun {
+    tracing::warn!(
+        correlation_id = agent.correlation,
+        "the tool loop stopped early"
+    );
+    AgentRun {
+        messages,
+        close: CloseReason::Failed {
+            error: errors::invalid_request(message, agent.correlation),
+        },
+    }
+}
+
+async fn execute_call(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let Some(root) = agent.project else {
+        return CallOutcome::Result(result(
+            call,
+            "No project folder is bound to this conversation. Open a project, then try again.",
+            true,
+        ));
+    };
+    let preview = bh_tools::preview(&call.name, call.arguments.as_str(), root);
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index: 0,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    let outcome = match decision {
+        ToolDecision::Deny => bh_tools::ToolOutcome {
+            content: "the operator denied this tool call".to_owned(),
+            is_error: true,
+        },
+        ToolDecision::AllowSession => {
+            agent.approvals.allow(agent.session, &call.name);
+            run_tool(agent, call, root).await
+        }
+        ToolDecision::Allow => run_tool(agent, call, root).await,
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !outcome.is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+}
+
+async fn run_tool(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_tools::ToolOutcome {
+    let context = bh_tools::ToolContext {
+        session: agent.session,
+        root,
+        cancel: agent.cancel.clone(),
+    };
+    bh_tools::execute(&call.name, call.arguments.as_str(), &context).await
+}
+
+async fn decide(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    preview: &ToolPreview,
+    sink: &impl FrameSink,
+) -> Option<ToolDecision> {
+    if agent.permission == PermissionMode::Deny {
+        return Some(ToolDecision::Deny);
+    }
+    if bh_tools::is_read_only(&call.name) {
+        return Some(ToolDecision::Allow);
+    }
+    if agent.permission == PermissionMode::Allow && call.name != "run_shell" {
+        return Some(ToolDecision::Allow);
+    }
+    if agent.approvals.is_allowed(agent.session, &call.name) {
+        return Some(ToolDecision::Allow);
+    }
+    let receiver = agent
+        .approvals
+        .request(agent.session, call.call_id.as_str());
+    if sink
+        .send(StreamFrame::Approval {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        })
+        .is_err()
+    {
+        return None;
+    }
+    tokio::select! {
+        () = agent.cancel.cancelled() => None,
+        decision = receiver => Some(decision.unwrap_or(ToolDecision::Deny)),
+    }
+}
+
+fn emit(sink: &impl FrameSink, event: UiEvent) -> bool {
+    sink.send(StreamFrame::Batch {
+        events: vec![event],
+    })
+    .is_ok()
+}
+
+fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock {
+        call_id: call.call_id.clone(),
+        content: vec![ToolResultPart::Text {
+            text: text.to_owned(),
+        }],
+        is_error,
+    })
+}
+
+fn tool_calls(blocks: &[ContentBlock]) -> Vec<ToolUseBlock> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(call) => Some(call.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_of(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn record(agent: &Agent<'_>, message: &Message) {
+    if let Some(store) = agent.store {
+        store.record(
+            role_name(message.role),
+            &text_of(&message.blocks),
+            message.blocks.clone(),
+        );
+    }
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
+    if capabilities_tools {
+        bh_tools::builtins()
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bh_provider::{
+        CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderEvent,
+        ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
+    };
+    use bh_types::{
+        Effort, ProviderKind, SystemPrompt, ToolCallId, ToolUseBlock, ipc::CloseReason,
+    };
+    use futures_util::{StreamExt, future::BoxFuture};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{Agent, AgentRun, PermissionMode, Renew, run};
+    use crate::approvals::Approvals;
+    use crate::turn::FrameSink;
+
+    struct Scripted {
+        calls: AtomicUsize,
+        script: Box<dyn Fn(usize) -> Vec<ProviderEvent> + Send + Sync>,
+    }
+
+    impl Provider for Scripted {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Anthropic
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                context_window: 200_000,
+                max_output_tokens: 8_000,
+                efforts: Vec::new(),
+                reasoning_display: Vec::new(),
+                tools: true,
+                parallel_tool_calls: false,
+                vision_input: false,
+                cache: CacheCapabilities {
+                    mode: CacheMode::ExplicitBreakpoints,
+                    max_breakpoints: 0,
+                    min_prefix_tokens: 0,
+                    ttls: Vec::new(),
+                    lookback_blocks: 0,
+                },
+                streaming_tool_args: false,
+            }
+        }
+
+        fn stream(
+            &self,
+            _request: ProviderRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            let index = self.calls.fetch_add(1, Ordering::SeqCst);
+            let events = (self.script)(index);
+            Box::pin(
+                async move { Ok(futures_util::stream::iter(events.into_iter().map(Ok)).boxed()) },
+            )
+        }
+    }
+
+    struct Silent;
+
+    impl FrameSink for Silent {
+        fn send(&self, _frame: bh_types::ipc::StreamFrame) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn stop(reason: bh_types::StopReason) -> ProviderEvent {
+        ProviderEvent::MessageStop {
+            stop_reason: reason,
+            raw_stop: None,
+            usage: bh_types::Usage::default(),
+        }
+    }
+
+    fn tool_event(index: u32, name: &str, arguments: &str) -> ProviderEvent {
+        ProviderEvent::BlockDone {
+            index,
+            block: bh_types::ContentBlock::ToolUse(ToolUseBlock {
+                call_id: ToolCallId::new(format!("call-{index}")),
+                name: name.to_owned(),
+                arguments: bh_types::JsonText::new(arguments.to_owned()).unwrap(),
+                provider_item_id: None,
+            }),
+        }
+    }
+
+    fn text_event(index: u32, text: &str) -> ProviderEvent {
+        ProviderEvent::BlockDone {
+            index,
+            block: bh_types::ContentBlock::Text(bh_types::TextBlock {
+                text: text.to_owned(),
+            }),
+        }
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest {
+            model: "model".to_owned(),
+            system: SystemPrompt::default(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: 1_000,
+            reasoning: ReasoningConfig {
+                effort: Effort::None,
+                display: ReasoningDisplay::Summarized,
+            },
+            cache: bh_provider::CachePlan::default(),
+        }
+    }
+
+    fn scratch() -> std::path::PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bh-agent-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn renew() -> Renew {
+        Box::new(|| Box::pin(async { None }))
+    }
+
+    async fn run_with(
+        script: impl Fn(usize) -> Vec<ProviderEvent> + Send + Sync + 'static,
+    ) -> (AgentRun, usize, std::path::PathBuf) {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(script),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        let calls = provider.calls.load(Ordering::SeqCst);
+        (run, calls, root)
+    }
+
+    #[tokio::test]
+    async fn a_read_only_tool_runs_and_the_loop_streams_again() {
+        let (run, calls, root) = run_with(|index| {
+            if index == 0 {
+                vec![
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    stop(bh_types::StopReason::ToolUse),
+                ]
+            } else {
+                vec![text_event(0, "done"), stop(bh_types::StopReason::EndTurn)]
+            }
+        })
+        .await;
+        assert_eq!(
+            calls, 2,
+            "the loop asks the model again after a tool result"
+        );
+        assert!(matches!(
+            run.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn
+            }
+        ));
+        assert_eq!(run.messages.len(), 3);
+        let results = &run.messages[1].blocks;
+        assert!(
+            matches!(&results[0], bh_types::ContentBlock::ToolResult(result) if !result.is_error && result.content.iter().any(|part| matches!(part, bh_types::ToolResultPart::Text { text } if text.contains("one"))))
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_turned_off_tool_layer_sends_no_tool_call_results() {
+        let (run, calls, root) =
+            run_with(|_| vec![text_event(0, "hello"), stop(bh_types::StopReason::EndTurn)]).await;
+        assert_eq!(calls, 1);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_keeps_being_called_stops_at_the_iteration_limit() {
+        let (run, calls, root) = run_with(|_| {
+            vec![
+                tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                stop(bh_types::StopReason::ToolUse),
+            ]
+        })
+        .await;
+        assert_eq!(calls, super::MAX_ITERATIONS);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        std::fs::remove_dir_all(root).ok();
+    }
+}

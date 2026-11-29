@@ -1,0 +1,236 @@
+use std::path::Path;
+
+use bh_config::Settings;
+use bh_store::{SessionSummary, SessionView, Store, StoreError};
+use bh_types::{ErrorCode, ipc::ErrorEnvelope};
+use tauri::State;
+
+use crate::commands::AppState;
+
+pub const LIST_LIMIT: usize = 200;
+
+#[tauri::command]
+pub fn session_new(
+    state: State<'_, AppState>,
+    project: Option<String>,
+) -> Result<SessionView, ErrorEnvelope> {
+    let store = open(&state)?;
+    create(&store, &state.settings(), project.as_deref())
+}
+
+#[tauri::command]
+pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionView, ErrorEnvelope> {
+    let store = open(&state)?;
+    let view = load(&store, &id)?;
+    state.seed_session(&view.id, &view.messages);
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    list(&store, 200)
+}
+
+#[tauri::command]
+pub fn session_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    delete(&store, &id)
+}
+
+#[tauri::command]
+pub fn session_set_project(
+    state: State<'_, AppState>,
+    id: String,
+    project: Option<String>,
+) -> Result<SessionView, ErrorEnvelope> {
+    let store = open(&state)?;
+    bind_project(&store, &state.settings(), &id, project.as_deref())
+}
+
+fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {
+    state
+        .history()
+        .cloned()
+        .ok_or_else(|| invalid("The session store is not available. Restart Barry."))
+}
+
+pub fn create(
+    store: &Store,
+    settings: &Settings,
+    project: Option<&str>,
+) -> Result<SessionView, ErrorEnvelope> {
+    let project = match project {
+        Some(id) => Some(known_project(settings, id)?.id.clone()),
+        None => settings
+            .active_project
+            .as_deref()
+            .and_then(|id| known_project(settings, id).ok())
+            .map(|entry| entry.id.clone()),
+    };
+    let id = store.new_session_id();
+    store
+        .create_session(&id, "New session", project.as_deref())
+        .map_err(store_error)?;
+    load(store, &id)
+}
+
+pub fn load(store: &Store, id: &str) -> Result<SessionView, ErrorEnvelope> {
+    store
+        .view(id)
+        .map_err(store_error)?
+        .ok_or_else(|| invalid("This conversation no longer exists. Open a new one."))
+}
+
+pub fn list(store: &Store, limit: u32) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let limit = usize::try_from(limit)
+        .unwrap_or(LIST_LIMIT)
+        .clamp(1, LIST_LIMIT);
+    store.list(limit).map_err(store_error)
+}
+
+pub fn delete(store: &Store, id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    store.delete(id).map_err(store_error)?;
+    list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))
+}
+
+pub fn bind_project(
+    store: &Store,
+    settings: &Settings,
+    id: &str,
+    project: Option<&str>,
+) -> Result<SessionView, ErrorEnvelope> {
+    let project = match project {
+        Some(project) => Some(known_project(settings, project)?.id.clone()),
+        None => None,
+    };
+    store
+        .set_project(id, project.as_deref())
+        .map_err(|error| match error {
+            StoreError::Query(_) => invalid("This conversation no longer exists. Open a new one."),
+            other => store_error(other),
+        })?;
+    load(store, id)
+}
+
+fn known_project<'a>(
+    settings: &'a Settings,
+    id: &str,
+) -> Result<&'a bh_config::ProjectEntry, ErrorEnvelope> {
+    let entry = settings
+        .projects
+        .iter()
+        .find(|project| project.id == id)
+        .ok_or_else(|| invalid("That project is not in the list. Add it again."))?;
+    if !Path::new(&entry.path).is_dir() {
+        return Err(invalid(
+            "That project folder cannot be read. Pick it again from Projects.",
+        ));
+    }
+    Ok(entry)
+}
+
+fn store_error(error: StoreError) -> ErrorEnvelope {
+    envelope(
+        ErrorCode::Internal,
+        format!("The session store rejected the request: {error}"),
+    )
+}
+
+fn invalid(message: &str) -> ErrorEnvelope {
+    envelope(ErrorCode::InvalidRequest, message)
+}
+
+fn envelope(code: ErrorCode, message: impl Into<String>) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code,
+        message: message.into(),
+        retryable: false,
+        user_action: code.user_action(),
+        request_id: None,
+        correlation_id: "session".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use bh_config::{ProjectEntry, Settings};
+    use bh_store::Store;
+
+    use super::{bind_project, create, delete, list, load};
+
+    fn scratch() -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "bh-sessions-test-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        std::env::temp_dir().join(name)
+    }
+
+    fn settings_with_project(folder: &std::path::Path) -> Settings {
+        let mut settings = Settings::default();
+        settings.projects.push(ProjectEntry {
+            id: "p-1".to_owned(),
+            name: "Project one".to_owned(),
+            path: folder.display().to_string(),
+        });
+        settings
+    }
+
+    #[test]
+    fn a_new_session_is_readable_before_the_first_message() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let settings = settings_with_project(&folder);
+        let created = create(&store, &settings, Some("p-1")).unwrap();
+        let loaded = load(&store, &created.id).unwrap();
+        assert_eq!(loaded.id, created.id);
+        assert!(loaded.messages.is_empty());
+        assert_eq!(loaded.project.as_deref(), Some("p-1"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn loading_an_unknown_session_is_an_invalid_request() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let error = load(&store, "s-missing").unwrap_err();
+        assert!(error.message.contains("no longer exists"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn binding_an_unknown_project_is_refused() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let settings = settings_with_project(&folder);
+        let created = create(&store, &settings, None).unwrap();
+        assert!(bind_project(&store, &settings, &created.id, Some("nope")).is_err());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_list() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let settings = settings_with_project(&folder);
+        let created = create(&store, &settings, None).unwrap();
+        assert_eq!(list(&store, 10).unwrap().len(), 1);
+        let remaining = delete(&store, &created.id).unwrap();
+        assert!(remaining.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+}

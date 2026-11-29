@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod agent;
+mod approvals;
 mod catalog;
 mod coalescer;
 mod commands;
@@ -11,6 +13,7 @@ mod menu;
 mod navigation;
 mod providers;
 mod session;
+mod sessions;
 mod turn;
 
 use std::process::ExitCode;
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
             commands::send_prompt,
             commands::cancel_turn,
             commands::new_chat,
+            commands::tool_decide,
             account::settings_get,
             account::settings_set,
             account::credential_state,
@@ -76,7 +80,12 @@ fn main() -> ExitCode {
             providers::provider_enable,
             catalog::project_pick,
             catalog::project_remove,
-            catalog::projects_list
+            catalog::projects_list,
+            sessions::session_new,
+            sessions::session_load,
+            sessions::session_list,
+            sessions::session_delete,
+            sessions::session_set_project
         ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {

@@ -4,14 +4,15 @@ use std::{
 };
 
 use bh_types::{
-    ContentBlock,
+    Message,
     ipc::{CloseReason, StreamFrame},
 };
 
 use crate::{
+    agent::AgentRun,
     errors,
     session::{Commit, Conversation},
-    turn::{FrameSink, TurnRun},
+    turn::FrameSink,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -22,8 +23,8 @@ impl Conversations {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn reset(&self, label: &str) -> bool {
-        match self.lock().remove(label) {
+    pub fn reset(&self, session: &str) -> bool {
+        match self.lock().remove(session) {
             Some(conversation) => {
                 conversation.cancel();
                 true
@@ -31,42 +32,32 @@ impl Conversations {
             None => false,
         }
     }
+
+    pub fn seed(&self, session: &str, messages: Vec<Message>) {
+        self.lock()
+            .insert(session.to_owned(), Conversation::seed(messages));
+    }
 }
 
 pub struct TurnGuard<S: FrameSink> {
     conversations: Conversations,
-    label: String,
+    session: String,
     turn: u64,
     correlation_id: String,
     sink: S,
     settled: bool,
-    store: Option<StoreHook>,
-}
-
-#[derive(Clone)]
-pub struct StoreHook {
-    pub store: std::sync::Arc<bh_store::Store>,
-    pub session: String,
-    pub title: String,
-    pub user: String,
 }
 
 impl<S: FrameSink> TurnGuard<S> {
-    pub fn new(conversations: Conversations, label: String, turn: u64, sink: S) -> Self {
+    pub fn new(conversations: Conversations, session: String, turn: u64, sink: S) -> Self {
         Self {
             conversations,
-            label,
+            session,
             turn,
             correlation_id: format!("turn-{turn}"),
             sink,
             settled: false,
-            store: None,
         }
-    }
-
-    pub fn with_store(mut self, hook: StoreHook) -> Self {
-        self.store = Some(hook);
-        self
     }
 
     pub fn correlation_id(&self) -> &str {
@@ -77,35 +68,28 @@ impl<S: FrameSink> TurnGuard<S> {
         &self.sink
     }
 
-    pub fn settle(mut self, run: TurnRun) {
-        self.close(run.blocks, run.close);
+    pub fn settle(mut self, run: AgentRun) {
+        let AgentRun { messages, close } = run;
+        self.close(messages, close);
     }
 
-    fn close(&mut self, blocks: Vec<ContentBlock>, reason: CloseReason) {
+    fn close(&mut self, messages: Vec<Message>, reason: CloseReason) {
         if self.settled {
             return;
         }
         self.settled = true;
-        let assistant = blocks_text(&blocks);
         let commit = self
             .conversations
             .lock()
-            .get_mut(&self.label)
+            .get_mut(&self.session)
             .map_or(Commit::Stale, |conversation| {
-                conversation.finish(self.turn, blocks)
+                conversation.finish(self.turn, messages)
             });
         tracing::info!(
             correlation_id = self.correlation_id,
             ?commit,
             "turn finished"
         );
-        if let (Commit::Appended, Some(hook)) = (commit, &self.store)
-            && let Err(error) =
-                hook.store
-                    .append_turn(&hook.session, &hook.title, &hook.user, &assistant)
-        {
-            tracing::warn!(%error, "the turn was not saved");
-        }
         if let Err(error) = self.sink.send(StreamFrame::Closed { reason }) {
             tracing::warn!(
                 correlation_id = self.correlation_id,
@@ -116,16 +100,6 @@ impl<S: FrameSink> TurnGuard<S> {
     }
 }
 
-fn blocks_text(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text(text) => Some(text.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
 impl<S: FrameSink> Drop for TurnGuard<S> {
     fn drop(&mut self) {
         if self.settled {

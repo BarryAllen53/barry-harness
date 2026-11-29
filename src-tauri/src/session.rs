@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bh_store::StoredMessage;
 use bh_types::{ContentBlock, Message, ModelRef, Role, TextBlock};
 use tokio_util::sync::CancellationToken;
 
@@ -44,6 +45,13 @@ pub enum Commit {
 }
 
 impl Conversation {
+    pub fn seed(messages: Vec<Message>) -> Self {
+        Self {
+            messages,
+            state: TurnState::Idle,
+        }
+    }
+
     pub fn begin(&mut self, prompt: String, origin: ModelRef) -> Result<TurnTicket, TurnBusy> {
         if matches!(self.state, TurnState::Running(_)) {
             return Err(TurnBusy);
@@ -81,7 +89,7 @@ impl Conversation {
         }
     }
 
-    pub fn finish(&mut self, turn: u64, blocks: Vec<ContentBlock>) -> Commit {
+    pub fn finish(&mut self, turn: u64, mut messages: Vec<Message>) -> Commit {
         let running = match std::mem::take(&mut self.state) {
             TurnState::Running(running) if running.turn == turn => running,
             other => {
@@ -89,17 +97,40 @@ impl Conversation {
                 return Commit::Stale;
             }
         };
-        if !has_visible_text(&blocks) {
+        if !messages
+            .iter()
+            .any(|message| has_visible_text(&message.blocks))
+        {
             return Commit::Discarded;
         }
+        for message in &mut messages {
+            if message.role == Role::Assistant {
+                message.origin = Some(running.origin.clone());
+            }
+        }
         self.messages.push(running.user);
-        self.messages.push(Message {
-            role: Role::Assistant,
-            blocks,
-            origin: Some(running.origin),
-        });
+        self.messages.extend(messages);
         Commit::Appended
     }
+}
+
+pub fn messages_from(stored: &[StoredMessage]) -> Vec<Message> {
+    stored
+        .iter()
+        .map(|message| Message {
+            role: if message.role == "assistant" {
+                Role::Assistant
+            } else {
+                Role::User
+            },
+            blocks: message.blocks.clone().unwrap_or_else(|| {
+                vec![ContentBlock::Text(TextBlock {
+                    text: message.text.clone(),
+                })]
+            }),
+            origin: None,
+        })
+        .collect()
 }
 
 fn has_visible_text(blocks: &[ContentBlock]) -> bool {

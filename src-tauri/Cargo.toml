@@ -30,6 +30,7 @@ bh-gemini.workspace = true
 bh-openai.workspace = true
 bh-provider.workspace = true
 bh-store.workspace = true
+bh-tools.workspace = true
 bh-types.workspace = true
 futures-util.workspace = true
 open = "5.3.2"

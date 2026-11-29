@@ -1,24 +1,32 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{collections::HashMap, sync::Arc, sync::Mutex, sync::PoisonError};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use bh_auth::{CredentialStore, Pending, ProviderId, Refresher};
 use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
-    ipc::{ErrorEnvelope, StreamFrame},
+    ipc::{ErrorEnvelope, StreamFrame, ToolDecision},
 };
 use tauri::{Manager, Window, ipc::Channel};
 
 use crate::{
+    agent::{self, Agent, AgentStore, PermissionMode, Renew},
+    approvals::Approvals,
     catalog::Catalog,
     errors,
-    guard::{Conversations, StoreHook, TurnGuard},
-    providers, turn,
+    guard::{Conversations, TurnGuard},
+    providers, session,
 };
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
+
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder and run commands there with the provided tools. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. After a change, say what changed.";
 
 pub struct AppState {
     settings: Mutex<Settings>,
@@ -26,6 +34,7 @@ pub struct AppState {
     refresher: Refresher,
     catalog: Catalog,
     conversations: Conversations,
+    approvals: Approvals,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     sessions: Mutex<HashMap<String, String>>,
     history: Option<Arc<bh_store::Store>>,
@@ -39,6 +48,7 @@ impl AppState {
             refresher: Refresher::new(),
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
+            approvals: Approvals::default(),
             pending: tokio::sync::Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             history: open_store(),
@@ -47,6 +57,10 @@ impl AppState {
 
     pub fn history(&self) -> Option<&Arc<bh_store::Store>> {
         self.history.as_ref()
+    }
+
+    pub fn approvals(&self) -> &Approvals {
+        &self.approvals
     }
 
     pub fn session(&self, label: &str) -> String {
@@ -65,10 +79,23 @@ impl AppState {
             .insert(label.to_owned(), id.clone());
         id
     }
+
     pub fn reset_window(&self, label: &str) {
-        if self.conversations.reset(label) {
-            tracing::info!(window = label, "conversation reset");
+        let session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(label);
+        if let Some(session) = session {
+            if self.conversations.reset(&session) {
+                tracing::info!(%session, "conversation reset");
+            }
+            self.approvals.forget(&session);
         }
+    }
+
+    pub fn seed_session(&self, id: &str, stored: &[bh_store::StoredMessage]) {
+        self.conversations.seed(id, session::messages_from(stored));
     }
 
     pub fn settings(&self) -> Settings {
@@ -133,6 +160,7 @@ fn open_store() -> Option<Arc<bh_store::Store>> {
         }
     }
 }
+
 pub fn parse_effort(value: &str) -> Effort {
     match value {
         "minimal" => Effort::Minimal,
@@ -157,24 +185,61 @@ pub fn system_prompt(settings: &Settings) -> SystemPrompt {
     }
 }
 
+fn turn_system(settings: &Settings, project: Option<&Path>, tools: bool) -> SystemPrompt {
+    let mut segments = system_prompt(settings).segments;
+    if tools {
+        segments.push(SystemSegment {
+            text: TOOL_GUIDANCE.to_owned(),
+            stability: Stability::Static,
+        });
+        if let Some(root) = project {
+            segments.push(SystemSegment {
+                text: format!(
+                    "The project folder is {}. Every path you pass to a tool is relative to it.",
+                    root.display()
+                ),
+                stability: Stability::Project,
+            });
+        }
+    }
+    SystemPrompt { segments }
+}
+
+fn project_root(state: &AppState, session: &str) -> Option<PathBuf> {
+    let settings = state.settings();
+    let store = state.history()?;
+    let project = store.view(session).ok().flatten()?.project?;
+    let entry = settings.projects.iter().find(|entry| entry.id == project)?;
+    let path = PathBuf::from(&entry.path);
+    path.is_dir().then_some(path)
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     window: Window,
     state: tauri::State<'_, AppState>,
+    session: String,
     prompt: String,
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
     let prompt = validate_prompt(prompt)?;
     let user_text = prompt.clone();
     let settings = state.settings();
-    let label = window.label().to_owned();
-    let session = state.session(&label);
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
     let provider = resolved.provider;
+    let capabilities = provider.capabilities(&settings.model);
+    let permission = PermissionMode::parse(&settings.permission_mode);
+    let project = project_root(&state, &session);
+    let tools = if permission == PermissionMode::Deny || !capabilities.tools {
+        Vec::new()
+    } else {
+        agent::tools_for(true)
+    };
+    let system = turn_system(&settings, project.as_deref(), !tools.is_empty());
     let ticket = state
         .conversations
         .lock()
-        .entry(label.clone())
+        .entry(session.clone())
         .or_default()
         .begin(
             prompt,
@@ -189,27 +254,22 @@ pub async fn send_prompt(
                 "busy",
             )
         })?;
-    let mut guard = TurnGuard::new(state.conversations.clone(), label, ticket.turn, on_frame);
-    if let Some(store) = state.history() {
-        guard = guard.with_store(StoreHook {
-            store: Arc::clone(store),
-            session,
-            title: user_text.chars().take(60).collect(),
-            user: user_text,
-        });
-    }
-    let capabilities = provider.capabilities(&settings.model);
+    let guard = TurnGuard::new(
+        state.conversations.clone(),
+        session.clone(),
+        ticket.turn,
+        on_frame,
+    );
     let max_output_tokens = state
         .catalog()
         .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
-    let system = system_prompt(&settings);
-    let cache = bh_anthropic::plan_cache(&[], &system, &ticket.history, &capabilities.cache);
+    let cache = bh_anthropic::plan_cache(&tools, &system, &ticket.history, &capabilities.cache);
     let request = ProviderRequest {
         model: settings.model,
         system,
         messages: ticket.history,
-        tools: Vec::new(),
+        tools,
         max_output_tokens,
         reasoning: ReasoningConfig {
             effort: parse_effort(&settings.effort),
@@ -217,10 +277,21 @@ pub async fn send_prompt(
         },
         cache,
     };
+    let store = state.history().map(|store| AgentStore {
+        store: Arc::clone(store),
+        session: session.clone(),
+        title: user_text.chars().take(60).collect(),
+    });
+    if let Some(store) = &store {
+        store.record_user(&user_text);
+    }
     let app = window.app_handle().clone();
+    let renew_app = app.clone();
     let signed_in = resolved.signed_in;
-    tauri::async_runtime::spawn(async move {
-        let renew = async || {
+    let renew: Renew = Box::new(move || {
+        let signed_in = signed_in.clone();
+        let app = renew_app.clone();
+        Box::pin(async move {
             let (id, rejected) = signed_in?;
             let state = app.state::<AppState>();
             providers::renewed(state.inner(), id, &rejected)
@@ -232,19 +303,34 @@ pub async fn send_prompt(
                     );
                 })
                 .ok()
+        })
+    });
+    tauri::async_runtime::spawn(async move {
+        let managed = app.state::<AppState>();
+        let agent = Agent {
+            session: &session,
+            project: project.as_deref(),
+            permission,
+            approvals: managed.approvals(),
+            cancel: ticket.cancel,
+            correlation: guard.correlation_id(),
+            store: store.as_ref(),
         };
-        let run = turn::drive(
-            provider.as_ref(),
-            request,
-            ticket.cancel,
-            guard.correlation_id(),
-            guard.sink(),
-            renew,
-        )
-        .await;
+        let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
+        drop(agent);
         guard.settle(run);
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn tool_decide(
+    state: tauri::State<'_, AppState>,
+    session: String,
+    call_id: String,
+    decision: ToolDecision,
+) -> Result<(), ErrorEnvelope> {
+    state.approvals().decide(&session, &call_id, decision)
 }
 
 #[tauri::command]
@@ -254,13 +340,14 @@ pub fn new_chat(window: Window, state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub async fn cancel_turn(
-    window: Window,
+pub fn cancel_turn(
     state: tauri::State<'_, AppState>,
+    session: String,
 ) -> Result<(), ErrorEnvelope> {
-    if let Some(conversation) = state.conversations.lock().get(window.label()) {
+    if let Some(conversation) = state.conversations.lock().get(&session) {
         conversation.cancel();
     }
+    state.approvals().forget(&session);
     Ok(())
 }
 
