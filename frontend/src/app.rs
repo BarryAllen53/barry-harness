@@ -2,7 +2,7 @@
 
 use bh_types::{
     ContentBlock,
-    ipc::{CompletedBlock, StreamFrame, ToolPreview, UiEvent},
+    ipc::{Attachment, CompletedBlock, StreamFrame, ToolPreview, UiEvent},
 };
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 
@@ -38,7 +38,7 @@ impl Chat {
         self.next_id.get_value()
     }
 
-    fn send(self, session: String, text: String) {
+    fn send(self, session: String, text: String, attachments: Vec<Attachment>) {
         if self.generating.get_untracked() {
             return;
         }
@@ -59,8 +59,10 @@ impl Chat {
         self.announcements
             .say("Generating response", Urgency::Lifecycle);
         spawn_local(async move {
-            let result =
-                ipc::send_prompt(session, text, move |frame| self.apply(state, frame)).await;
+            let result = ipc::send_prompt(session, text, attachments, move |frame| {
+                self.apply(state, frame);
+            })
+            .await;
             if let Err(error) = result {
                 let closed = state
                     .try_update(|current| current.view.fail(error))
@@ -199,6 +201,7 @@ fn completed_of(block: &ContentBlock) -> Option<CompletedBlock> {
                 ..ToolPreview::default()
             },
         }),
+        ContentBlock::Image(_) => None,
     }
 }
 
@@ -453,9 +456,9 @@ pub fn App() -> impl IntoView {
                             <Composer
                                 generating=chat.generating.into()
                                 input=input
-                                on_send=Callback::new(move |text| {
+                                on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| {
                                     if let Some(session) = active.get_untracked() {
-                                        chat.send(session, text);
+                                        chat.send(session, text, attachments);
                                     } else {
                                         chat.announcements.say(
                                             "Open a conversation first.",

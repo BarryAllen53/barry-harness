@@ -112,5 +112,6 @@ fn block_characters(block: &ContentBlock) -> u64 {
                 ToolResultPart::Text { text } => count(text),
             })
             .sum(),
+        ContentBlock::Image(_) => 6_400,
     }
 }

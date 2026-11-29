@@ -89,6 +89,22 @@ enum WireBlock<'a> {
     Reasoning(&'a RawValue),
     ToolUse(WireToolUse<'a>),
     ToolResult(WireToolResult<'a>),
+    Image(WireImage<'a>),
+}
+
+#[derive(Serialize)]
+struct WireImage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    source: WireImageSource<'a>,
+}
+
+#[derive(Serialize)]
+struct WireImageSource<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: &'a str,
+    data: &'a str,
 }
 
 #[derive(Serialize)]
@@ -380,6 +396,14 @@ fn wire_message<'a>(
             ContentBlock::ToolResult(result) => {
                 WireBlock::ToolResult(wire_tool_result(result, cache_control))
             }
+            ContentBlock::Image(image) => WireBlock::Image(WireImage {
+                kind: "image",
+                source: WireImageSource {
+                    kind: "base64",
+                    media_type: &image.media_type,
+                    data: &image.data,
+                },
+            }),
         };
         content.push(wire);
     }

@@ -3,6 +3,7 @@
 mod account;
 mod agent;
 mod approvals;
+mod attachments;
 mod catalog;
 mod coalescer;
 mod commands;

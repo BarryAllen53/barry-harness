@@ -35,6 +35,7 @@ extern "C" {
 struct SendPromptArgs {
     session: String,
     prompt: String,
+    attachments: Vec<bh_types::ipc::Attachment>,
     on_frame: String,
 }
 
@@ -61,6 +62,7 @@ impl Drop for Subscription {
 pub async fn send_prompt(
     session: String,
     prompt: String,
+    attachments: Vec<bh_types::ipc::Attachment>,
     mut on_frame: impl FnMut(StreamFrame) + 'static,
 ) -> Result<(), ErrorEnvelope> {
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
@@ -111,6 +113,7 @@ pub async fn send_prompt(
     let args = SendPromptArgs {
         session,
         prompt,
+        attachments,
         on_frame: format!("__CHANNEL__:{id}"),
     };
     let result = invoke("send_prompt", &args).await;

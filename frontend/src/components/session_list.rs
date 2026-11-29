@@ -15,7 +15,7 @@ pub fn SessionRail(
             match ipc::session_new(None).await {
                 Ok(view) => navigate(route, Route::Conversation(view.id)),
                 Err(error) => {
-                    leptos::logging::warn!("session could not be created: {}", error.message)
+                    leptos::logging::warn!("session could not be created: {}", error.message);
                 }
             }
         });

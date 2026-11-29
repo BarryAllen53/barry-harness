@@ -154,7 +154,7 @@ impl TurnView {
             );
         } else if let Some(line) = self.tools.get_mut(call_id) {
             if !name.is_empty() {
-                line.name = name.to_owned();
+                name.clone_into(&mut line.name);
             }
             line.state = state;
             if preview != ToolPreview::default() {
@@ -275,7 +275,7 @@ mod tests {
             preview: preview("Write a.txt"),
         });
         view.resolve("c1", ToolDecision::Deny);
-        assert!(view.approvals().is_empty());
+        assert_eq!(view.approvals(), Vec::new());
         assert_eq!(view.tools()[0].state, ToolState::Denied);
     }
 

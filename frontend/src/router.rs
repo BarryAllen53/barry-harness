@@ -40,7 +40,7 @@ pub fn path_of(route: &Route) -> String {
 
 pub fn current_path() -> String {
     web_sys::window()
-        .map(|window| window.location().pathname().unwrap_or_default())
+        .and_then(|window| window.location().pathname().ok())
         .unwrap_or_default()
 }
 

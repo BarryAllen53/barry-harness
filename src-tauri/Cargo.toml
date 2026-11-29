@@ -21,6 +21,7 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
+base64.workspace = true
 bh-anthropic.workspace = true
 bh-antigravity.workspace = true
 bh-auth.workspace = true

@@ -185,7 +185,9 @@ fn to_ui_event(event: ProviderEvent) -> Option<UiEvent> {
                 ContentBlock::Reasoning(reasoning) => CompletedBlock::Reasoning {
                     summary: reasoning.summary.unwrap_or_default(),
                 },
-                ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_) => return None,
+                ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_) | ContentBlock::Image(_) => {
+                    return None;
+                }
             };
             Some(UiEvent::BlockDone { index, block })
         }

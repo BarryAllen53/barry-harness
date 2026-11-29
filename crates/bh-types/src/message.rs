@@ -26,9 +26,10 @@ pub enum ContentBlock {
     Reasoning(ReasoningBlock),
     ToolUse(ToolUseBlock),
     ToolResult(ToolResultBlock),
+    Image(ImageBlock),
 }
 
-const CONTENT_BLOCK_VARIANTS: &[&str] = &["text", "reasoning", "tool_use", "tool_result"];
+const CONTENT_BLOCK_VARIANTS: &[&str] = &["text", "reasoning", "tool_use", "tool_result", "image"];
 
 #[derive(Deserialize)]
 struct BlockTag<'a> {
@@ -46,6 +47,7 @@ impl<'de> Deserialize<'de> for ContentBlock {
             "reasoning" => serde_json::from_str(json).map(Self::Reasoning),
             "tool_use" => serde_json::from_str(json).map(Self::ToolUse),
             "tool_result" => serde_json::from_str(json).map(Self::ToolResult),
+            "image" => serde_json::from_str(json).map(Self::Image),
             other => return Err(D::Error::unknown_variant(other, CONTENT_BLOCK_VARIANTS)),
         };
         block.map_err(D::Error::custom)
@@ -79,6 +81,12 @@ pub struct ToolResultBlock {
     pub call_id: ToolCallId,
     pub content: Vec<ToolResultPart>,
     pub is_error: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    pub media_type: String,
+    pub data: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

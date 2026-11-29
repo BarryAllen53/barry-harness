@@ -11,13 +11,14 @@ use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
-    ipc::{ErrorEnvelope, StreamFrame, ToolDecision},
+    ipc::{Attachment, ErrorEnvelope, StreamFrame, ToolDecision},
 };
 use tauri::{Manager, Window, ipc::Channel};
 
 use crate::{
     agent::{self, Agent, AgentStore, PermissionMode, Renew},
     approvals::Approvals,
+    attachments,
     catalog::Catalog,
     errors,
     guard::{Conversations, TurnGuard},
@@ -61,14 +62,6 @@ impl AppState {
 
     pub fn approvals(&self) -> &Approvals {
         &self.approvals
-    }
-
-    pub fn session(&self, label: &str) -> String {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        sessions
-            .entry(label.to_owned())
-            .or_insert_with(|| next_session_id(self.history.as_deref()))
-            .clone()
     }
 
     pub fn new_session(&self, label: &str) -> String {
@@ -220,6 +213,7 @@ pub async fn send_prompt(
     state: tauri::State<'_, AppState>,
     session: String,
     prompt: String,
+    attachments: Vec<Attachment>,
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
     let prompt = validate_prompt(prompt)?;
@@ -264,11 +258,18 @@ pub async fn send_prompt(
         .catalog()
         .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
-    let cache = bh_anthropic::plan_cache(&tools, &system, &ticket.history, &capabilities.cache);
+    let attachment_blocks = attachments::resolve(attachments, capabilities.vision_input)?;
+    let mut history = ticket.history;
+    if !attachment_blocks.is_empty()
+        && let Some(user) = history.last_mut()
+    {
+        user.blocks.extend(attachment_blocks);
+    }
+    let cache = bh_anthropic::plan_cache(&tools, &system, &history, &capabilities.cache);
     let request = ProviderRequest {
         model: settings.model,
         system,
-        messages: ticket.history,
+        messages: history,
         tools,
         max_output_tokens,
         reasoning: ReasoningConfig {

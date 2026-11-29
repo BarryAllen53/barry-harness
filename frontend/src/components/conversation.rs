@@ -223,7 +223,7 @@ fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
         view! {
             <div class="tool-lines">
                 <For each=move || state.with(|current| current.view.tools()) key=|line| line.call_id.clone() let:line>
-                    {tool_line(line)}
+                    {tool_line(&line)}
                 </For>
             </div>
         }
@@ -231,7 +231,7 @@ fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
     )
 }
 
-fn tool_line(line: ToolLine) -> AnyView {
+fn tool_line(line: &ToolLine) -> AnyView {
     let class = match line.state {
         ToolState::Running => "tool-line running",
         ToolState::Ok => "tool-line ok",
@@ -286,7 +286,7 @@ fn approval_section(
         view! {
             <div class="approvals">
                 <For each=move || state.with(|current| current.view.approvals()) key=|card| card.call_id.clone() let:card>
-                    {approval_card(state, session, card)}
+                    {approval_card(state, session, &card)}
                 </For>
             </div>
         }
@@ -315,7 +315,7 @@ fn decide(
 fn approval_card(
     state: RwSignal<AssistantState>,
     session: RwSignal<Option<String>>,
-    card: crate::logic::reducer::ApprovalCard,
+    card: &crate::logic::reducer::ApprovalCard,
 ) -> AnyView {
     let click_allow = decide(state, session, card.call_id.clone());
     let click_session = decide(state, session, card.call_id.clone());
@@ -330,11 +330,11 @@ fn approval_card(
             on:keydown=move |event| match event.key().as_str() {
                 "y" => {
                     event.prevent_default();
-                    (&key_allow)(ToolDecision::Allow);
+                    key_allow(ToolDecision::Allow);
                 }
                 "n" => {
                     event.prevent_default();
-                    (&key_deny)(ToolDecision::Deny);
+                    key_deny(ToolDecision::Deny);
                 }
                 _ => {}
             }
@@ -365,7 +365,7 @@ fn approval_card(
                 <button
                     type="button"
                     class="button"
-                    on:click=move |_| (&click_allow)(ToolDecision::Allow)
+                    on:click=move |_| click_allow(ToolDecision::Allow)
                 >
                     "Allow"
                 </button>
@@ -373,7 +373,7 @@ fn approval_card(
                     <button
                         type="button"
                         class="button button-quiet"
-                        on:click=move |_| (&click_session)(ToolDecision::AllowSession)
+                        on:click=move |_| click_session(ToolDecision::AllowSession)
                     >
                         "Allow for this session"
                     </button>
@@ -381,7 +381,7 @@ fn approval_card(
                 <button
                     type="button"
                     class="button button-quiet"
-                    on:click=move |_| (&click_deny)(ToolDecision::Deny)
+                    on:click=move |_| click_deny(ToolDecision::Deny)
                 >
                     "Deny"
                 </button>
