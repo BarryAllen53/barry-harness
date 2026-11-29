@@ -200,7 +200,7 @@ impl Accounts {
         let mut models = Vec::new();
         let mut after: Option<String> = None;
         for _ in 0..MAX_PAGES {
-            let mut query = vec![("lifecycle", "active"), ("limit", "1000")];
+            let mut query = vec![("limit", "1000")];
             if let Some(after) = after.as_deref() {
                 query.push(("after_id", after));
             }
@@ -1146,7 +1146,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anthropic_pages_are_followed_and_only_active_models_are_asked_for() {
+    async fn anthropic_pages_are_followed_and_only_active_models_are_kept() {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| {
                 if request.target.contains("after_id=claude-a") {
@@ -1157,7 +1157,7 @@ mod tests {
                 } else {
                     Reply::json(
                         200,
-                        &json!({ "data": [{ "id": "claude-a" }], "has_more": true, "last_id": "claude-a" }),
+                        &json!({ "data": [{ "id": "claude-a" }, { "id": "claude-old", "lifecycle": "retired" }], "has_more": true, "last_id": "claude-a" }),
                     )
                 }
             })
@@ -1181,7 +1181,7 @@ mod tests {
             .iter()
             .find(|request| request.path() == "/v1/models")
             .unwrap();
-        assert!(first.target.contains("lifecycle=active"));
+        assert!(!first.target.contains("lifecycle"));
         assert!(first.target.contains("limit=1000"));
     }
 
