@@ -118,13 +118,13 @@ At this design stage all conformance entries are unverified. Fill the final prot
 
 | Protocol | Tool declarations, calls and results | Stop reason for a call | Evidence |
 | --- | --- | --- | --- |
-| Anthropic Messages | Yes, native | `tool_use` | Existing adapter tests and `src-tauri` agent tests |
-| OpenAI Chat Completions | Yes, native | `tool_calls` | `crates/bh-openai/src/chat_tests.rs` |
-| OpenAI Responses | Yes, native, with reasoning replay | `ToolUse` from ready calls | `crates/bh-openai/src/responses_tests.rs` |
-| Gemini and Cloud Code | Yes, native, function declarations and responses, thought signature kept per model | `ToolUse` when a call part arrived | `crates/bh-gemini/src/encode_tests.rs`, `crates/bh-gemini/src/stream.rs` tests |
+| Anthropic Messages | Yes, native | `tool_use` | `src-tauri/src/conformance_tests.rs`, plus the agent tests |
+| OpenAI Chat Completions | Yes, native | `tool_calls` | `crates/bh-openai/src/chat_tests.rs`, `src-tauri/src/conformance_tests.rs` |
+| OpenAI Responses | Yes, native, with reasoning replay | `ToolUse` from ready calls | `crates/bh-openai/src/responses_tests.rs`, `src-tauri/src/conformance_tests.rs` |
+| Gemini and Cloud Code | Yes, native, function declarations and responses, thought signature kept per model | `ToolUse` when a call part arrived | `crates/bh-gemini/src/encode_tests.rs`, `crates/bh-gemini/src/stream.rs` tests, `src-tauri/src/conformance_tests.rs` |
 | Compatible providers | Through the protocol they are configured with | Same as that protocol | `crates/bh-compat/src/build.rs` |
 
-The cross-adapter fake-server matrix (one script run through every protocol) is not built yet. Each adapter carries its own decoder tests today.
+The cross-adapter matrix lives in `src-tauri/src/conformance_tests.rs`. One scripted answer, text then two parallel calls, runs through the Chat Completions, Responses, native Anthropic and Gemini routes against a loopback server, and each route must report the same neutral text deltas, tool use blocks, tool use stop reason and, where the protocol carries it, the same usage. Every request body must also carry both tool declarations. Compatible providers use the same protocol implementations, so a route that passes covers its compatible form; the matrix does not yet run the tool error, stream error, cancellation and reasoning cases through all four routes.
 
 ## Phases and acceptance
 

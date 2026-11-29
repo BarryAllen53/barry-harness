@@ -7,6 +7,8 @@ mod attachments;
 mod catalog;
 mod coalescer;
 mod commands;
+#[cfg(test)]
+mod conformance_tests;
 mod errors;
 mod guard;
 mod logging;
