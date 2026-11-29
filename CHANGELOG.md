@@ -33,7 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The Claude, ChatGPT, OpenAI and Gemini model lists come only from the signed-in account or the saved API key: Anthropic active models with paging, the ChatGPT Codex list filtered by visibility, OpenAI chat models without a shutdown date, Gemini models that generate content with paging, and the Cloud Code list for a Google sign-in. The models.dev catalog and the curated default lists are no longer shown in their place; models.dev only fills in names and limits and, for OpenAI and Gemini API keys, drops models it marks deprecated.
-- A sign-in token is refreshed before it is used, once per provider even under concurrent calls; a passing outage keeps a token that has not expired, a refused refresh asks for a new sign-in, and a refused model list request (401 or 403) or turn (401) renews the sign-in once and retries.
+- A sign-in token is refreshed before it is used, once per provider even under concurrent calls; a passing outage keeps a token that has not expired, a refused refresh asks for a new sign-in, and a model list request or turn answered with 401 renews the sign-in once and retries. A 403 is a refusal, not an expired sign-in.
+- Signing in and out replace the stored sign-in under the refresh lock, so a refresh in flight can no longer restore a signed-out or replaced account.
+- A Claude sign-in stores the account uuid (or the organization uuid) from the token response as its account id.
+- The account fingerprint of the catalog cache is salted per installation, and a sign-in without an account id is never cached on disk.
+- The account model list no longer waits for models.dev; it uses the copy in hand or waits at most two seconds.
+- When a revoked sign-in falls back to the saved API key, the provider status says so.
+- The ChatGPT requests identify as Codex `0.172.0` (`codex_cli_rs/0.172.0`, the latest `openai/codex` release on 2026-11-24) instead of `0.20.0`, so the model list is not narrowed to models an old client may use.
 
 ## [0.1.0] - 2026-11-27
 
