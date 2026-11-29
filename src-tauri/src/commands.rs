@@ -32,7 +32,7 @@ const PROJECT_PATH_MAX: usize = 400;
 const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
 pub struct AppState {
-    settings: Mutex<Settings>,
+    settings: Mutex<bh_config::Loaded>,
     store: CredentialStore,
     refresher: Refresher,
     catalog: Catalog,
@@ -97,21 +97,29 @@ impl AppState {
         self.settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .settings
             .clone()
     }
 
     pub fn replace_settings(&self, settings: Settings) -> Result<(), ErrorEnvelope> {
         let settings = settings.sanitized();
-        bh_config::save(&settings).map_err(|message| ErrorEnvelope {
-            code: bh_types::ErrorCode::Internal,
-            message,
-            retryable: false,
-            user_action: None,
-            request_id: None,
-            correlation_id: "settings".to_owned(),
-        })?;
-        *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
-        Ok(())
+        let mut current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        match bh_config::save(&settings, current.unread) {
+            Ok(()) => {
+                current.settings = settings;
+                Ok(())
+            }
+            Err(bh_config::SaveError::Reloaded(disk)) => {
+                *current = bh_config::Loaded {
+                    settings: *disk,
+                    unread: false,
+                };
+                Err(settings_error(
+                    "The settings file could not be read when Barry started, so it was read again now. Make the change again.".to_owned(),
+                ))
+            }
+            Err(bh_config::SaveError::Failed(message)) => Err(settings_error(message)),
+        }
     }
 
     pub fn store(&self) -> &CredentialStore {
@@ -128,6 +136,17 @@ impl AppState {
 
     pub fn pending(&self) -> &tokio::sync::Mutex<Option<(ProviderId, Pending)>> {
         &self.pending
+    }
+}
+
+fn settings_error(message: String) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: bh_types::ErrorCode::Internal,
+        message,
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "settings".to_owned(),
     }
 }
 

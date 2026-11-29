@@ -195,12 +195,24 @@ pub fn settings_path() -> PathBuf {
     base.join("BarryHarness").join("settings.json")
 }
 
-pub fn load() -> Settings {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loaded {
+    pub settings: Settings,
+    pub unread: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SaveError {
+    Failed(String),
+    Reloaded(Box<Settings>),
+}
+
+pub fn load() -> Loaded {
     load_from(&settings_path())
 }
 
-pub fn save(settings: &Settings) -> Result<(), String> {
-    save_to(&settings_path(), settings)
+pub fn save(settings: &Settings, unread: bool) -> Result<(), SaveError> {
+    save_to(&settings_path(), settings, unread)
 }
 
 enum Stored {
@@ -234,27 +246,51 @@ fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<PathBuf, String> {
     Ok(kept)
 }
 
-fn load_from(path: &Path) -> Settings {
-    match stored(path) {
+fn load_from(path: &Path) -> Loaded {
+    let settings = match stored(path) {
         Stored::Missing => Settings::default(),
         Stored::Readable(settings) => settings.sanitized(),
-        Stored::Unreadable(bytes) => {
-            match set_aside(path, bytes.as_deref()) {
-                Ok(kept) => tracing::warn!(
+        Stored::Unreadable(bytes) => match set_aside(path, bytes.as_deref()) {
+            Ok(kept) => {
+                tracing::warn!(
                     kept = %kept.display(),
                     "the settings file could not be read and was set aside"
-                ),
-                Err(reason) => tracing::warn!(
+                );
+                Settings::default()
+            }
+            Err(reason) => {
+                tracing::warn!(
                     %reason,
                     "the settings file could not be read; it will not be replaced"
-                ),
+                );
+                return Loaded {
+                    settings: Settings::default(),
+                    unread: true,
+                };
             }
-            Settings::default()
-        }
+        },
+    };
+    Loaded {
+        settings,
+        unread: false,
     }
 }
 
-fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
+fn save_to(path: &Path, settings: &Settings, unread: bool) -> Result<(), SaveError> {
+    if unread {
+        let loaded = load_from(path);
+        if loaded.unread {
+            return Err(SaveError::Failed(format!(
+                "{} still cannot be read, so it is not replaced",
+                path.display()
+            )));
+        }
+        return Err(SaveError::Reloaded(Box::new(loaded.settings)));
+    }
+    write_to(path, settings).map_err(SaveError::Failed)
+}
+
+fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
     let settings = settings.clone().sanitized();
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)
@@ -276,7 +312,7 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ProjectEntry, Settings, load_from, save_to};
+    use super::{Loaded, ProjectEntry, SaveError, Settings, load_from, save_to};
 
     fn scratch(name: &str) -> PathBuf {
         let directory =
@@ -304,8 +340,8 @@ mod tests {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(load_from(&path), Settings::default());
-        save_to(&path, &Settings::default()).unwrap();
+        assert_eq!(load_from(&path).settings, Settings::default());
+        save_to(&path, &Settings::default(), false).unwrap();
         assert_eq!(kept_copies(&directory, &path), vec![bytes]);
         std::fs::remove_dir_all(directory).ok();
     }
@@ -315,8 +351,8 @@ mod tests {
         let directory = scratch("save-over");
         let path = directory.join("settings.json");
         std::fs::write(&path, b"\xC3\x28 not utf8").unwrap();
-        save_to(&path, &Settings::default()).unwrap();
-        assert_eq!(load_from(&path), Settings::default());
+        save_to(&path, &Settings::default(), false).unwrap();
+        assert_eq!(load_from(&path).settings, Settings::default());
         assert_eq!(
             kept_copies(&directory, &path),
             vec![b"\xC3\x28 not utf8".to_vec()]
@@ -336,8 +372,10 @@ mod tests {
             .share_mode(0)
             .open(&path)
             .unwrap();
-        assert_eq!(load_from(&path), Settings::default());
-        assert!(save_to(&path, &Settings::default()).is_err());
+        let loaded = load_from(&path);
+        assert!(loaded.unread);
+        assert!(save_to(&path, &Settings::default(), loaded.unread).is_err());
+        assert!(save_to(&path, &Settings::default(), false).is_err());
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
         assert_eq!(kept_copies(&directory, &path), Vec::<Vec<u8>>::new());
@@ -356,7 +394,7 @@ mod tests {
             .share_mode(1)
             .open(&path)
             .unwrap();
-        assert_eq!(load_from(&path), Settings::default());
+        assert_eq!(load_from(&path).settings, Settings::default());
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
         assert_eq!(kept_copies(&directory, &path), vec![b"{ broken".to_vec()]);
@@ -368,14 +406,14 @@ mod tests {
         let directory = scratch("unreadable");
         let path = directory.join("settings.json");
         std::fs::write(&path, "{ \"projects\": [ broken").unwrap();
-        assert_eq!(load_from(&path), Settings::default());
+        assert_eq!(load_from(&path).settings, Settings::default());
         let mut settings = Settings::default();
         settings.projects.push(ProjectEntry {
             id: "p".to_owned(),
             name: "p".to_owned(),
             path: "p".to_owned(),
         });
-        save_to(&path, &settings).unwrap();
+        save_to(&path, &settings, false).unwrap();
         let kept: Vec<String> = std::fs::read_dir(&directory)
             .unwrap()
             .filter_map(Result::ok)
@@ -384,6 +422,45 @@ mod tests {
             .map(|candidate| std::fs::read_to_string(candidate).unwrap())
             .collect();
         assert_eq!(kept, vec!["{ \"projects\": [ broken".to_owned()]);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_valid_file_locked_at_startup_is_reloaded_instead_of_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = scratch("locked-valid");
+        let path = directory.join("settings.json");
+        let written = Settings {
+            system_prompt: "user wrote this".to_owned(),
+            ..Settings::default()
+        };
+        save_to(&path, &written, false).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(
+            loaded,
+            Loaded {
+                settings: Settings::default(),
+                unread: true,
+            }
+        );
+        assert!(matches!(
+            save_to(&path, &Settings::default(), loaded.unread),
+            Err(SaveError::Failed(_))
+        ));
+        drop(lock);
+        assert_eq!(
+            save_to(&path, &Settings::default(), loaded.unread),
+            Err(SaveError::Reloaded(Box::new(written.clone())))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(load_from(&path).settings, written);
         std::fs::remove_dir_all(directory).ok();
     }
 }
