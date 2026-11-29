@@ -1,0 +1,346 @@
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, PoisonError},
+};
+
+use bh_types::{ErrorCode, ToolOrigin, ToolSpec};
+use serde_json::{Value, value::RawValue};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+
+use crate::guard::ToolError;
+
+mod guard;
+mod preview;
+mod read;
+mod search;
+mod shell;
+mod write;
+
+type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;
+
+static READS: OnceLock<ReadMap> = OnceLock::new();
+
+pub struct ToolContext<'a> {
+    pub session: &'a str,
+    pub root: &'a Path,
+    pub cancel: CancellationToken,
+}
+
+pub struct ToolOutcome {
+    pub content: String,
+    pub is_error: bool,
+}
+
+impl ToolOutcome {
+    pub fn error(error: &ToolError) -> Self {
+        Self {
+            content: format!("{}: {}", error.code.as_str(), error.message),
+            is_error: true,
+        }
+    }
+}
+
+fn reads() -> &'static Mutex<HashMap<(String, PathBuf), [u8; 32]>> {
+    READS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn note_read(session: &str, path: &Path, content: &str) {
+    reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((session.to_owned(), path.to_path_buf()), digest(content));
+}
+
+pub(crate) fn was_read(session: &str, path: &Path, content: &str) -> bool {
+    reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(session.to_owned(), path.to_path_buf()))
+        .is_some_and(|known| *known == digest(content))
+}
+
+pub fn reset_session(session: &str) {
+    reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(known, _), _| known != session);
+}
+
+fn digest(content: &str) -> [u8; 32] {
+    Sha256::digest(content.as_bytes()).into()
+}
+
+pub fn is_read_only(name: &str) -> bool {
+    matches!(name, "read_file" | "list_dir" | "glob" | "grep")
+}
+
+pub fn builtins() -> Vec<ToolSpec> {
+    [
+        (
+            "read_file",
+            "Read a UTF-8 text file inside the project. Returns numbered lines.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based."},"limit":{"type":"integer","description":"How many lines to return, up to 2000."}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "write_file",
+            "Create or replace a text file inside the project. Read an existing file before writing it.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#,
+        ),
+        (
+            "edit_file",
+            "Replace an exact string in a file inside the project. Read the file first.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
+        ),
+        (
+            "list_dir",
+            "List one level of a directory inside the project, directories first.",
+            r#"{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "glob",
+            "Find files inside the project by glob pattern, newest first. Skips .git, node_modules and target.",
+            r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"],"additionalProperties":false}"#,
+        ),
+        (
+            "grep",
+            "Search file contents inside the project with a regular expression.",
+            r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"include":{"type":"string","description":"Glob filter for file names."}},"required":["pattern"],"additionalProperties":false}"#,
+        ),
+        (
+            "run_shell",
+            "Run a PowerShell command in the project folder. Do not start background processes.",
+            r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"],"additionalProperties":false}"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, description, schema)| ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: RawValue::from_string(schema.to_owned()).expect("the built-in schema is valid"),
+        origin: ToolOrigin::Builtin,
+    })
+    .collect()
+}
+
+pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> ToolOutcome {
+    let args: Value = match serde_json::from_str(arguments) {
+        Ok(args @ Value::Object(_)) => args,
+        _ => {
+            return ToolOutcome::error(&ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                "the tool arguments are not a JSON object",
+            ));
+        }
+    };
+    let outcome = match name {
+        "read_file" => read::read(context, &args),
+        "list_dir" => search::list_dir(context, &args),
+        "glob" => search::glob(context, &args),
+        "grep" => search::grep(context, &args),
+        "write_file" => write::write(context, &args),
+        "edit_file" => write::edit(context, &args),
+        "run_shell" => shell::run(context, &args).await,
+        other => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("there is no tool named {other}"),
+        )),
+    };
+    match outcome {
+        Ok(output) => ToolOutcome {
+            content: output,
+            is_error: false,
+        },
+        Err(error) => ToolOutcome::error(&error),
+    }
+}
+
+pub(crate) fn string_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!("{key} must be a string"),
+            )
+        })
+}
+
+pub(crate) fn optional_string(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{key} must be a string"),
+        )),
+    }
+}
+
+pub(crate) fn number_arg(args: &Value, key: &str) -> Result<Option<u64>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+            ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!("{key} must be a positive integer"),
+            )
+        }),
+    }
+}
+
+pub(crate) fn flag_arg(args: &Value, key: &str) -> bool {
+    args.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).map_or_else(
+        |_| path.display().to_string(),
+        |relative| relative.to_string_lossy().replace('\\', "/"),
+    )
+}
+
+pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolPreview {
+    preview::of(name, arguments, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use bh_types::ErrorCode;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{ToolContext, builtins, execute, note_read};
+    use crate::guard::resolve;
+
+    fn scratch() -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bh-tools-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn context(root: &Path) -> ToolContext<'_> {
+        ToolContext {
+            session: "test-session",
+            root,
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    fn clean(root: &Path) {
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_dotdot_path_outside_the_root_is_refused() {
+        let root = scratch();
+        let error = resolve(&root, "../escape.txt").unwrap_err();
+        assert_eq!(error.code, ErrorCode::PolicyDenied);
+        clean(&root);
+    }
+
+    #[test]
+    fn a_path_inside_the_root_resolves() {
+        let root = scratch();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let expected = root.canonicalize().unwrap().join("notes").join("today.md");
+        assert_eq!(resolve(&root, "notes/today.md").unwrap(), expected);
+        clean(&root);
+    }
+
+    #[test]
+    fn every_builtin_declares_a_schema() {
+        let tools = builtins();
+        assert_eq!(tools.len(), 7);
+        assert!(tools.iter().all(|tool| !tool.description.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn write_file_creates_parent_directories() {
+        let root = scratch();
+        let outcome = execute(
+            "write_file",
+            r#"{"path":"a/b/note.txt","content":"hi"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a/b/note.txt")).unwrap(),
+            "hi"
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_write_after_the_file_changed_is_refused() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let read = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(!read.is_error, "{}", read.content);
+        std::fs::write(root.join("a.txt"), "two").unwrap();
+        let outcome = execute(
+            "write_file",
+            r#"{"path":"a.txt","content":"three"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(outcome.is_error);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_an_ambiguous_match() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "x x").unwrap();
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        let outcome = execute(
+            "edit_file",
+            r#"{"path":"a.txt","old_string":"x","new_string":"y"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(outcome.is_error);
+        assert!(outcome.content.contains("2 times"));
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_numbers_its_lines() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let outcome = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert!(outcome.content.contains("     1\tone"));
+        assert!(outcome.content.contains("     2\ttwo"));
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn note_read_makes_a_write_allowed() {
+        let root = scratch();
+        let path = root.join("a.txt");
+        std::fs::write(&path, "one").unwrap();
+        note_read("other-session", &path, "one");
+        let outcome = execute(
+            "write_file",
+            r#"{"path":"a.txt","content":"two"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(outcome.is_error);
+        clean(&root);
+    }
+}

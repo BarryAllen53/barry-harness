@@ -11,6 +11,7 @@ members = [
     "crates/bh-openai",
     "crates/bh-provider",
     "crates/bh-store",
+    "crates/bh-tools",
     "crates/bh-types",
     "frontend",
     "src-tauri",
@@ -53,13 +54,16 @@ bh-gemini = { path = "crates/bh-gemini" }
 bh-openai = { path = "crates/bh-openai" }
 bh-provider = { path = "crates/bh-provider" }
 bh-store = { path = "crates/bh-store" }
+bh-tools = { path = "crates/bh-tools" }
 bh-types = { path = "crates/bh-types" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+globset = "0.4"
 js-sys = "0.3.107"
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 leptos = { version = "0.8.23", features = ["csr"] }
 ra-ap-rustc_lexer = "0.186.0"
 rand = "0.10.4"
+regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde-wasm-bindgen = "0.6.5"

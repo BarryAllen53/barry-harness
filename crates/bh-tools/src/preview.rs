@@ -1,0 +1,230 @@
+use std::{fmt::Write as _, path::Path};
+
+use bh_types::ipc::ToolPreview;
+use serde_json::Value;
+
+use crate::{guard::resolve, relative};
+
+const MAX_DIFF_LINES: usize = 400;
+const CONTEXT: usize = 3;
+
+pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
+    let Ok(args) = serde_json::from_str::<Value>(arguments) else {
+        return plain(name);
+    };
+    if !args.is_object() {
+        return plain(name);
+    }
+    match name {
+        "write_file" => write(&args, root),
+        "edit_file" => edit(&args, root),
+        "run_shell" => shell(&args),
+        _ => simple(name, &args, root),
+    }
+}
+
+fn plain(name: &str) -> ToolPreview {
+    ToolPreview {
+        title: name.to_owned(),
+        path: None,
+        command: None,
+        diff: None,
+        note: None,
+    }
+}
+
+fn path_of(args: &Value, root: &Path) -> Option<String> {
+    let raw = args.get("path")?.as_str()?;
+    resolve(root, raw).ok().map(|path| relative(root, &path))
+}
+
+fn write(args: &Value, root: &Path) -> ToolPreview {
+    let path = path_of(args, root);
+    let content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let existing = path
+        .as_ref()
+        .and_then(|relative| std::fs::read_to_string(root.join(relative)).ok());
+    let title = match (&path, &existing) {
+        (Some(path), Some(_)) => format!("Write {path}"),
+        (Some(path), None) => format!("Create {path}"),
+        (None, _) => "Write a file".to_owned(),
+    };
+    let diff = match (&path, &existing) {
+        (Some(path), Some(old)) => Some(unified(path, old, content)),
+        (Some(path), None) => Some(format!("--- {path}\n+++ {path}\n{}", added(content))),
+        _ => None,
+    };
+    ToolPreview {
+        title,
+        path,
+        command: None,
+        diff,
+        note: None,
+    }
+}
+
+fn edit(args: &Value, root: &Path) -> ToolPreview {
+    let path = path_of(args, root);
+    let old = args
+        .get("old_string")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let new = args
+        .get("new_string")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let replace_all = args.get("replace_all").and_then(Value::as_bool) == Some(true);
+    let title = path
+        .as_ref()
+        .map_or_else(|| "Edit a file".to_owned(), |path| format!("Edit {path}"));
+    ToolPreview {
+        title,
+        path,
+        command: None,
+        diff: Some(unified("edit", old, new)),
+        note: replace_all.then(|| "Every occurrence is replaced.".to_owned()),
+    }
+}
+
+fn shell(args: &Value) -> ToolPreview {
+    ToolPreview {
+        title: "Run a command".to_owned(),
+        path: None,
+        command: args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        diff: None,
+        note: None,
+    }
+}
+
+fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
+    let path = path_of(args, root);
+    let title = match (name, &path) {
+        ("read_file", Some(path)) => format!("Read {path}"),
+        ("list_dir", Some(path)) => format!("List {path}"),
+        ("glob", Some(path)) => format!(
+            "Find {} under {path}",
+            args.get("pattern").and_then(Value::as_str).unwrap_or("")
+        ),
+        ("grep", Some(path)) => format!(
+            "Search {} under {path}",
+            args.get("pattern").and_then(Value::as_str).unwrap_or("")
+        ),
+        ("glob", None) => format!(
+            "Find {}",
+            args.get("pattern").and_then(Value::as_str).unwrap_or("")
+        ),
+        ("grep", None) => format!(
+            "Search {}",
+            args.get("pattern").and_then(Value::as_str).unwrap_or("")
+        ),
+        _ => name.to_owned(),
+    };
+    ToolPreview {
+        title,
+        path,
+        command: None,
+        diff: None,
+        note: None,
+    }
+}
+
+fn added(content: &str) -> String {
+    let mut out = String::new();
+    for line in content.lines().take(MAX_DIFF_LINES) {
+        writeln!(out, "+{line}").expect("a string write cannot fail");
+    }
+    out
+}
+
+enum Op<'a> {
+    Same(&'a str),
+    Delete(&'a str),
+    Insert(&'a str),
+}
+
+fn unified(path: &str, old: &str, new: &str) -> String {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    if old_lines.len() > MAX_DIFF_LINES || new_lines.len() > MAX_DIFF_LINES {
+        return format!(
+            "--- {path}\n+++ {path}\n(the file is too large for a diff preview: {} lines become {})\n",
+            old_lines.len(),
+            new_lines.len()
+        );
+    }
+    let ops = diff(&old_lines, &new_lines);
+    let Some(first) = ops.iter().position(|op| !matches!(op, Op::Same(_))) else {
+        return format!("--- {path}\n+++ {path}\n(no change)\n");
+    };
+    let last = ops
+        .iter()
+        .rposition(|op| !matches!(op, Op::Same(_)))
+        .unwrap_or(first);
+    let start = first.saturating_sub(CONTEXT);
+    let end = (last + CONTEXT + 1).min(ops.len());
+    let old_line = ops[..start]
+        .iter()
+        .filter(|op| !matches!(op, Op::Insert(_)))
+        .count()
+        + 1;
+    let new_line = ops[..start]
+        .iter()
+        .filter(|op| !matches!(op, Op::Delete(_)))
+        .count()
+        + 1;
+    let mut out = format!("--- {path}\n+++ {path}\n@@ -{old_line} +{new_line} @@\n");
+    for op in &ops[start..end] {
+        match op {
+            Op::Same(line) => writeln!(out, " {line}").expect("a string write cannot fail"),
+            Op::Delete(line) => writeln!(out, "-{line}").expect("a string write cannot fail"),
+            Op::Insert(line) => writeln!(out, "+{line}").expect("a string write cannot fail"),
+        }
+    }
+    out
+}
+
+fn diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Op<'a>> {
+    let rows = old.len() + 1;
+    let columns = new.len() + 1;
+    let mut table = vec![vec![0_usize; columns]; rows];
+    for row in (0..old.len()).rev() {
+        for column in (0..new.len()).rev() {
+            table[row][column] = if old[row] == new[column] {
+                table[row + 1][column + 1] + 1
+            } else {
+                table[row + 1][column].max(table[row][column + 1])
+            };
+        }
+    }
+    let mut ops = Vec::new();
+    let mut row = 0;
+    let mut column = 0;
+    while row < old.len() && column < new.len() {
+        if old[row] == new[column] {
+            ops.push(Op::Same(old[row]));
+            row += 1;
+            column += 1;
+        } else if table[row + 1][column] >= table[row][column + 1] {
+            ops.push(Op::Delete(old[row]));
+            row += 1;
+        } else {
+            ops.push(Op::Insert(new[column]));
+            column += 1;
+        }
+    }
+    while row < old.len() {
+        ops.push(Op::Delete(old[row]));
+        row += 1;
+    }
+    while column < new.len() {
+        ops.push(Op::Insert(new[column]));
+        column += 1;
+    }
+    ops
+}
