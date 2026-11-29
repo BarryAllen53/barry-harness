@@ -258,7 +258,10 @@ pub async fn send_prompt(
         .catalog()
         .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
-    let attachment_blocks = attachments::resolve(attachments, capabilities.vision_input)?;
+    let attachment_blocks = attachments::resolve(
+        attachments,
+        capabilities.vision_input && provider.kind() == bh_types::ProviderKind::Anthropic,
+    )?;
     let mut history = ticket.history;
     if !attachment_blocks.is_empty()
         && let Some(user) = history.last_mut()
