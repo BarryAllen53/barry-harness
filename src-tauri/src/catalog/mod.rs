@@ -31,7 +31,7 @@ use self::{
     accounts::{Accounts, Listed, Sources},
     disk::{DiskCache, StoredModel},
     public::PublicCatalog,
-    registry::{Failure, Listing, Registry, Target},
+    registry::{Claim, Failure, Listing, Registry, Target},
 };
 
 pub const MODELS_CHANGED: &str = "models-changed";
@@ -236,12 +236,14 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
 }
 
 async fn compatible_models(
+    app: &AppHandle,
     state: &AppState,
     spec: &ProviderSpec,
 ) -> Result<Vec<ModelInfo>, Failure> {
-    let stored = state
-        .store()
-        .get_compat(&spec.credential_key)
+    let credential_key = spec.credential_key.clone();
+    let stored = off_thread(app, move |state| state.store().get_compat(&credential_key))
+        .await
+        .map_err(|error| unreadable_credentials(&error))?
         .inspect_err(|error| {
             tracing::warn!(provider = %spec.id, kind = ?error.kind, "the stored key could not be read");
         })
@@ -325,8 +327,10 @@ fn account_target(state: &AppState, provider: ProviderId) -> Option<Target> {
         (Some(sign_in), _) => sign_in,
         (None, api_key) => api_key?,
     };
+    let key = providers::built_in_key(provider);
     Some(Target {
-        provider: providers::built_in_key(provider).to_owned(),
+        provider: key.to_owned(),
+        name: built_in_name(key),
         account: account_fingerprint(&state.catalog().salt, provider, &credential),
     })
 }
@@ -343,6 +347,7 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
         (
             Target {
                 provider: spec.id.clone(),
+                name: spec.name.clone(),
                 account: None,
             },
             Source::Compatible(Box::new(spec)),
@@ -351,10 +356,29 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
     active
 }
 
-async fn fetch(state: &AppState, source: &Source) -> Result<Listing, Failure> {
+async fn off_thread<R: Send + 'static>(
+    app: &AppHandle,
+    read: impl FnOnce(&AppState) -> R + Send + 'static,
+) -> Result<R, tauri::Error> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || read(app.state::<AppState>().inner())).await
+}
+
+fn unreadable_credentials(error: &tauri::Error) -> Failure {
+    tracing::warn!(%error, "the stored credentials could not be read");
+    Failure::Failed("The saved credentials could not be read.".to_owned())
+}
+
+async fn fetch(app: &AppHandle, state: &AppState, source: &Source) -> Result<Listing, Failure> {
     match source {
         Source::Account(provider) => {
-            let api_key = providers::stored_api_key(state.store(), *provider).map_err(|error| {
+            let id = *provider;
+            let api_key = off_thread(app, move |state| {
+                providers::stored_api_key(state.store(), id)
+            })
+            .await
+            .map_err(|error| unreadable_credentials(&error))?
+            .map_err(|error| {
                 tracing::warn!(kind = ?error.kind, "a stored api key could not be read");
                 Failure::Failed("The saved API key could not be read.".to_owned())
             })?;
@@ -369,76 +393,59 @@ async fn fetch(state: &AppState, source: &Source) -> Result<Listing, Failure> {
                 notice: listed.notice.map(str::to_owned),
             })
         }
-        Source::Compatible(spec) => compatible_models(state, spec).await.map(Listing::of),
+        Source::Compatible(spec) => compatible_models(app, state, spec).await.map(Listing::of),
     }
 }
 
 async fn active_off_thread(app: &AppHandle) -> Result<Vec<(Target, Source)>, ErrorEnvelope> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || active(app.state::<AppState>().inner()))
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "the provider credentials could not be read");
-            ErrorEnvelope {
-                code: ErrorCode::Internal,
-                message: "The saved credentials could not be read. Try again.".to_owned(),
-                retryable: true,
-                user_action: Some(UserAction::Retry),
-                request_id: None,
-                correlation_id: "catalog".to_owned(),
-            }
-        })
-}
-
-fn spawn_refresh(
-    app: &AppHandle,
-    target: Target,
-    source: Source,
-) -> tauri::async_runtime::JoinHandle<()> {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let state = state.inner();
-        state
-            .catalog()
-            .registry
-            .refresh(&target, fetch(state, &source))
-            .await;
-        if let Err(error) = app.emit(MODELS_CHANGED, &target.provider) {
-            tracing::warn!(%error, "the model list change could not be announced");
+    off_thread(app, active).await.map_err(|error| {
+        tracing::warn!(%error, "the provider credentials could not be read");
+        ErrorEnvelope {
+            code: ErrorCode::Internal,
+            message: "The saved credentials could not be read. Try again.".to_owned(),
+            retryable: true,
+            user_action: Some(UserAction::Retry),
+            request_id: None,
+            correlation_id: "catalog".to_owned(),
         }
     })
 }
 
+fn spawn_refresh(app: &AppHandle, target: Target, source: Source, claim: Claim) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let state = state.inner();
+        let changed = state
+            .catalog()
+            .registry
+            .refresh(&target, claim, fetch(&app, state, &source))
+            .await;
+        if changed && let Err(error) = app.emit(MODELS_CHANGED, &target.provider) {
+            tracing::warn!(%error, "the model list change could not be announced");
+        }
+    });
+}
+
 async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
+    let antigravity = antigravity_models().await;
     let active = active_off_thread(app).await?;
     let registry = &state.catalog().registry;
-    let mut loading = Vec::new();
     for (target, source) in &active {
-        let view = registry.view(target);
-        if view.due {
-            let refresh = spawn_refresh(app, target.clone(), source.clone());
-            if view.is_loading() {
-                loading.push(refresh);
-            }
+        if let Some(claim) = registry.claim(target) {
+            spawn_refresh(app, target.clone(), source.clone(), claim);
         }
     }
-    if !loading.is_empty() {
-        if let Ok(finished) =
-            tokio::time::timeout(FIRST_LIST_WAIT, futures_util::future::join_all(loading)).await
-        {
-            for error in finished.into_iter().filter_map(Result::err) {
-                tracing::warn!(%error, "a model list refresh stopped");
-            }
-        } else {
-            tracing::info!("some model lists are still loading");
-        }
+    let targets: Vec<&Target> = active.iter().map(|(target, _)| target).collect();
+    if !registry.wait_while_loading(&targets, FIRST_LIST_WAIT).await {
+        tracing::info!("some model lists are still loading");
     }
-    let mut models: Vec<ModelInfo> = active
-        .iter()
-        .flat_map(|(target, _)| registry.view(target).models)
+    let mut models: Vec<ModelInfo> = registry
+        .snapshot(&targets)
+        .into_iter()
+        .flat_map(|view| view.models)
         .collect();
-    models.extend(antigravity_models().await);
+    models.extend(antigravity);
     let count = |provider: &str| {
         models
             .iter()
@@ -481,11 +488,14 @@ pub async fn provider_status(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ProviderStatus>, ErrorEnvelope> {
-    let registry = &state.catalog().registry;
-    Ok(active_off_thread(&app)
-        .await?
-        .iter()
-        .map(|(target, _)| registry.view(target).status)
+    let active = active_off_thread(&app).await?;
+    let targets: Vec<&Target> = active.iter().map(|(target, _)| target).collect();
+    Ok(state
+        .catalog()
+        .registry
+        .snapshot(&targets)
+        .into_iter()
+        .map(|view| view.status)
         .collect())
 }
 

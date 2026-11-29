@@ -1,10 +1,14 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
+use tokio::sync::Notify;
 
 use super::{
     ModelInfo,
@@ -30,6 +34,7 @@ pub enum ListState {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
     pub provider: String,
+    pub provider_name: String,
     pub state: ListState,
     pub message: Option<String>,
 }
@@ -59,7 +64,31 @@ impl Listing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub provider: String,
+    pub name: String,
     pub account: Option<String>,
+}
+
+pub struct Claim {
+    generation: u64,
+}
+
+struct InFlight<'registry> {
+    registry: &'registry Registry,
+    provider: &'registry str,
+    generation: u64,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let mut slots = self.registry.slots();
+        if let Some(slot) = slots.get_mut(self.provider)
+            && slot.generation == self.generation
+        {
+            slot.in_flight = false;
+        }
+        drop(slots);
+        self.registry.settled.notify_waiters();
+    }
 }
 
 impl Target {
@@ -73,17 +102,12 @@ impl Target {
 pub struct View {
     pub models: Vec<ModelInfo>,
     pub status: ProviderStatus,
-    pub due: bool,
-}
-
-impl View {
-    pub fn is_loading(&self) -> bool {
-        self.status.state == ListState::Loading
-    }
 }
 
 struct Slot {
     account: Option<String>,
+    generation: u64,
+    in_flight: bool,
     models: Vec<ModelInfo>,
     fetched_at: Option<Instant>,
     failed_at: Option<Instant>,
@@ -93,17 +117,44 @@ struct Slot {
 
 impl Slot {
     fn due(&self) -> bool {
-        self.fetched_at.is_none_or(|at| at.elapsed() >= FRESH_FOR)
+        !self.in_flight
+            && self.fetched_at.is_none_or(|at| at.elapsed() >= FRESH_FOR)
             && self
                 .failed_at
                 .is_none_or(|at| at.elapsed() >= RETRY_AFTER_FAILURE)
+    }
+
+    fn shown(&self) -> (ListState, Option<String>, Vec<ModelInfo>) {
+        (self.state, self.message.clone(), self.models.clone())
+    }
+
+    fn view(&self, target: &Target) -> View {
+        let stale = self.state != ListState::Ok;
+        View {
+            models: self
+                .models
+                .iter()
+                .cloned()
+                .map(|mut model| {
+                    model.stale = stale;
+                    model
+                })
+                .collect(),
+            status: ProviderStatus {
+                provider: target.provider.clone(),
+                provider_name: target.name.clone(),
+                state: self.state,
+                message: self.message.clone(),
+            },
+        }
     }
 }
 
 pub struct Registry {
     disk: DiskCache,
     slots: Mutex<HashMap<String, Slot>>,
-    flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    generations: AtomicU64,
+    settled: Notify,
 }
 
 fn unix_now() -> u64 {
@@ -127,7 +178,8 @@ impl Registry {
         Self {
             disk,
             slots: Mutex::new(HashMap::new()),
-            flights: Mutex::new(HashMap::new()),
+            generations: AtomicU64::new(0),
+            settled: Notify::new(),
         }
     }
 
@@ -152,6 +204,8 @@ impl Registry {
         };
         Slot {
             account: target.account.clone(),
+            generation: self.generations.fetch_add(1, Ordering::Relaxed),
+            in_flight: false,
             models,
             fetched_at: None,
             failed_at: None,
@@ -160,56 +214,85 @@ impl Registry {
         }
     }
 
-    fn with_slot<R>(&self, target: &Target, read: impl FnOnce(&Slot) -> R) -> R {
-        let mut slots = self.slots();
+    fn slot_for<'slots>(
+        &self,
+        slots: &'slots mut HashMap<String, Slot>,
+        target: &Target,
+    ) -> &'slots mut Slot {
         let slot = slots
             .entry(target.provider.clone())
             .or_insert_with(|| self.seed(target));
         if slot.account != target.account {
             *slot = self.seed(target);
         }
-        read(slot)
+        slot
     }
 
+    #[cfg(test)]
     pub fn view(&self, target: &Target) -> View {
-        self.with_slot(target, |slot| {
-            let stale = slot.state != ListState::Ok;
-            View {
-                models: slot
-                    .models
-                    .iter()
-                    .cloned()
-                    .map(|mut model| {
-                        model.stale = stale;
-                        model
-                    })
-                    .collect(),
-                status: ProviderStatus {
-                    provider: target.provider.clone(),
-                    state: slot.state,
-                    message: slot.message.clone(),
-                },
-                due: slot.due(),
-            }
+        let mut slots = self.slots();
+        self.slot_for(&mut slots, target).view(target)
+    }
+
+    #[cfg(test)]
+    pub fn is_due(&self, target: &Target) -> bool {
+        let mut slots = self.slots();
+        self.slot_for(&mut slots, target).due()
+    }
+
+    pub fn snapshot(&self, targets: &[&Target]) -> Vec<View> {
+        let mut slots = self.slots();
+        targets
+            .iter()
+            .map(|target| self.slot_for(&mut slots, target).view(target))
+            .collect()
+    }
+
+    pub fn claim(&self, target: &Target) -> Option<Claim> {
+        let mut slots = self.slots();
+        let slot = self.slot_for(&mut slots, target);
+        if !slot.due() {
+            return None;
+        }
+        slot.in_flight = true;
+        Some(Claim {
+            generation: slot.generation,
         })
+    }
+
+    pub async fn wait_while_loading(&self, targets: &[&Target], patience: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + patience;
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            let loading = {
+                let mut slots = self.slots();
+                targets.iter().any(|target| {
+                    let slot = self.slot_for(&mut slots, target);
+                    slot.in_flight && slot.state == ListState::Loading
+                })
+            };
+            if !loading {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                return false;
+            }
+        }
     }
 
     pub async fn refresh(
         &self,
         target: &Target,
+        claim: Claim,
         fetch: impl Future<Output = Result<Listing, Failure>>,
-    ) {
-        let flight = Arc::clone(
-            self.flights
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(target.provider.clone())
-                .or_default(),
-        );
-        let _flight = flight.lock().await;
-        if !self.with_slot(target, Slot::due) {
-            return;
-        }
+    ) -> bool {
+        let _in_flight = InFlight {
+            registry: self,
+            provider: &target.provider,
+            generation: claim.generation,
+        };
         let outcome = tokio::time::timeout(LIST_DEADLINE, fetch)
             .await
             .unwrap_or_else(|_| {
@@ -217,17 +300,18 @@ impl Registry {
                     "The model list took too long to arrive.".to_owned(),
                 ))
             });
-        self.settle(target, outcome);
+        self.settle(target, &claim, outcome)
     }
 
-    fn settle(&self, target: &Target, outcome: Result<Listing, Failure>) {
+    fn settle(&self, target: &Target, claim: &Claim, outcome: Result<Listing, Failure>) -> bool {
         let mut slots = self.slots();
         let Some(slot) = slots.get_mut(&target.provider) else {
-            return;
+            return false;
         };
-        if slot.account != target.account {
-            return;
+        if slot.generation != claim.generation {
+            return false;
         }
+        let before = slot.shown();
         match outcome {
             Ok(listing) => {
                 if listing.account == target.account
@@ -266,6 +350,8 @@ impl Registry {
                 slot.message = Some(message);
             }
         }
+        slot.in_flight = false;
+        slot.shown() != before
     }
 
     pub fn expire(&self, provider: Option<&str>) {
@@ -293,8 +379,164 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
     use super::{Failure, ListState, Listing, Registry, Target};
     use crate::catalog::{ModelInfo, built_in_model, disk::DiskCache, scratch::Scratch};
+
+    async fn refresh(
+        registry: &Registry,
+        target: &Target,
+        fetch: impl Future<Output = Result<Listing, Failure>>,
+    ) -> bool {
+        match registry.claim(target) {
+            Some(claim) => registry.refresh(target, claim, fetch).await,
+            None => false,
+        }
+    }
+
+    fn named(provider: &str) -> Target {
+        Target {
+            provider: provider.to_owned(),
+            name: provider.to_uppercase(),
+            account: None,
+        }
+    }
+
+    fn announce_due(
+        registry: &Arc<Registry>,
+        targets: &[Target],
+        fetches: &Arc<AtomicUsize>,
+        events: &tokio::sync::mpsc::UnboundedSender<String>,
+    ) {
+        for (index, target) in targets.iter().enumerate() {
+            let Some(claim) = registry.claim(target) else {
+                continue;
+            };
+            let registry = Arc::clone(registry);
+            let target = target.clone();
+            let fetches = Arc::clone(fetches);
+            let events = events.clone();
+            tokio::spawn(async move {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                let delay = Duration::from_millis(10 * (u64::try_from(index).unwrap() + 1));
+                let changed = registry
+                    .refresh(&target, claim, async move {
+                        tokio::time::sleep(delay).await;
+                        Ok(Listing::of(vec![listed("model-a", None)]))
+                    })
+                    .await;
+                if changed {
+                    events.send(target.provider).unwrap();
+                }
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn each_provider_announces_its_list_once_while_the_ui_keeps_reloading() {
+        let scratch = Scratch::new("registry-storm");
+        let registry = Arc::new(Registry::new(DiskCache::new(scratch.cache_file())));
+        let targets: Vec<Target> = (0..6).map(|index| named(&format!("p{index}"))).collect();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        announce_due(&registry, &targets, &fetches, &sender);
+        let mut announced = Vec::new();
+        while let Ok(Some(provider)) =
+            tokio::time::timeout(Duration::from_millis(300), events.recv()).await
+        {
+            announced.push(provider);
+            announce_due(&registry, &targets, &fetches, &sender);
+        }
+        announced.sort();
+        announced.dedup();
+        assert_eq!(announced.len(), targets.len());
+        assert_eq!(fetches.load(Ordering::SeqCst), targets.len());
+        let views = registry.snapshot(&targets.iter().collect::<Vec<_>>());
+        assert!(views.iter().all(|view| view.status.state == ListState::Ok));
+        assert!(
+            targets
+                .iter()
+                .all(|target| registry.claim(target).is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_changes_nothing_is_not_announced() {
+        let scratch = Scratch::new("registry-unchanged");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
+        let target = named("p0");
+        let first = refresh(&registry, &target, async {
+            Ok(Listing::of(vec![listed("model-a", None)]))
+        })
+        .await;
+        assert!(first);
+        registry.expire(None);
+        let again = refresh(&registry, &target, async {
+            Ok(Listing::of(vec![listed("model-a", None)]))
+        })
+        .await;
+        assert!(!again);
+        assert!(
+            !refresh(&registry, &target, async {
+                panic!("a current list is not fetched")
+            })
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_in_flight_is_not_claimed_twice_and_is_waited_for() {
+        let scratch = Scratch::new("registry-flight");
+        let registry = Arc::new(Registry::new(DiskCache::new(scratch.cache_file())));
+        let target = named("p0");
+        let claim = registry.claim(&target).expect("a new provider is due");
+        assert!(registry.claim(&target).is_none());
+        assert!(!registry.is_due(&target));
+        let running = {
+            let registry = Arc::clone(&registry);
+            let target = target.clone();
+            tokio::spawn(async move {
+                registry
+                    .refresh(&target, claim, async {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok(Listing::of(vec![listed("model-a", None)]))
+                    })
+                    .await
+            })
+        };
+        assert!(
+            registry
+                .wait_while_loading(&[&target], Duration::from_secs(5))
+                .await
+        );
+        assert!(running.await.unwrap());
+        assert_eq!(registry.view(&target).status.state, ListState::Ok);
+        assert_eq!(registry.view(&target).status.provider_name, "P0");
+    }
+
+    #[tokio::test]
+    async fn a_refresh_for_a_replaced_slot_is_dropped() {
+        let scratch = Scratch::new("registry-replaced");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
+        let target = named("p0");
+        let claim = registry.claim(&target).unwrap();
+        registry.invalidate("p0");
+        let changed = registry
+            .refresh(&target, claim, async {
+                Ok(Listing::of(vec![listed("model-a", None)]))
+            })
+            .await;
+        assert!(!changed);
+        assert_eq!(registry.view(&target).status.state, ListState::Loading);
+        assert!(registry.claim(&target).is_some());
+    }
 
     fn listing(account: &str, models: Vec<ModelInfo>) -> Listing {
         Listing {
@@ -307,6 +549,7 @@ mod tests {
     fn target(account: &str) -> Target {
         Target {
             provider: "anthropic".to_owned(),
+            name: "Anthropic".to_owned(),
             account: Some(account.to_owned()),
         }
     }
@@ -330,19 +573,17 @@ mod tests {
         let registry = Registry::new(DiskCache::new(scratch.cache_file()));
         let first = registry.view(&target("account-a"));
         assert_eq!(first.status.state, ListState::Loading);
-        assert!(first.is_loading());
-        assert!(first.due);
-        registry
-            .refresh(&target("account-a"), async {
-                Err(Failure::Failed(
-                    "Anthropic could not list models right now (status 503).".to_owned(),
-                ))
-            })
-            .await;
+        assert!(registry.is_due(&target("account-a")));
+        refresh(&registry, &target("account-a"), async {
+            Err(Failure::Failed(
+                "Anthropic could not list models right now (status 503).".to_owned(),
+            ))
+        })
+        .await;
         let failed = registry.view(&target("account-a"));
         assert_eq!(failed.status.state, ListState::Error);
         assert_eq!(failed.models, Vec::<ModelInfo>::new());
-        assert!(!failed.due);
+        assert!(!registry.is_due(&target("account-a")));
         assert!(
             failed
                 .status
@@ -357,17 +598,16 @@ mod tests {
         let scratch = Scratch::new("registry-restart");
         let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(listing(
-                    "account-a",
-                    vec![listed("claude-opus-5-5", Some(128_000))],
-                ))
-            })
-            .await;
+        refresh(&registry, &target("account-a"), async {
+            Ok(listing(
+                "account-a",
+                vec![listed("claude-opus-5-5", Some(128_000))],
+            ))
+        })
+        .await;
         let fresh = registry.view(&target("account-a"));
         assert_eq!(fresh.status.state, ListState::Ok);
-        assert!(!fresh.due);
+        assert!(!registry.is_due(&target("account-a")));
         assert!(fresh.models.iter().all(|model| !model.stale));
         assert_eq!(
             registry.output_limit("anthropic", "claude-opus-5-5"),
@@ -377,18 +617,17 @@ mod tests {
         let restarted = Registry::new(DiskCache::new(path));
         let seeded = restarted.view(&target("account-a"));
         assert_eq!(seeded.status.state, ListState::Stale);
-        assert!(seeded.due);
+        assert!(restarted.is_due(&target("account-a")));
         assert_eq!(seeded.models.len(), 1);
         assert!(seeded.models[0].stale);
         assert_eq!(seeded.models[0].label, "claude-opus-5-5 label");
         assert_eq!(seeded.models[0].provider_name, "Anthropic");
-        restarted
-            .refresh(&target("account-a"), async {
-                Err(Failure::Failed(
-                    "Anthropic could not be reached to list models.".to_owned(),
-                ))
-            })
-            .await;
+        refresh(&restarted, &target("account-a"), async {
+            Err(Failure::Failed(
+                "Anthropic could not be reached to list models.".to_owned(),
+            ))
+        })
+        .await;
         let offline = restarted.view(&target("account-a"));
         assert_eq!(offline.status.state, ListState::Stale);
         assert!(offline.models[0].stale);
@@ -403,18 +642,16 @@ mod tests {
     async fn a_refused_sign_in_needs_a_login_even_with_a_saved_list() {
         let scratch = Scratch::new("registry-login");
         let registry = Registry::new(DiskCache::new(scratch.cache_file()));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
-            })
-            .await;
+        refresh(&registry, &target("account-a"), async {
+            Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
+        })
+        .await;
         registry.expire(Some("anthropic"));
-        assert!(registry.view(&target("account-a")).due);
-        registry
-            .refresh(&target("account-a"), async {
-                Err(Failure::NeedsLogin("Sign in again.".to_owned()))
-            })
-            .await;
+        assert!(registry.is_due(&target("account-a")));
+        refresh(&registry, &target("account-a"), async {
+            Err(Failure::NeedsLogin("Sign in again.".to_owned()))
+        })
+        .await;
         let view = registry.view(&target("account-a"));
         assert_eq!(view.status.state, ListState::NeedsLogin);
         assert_eq!(view.status.message.as_deref(), Some("Sign in again."));
@@ -425,16 +662,14 @@ mod tests {
     async fn a_list_that_is_current_is_not_fetched_again() {
         let scratch = Scratch::new("registry-current");
         let registry = Registry::new(DiskCache::new(scratch.cache_file()));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(listing("account-a", vec![listed("claude-a", None)]))
-            })
-            .await;
-        registry
-            .refresh(&target("account-a"), async {
-                panic!("a current list is not fetched again")
-            })
-            .await;
+        refresh(&registry, &target("account-a"), async {
+            Ok(listing("account-a", vec![listed("claude-a", None)]))
+        })
+        .await;
+        refresh(&registry, &target("account-a"), async {
+            panic!("a current list is not fetched again")
+        })
+        .await;
         assert_eq!(registry.view(&target("account-a")).models[0].id, "claude-a");
     }
 
@@ -445,13 +680,13 @@ mod tests {
         let registry = Registry::new(DiskCache::new(path.clone()));
         let compatible = Target {
             provider: "openrouter".to_owned(),
+            name: "OpenRouter".to_owned(),
             account: None,
         };
-        registry
-            .refresh(&compatible, async {
-                Ok(Listing::of(vec![listed("model-a", None)]))
-            })
-            .await;
+        refresh(&registry, &compatible, async {
+            Ok(Listing::of(vec![listed("model-a", None)]))
+        })
+        .await;
         assert_eq!(registry.view(&compatible).status.state, ListState::Ok);
         assert!(!path.exists());
         registry.invalidate("openrouter");
@@ -464,22 +699,20 @@ mod tests {
         let scratch = Scratch::new("registry-emptied");
         let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
-            })
-            .await;
+        refresh(&registry, &target("account-a"), async {
+            Ok(listing("account-a", vec![listed("claude-opus-5-5", None)]))
+        })
+        .await;
         registry.expire(Some("anthropic"));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(listing("account-a", Vec::new()))
-            })
-            .await;
+        refresh(&registry, &target("account-a"), async {
+            Ok(listing("account-a", Vec::new()))
+        })
+        .await;
         let emptied = registry.view(&target("account-a"));
         assert_eq!(emptied.status.state, ListState::Error);
         assert_eq!(emptied.models, Vec::<ModelInfo>::new());
         assert!(emptied.status.message.is_some());
-        assert!(!emptied.due);
+        assert!(!registry.is_due(&target("account-a")));
         let restarted = Registry::new(DiskCache::new(path));
         assert_eq!(
             restarted.view(&target("account-a")).models,
@@ -492,17 +725,16 @@ mod tests {
         let scratch = Scratch::new("registry-switched");
         let path = scratch.cache_file();
         let registry = Registry::new(DiskCache::new(path.clone()));
-        registry
-            .refresh(&target("account-a"), async {
-                Ok(Listing {
-                    models: vec![listed("claude-opus-5-5", None)],
-                    account: Some("api-key-b".to_owned()),
-                    notice: Some(
-                        "Using your saved API key because the sign-in was revoked.".to_owned(),
-                    ),
-                })
+        refresh(&registry, &target("account-a"), async {
+            Ok(Listing {
+                models: vec![listed("claude-opus-5-5", None)],
+                account: Some("api-key-b".to_owned()),
+                notice: Some(
+                    "Using your saved API key because the sign-in was revoked.".to_owned(),
+                ),
             })
-            .await;
+        })
+        .await;
         let view = registry.view(&target("account-a"));
         assert_eq!(view.status.state, ListState::Ok);
         assert_eq!(view.models.len(), 1);
@@ -519,12 +751,14 @@ mod tests {
     fn the_status_wire_shape_uses_snake_case_states() {
         let status = super::ProviderStatus {
             provider: "openai".to_owned(),
+            provider_name: "OpenAI".to_owned(),
             state: ListState::NeedsLogin,
             message: Some("Sign in again.".to_owned()),
         };
         let wire = serde_json::to_value(&status).unwrap();
         assert_eq!(wire["state"], "needs_login");
         assert_eq!(wire["provider"], "openai");
+        assert_eq!(wire["providerName"], "OpenAI");
         assert_eq!(serde_json::to_value(ListState::Stale).unwrap(), "stale");
     }
 }

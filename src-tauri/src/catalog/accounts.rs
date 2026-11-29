@@ -773,6 +773,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_renewal_after_a_401_lists_with_the_api_key_next_time() {
+        let server = serve(|request| {
+            no_public_catalog(request).unwrap_or_else(|| match request.path() {
+                "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
+                "/v1/models" if request.header("x-api-key") == Some("sk-ant-1") => claude_list(),
+                _ => Reply::json(401, &json!({})),
+            })
+        })
+        .await;
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let vault = signed_in("access-1", 3_600);
+        let accounts = accounts(&server.base);
+        let failure = accounts
+            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(failure, Failure::NeedsLogin(_)));
+        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        let listed = accounts
+            .models(
+                &refresher,
+                &vault,
+                ProviderId::Anthropic,
+                Some("sk-ant-1".to_owned()),
+            )
+            .await
+            .expect("the api key lists the models");
+        assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
+        assert!(listed.notice.is_some());
+        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert_eq!(server.hits_on("/token"), 1);
+        assert_eq!(server.hits_on("/v1/models"), 2);
+    }
+
+    #[tokio::test]
     async fn a_sign_in_that_stays_refused_asks_for_a_new_login() {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
