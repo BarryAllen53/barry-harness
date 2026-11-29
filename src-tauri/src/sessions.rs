@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use bh_config::Settings;
+use bh_config::{ProjectEntry, Settings};
 use bh_store::{SessionSummary, SessionView, Store, StoreError};
 use bh_types::{ErrorCode, ipc::ErrorEnvelope};
 use tauri::State;
@@ -9,27 +9,50 @@ use crate::commands::AppState;
 
 pub const LIST_LIMIT: usize = 200;
 
-pub fn turn_project(store: &Store, settings: &Settings, session: &str) -> Option<PathBuf> {
-    let view = store.view(session).ok().flatten()?;
-    let bound = view.project.as_deref();
-    let entry = bound
-        .and_then(|id| settings.projects.iter().find(|project| project.id == id))
-        .or_else(|| {
-            settings
-                .active_project
-                .as_deref()
-                .and_then(|id| settings.projects.iter().find(|project| project.id == id))
-        })?;
-    let path = PathBuf::from(entry.path.as_str());
-    if !path.is_dir() {
-        return None;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectContext {
+    Open(ProjectEntry),
+    Unreadable(ProjectEntry),
+    Absent,
+}
+
+impl ProjectContext {
+    pub fn root(&self) -> Option<PathBuf> {
+        match self {
+            Self::Open(entry) => Some(PathBuf::from(entry.path.as_str())),
+            Self::Unreadable(_) | Self::Absent => None,
+        }
     }
-    if bound != Some(entry.id.as_str())
-        && let Err(error) = store.set_project(session, Some(&entry.id))
-    {
+}
+
+pub fn turn_project(store: &Store, settings: &Settings, session: &str) -> ProjectContext {
+    adopt(store, settings, session);
+    let Some(id) = store
+        .view(session)
+        .ok()
+        .flatten()
+        .and_then(|view| view.project)
+    else {
+        return ProjectContext::Absent;
+    };
+    match settings.projects.iter().find(|project| project.id == id) {
+        Some(entry) if Path::new(&entry.path).is_dir() => ProjectContext::Open(entry.clone()),
+        Some(entry) => ProjectContext::Unreadable(entry.clone()),
+        None => ProjectContext::Absent,
+    }
+}
+
+fn adopt(store: &Store, settings: &Settings, session: &str) {
+    let Some(entry) = settings
+        .active_project
+        .as_deref()
+        .and_then(|id| known_project(settings, id).ok())
+    else {
+        return;
+    };
+    if let Err(error) = store.adopt_project(session, &entry.id) {
         tracing::warn!(%error, "the session project could not be saved");
     }
-    Some(path)
 }
 
 #[tauri::command]
@@ -44,6 +67,7 @@ pub fn session_new(
 #[tauri::command]
 pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionView, ErrorEnvelope> {
     let store = open(&state)?;
+    adopt(&store, &state.settings(), &id);
     let view = load(&store, &id)?;
     state.seed_session(&view.id, &view.messages);
     Ok(view)
@@ -139,10 +163,7 @@ pub fn bind_project(
     load(store, id)
 }
 
-fn known_project<'a>(
-    settings: &'a Settings,
-    id: &str,
-) -> Result<&'a bh_config::ProjectEntry, ErrorEnvelope> {
+fn known_project<'a>(settings: &'a Settings, id: &str) -> Result<&'a ProjectEntry, ErrorEnvelope> {
     let entry = settings
         .projects
         .iter()
@@ -188,7 +209,7 @@ mod tests {
     use bh_config::{ProjectEntry, Settings};
     use bh_store::Store;
 
-    use super::{bind_project, create, delete, list, load, turn_project};
+    use super::{ProjectContext, adopt, bind_project, create, delete, list, load, turn_project};
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -265,12 +286,101 @@ mod tests {
         let mut settings = settings_with_project(&folder);
         settings.active_project = Some("p-1".to_owned());
         store.create_session("s-1", "Old", None).unwrap();
-        let root = turn_project(&store, &settings, "s-1").unwrap();
+        let root = turn_project(&store, &settings, "s-1").root().unwrap();
         assert_eq!(root, std::path::PathBuf::from(folder.display().to_string()));
         assert_eq!(
             store.view("s-1").unwrap().unwrap().project.as_deref(),
             Some("p-1")
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_session_is_named_after_its_first_message() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let settings = Settings::default();
+        let created = create(&store, &settings, None).unwrap();
+        store
+            .append_message(
+                &created.id,
+                "Fix the parser",
+                "user",
+                "Fix the parser",
+                None,
+            )
+            .unwrap();
+        assert_eq!(load(&store, &created.id).unwrap().title, "Fix the parser");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn choosing_no_project_survives_the_next_turn() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let mut settings = settings_with_project(&folder);
+        settings.active_project = Some("p-1".to_owned());
+        let created = create(&store, &settings, None).unwrap();
+        bind_project(&store, &settings, &created.id, None).unwrap();
+        assert_eq!(
+            turn_project(&store, &settings, &created.id),
+            ProjectContext::Absent
+        );
+        assert_eq!(load(&store, &created.id).unwrap().project, None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_session_whose_project_was_removed_does_not_move_to_another() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let mut settings = Settings::default();
+        settings.projects.push(ProjectEntry {
+            id: "p-2".to_owned(),
+            name: "Other".to_owned(),
+            path: folder.display().to_string(),
+        });
+        settings.active_project = Some("p-2".to_owned());
+        store.create_session("s-1", "Bound", Some("p-1")).unwrap();
+        assert_eq!(
+            turn_project(&store, &settings, "s-1"),
+            ProjectContext::Absent
+        );
+        assert_eq!(
+            store.view("s-1").unwrap().unwrap().project.as_deref(),
+            Some("p-1")
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn opening_an_unbound_session_adopts_the_active_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let folder = std::env::temp_dir();
+        let mut settings = settings_with_project(&folder);
+        store.create_session("s-1", "", None).unwrap();
+        adopt(&store, &settings, "s-1");
+        assert_eq!(load(&store, "s-1").unwrap().project, None);
+        settings.active_project = Some("p-1".to_owned());
+        adopt(&store, &settings, "s-1");
+        assert_eq!(load(&store, "s-1").unwrap().project.as_deref(), Some("p-1"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_project_whose_folder_is_gone_is_reported_with_its_name() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let gone = std::env::temp_dir().join(format!("bh-gone-{}", std::process::id()));
+        let settings = settings_with_project(&gone);
+        store.create_session("s-1", "", Some("p-1")).unwrap();
+        match turn_project(&store, &settings, "s-1") {
+            ProjectContext::Unreadable(entry) => assert_eq!(entry.name, "Project one"),
+            other => panic!("expected an unreadable project, got {other:?}"),
+        }
         std::fs::remove_file(path).ok();
     }
 
@@ -294,7 +404,7 @@ mod tests {
         });
         settings.active_project = Some("p-2".to_owned());
         store.create_session("s-1", "Bound", Some("p-1")).unwrap();
-        let root = turn_project(&store, &settings, "s-1").unwrap();
+        let root = turn_project(&store, &settings, "s-1").root().unwrap();
         assert_eq!(root, first);
         std::fs::remove_dir_all(second).ok();
         std::fs::remove_file(path).ok();

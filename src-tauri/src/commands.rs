@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -22,7 +21,8 @@ use crate::{
     catalog::Catalog,
     errors,
     guard::{Conversations, TurnGuard},
-    providers, session, sessions,
+    providers, session,
+    sessions::{self, ProjectContext},
 };
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
@@ -178,29 +178,46 @@ pub fn system_prompt(settings: &Settings) -> SystemPrompt {
     }
 }
 
-fn turn_system(settings: &Settings, project: Option<&Path>, tools: bool) -> SystemPrompt {
+fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> SystemPrompt {
     let mut segments = system_prompt(settings).segments;
     if tools {
         segments.push(SystemSegment {
             text: TOOL_GUIDANCE.to_owned(),
             stability: Stability::Static,
         });
-        if let Some(root) = project {
-            segments.push(SystemSegment {
-                text: format!(
-                    "The project folder is {}. Every path you pass to a tool is relative to it.",
-                    root.display()
-                ),
-                stability: Stability::Project,
-            });
-        }
     }
+    segments.push(SystemSegment {
+        text: project_text(project, tools),
+        stability: Stability::Project,
+    });
     SystemPrompt { segments }
 }
 
-fn project_root(state: &AppState, session: &str) -> Option<PathBuf> {
-    let store = state.history()?;
-    sessions::turn_project(store, &state.settings(), session)
+fn project_text(project: &ProjectContext, tools: bool) -> String {
+    match project {
+        ProjectContext::Open(entry) => {
+            let reach = if tools {
+                "Every path you pass to a tool is relative to it."
+            } else {
+                "You have no tools in this turn, so you cannot read or change its files; ask the user to paste what you need."
+            };
+            format!(
+                "This session works in the project \"{}\", in the folder {}. {reach}",
+                entry.name, entry.path
+            )
+        }
+        ProjectContext::Unreadable(entry) => format!(
+            "This session belongs to the project \"{}\" in the folder {}, but that folder cannot be read. Tell the user to pick the folder again from Projects.",
+            entry.name, entry.path
+        ),
+        ProjectContext::Absent => "No project is open for this session. If the user asks about a project or its files, tell them to choose one in the Project bar above the conversation, or to add a folder from Projects.".to_owned(),
+    }
+}
+
+fn project_context(state: &AppState, session: &str) -> ProjectContext {
+    state.history().map_or(ProjectContext::Absent, |store| {
+        sessions::turn_project(store, &state.settings(), session)
+    })
 }
 
 #[tauri::command]
@@ -220,13 +237,14 @@ pub async fn send_prompt(
     let capabilities = provider.capabilities(&settings.model);
     let permission = PermissionMode::parse(&settings.permission_mode);
     let shell = bh_tools::Shell::parse(&settings.shell);
-    let project = project_root(&state, &session);
+    let context = project_context(&state, &session);
+    let project = context.root();
     let tools = if permission == PermissionMode::Deny || !capabilities.tools {
         Vec::new()
     } else {
         agent::tools_for(true)
     };
-    let system = turn_system(&settings, project.as_deref(), !tools.is_empty());
+    let system = turn_system(&settings, &context, !tools.is_empty());
     tracing::info!(
         session = %session,
         project = ?project,
@@ -377,32 +395,92 @@ fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use bh_config::Settings;
+    use bh_config::{ProjectEntry, Settings};
+    use bh_types::Stability;
 
     use super::{TOOL_GUIDANCE, turn_system};
+    use crate::sessions::ProjectContext;
+
+    fn open() -> ProjectContext {
+        ProjectContext::Open(ProjectEntry {
+            id: "D:/work/app".to_owned(),
+            name: "app".to_owned(),
+            path: "D:/work/app".to_owned(),
+        })
+    }
+
+    fn project_segment(context: &ProjectContext, tools: bool) -> String {
+        let prompt = turn_system(&Settings::default(), context, tools);
+        let last = prompt.segments.last().unwrap();
+        assert_eq!(last.stability, Stability::Project);
+        last.text.clone()
+    }
 
     #[test]
     fn the_system_prompt_names_the_project_when_tools_are_on() {
-        let prompt = turn_system(&Settings::default(), Some(Path::new("D:/work/app")), true);
-        assert!(
-            prompt
-                .segments
-                .iter()
-                .any(|segment| segment.text.contains("D:/work/app"))
-        );
+        let prompt = turn_system(&Settings::default(), &open(), true);
         assert!(
             prompt
                 .segments
                 .iter()
                 .any(|segment| segment.text == TOOL_GUIDANCE)
         );
+        let text = project_segment(&open(), true);
+        assert!(text.contains("\"app\""));
+        assert!(text.contains("D:/work/app"));
     }
 
     #[test]
-    fn a_turn_without_tools_carries_no_project_segment() {
-        let prompt = turn_system(&Settings::default(), Some(Path::new("D:/work/app")), false);
-        assert!(prompt.segments.is_empty());
+    fn a_turn_without_tools_still_names_the_project() {
+        let prompt = turn_system(&Settings::default(), &open(), false);
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .all(|segment| segment.text != TOOL_GUIDANCE)
+        );
+        let text = project_segment(&open(), false);
+        assert!(text.contains("\"app\""));
+        assert!(text.contains("D:/work/app"));
+        assert!(text.contains("no tools"));
+    }
+
+    #[test]
+    fn a_turn_without_a_project_says_so() {
+        for tools in [true, false] {
+            assert!(project_segment(&ProjectContext::Absent, tools).contains("No project is open"));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_project_is_named_as_unreadable() {
+        let ProjectContext::Open(entry) = open() else {
+            unreachable!()
+        };
+        let text = project_segment(&ProjectContext::Unreadable(entry), true);
+        assert!(text.contains("\"app\""));
+        assert!(text.contains("cannot be read"));
+    }
+
+    #[test]
+    fn the_project_segment_follows_the_static_segments() {
+        let settings = Settings {
+            system_prompt: "Be brief.".to_owned(),
+            ..Settings::default()
+        };
+        let prompt = turn_system(&settings, &open(), true);
+        let stabilities: Vec<Stability> = prompt
+            .segments
+            .iter()
+            .map(|segment| segment.stability)
+            .collect();
+        assert_eq!(
+            stabilities,
+            vec![Stability::Static, Stability::Static, Stability::Project]
+        );
+        assert_eq!(
+            turn_system(&settings, &open(), true),
+            turn_system(&settings, &open(), true)
+        );
     }
 }
