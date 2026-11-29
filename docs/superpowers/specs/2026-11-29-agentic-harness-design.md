@@ -301,4 +301,10 @@ Fourth round, same branch:
 - Six more `gh` tools: checks, merge, review, run view, release list and release create. Merge, review and release create need approval.
 - `auto_update` setting, off by default and shown as "Auto deps" in the composer toolbar. At startup and every six hours: clean tree, selected project, dependency update, then branch `barry/auto-deps-<minutes>`, commit, push and a draft pull request through `gh`. It aborts if a non-dependency file changed, never force-pushes and never merges. This is the scheduled system; a pull request per package with its own changelog and version bump is not built.
 
+Fifth round, same branch:
 
+- `Settings.active_project` is read during a turn after all: a session with no project and no explicit "No project" choice adopts it when it is opened or when its next turn starts (`Store::adopt_project`). Choosing "No project" is stored on the session and is not overridden.
+- The project segment (`Stability::Project`, last in the system prompt) is sent on every turn, with or without tools. It carries the project name and the folder as listed, not the canonical path; it says when no project is open and when the folder cannot be read. A missing folder does not fail the turn.
+- Removing a project leaves the id on the sessions that used it; those sessions run without a project until the same folder is added again. `active_project` moves to the first remaining project.
+- `project_pick` returns the picked entry (`Option<ProjectEntry>`), or nothing when the dialog is cancelled, and reuses an entry for the same folder.
+- Switching sessions cancels the running turn of the session that is left; a turn does not keep running in the background.

@@ -60,6 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A project is now bound to the open session when it is added, and a session without a project adopts the active project when it loads or when its next message is sent. The folder reaches the model in the system prompt instead of the model answering that it sees no project.
+- The system prompt names the session's project, by name and folder, on every turn, including providers that report no tool support (OpenAI, Gemini, the compatible gateways and Antigravity) and the "No tools" permission mode. Before, the project line was only sent next to the tool guidance, so on those providers a new session could not say which project it was in. A session without a project says "No project is open for this session" and points to the Project bar; a project whose folder is gone is named as unreadable. Git branch and remote are not included: the branch changes as the model works and would break the prompt cache, and a remote URL can carry a token.
+- The backend adopts the active project when a session is opened or its next turn starts, in one locked store step, instead of the frontend doing it with settings that may not have loaded yet.
+- Choosing "No project" for a session is kept; the next load or turn no longer rebinds it to the active project.
+- A session whose project was removed no longer moves to another project at the next turn. It runs without a project, and adding the same folder again restores the binding.
+- Cancelling the folder dialog in Projects no longer rebinds the open session. Adding a folder that is already listed, in another spelling (trailing separator, letter case on Windows), selects the existing entry instead of adding a duplicate.
+- A session is titled after its first message instead of staying "New session".
+- Sessions changed in the same second list newest first.
+- An unreadable `sessions.db` or `settings.json` is renamed to `<name>.unreadable-<seconds>.json` and kept, instead of being replaced by an empty file on the next save.
+- Switching to another session stops the turn that is still running in the one you leave, so its stream, approval card and "generating" state no longer leak into the next session. A slow load of a session you already left no longer replaces the transcript you switched to.
+- "Back to chat" in Projects returns to the open session instead of the most recent one, and redirects (an unknown or missing conversation address, the root address) replace the history entry, so Back no longer creates a new empty session each time.
+- The path guard refuses network and device paths (`\\server\share`, `\\.\pipe`) before resolving them, so a tool call cannot make Windows open a connection to another host.
 - Sending no longer empties the message box before the turn is accepted. A refused send keeps the text and the button enabled, and choosing a project returns focus to the message box.
 - The turn start is logged with the session, the project and the tool count, so a missing project shows up in `barry.log`.
 
