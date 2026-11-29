@@ -1,13 +1,26 @@
-use leptos::{ev, html, prelude::*, task::spawn_local};
+use leptos::{ev, html, prelude::*};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, ScrollIntoViewOptions, ScrollLogicalPosition};
 
 use crate::{
-    components::icon::{Icon, IconName},
+    components::{
+        catalog::Catalog,
+        icon::{Icon, IconName},
+    },
     ipc,
 };
 
-const FOCUSABLE: &str = "button:not([tabindex='-1']), input";
+const FOCUSABLE: &str = "button:not([tabindex='-1']), input:not([hidden])";
+const STALE_FALLBACK: &str = "The list could not be refreshed. Showing the last one that loaded.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Models,
+    Loading,
+    NeedsLogin,
+    Failed,
+    Empty,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ProviderTab {
@@ -43,13 +56,25 @@ fn context_label(context: u32) -> String {
     }
 }
 
-fn provider_tabs(models: &[ipc::ModelInfo], selected: &str) -> Vec<ProviderTab> {
+fn provider_tabs(
+    models: &[ipc::ModelInfo],
+    states: &[ipc::ProviderStatus],
+    selected: &str,
+) -> Vec<ProviderTab> {
     let mut tabs: Vec<ProviderTab> = Vec::new();
     for model in models {
         if tabs.iter().all(|tab| tab.id != model.provider) {
             tabs.push(ProviderTab {
                 id: model.provider.clone(),
                 name: provider_label(model),
+            });
+        }
+    }
+    for status in states {
+        if tabs.iter().all(|tab| tab.id != status.provider) {
+            tabs.push(ProviderTab {
+                id: status.provider.clone(),
+                name: builtin_provider_name(&status.provider),
             });
         }
     }
@@ -73,6 +98,10 @@ fn option_id(index: usize) -> String {
 
 fn tab_id(index: usize) -> String {
     format!("model-tab-{index}")
+}
+
+fn note_id(index: usize) -> String {
+    format!("model-note-{index}")
 }
 
 fn element_by_id(id: &str) -> Option<Element> {
@@ -147,24 +176,40 @@ fn trigger_label(
     })
 }
 
+fn is_cached(catalog: Catalog, provider: &str) -> bool {
+    catalog.state_of(provider).map_or_else(
+        || {
+            catalog.models.with(|list| {
+                list.iter()
+                    .any(|model| model.provider == provider && model.stale)
+            })
+        },
+        |status| status.state == ipc::ListState::Stale,
+    )
+}
+
 #[derive(Clone, Copy)]
 struct Picker {
+    catalog: Catalog,
     tab: RwSignal<String>,
     family: RwSignal<String>,
     query: RwSignal<String>,
     active: RwSignal<usize>,
     list: NodeRef<html::Ul>,
     tabs: Memo<Vec<ProviderTab>>,
+    panel: Memo<Panel>,
     families: Memo<Vec<String>>,
     visible: Memo<Vec<ipc::ModelInfo>>,
 }
 
 impl Picker {
-    fn new(models: RwSignal<Vec<ipc::ModelInfo>>, current: Memo<Option<(String, String)>>) -> Self {
+    fn new(catalog: Catalog, current: Memo<Option<(String, String)>>) -> Self {
+        let models = catalog.models;
         let tab = RwSignal::new(String::new());
         let family = RwSignal::new(String::new());
         let query = RwSignal::new(String::new());
         Self {
+            catalog,
             tab,
             family,
             query,
@@ -173,7 +218,25 @@ impl Picker {
             tabs: Memo::new(move |_| {
                 let selected =
                     current.with(|chosen| chosen.as_ref().map(|(provider, _)| provider.clone()));
-                models.with(|list| provider_tabs(list, selected.as_deref().unwrap_or_default()))
+                models.with(|list| {
+                    catalog.states.with(|states| {
+                        provider_tabs(list, states, selected.as_deref().unwrap_or_default())
+                    })
+                })
+            }),
+            panel: Memo::new(move |_| {
+                let provider = tab.get();
+                let listed =
+                    models.with(|list| list.iter().any(|model| model.provider == provider));
+                if listed {
+                    return Panel::Models;
+                }
+                match catalog.state_of(&provider).map(|status| status.state) {
+                    Some(ipc::ListState::Loading) => Panel::Loading,
+                    Some(ipc::ListState::NeedsLogin) => Panel::NeedsLogin,
+                    Some(ipc::ListState::Error) => Panel::Failed,
+                    _ => Panel::Empty,
+                }
             }),
             families: Memo::new(move |_| {
                 let provider = tab.get();
@@ -203,6 +266,20 @@ impl Picker {
                 })
             }),
         }
+    }
+
+    fn message(self) -> Option<String> {
+        self.catalog
+            .state_of(&self.tab.get())
+            .and_then(|status| status.message)
+    }
+
+    fn selected_tab_dom_id(self) -> Option<String> {
+        self.tabs.with(|tabs| {
+            tabs.iter()
+                .position(|known| self.tab.with(|current| *current == known.id))
+                .map(tab_id)
+        })
     }
 
     fn reset_view(self) {
@@ -262,6 +339,10 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
                         let id = id.clone();
                         move |_| picker.tab.with(|current| *current == id)
                     });
+                    let cached = Memo::new({
+                        let id = id.clone();
+                        move |_| is_cached(picker.catalog, &id)
+                    });
                     view! {
                         <button
                             type="button"
@@ -274,6 +355,17 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
                             on:click=move |_| picker.show_tab(id.clone())
                         >
                             {tab.name}
+                            <Show when=move || cached.get()>
+                                <span
+                                    class="model-badge model-badge-cached"
+                                    title="Showing the last list that loaded"
+                                >
+                                    "Cached"
+                                    <span class="visually-hidden">
+                                        ", the list could not be refreshed"
+                                    </span>
+                                </span>
+                            </Show>
                         </button>
                     }
                 }
@@ -344,12 +436,15 @@ fn ModelRows(
                     let is_current = Memo::new(move |_| {
                         current.with(|selected| selected.as_ref() == Some(&chosen))
                     });
+                    let note_dom_id = model.note.is_some().then(|| note_id(index));
+                    let described_by = note_dom_id.clone();
                     view! {
                         <li
                             id=option_id(index)
                             class="model-row"
                             class:is-active=move || picker.active.get() == index
                             role="option"
+                            aria-describedby=described_by
                             aria-selected=move || if is_current.get() { "true" } else { "false" }
                             on:mousedown=move |event| event.prevent_default()
                             on:click=move |_| on_choose.run(picked.clone())
@@ -364,6 +459,9 @@ fn ModelRows(
                                 {model
                                     .free
                                     .then(|| view! { <span class="model-badge model-badge-free">"Free"</span> })}
+                                {model
+                                    .note
+                                    .map(|note| view! { <span class="model-row-note" id=note_dom_id>{note}</span> })}
                             </span>
                             <span class="model-row-context">
                                 {model.context_window.map(context_label)}
@@ -405,6 +503,7 @@ fn ModelSearch(
             type="search"
             class="model-search"
             node_ref=search
+            hidden=move || picker.panel.get() != Panel::Models
             role="combobox"
             aria-label="Search models"
             aria-expanded="true"
@@ -425,9 +524,85 @@ fn ModelSearch(
 }
 
 #[component]
+fn RetryButton(picker: Picker) -> impl IntoView {
+    let catalog = picker.catalog;
+    view! {
+        <button
+            type="button"
+            class="button"
+            aria-disabled=move || if catalog.retrying.get() { "true" } else { "false" }
+            on:click=move |_| catalog.retry(Some(picker.tab.get_untracked()))
+        >
+            <Show when=move || catalog.retrying.get()>
+                <Icon name=IconName::Spinner />
+            </Show>
+            <span>{move || if catalog.retrying.get() { "Retrying\u{2026}" } else { "Retry" }}</span>
+        </button>
+    }
+}
+
+#[component]
+fn ProviderPanel(
+    picker: Picker,
+    current: Memo<Option<(String, String)>>,
+    on_choose: Callback<(String, String)>,
+    on_open_settings: Callback<()>,
+) -> impl IntoView {
+    move || match picker.panel.get() {
+        Panel::Models => view! {
+            <Show when=move || is_cached(picker.catalog, &picker.tab.get())>
+                <div class="model-notice">
+                    <p>{move || picker.message().unwrap_or_else(|| STALE_FALLBACK.to_owned())}</p>
+                    <RetryButton picker=picker />
+                </div>
+            </Show>
+            <ModelRows picker=picker current=current on_choose=on_choose />
+            <Show when=move || picker.visible.with(Vec::is_empty)>
+                <p class="model-empty-filter">"No models match"</p>
+            </Show>
+        }
+        .into_any(),
+        Panel::Loading => view! {
+            <div class="model-empty">
+                <p class="model-empty-title">"Loading models\u{2026}"</p>
+                <div class="model-skeleton" aria-hidden="true">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </div>
+            </div>
+        }
+        .into_any(),
+        Panel::NeedsLogin => view! {
+            <div class="model-empty">
+                <p class="model-empty-title">"Sign in again to list models"</p>
+                {move || picker.message().map(|message| view! { <p>{message}</p> })}
+                <button type="button" class="button" on:click=move |_| on_open_settings.run(())>
+                    "Open Settings"
+                </button>
+            </div>
+        }
+        .into_any(),
+        Panel::Failed => view! {
+            <div class="model-empty">
+                <p class="model-empty-title">"Models could not be listed"</p>
+                {move || picker.message().map(|message| view! { <p>{message}</p> })}
+                <RetryButton picker=picker />
+            </div>
+        }
+        .into_any(),
+        Panel::Empty => view! {
+            <div class="model-empty">
+                <p class="model-empty-title">"No models available for this account"</p>
+            </div>
+        }
+        .into_any(),
+    }
+}
+
+#[component]
 fn ModelDialog(
     picker: Picker,
-    models: RwSignal<Vec<ipc::ModelInfo>>,
     current: Memo<Option<(String, String)>>,
     dialog: NodeRef<html::Div>,
     search: NodeRef<html::Input>,
@@ -452,19 +627,21 @@ fn ModelDialog(
         "Tab" => keep_focus_inside(&event, dialog),
         _ => {}
     };
-    let panel_label = move || {
-        picker.tabs.with(|tabs| {
-            tabs.iter()
-                .position(|known| picker.tab.with(|current| *current == known.id))
-                .map(tab_id)
-        })
-    };
     let status = move || {
-        let count = picker.visible.with(Vec::len);
-        if count == 1 {
-            "1 model".to_owned()
-        } else {
-            format!("{count} models")
+        if picker.catalog.retrying.get() {
+            return "Refreshing models".to_owned();
+        }
+        match picker.panel.get() {
+            Panel::Models => match picker.visible.with(Vec::len) {
+                1 => "1 model".to_owned(),
+                count => format!("{count} models"),
+            },
+            Panel::Loading => "Loading models".to_owned(),
+            Panel::NeedsLogin => "Sign in again to list models".to_owned(),
+            Panel::Failed => picker
+                .message()
+                .unwrap_or_else(|| "Models could not be listed".to_owned()),
+            Panel::Empty => "No models available for this account".to_owned(),
         }
     };
     view! {
@@ -482,7 +659,7 @@ fn ModelDialog(
                 </button>
             </div>
             <Show
-                when=move || models.with(|list| !list.is_empty())
+                when=move || picker.tabs.with(|tabs| !tabs.is_empty())
                 fallback=move || {
                     view! {
                         <div class="model-empty">
@@ -501,11 +678,19 @@ fn ModelDialog(
                 <ProviderTabs picker=picker />
                 <ModelSearch picker=picker search=search on_choose=on_choose />
                 <FamilyChips picker=picker />
-                <div class="model-panel" id="model-panel" role="tabpanel" aria-labelledby=panel_label>
-                    <ModelRows picker=picker current=current on_choose=on_choose />
-                    <Show when=move || picker.visible.with(Vec::is_empty)>
-                        <p class="model-empty-filter">"No models match"</p>
-                    </Show>
+                <div
+                    class="model-panel"
+                    id="model-panel"
+                    role="tabpanel"
+                    aria-labelledby=move || picker.selected_tab_dom_id()
+                    aria-busy=move || if picker.panel.get() == Panel::Loading { "true" } else { "false" }
+                >
+                    <ProviderPanel
+                        picker=picker
+                        current=current
+                        on_choose=on_choose
+                        on_open_settings=on_open_settings
+                    />
                 </div>
                 <p class="visually-hidden" role="status">
                     {status}
@@ -518,7 +703,7 @@ fn ModelDialog(
 #[component]
 pub fn ModelPicker(
     settings: RwSignal<Option<ipc::Settings>>,
-    models: RwSignal<Vec<ipc::ModelInfo>>,
+    catalog: Catalog,
     on_select: Callback<(String, String)>,
     on_open_settings: Callback<()>,
 ) -> impl IntoView {
@@ -533,7 +718,8 @@ pub fn ModelPicker(
                 .map(|loaded| (loaded.provider.clone(), loaded.model.clone()))
         })
     });
-    let picker = Picker::new(models, current);
+    let models = catalog.models;
+    let picker = Picker::new(catalog, current);
     let trigger_label = trigger_label(models, current);
     let close = move || {
         open.set(false);
@@ -559,11 +745,7 @@ pub fn ModelPicker(
         });
         picker.active.set(index);
         open.set(true);
-        spawn_local(async move {
-            if let Ok(list) = ipc::models_list().await {
-                models.set(list);
-            }
-        });
+        catalog.reload();
     };
     let choose = Callback::new(move |chosen: (String, String)| {
         on_select.run(chosen);
@@ -573,7 +755,11 @@ pub fn ModelPicker(
         if open.get()
             && let Some(input) = search.get()
         {
-            let _ = input.focus();
+            if picker.panel.get_untracked() == Panel::Models {
+                let _ = input.focus();
+            } else if let Some(id) = untrack(|| picker.selected_tab_dom_id()) {
+                focus_element(&id);
+            }
         }
     });
     Effect::new(move |_| {
@@ -604,7 +790,6 @@ pub fn ModelPicker(
                 <div class="model-backdrop" on:click=move |_| close()></div>
                 <ModelDialog
                     picker=picker
-                    models=models
                     current=current
                     dialog=dialog
                     search=search

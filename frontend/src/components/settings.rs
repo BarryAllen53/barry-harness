@@ -3,7 +3,10 @@
 use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
-    components::icon::{Icon, IconName},
+    components::{
+        catalog::Catalog,
+        icon::{Icon, IconName},
+    },
     ipc,
 };
 
@@ -31,10 +34,31 @@ const THEMES: [(&str, &str); 4] = [
     ("contrast", "High contrast"),
 ];
 
+fn key_label(source: Option<ipc::KeySource>, enabled: bool) -> &'static str {
+    match source {
+        Some(ipc::KeySource::Stored) => "API key saved",
+        Some(ipc::KeySource::Environment) if enabled => "Using the key from the environment",
+        Some(ipc::KeySource::Environment) => "Not enabled",
+        Some(ipc::KeySource::NotNeeded) => "No key needed",
+        None => "No key",
+    }
+}
+
+fn list_label(state: ipc::ListState) -> Option<&'static str> {
+    match state {
+        ipc::ListState::Ok => None,
+        ipc::ListState::Stale => Some("Showing a saved model list"),
+        ipc::ListState::NeedsLogin => Some("Sign in again"),
+        ipc::ListState::Error => Some("Could not list models"),
+        ipc::ListState::Loading => Some("Loading models"),
+    }
+}
+
 #[component]
 pub fn SettingsView(
     settings: RwSignal<Option<ipc::Settings>>,
     statuses: RwSignal<Vec<ipc::SignInStatus>>,
+    catalog: Catalog,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let message = RwSignal::new(None::<String>);
@@ -66,7 +90,10 @@ pub fn SettingsView(
     let refresh = move || {
         spawn_local(async move {
             match ipc::credential_state().await {
-                Ok(list) => statuses.set(list),
+                Ok(list) => {
+                    statuses.set(list);
+                    catalog.retry(None);
+                }
                 Err(error) => message.set(Some(error.message)),
             }
         });
@@ -194,18 +221,27 @@ pub fn SettingsView(
                                 <div class="account">
                                     <h2 class="account-name">{label}</h2>
                                     <p class="account-status" role="status">
-                                        {move || match status_of(provider) {
-                                            Some(status) if status.signed_in => {
-                                                let account = status
-                                                    .account_label
-                                                    .clone()
-                                                    .unwrap_or_else(|| "this account".to_owned());
-                                                format!("Signed in as {account}")
+                                        {move || {
+                                            let connection = match status_of(provider) {
+                                                Some(status) if status.signed_in => {
+                                                    let account = status
+                                                        .account_label
+                                                        .clone()
+                                                        .unwrap_or_else(|| "this account".to_owned());
+                                                    format!("Signed in as {account}")
+                                                }
+                                                Some(status) if status.has_api_key => {
+                                                    "API key saved".to_owned()
+                                                }
+                                                _ => "Not connected".to_owned(),
+                                            };
+                                            match catalog
+                                                .state_of(provider)
+                                                .and_then(|status| list_label(status.state))
+                                            {
+                                                Some(listing) => format!("{connection} \u{b7} {listing}"),
+                                                None => connection,
                                             }
-                                            Some(status) if status.has_api_key => {
-                                                "API key saved".to_owned()
-                                            }
-                                            _ => "Not connected".to_owned(),
                                         }}
                                     </p>
                                     <div class="account-row">
@@ -399,7 +435,8 @@ pub fn SettingsView(
                                 let protocol = provider.protocol.clone();
                                 let base_url = provider.base_url.clone();
                                 let enabled = provider.enabled;
-                                let has_key = provider.has_key;
+                                let key_source = provider.key_source;
+                                let state_id = provider.id.clone();
                                 let deletable = provider.custom();
                                 let toggle_id = provider.id.clone();
                                 let key_id = provider.id.clone();
@@ -431,8 +468,16 @@ pub fn SettingsView(
                                                 />
                                             </label>
                                             <span class="account-status">
-                                                {if has_key { "API key saved" } else { "No key stored" }}
+                                                {key_label(key_source, enabled)}
                                             </span>
+                                            {move || {
+                                                catalog
+                                                    .state_of(&state_id)
+                                                    .and_then(|status| list_label(status.state))
+                                                    .map(|label| {
+                                                        view! { <span class="account-status">{label}</span> }
+                                                    })
+                                            }}
                                         </div>
                                         <div class="account-row">
                                             <label class="field">

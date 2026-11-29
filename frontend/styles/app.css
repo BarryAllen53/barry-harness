@@ -705,6 +705,7 @@ textarea {
 }
 
 .model-tab {
+  gap: var(--space-3);
   border-end-start-radius: 0;
   border-end-end-radius: 0;
   border-block-end: var(--border-width-strong) solid transparent;
@@ -828,6 +829,20 @@ textarea {
   font-weight: var(--font-weight-semibold);
 }
 
+.model-badge-cached {
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-weight: var(--font-weight-semibold);
+}
+
+.model-row-note {
+  flex-basis: 100%;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
 .model-row-context {
   flex: none;
   color: var(--color-text-subtle);
@@ -837,8 +852,67 @@ textarea {
 }
 
 .model-row[aria-selected="true"] .model-row-context,
+.model-row[aria-selected="true"] .model-row-note,
 .model-row[aria-selected="true"] .model-badge {
   color: inherit;
+}
+
+.model-notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-block-end: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-warning);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+
+.model-notice p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.model-empty-title {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.model-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  inline-size: 100%;
+}
+
+.model-skeleton span {
+  block-size: var(--space-6);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+}
+
+.model-skeleton span:nth-child(2) {
+  inline-size: 80%;
+}
+
+.model-skeleton span:nth-child(3) {
+  inline-size: 60%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .model-skeleton span {
+    animation: pulse 1.4s var(--ease-standard) infinite;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .model-empty,
