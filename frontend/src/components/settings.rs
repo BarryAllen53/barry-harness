@@ -44,13 +44,13 @@ fn key_label(source: Option<ipc::KeySource>, enabled: bool) -> &'static str {
     }
 }
 
-fn list_label(state: ipc::ListState) -> Option<&'static str> {
-    match state {
-        ipc::ListState::Ok => None,
-        ipc::ListState::Stale => Some("Showing a saved model list"),
-        ipc::ListState::NeedsLogin => Some("Sign in again"),
-        ipc::ListState::Error => Some("Could not list models"),
-        ipc::ListState::Loading => Some("Loading models"),
+fn list_note(status: ipc::ProviderStatus) -> Option<String> {
+    match status.state {
+        ipc::ListState::Ok => status.message.filter(|message| !message.is_empty()),
+        ipc::ListState::Stale => Some("Showing a saved model list".to_owned()),
+        ipc::ListState::NeedsLogin => Some("Sign in again".to_owned()),
+        ipc::ListState::Error => Some("Could not list models".to_owned()),
+        ipc::ListState::Loading => Some("Loading models".to_owned()),
     }
 }
 
@@ -237,7 +237,7 @@ pub fn SettingsView(
                                             };
                                             match catalog
                                                 .state_of(provider)
-                                                .and_then(|status| list_label(status.state))
+                                                .and_then(list_note)
                                             {
                                                 Some(listing) => format!("{connection} \u{b7} {listing}"),
                                                 None => connection,
@@ -473,9 +473,9 @@ pub fn SettingsView(
                                             {move || {
                                                 catalog
                                                     .state_of(&state_id)
-                                                    .and_then(|status| list_label(status.state))
+                                                    .and_then(list_note)
                                                     .map(|label| {
-                                                        view! { <span class="account-status">{label}</span> }
+                                                        view! { <span class="account-status" role="status">{label}</span> }
                                                     })
                                             }}
                                         </div>
