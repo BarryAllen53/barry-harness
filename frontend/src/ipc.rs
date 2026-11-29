@@ -675,7 +675,7 @@ pub async fn provider_enable(id: &str, enabled: bool) -> Result<Vec<ProviderInfo
     .await
 }
 
-pub async fn project_pick() -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
+pub async fn project_pick() -> Result<Option<ProjectEntry>, ErrorEnvelope> {
     invoke_value("project_pick", &()).await
 }
 

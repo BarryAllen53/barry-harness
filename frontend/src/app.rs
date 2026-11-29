@@ -29,6 +29,7 @@ struct Chat {
     entries: RwSignal<Vec<Entry>>,
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
+    turn: StoredValue<u64>,
     announcements: Announcements,
 }
 
@@ -58,12 +59,14 @@ impl Chat {
         };
         self.entries
             .update(|entries| entries.extend([user, assistant]));
+        self.turn.update_value(|turn| *turn += 1);
+        let turn = self.turn.get_value();
         self.generating.set(true);
         self.announcements
             .say("Generating response", Urgency::Lifecycle);
         spawn_local(async move {
             let result = ipc::send_prompt(session, text, attachments, move |frame| {
-                self.apply(state, frame);
+                self.apply(state, frame, turn);
             })
             .await;
             if let Err(error) = result {
@@ -71,14 +74,14 @@ impl Chat {
                     .try_update(|current| current.view.fail(error))
                     .unwrap_or(false);
                 if closed {
-                    self.finish(state);
+                    self.finish(state, turn);
                 }
             }
         });
         true
     }
 
-    fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame) {
+    fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame, turn: u64) {
         let now = js_sys::Date::now();
         let closed = state
             .try_update(|current| {
@@ -95,23 +98,32 @@ impl Chat {
             })
             .unwrap_or(false);
         if closed {
-            self.finish(state);
+            self.finish(state, turn);
         }
     }
 
-    fn finish(self, state: RwSignal<AssistantState>) {
+    fn finish(self, state: RwSignal<AssistantState>, turn: u64) {
         let message = state
             .try_update(|current| {
                 current.final_message = FinalMessage::assemble(&current.view);
                 current.final_message.clone()
             })
             .flatten();
+        if self.turn.get_value() != turn {
+            return;
+        }
         self.generating.set(false);
         if let Some(message) = message {
             let text = message.announcement();
             let announcements = self.announcements;
             request_animation_frame(move || announcements.say(text, Urgency::Terminal));
         }
+    }
+
+    fn leave(self) {
+        self.turn.update_value(|turn| *turn += 1);
+        self.entries.set(Vec::new());
+        self.generating.set(false);
     }
 
     fn stop(self, session: String) {
@@ -228,6 +240,7 @@ pub fn App() -> impl IntoView {
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
         next_id: StoredValue::new(0),
+        turn: StoredValue::new(0),
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
@@ -277,37 +290,28 @@ pub fn App() -> impl IntoView {
                     },
                 };
                 if let Some(id) = open {
-                    navigate(route, Route::Conversation(id));
+                    router::redirect(route, Route::Conversation(id));
                 }
             });
         }
         Route::Conversation(id) => {
-            let known = active.get_untracked().as_deref() == Some(id.as_str());
+            let previous = active.get_untracked();
+            let known = previous.as_deref() == Some(id.as_str());
             active.set(Some(id.clone()));
             if !known {
-                chat.entries.set(Vec::new());
-                chat.generating.set(false);
+                if let Some(previous) = previous {
+                    chat.stop(previous);
+                }
+                chat.leave();
                 session_project.set(None);
                 spawn_local(async move {
-                    match ipc::session_load(&id).await {
+                    let loaded = ipc::session_load(&id).await;
+                    if active.get_untracked().as_deref() != Some(id.as_str()) {
+                        return;
+                    }
+                    match loaded {
                         Ok(view) => {
-                            let project = if let Some(project) = view.project.clone() {
-                                Some(project)
-                            } else {
-                                let active_project = settings
-                                    .get_untracked()
-                                    .and_then(|settings| settings.active_project.clone());
-                                match active_project {
-                                    Some(project) => {
-                                        ipc::session_set_project(&view.id, Some(&project))
-                                            .await
-                                            .ok()
-                                            .and_then(|updated| updated.project)
-                                    }
-                                    None => None,
-                                }
-                            };
-                            session_project.set(project);
+                            session_project.set(view.project.clone());
                             hydrate(chat, &view.messages);
                         }
                         Err(error) => {
@@ -316,9 +320,9 @@ pub fn App() -> impl IntoView {
                                 error.message
                             );
                             if let Ok(view) = ipc::session_new(None).await {
-                                navigate(route, Route::Conversation(view.id));
+                                router::redirect(route, Route::Conversation(view.id));
                             } else {
-                                navigate(route, Route::Root);
+                                router::redirect(route, Route::Root);
                             }
                         }
                     }
@@ -383,11 +387,7 @@ pub fn App() -> impl IntoView {
         other => leptos::logging::warn!("unknown menu action: {other}"),
     }));
     let close_settings = Callback::new(move |()| {
-        if let Some(session) = active.get_untracked() {
-            navigate(route, Route::Conversation(session));
-        } else {
-            navigate(route, Route::Root);
-        }
+        navigate(route, router::chat_route(active.get_untracked()));
         focus_input();
     });
     let shortcut = window_event_listener(ev::keydown, move |event| {

@@ -44,6 +44,10 @@ pub fn current_path() -> String {
         .unwrap_or_default()
 }
 
+pub fn chat_route(open: Option<String>) -> Route {
+    open.map_or(Route::Root, Route::Conversation)
+}
+
 pub fn navigate(route: RwSignal<Route>, next: Route) {
     let path = path_of(&next);
     if let Some(window) = web_sys::window()
@@ -51,6 +55,17 @@ pub fn navigate(route: RwSignal<Route>, next: Route) {
         && current_path() != path
     {
         let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+    route.set(next);
+}
+
+pub fn redirect(route: RwSignal<Route>, next: Route) {
+    let path = path_of(&next);
+    if let Some(window) = web_sys::window()
+        && let Ok(history) = window.history()
+        && current_path() != path
+    {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
     }
     route.set(next);
 }
@@ -64,7 +79,7 @@ pub fn listen(route: RwSignal<Route>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Route, parse, path_of};
+    use super::{Route, chat_route, parse, path_of};
 
     #[test]
     fn a_conversation_path_carries_its_id() {
@@ -96,5 +111,14 @@ mod tests {
         ] {
             assert_eq!(parse(&path_of(&route)), route);
         }
+    }
+
+    #[test]
+    fn leaving_a_screen_returns_to_the_open_session() {
+        assert_eq!(
+            chat_route(Some("s-2".to_owned())),
+            Route::Conversation("s-2".to_owned())
+        );
+        assert_eq!(chat_route(None), Route::Root);
     }
 }

@@ -2,7 +2,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     ipc,
-    router::{Route, navigate},
+    router::{self, Route, navigate},
 };
 
 #[component]
@@ -29,19 +29,19 @@ pub fn ProjectsView(
     let add = move |_| {
         spawn_local(async move {
             match ipc::project_pick().await {
-                Ok(list) => {
-                    projects.set(list);
-                    if let Ok(loaded) = ipc::settings_get().await {
-                        projects.set(loaded.projects.clone());
-                        settings.set(Some(loaded.clone()));
-                        if let (Some(open), Some(project)) =
-                            (session.get_untracked(), loaded.active_project.clone())
-                            && let Ok(view) = ipc::session_set_project(&open, Some(&project)).await
-                        {
-                            session_project.set(view.project.clone());
+                Ok(Some(picked)) => {
+                    reload();
+                    if let Some(open) = session.get_untracked() {
+                        match ipc::session_set_project(&open, Some(&picked.id)).await {
+                            Ok(view) => session_project.set(view.project.clone()),
+                            Err(error) => leptos::logging::warn!(
+                                "project could not be bound: {}",
+                                error.message
+                            ),
                         }
                     }
                 }
+                Ok(None) => {}
                 Err(error) => {
                     leptos::logging::warn!("project could not be added: {}", error.message);
                 }
@@ -55,7 +55,7 @@ pub fn ProjectsView(
                 <button
                     type="button"
                     class="button button-quiet"
-                    on:click=move |_| navigate(route, Route::Root)
+                    on:click=move |_| navigate(route, router::chat_route(session.get_untracked()))
                 >
                     "Back to chat"
                 </button>

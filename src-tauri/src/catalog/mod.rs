@@ -500,28 +500,42 @@ pub async fn provider_status(
 }
 
 #[tauri::command]
-pub fn project_pick(state: State<'_, AppState>) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
+pub fn project_pick(state: State<'_, AppState>) -> Result<Option<ProjectEntry>, ErrorEnvelope> {
     let Some(directory) = rfd::FileDialog::new()
         .set_title("Choose a project folder")
         .pick_folder()
     else {
-        return Ok(state.settings().projects);
+        return Ok(None);
     };
-    let path = directory.display().to_string();
-    let name = directory
-        .file_name()
-        .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
     let mut settings = state.settings();
-    if !settings.projects.iter().any(|project| project.path == path) {
-        settings.projects.push(ProjectEntry {
+    let picked = add_project(&mut settings, &directory);
+    state.replace_settings(settings)?;
+    Ok(Some(picked))
+}
+
+fn add_project(settings: &mut Settings, directory: &std::path::Path) -> ProjectEntry {
+    let known = directory.canonicalize().ok();
+    let existing = settings.projects.iter().find(|project| {
+        let listed = std::path::Path::new(&project.path);
+        listed == directory || (known.is_some() && listed.canonicalize().ok() == known)
+    });
+    let picked = if let Some(existing) = existing {
+        existing.clone()
+    } else {
+        let path = directory.display().to_string();
+        let name = directory
+            .file_name()
+            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+        let entry = ProjectEntry {
             id: path.clone(),
             name,
-            path: path.clone(),
-        });
-    }
-    settings.active_project = Some(path);
-    state.replace_settings(settings)?;
-    Ok(state.settings().projects)
+            path,
+        };
+        settings.projects.push(entry.clone());
+        entry
+    };
+    settings.active_project = Some(picked.id.clone());
+    picked
 }
 
 #[tauri::command]
@@ -550,7 +564,8 @@ mod tests {
     use bh_compat::{ListedModel, family_of, presets};
 
     use super::{
-        ModelInfo, built_in_model, compatible_efforts, group_for, group_name, listed_model_info,
+        ModelInfo, add_project, built_in_model, compatible_efforts, group_for, group_name,
+        listed_model_info,
     };
 
     fn model(provider: &str, group: &str, id: &str) -> ModelInfo {
@@ -680,5 +695,35 @@ mod tests {
         assert_eq!(compatible_efforts(&spec(ReasoningStyle::None)), ["none"]);
         let reasoning = compatible_efforts(&spec(ReasoningStyle::EffortField("effort".to_owned())));
         assert_eq!(reasoning, ["none", "low", "medium", "high"]);
+    }
+
+    #[test]
+    fn adding_the_same_folder_twice_keeps_one_project() {
+        let folder = std::env::temp_dir().join(format!("bh-add-project-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut settings = bh_config::Settings::default();
+        let first = add_project(&mut settings, &folder);
+        settings.active_project = None;
+        let again = add_project(
+            &mut settings,
+            std::path::Path::new(&format!(
+                "{}{}",
+                folder.display(),
+                std::path::MAIN_SEPARATOR
+            )),
+        );
+        assert_eq!(settings.projects.len(), 1);
+        assert_eq!(again, first);
+        assert_eq!(settings.active_project.as_deref(), Some(first.id.as_str()));
+        #[cfg(windows)]
+        {
+            let shouted = add_project(
+                &mut settings,
+                std::path::Path::new(&folder.display().to_string().to_uppercase()),
+            );
+            assert_eq!(shouted, first);
+            assert_eq!(settings.projects.len(), 1);
+        }
+        std::fs::remove_dir_all(folder).ok();
     }
 }
