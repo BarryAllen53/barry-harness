@@ -28,6 +28,9 @@ web-sys = { workspace = true, features = [
     "HtmlElement",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "NodeList",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
     "Storage",
     "Window",
 ] }

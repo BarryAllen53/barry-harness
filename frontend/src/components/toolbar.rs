@@ -1,8 +1,6 @@
-#![allow(clippy::too_many_lines)]
-
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::ipc;
+use crate::{components::model_picker::ModelPicker, ipc};
 
 const ALL_EFFORTS: [(&str, &str); 5] = [
     ("none", "Off"),
@@ -17,26 +15,6 @@ const PERMISSIONS: [(&str, &str); 3] = [
     ("allow", "Allow tools"),
     ("deny", "No tools"),
 ];
-
-fn provider_name(provider: &str) -> String {
-    match provider {
-        "anthropic" => "Anthropic".to_owned(),
-        "openai" => "OpenAI".to_owned(),
-        "gemini" => "Google".to_owned(),
-        "antigravity" => "Antigravity".to_owned(),
-        other => other.to_owned(),
-    }
-}
-
-fn context_label(context: u32) -> String {
-    if context >= 1_000_000 {
-        format!("{:.1}M ctx", f64::from(context) / 1_000_000.0)
-    } else if context >= 1_000 {
-        format!("{}k ctx", context / 1_000)
-    } else {
-        format!("{context} ctx")
-    }
-}
 
 pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mut ipc::Settings)) {
     let Some(mut current) = settings.get_untracked() else {
@@ -55,14 +33,8 @@ pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mu
 pub fn ComposerToolbar(
     settings: RwSignal<Option<ipc::Settings>>,
     models: RwSignal<Vec<ipc::ModelInfo>>,
+    on_open_settings: Callback<()>,
 ) -> impl IntoView {
-    let selected_model = move || {
-        settings.with(|current| {
-            current.as_ref().map_or_else(String::new, |settings| {
-                format!("{}|{}", settings.provider, settings.model)
-            })
-        })
-    };
     let effort = move || {
         settings.with(|current| {
             current
@@ -79,77 +51,17 @@ pub fn ComposerToolbar(
     };
     view! {
         <div class="composer-toolbar">
-            <label class="toolbar-field">
-                <span>"Model"</span>
-                <select
-                    prop:value=selected_model
-                    on:focus=move |_| {
-                        spawn_local(async move {
-                            if let Ok(list) = ipc::models_list().await {
-                                models.set(list);
-                            }
-                        });
-                    }
-                    on:change=move |event| {
-                        let value = event_target_value(&event);
-                        if let Some((provider, model)) = value.split_once('|') {
-                            let provider = provider.to_owned();
-                            let model = model.to_owned();
-                            persist(settings, move |current| {
-                                current.provider = provider;
-                                current.model = model;
-                            });
-                        }
-                    }
-                >
-                    {move || {
-                        let list = models.get();
-                        if list.is_empty() {
-                            return view! {
-                                <option value="" disabled selected=true>
-                                    "Connect a provider in Settings"
-                                </option>
-                            }
-                                .into_any();
-                        }
-                        let mut groups: Vec<(String, Vec<ipc::ModelInfo>)> = Vec::new();
-                        for model in list {
-                            let provider = provider_name(&model.provider);
-                            match groups.iter().position(|(known, _)| known == &provider) {
-                                Some(index) => groups[index].1.push(model),
-                                None => groups.push((provider, vec![model])),
-                            }
-                        }
-                        groups
-                            .into_iter()
-                            .map(|(family, items)| {
-                                let label = family;
-                                view! {
-                                    <optgroup label=label>
-                                        {items
-                                            .into_iter()
-                                            .map(|model| {
-                                                let value = format!("{}|{}", model.provider, model.id);
-                                                let mut text = if model.family.is_empty() {
-                                                    model.label.clone()
-                                                } else {
-                                                    format!("{} ({})", model.label, model.family)
-                                                };
-                                                if let Some(context) = model.context_window {
-                                                    text.push_str(" · ");
-                                                    text.push_str(&context_label(context));
-                                                }
-                                                view! { <option value=value>{text}</option> }
-                                            })
-                                            .collect_view()}
-                                    </optgroup>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </select>
-            </label>
+            <ModelPicker
+                settings=settings
+                models=models
+                on_select=Callback::new(move |(provider, model): (String, String)| {
+                    persist(settings, move |current| {
+                        current.provider = provider;
+                        current.model = model;
+                    });
+                })
+                on_open_settings=on_open_settings
+            />
             <label class="toolbar-field">
                 <span>"Effort"</span>
                 <select
