@@ -30,7 +30,7 @@ struct Chat {
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
     turn: StoredValue<u64>,
-    loading: StoredValue<bool>,
+    loading: RwSignal<bool>,
     announcements: Announcements,
 }
 
@@ -41,7 +41,7 @@ impl Chat {
     }
 
     fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
-        if self.generating.get_untracked() || self.loading.get_value() {
+        if self.generating.get_untracked() || self.loading.get_untracked() {
             return false;
         }
         let Some(session) = session else {
@@ -122,7 +122,7 @@ impl Chat {
     }
 
     fn leave(self) {
-        self.loading.set_value(true);
+        self.loading.set(true);
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
         self.generating.set(false);
@@ -243,7 +243,7 @@ pub fn App() -> impl IntoView {
         generating: RwSignal::new(false),
         next_id: StoredValue::new(0),
         turn: StoredValue::new(0),
-        loading: StoredValue::new(false),
+        loading: RwSignal::new(false),
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
@@ -315,7 +315,7 @@ pub fn App() -> impl IntoView {
                     if loads.get_value() != load {
                         return;
                     }
-                    chat.loading.set_value(false);
+                    chat.loading.set(false);
                     match loaded {
                         Ok(view) => {
                             session_project.set(view.project.clone());
@@ -488,6 +488,7 @@ pub fn App() -> impl IntoView {
                             />
                             <Composer
                                 generating=chat.generating.into()
+                                loading=chat.loading.into()
                                 input=input
                                 on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
                                     let accepted = chat.send(active.get_untracked(), text, attachments);

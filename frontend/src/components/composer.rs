@@ -14,6 +14,7 @@ use crate::components::icon::{Icon, IconName};
 #[allow(clippy::too_many_lines)]
 pub fn Composer(
     generating: Signal<bool>,
+    loading: Signal<bool>,
     input: NodeRef<Textarea>,
     on_send: Callback<(String, Vec<Attachment>), bool>,
     on_stop: Callback<()>,
@@ -26,6 +27,9 @@ pub fn Composer(
     let submit = move || {
         if generating.get_untracked() {
             on_blocked.run(());
+            return;
+        }
+        if loading.get_untracked() {
             return;
         }
         if draft.with_untracked(|text| text.trim().is_empty()) {
@@ -147,6 +151,9 @@ pub fn Composer(
                 <span class="visually-hidden" id="send-reason">
                     "Type a message to send"
                 </span>
+                <p class="composer-loading" id="composer-loading" role="status">
+                    {move || loading.get().then_some("Conversation is loading")}
+                </p>
                 {move || {
                     if generating.get() {
                         view! {
@@ -167,8 +174,14 @@ pub fn Composer(
                             <button
                                 type="submit"
                                 class="button button-primary"
-                                aria-disabled=move || if is_empty() { "true" } else { "false" }
-                                aria-describedby=move || is_empty().then_some("send-reason")
+                                aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
+                                aria-describedby=move || {
+                                    if loading.get() {
+                                        Some("composer-loading")
+                                    } else {
+                                        is_empty().then_some("send-reason")
+                                    }
+                                }
                             >
                                 <Icon name=IconName::Send />
                                 <span>"Send"</span>

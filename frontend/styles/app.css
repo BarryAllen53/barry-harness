@@ -585,6 +585,28 @@ textarea {
   min-inline-size: 0;
 }
 
+.composer-loading {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.composer-loading:empty {
+  display: none;
+}
+
+.toolbar-notice {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.toolbar-notice:empty {
+  display: none;
+}
+
 .toolbar-field select {
   padding: var(--space-1) var(--space-2);
   border: var(--border-width) solid var(--color-border);
