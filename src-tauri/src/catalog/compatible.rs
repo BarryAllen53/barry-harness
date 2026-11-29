@@ -149,10 +149,14 @@ mod tests {
         let account = target.account.clone();
         registry
             .refresh(target, claim, async {
-                models(spec, key, &quick()).await.map(|models| Listing {
+                let models = models(spec, key, &quick()).await?;
+                let notice = models
+                    .is_empty()
+                    .then(|| format!("{} lists no models.", spec.name));
+                Ok(Listing {
                     models,
                     account,
-                    notice: None,
+                    notice,
                 })
             })
             .await
@@ -304,8 +308,29 @@ mod tests {
         let view = registry.view(&target);
         assert_eq!(view.status.state, ListState::Error);
         assert_eq!(view.models, Vec::<ModelInfo>::new());
-        assert!(view.status.message.is_some());
+        assert_eq!(
+            view.status.message.as_deref(),
+            Some("GROQ lists no models.")
+        );
         assert_eq!(server.hits_on("/models"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_static_source_with_no_typed_ids_lists_nothing_and_says_so() {
+        let scratch = Scratch::new("compatible-static-empty");
+        let registry = Registry::new(DiskCache::new(scratch.cache_file()));
+        let mut empty = spec("typed", "http://127.0.0.1:9/v1", ProviderGroup::Local);
+        empty.models = ModelSource::Static;
+        empty.static_models = Vec::new();
+        let target = target(&empty, "print-static");
+        list_into(&registry, &target, &empty, None).await;
+        let view = registry.view(&target);
+        assert_eq!(view.status.state, ListState::Error);
+        assert_eq!(view.models, Vec::<ModelInfo>::new());
+        assert_eq!(
+            view.status.message.as_deref(),
+            Some("TYPED lists no models.")
+        );
     }
 
     #[tokio::test]

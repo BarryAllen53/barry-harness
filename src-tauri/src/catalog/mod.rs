@@ -410,10 +410,14 @@ async fn fetch(
         }
         Source::Compatible { spec, key } => {
             let key = key.clone()?;
+            let models = compatible_models(state, spec, key.as_deref()).await?;
+            let notice = models
+                .is_empty()
+                .then(|| format!("{} lists no models.", spec.name));
             Ok(Listing {
-                models: compatible_models(state, spec, key.as_deref()).await?,
+                models,
                 account: target.account.clone(),
-                notice: None,
+                notice,
             })
         }
     }

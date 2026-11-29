@@ -321,9 +321,9 @@ impl Registry {
                 slot.fetched_at = Some(Instant::now());
                 slot.failed_at = None;
                 if empty {
-                    tracing::warn!(provider = %target.provider, "the account lists no models");
+                    tracing::warn!(provider = %target.provider, "the provider lists no models");
                     slot.state = ListState::Error;
-                    slot.message = Some(EMPTY_ACCOUNT.to_owned());
+                    slot.message = Some(listing.notice.unwrap_or_else(|| EMPTY_ACCOUNT.to_owned()));
                 } else {
                     slot.state = ListState::Ok;
                     slot.message = listing.notice;
