@@ -33,6 +33,7 @@ extern "C" {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SendPromptArgs {
+    session: String,
     prompt: String,
     on_frame: String,
 }
@@ -58,6 +59,7 @@ impl Drop for Subscription {
 }
 
 pub async fn send_prompt(
+    session: String,
     prompt: String,
     mut on_frame: impl FnMut(StreamFrame) + 'static,
 ) -> Result<(), ErrorEnvelope> {
@@ -107,6 +109,7 @@ pub async fn send_prompt(
         _callback: callback,
     });
     let args = SendPromptArgs {
+        session,
         prompt,
         on_frame: format!("__CHANNEL__:{id}"),
     };
@@ -117,8 +120,72 @@ pub async fn send_prompt(
     result
 }
 
-pub async fn cancel_turn() -> Result<(), ErrorEnvelope> {
-    invoke("cancel_turn", &()).await
+pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {
+    invoke("cancel_turn", &serde_json::json!({ "session": session })).await
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionView {
+    pub id: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    pub messages: Vec<StoredMessage>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct StoredMessage {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub blocks: Option<Vec<bh_types::ContentBlock>>,
+}
+
+pub async fn session_new(project: Option<&str>) -> Result<SessionView, ErrorEnvelope> {
+    invoke_value("session_new", &serde_json::json!({ "project": project })).await
+}
+
+pub async fn session_load(id: &str) -> Result<SessionView, ErrorEnvelope> {
+    invoke_value("session_load", &serde_json::json!({ "id": id })).await
+}
+
+pub async fn session_list() -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value("session_list", &()).await
+}
+
+pub async fn session_delete(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value("session_delete", &serde_json::json!({ "id": id })).await
+}
+
+pub async fn session_set_project(
+    id: &str,
+    project: Option<&str>,
+) -> Result<SessionView, ErrorEnvelope> {
+    invoke_value(
+        "session_set_project",
+        &serde_json::json!({ "id": id, "project": project }),
+    )
+    .await
+}
+
+pub async fn tool_decide(
+    session: &str,
+    call_id: &str,
+    decision: bh_types::ipc::ToolDecision,
+) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "tool_decide",
+        &serde_json::json!({ "session": session, "callId": call_id, "decision": decision }),
+    )
+    .await
 }
 
 async fn invoke(command: &str, args: &impl Serialize) -> Result<(), ErrorEnvelope> {
@@ -428,10 +495,6 @@ async fn invoke_raw(command: &str, args: &impl Serialize) -> Result<JsValue, Err
         Err(raw) => Err(serde_wasm_bindgen::from_value::<ErrorEnvelope>(raw.clone())
             .unwrap_or_else(|_| internal_error(&format!("{raw:?}")))),
     }
-}
-
-pub async fn new_chat() -> Result<(), ErrorEnvelope> {
-    invoke("new_chat", &()).await
 }
 
 #[derive(Deserialize)]

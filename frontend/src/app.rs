@@ -1,6 +1,9 @@
 #![allow(clippy::too_many_lines)]
 
-use bh_types::ipc::StreamFrame;
+use bh_types::{
+    ContentBlock,
+    ipc::{CompletedBlock, StreamFrame, ToolPreview, UiEvent},
+};
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 
 use crate::{
@@ -8,14 +11,17 @@ use crate::{
         announcer::{Announcements, AnnouncerRegion},
         catalog::Catalog,
         composer::Composer,
-        conversation::{AssistantState, Conversation, Entry, Stamp},
+        conversation::{AssistantState, Conversation as ConversationView, Entry, Stamp},
         icon::{Icon, IconName},
+        projects::ProjectsView,
+        session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
         theme::ThemePicker,
         toolbar::{ComposerToolbar, ProjectBar},
     },
     ipc,
     logic::{announcer::Urgency, transcript::FinalMessage},
+    router::{self, Route, navigate},
 };
 
 #[derive(Clone, Copy)]
@@ -32,7 +38,7 @@ impl Chat {
         self.next_id.get_value()
     }
 
-    fn send(self, text: String) {
+    fn send(self, session: String, text: String) {
         if self.generating.get_untracked() {
             return;
         }
@@ -53,7 +59,8 @@ impl Chat {
         self.announcements
             .say("Generating response", Urgency::Lifecycle);
         spawn_local(async move {
-            let result = ipc::send_prompt(text, move |frame| self.apply(state, frame)).await;
+            let result =
+                ipc::send_prompt(session, text, move |frame| self.apply(state, frame)).await;
             if let Err(error) = result {
                 let closed = state
                     .try_update(|current| current.view.fail(error))
@@ -101,13 +108,13 @@ impl Chat {
         }
     }
 
-    fn stop(self) {
+    fn stop(self, session: String) {
         if !self.generating.get_untracked() {
             return;
         }
         let announcements = self.announcements;
         spawn_local(async move {
-            if let Err(error) = ipc::cancel_turn().await {
+            if let Err(error) = ipc::cancel_turn(session).await {
                 announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
             }
         });
@@ -119,8 +126,97 @@ fn elapsed_ms(started: f64, now: f64) -> u64 {
     (now - started).max(0.0) as u64
 }
 
+fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
+    let mut entries: Vec<Entry> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let id = chat.allocate_id();
+        if message.role == "assistant" {
+            let state = RwSignal::new(AssistantState::default());
+            let mut events = Vec::new();
+            match &message.blocks {
+                Some(blocks) => {
+                    for (index, block) in blocks.iter().enumerate() {
+                        if let Some(completed) = completed_of(block) {
+                            events.push(UiEvent::BlockDone {
+                                index: u32::try_from(index).unwrap_or(0),
+                                block: completed,
+                            });
+                        }
+                    }
+                }
+                None if !message.text.is_empty() => events.push(UiEvent::BlockDone {
+                    index: 0,
+                    block: CompletedBlock::Text {
+                        text: message.text.clone(),
+                    },
+                }),
+                None => {}
+            }
+            if !events.is_empty() {
+                let _ = state.try_update(|current| {
+                    current.view.apply(StreamFrame::Batch { events });
+                });
+            }
+            let _ = state.try_update(|current| {
+                current.final_message = FinalMessage::assemble(&current.view);
+            });
+            entries.push(Entry::Assistant {
+                id,
+                stamp: Stamp::now(),
+                state,
+            });
+        } else {
+            entries.push(Entry::User {
+                id,
+                stamp: Stamp::now(),
+                text: message.text.clone(),
+            });
+        }
+    }
+    chat.entries.set(entries);
+}
+
+fn completed_of(block: &ContentBlock) -> Option<CompletedBlock> {
+    match block {
+        ContentBlock::Text(text) => Some(CompletedBlock::Text {
+            text: text.text.clone(),
+        }),
+        ContentBlock::Reasoning(reasoning) => Some(CompletedBlock::Reasoning {
+            summary: reasoning.summary.clone().unwrap_or_default(),
+        }),
+        ContentBlock::ToolUse(call) => Some(CompletedBlock::ToolUse {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            input: call.arguments.as_str().to_owned(),
+        }),
+        ContentBlock::ToolResult(result) => Some(CompletedBlock::ToolResult {
+            call_id: result.call_id.as_str().to_owned(),
+            name: String::new(),
+            ok: !result.is_error,
+            preview: ToolPreview {
+                title: "Tool result".to_owned(),
+                note: Some(tool_result_text(result)),
+                ..ToolPreview::default()
+            },
+        }),
+    }
+}
+
+fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
+    result
+        .content
+        .iter()
+        .map(|part| match part {
+            bh_types::ToolResultPart::Text { text } => text.as_str(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[component]
 pub fn App() -> impl IntoView {
+    let route = RwSignal::new(router::parse(&router::current_path()));
+    router::listen(route);
     let chat = Chat {
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
@@ -131,7 +227,9 @@ pub fn App() -> impl IntoView {
     let statuses = RwSignal::new(Vec::<ipc::SignInStatus>::new());
     let catalog = Catalog::new();
     let projects = RwSignal::new(Vec::<ipc::ProjectEntry>::new());
-    let show_settings = RwSignal::new(false);
+    let sessions = RwSignal::new(Vec::<ipc::SessionSummary>::new());
+    let active = RwSignal::new(None::<String>);
+    let session_project = RwSignal::new(None::<String>);
     spawn_local(async move {
         match ipc::settings_get().await {
             Ok(loaded) => {
@@ -144,6 +242,85 @@ pub fn App() -> impl IntoView {
     });
     catalog.reload();
     catalog.follow_changes();
+    let refresh_sessions = move || {
+        spawn_local(async move {
+            match ipc::session_list().await {
+                Ok(list) => sessions.set(list),
+                Err(error) => {
+                    leptos::logging::warn!("sessions could not be listed: {}", error.message);
+                }
+            }
+        });
+    };
+    refresh_sessions();
+    Effect::new(move || match route.get() {
+        Route::Root => {
+            spawn_local(async move {
+                let open = match ipc::session_list().await {
+                    Ok(list) if !list.is_empty() => Some(list[0].id.clone()),
+                    _ => match ipc::session_new(None).await {
+                        Ok(view) => Some(view.id),
+                        Err(error) => {
+                            leptos::logging::warn!(
+                                "session could not be created: {}",
+                                error.message
+                            );
+                            None
+                        }
+                    },
+                };
+                if let Some(id) = open {
+                    navigate(route, Route::Conversation(id));
+                }
+            });
+        }
+        Route::Conversation(id) => {
+            let known = active.get_untracked().as_deref() == Some(id.as_str());
+            active.set(Some(id.clone()));
+            if !known {
+                chat.entries.set(Vec::new());
+                chat.generating.set(false);
+                session_project.set(None);
+                spawn_local(async move {
+                    match ipc::session_load(&id).await {
+                        Ok(view) => {
+                            session_project.set(view.project.clone());
+                            hydrate(chat, &view.messages);
+                        }
+                        Err(error) => {
+                            leptos::logging::warn!(
+                                "conversation could not be loaded: {}",
+                                error.message
+                            );
+                            if let Ok(view) = ipc::session_new(None).await {
+                                navigate(route, Route::Conversation(view.id));
+                            } else {
+                                navigate(route, Route::Root);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        Route::Projects | Route::Settings => {}
+    });
+    Effect::new(move || {
+        chat.generating.track();
+        refresh_sessions();
+    });
+    let session_title = move || {
+        active
+            .get()
+            .and_then(|id| {
+                sessions
+                    .get()
+                    .into_iter()
+                    .find(|session| session.id == id)
+                    .map(|session| session.title)
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "New chat".to_owned())
+    };
     let input = NodeRef::<Textarea>::new();
     let focus_input = move || {
         if let Some(element) = input.get_untracked()
@@ -153,16 +330,27 @@ pub fn App() -> impl IntoView {
         }
     };
     let stop = move || {
-        chat.stop();
+        if let Some(session) = active.get_untracked() {
+            chat.stop(session);
+        }
         focus_input();
     };
+    let open_settings = move || {
+        navigate(route, Route::Settings);
+    };
     StoredValue::new_local(ipc::listen_menu(move |action| match action.as_str() {
-        "settings" => show_settings.set(true),
+        "settings" => open_settings(),
         "new_chat" => {
-            show_settings.set(false);
-            chat.entries.set(Vec::new());
             spawn_local(async move {
-                let _ = ipc::new_chat().await;
+                match ipc::session_new(None).await {
+                    Ok(view) => {
+                        navigate(route, Route::Conversation(view.id));
+                        refresh_sessions();
+                    }
+                    Err(error) => {
+                        leptos::logging::warn!("session could not be created: {}", error.message);
+                    }
+                }
             });
             focus_input();
         }
@@ -172,7 +360,11 @@ pub fn App() -> impl IntoView {
         other => leptos::logging::warn!("unknown menu action: {other}"),
     }));
     let close_settings = Callback::new(move |()| {
-        show_settings.set(false);
+        if let Some(session) = active.get_untracked() {
+            navigate(route, Route::Conversation(session));
+        } else {
+            navigate(route, Route::Root);
+        }
         focus_input();
     });
     let shortcut = window_event_listener(ev::keydown, move |event| {
@@ -183,13 +375,16 @@ pub fn App() -> impl IntoView {
         }
         if event.ctrl_key() && !event.alt_key() && event.key() == "," {
             event.prevent_default();
-            show_settings.update(|open| *open = !*open);
+            if matches!(route.get_untracked(), Route::Settings) {
+                close_settings.run(());
+            } else {
+                open_settings();
+            }
             return;
         }
-        if event.key() == "Escape" && show_settings.get_untracked() {
+        if event.key() == "Escape" && matches!(route.get_untracked(), Route::Settings) {
             event.prevent_default();
-            show_settings.set(false);
-            focus_input();
+            close_settings.run(());
         }
     });
     on_cleanup(move || shortcut.remove());
@@ -200,60 +395,90 @@ pub fn App() -> impl IntoView {
         <a class="skip-link" href="#composer-input">
             "Skip to message box"
         </a>
-        <header class="app-header">
-            <div class="brand">
-                <Icon name=IconName::LogoMark />
-                <span class="brand-name">"Barry Harness"</span>
+        <div class="app-shell">
+            <SessionRail sessions=sessions route=route />
+            <div class="app-main">
+                <header class="app-header">
+                    <div class="brand">
+                        <Icon name=IconName::LogoMark />
+                        <span class="brand-name">"Barry Harness"</span>
+                    </div>
+                    <div class="header-actions">
+                        <button
+                            type="button"
+                            class="button"
+                            aria-keyshortcuts="Control+Comma"
+                            on:click=move |_| open_settings()
+                        >
+                            <Icon name=IconName::Settings />
+                            <span>"Settings"</span>
+                        </button>
+                        <ThemePicker />
+                    </div>
+                </header>
+                {move || match route.get() {
+                    Route::Projects => view! {
+                        <main id="main" class="screen">
+                            <ProjectsView settings=settings projects=projects route=route />
+                        </main>
+                    }
+                    .into_any(),
+                    Route::Settings => view! {
+                        <SettingsView
+                            settings=settings
+                            statuses=statuses
+                            catalog=catalog
+                            on_close=close_settings
+                        />
+                    }
+                    .into_any(),
+                    _ => view! {
+                        <main id="main" class="chat">
+                            <h1 class="chat-title" tabindex="-1">
+                                {session_title}
+                            </h1>
+                            <ProjectBar
+                                settings=settings
+                                projects=projects
+                                session=active
+                                project=session_project
+                                route=route
+                            />
+                            <ConversationView entries=chat.entries session=active />
+                            <ComposerToolbar
+                                settings=settings
+                                catalog=catalog
+                                on_open_settings=Callback::new(move |()| open_settings())
+                            />
+                            <Composer
+                                generating=chat.generating.into()
+                                input=input
+                                on_send=Callback::new(move |text| {
+                                    if let Some(session) = active.get_untracked() {
+                                        chat.send(session, text);
+                                    } else {
+                                        chat.announcements.say(
+                                            "Open a conversation first.",
+                                            Urgency::Terminal,
+                                        );
+                                    }
+                                    focus_input();
+                                })
+                                on_stop=Callback::new(move |()| stop())
+                                on_blocked=Callback::new(move |()| {
+                                    chat.announcements.say(
+                                        "Still generating. Press Control+Period to stop.",
+                                        Urgency::Terminal,
+                                    );
+                                    focus_input();
+                                })
+                            />
+                        </main>
+                    }
+                    .into_any(),
+                }}
+                <AnnouncerRegion announcements=chat.announcements />
             </div>
-            <div class="header-actions">
-                <button
-                    type="button"
-                    class="button"
-                    aria-keyshortcuts="Control+Comma"
-                    on:click=move |_| show_settings.update(|open| *open = !*open)
-                >
-                    <Icon name=IconName::Settings />
-                    <span>"Settings"</span>
-                </button>
-                <ThemePicker />
-            </div>
-        </header>
-        <main id="main" class="chat" hidden=move || show_settings.get()>
-            <h1 class="chat-title" tabindex="-1">
-                "New chat"
-            </h1>
-            <ProjectBar settings=settings projects=projects />
-            <Conversation entries=chat.entries />
-            <ComposerToolbar
-                settings=settings
-                catalog=catalog
-                on_open_settings=Callback::new(move |()| show_settings.set(true))
-            />
-            <Composer
-                generating=chat.generating.into()
-                input=input
-                on_send=Callback::new(move |text| {
-                    chat.send(text);
-                    focus_input();
-                })
-                on_stop=Callback::new(move |()| stop())
-                on_blocked=Callback::new(move |()| {
-                    chat.announcements.say(
-                        "Still generating. Press Control+Period to stop.",
-                        Urgency::Terminal,
-                    );
-                    focus_input();
-                })
-            />
-        </main>
-        <Show when=move || show_settings.get()>
-            <SettingsView
-                settings=settings
-                statuses=statuses
-                catalog=catalog
-                on_close=close_settings
-            />
-        </Show>
-        <AnnouncerRegion announcements=chat.announcements />
+        </div>
     }
 }

@@ -3,6 +3,7 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     components::{catalog::Catalog, model_picker::ModelPicker},
     ipc,
+    router::{Route, navigate},
 };
 
 const ALL_EFFORTS: [(&str, &str); 5] = [
@@ -123,97 +124,71 @@ pub fn ComposerToolbar(
 pub fn ProjectBar(
     settings: RwSignal<Option<ipc::Settings>>,
     projects: RwSignal<Vec<ipc::ProjectEntry>>,
+    session: RwSignal<Option<String>>,
+    project: RwSignal<Option<String>>,
+    route: RwSignal<Route>,
 ) -> impl IntoView {
-    let refresh = move || {
+    let _ = settings;
+    let name = move || {
+        project
+            .get()
+            .and_then(|id| {
+                projects
+                    .get()
+                    .into_iter()
+                    .find(|candidate| candidate.id == id)
+                    .map(|candidate| candidate.name)
+            })
+            .unwrap_or_else(|| "No project".to_owned())
+    };
+    let change = move |event| {
+        let value = event_target_value(&event);
+        let Some(id) = session.get_untracked() else {
+            return;
+        };
         spawn_local(async move {
-            match ipc::settings_get().await {
-                Ok(loaded) => {
-                    projects.set(loaded.projects.clone());
-                    settings.set(Some(loaded));
-                }
+            let wanted = if value.is_empty() {
+                None
+            } else {
+                Some(value.as_str())
+            };
+            match ipc::session_set_project(&id, wanted).await {
+                Ok(view) => project.set(view.project.clone()),
                 Err(error) => {
-                    leptos::logging::warn!("projects could not be loaded: {}", error.message);
+                    leptos::logging::warn!("project could not be changed: {}", error.message);
                 }
             }
         });
     };
-    let active = move |id: &str| {
-        settings.with(|current| {
-            current
-                .as_ref()
-                .and_then(|settings| settings.active_project.clone())
-                .as_deref()
-                == Some(id)
-        })
-    };
     view! {
-        <div class="project-bar" aria-label="Projects">
+        <div class="project-bar" aria-label="Project">
             <span class="toolbar-label">"Project"</span>
-            {move || {
-                projects
-                    .get()
-                    .into_iter()
-                    .map(|project| {
-                        let id = project.id.clone();
-                        let selected_id = project.id.clone();
-                        let remove_id = project.id.clone();
-                        let name = project.name.clone();
-                        let label_name = name.clone();
-                        view! {
-                            <span class="project-chip">
-                                <button
-                                    type="button"
-                                    class="project-name"
-                                    aria-pressed=move || if active(&selected_id) { "true" } else { "false" }
-                                    on:click=move |_| {
-                                        let id = id.clone();
-                                        persist(settings, move |current| {
-                                            current.active_project = Some(id);
-                                        });
-                                    }
-                                >
-                                    {name}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="project-remove"
-                                    aria-label=format!("Remove project {label_name}")
-                                    on:click=move |_| {
-                                        let remove_id = remove_id.clone();
-                                        spawn_local(async move {
-                                            match ipc::project_remove(&remove_id).await {
-                                                Ok(_) => refresh(),
-                                                Err(error) => leptos::logging::warn!(
-                                                    "project could not be removed: {}",
-                                                    error.message
-                                                ),
-                                            }
-                                        });
-                                    }
-                                >
-                                    "x"
-                                </button>
-                            </span>
-                        }
-                    })
-                    .collect_view()
-            }}
+            <span class="project-current">{name}</span>
+            <select class="project-select" aria-label="Project for this session" on:change=change>
+                <option value="" selected=move || project.get().is_none()>
+                    "No project"
+                </option>
+                {move || {
+                    projects
+                        .get()
+                        .into_iter()
+                        .map(|candidate| {
+                            let selected = project.get().as_deref() == Some(candidate.id.as_str());
+                            view! {
+                                <option value=candidate.id.clone() selected=selected>
+                                    {candidate.name.clone()}
+                                </option>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </select>
             <button
                 type="button"
                 class="button button-quiet"
-                on:click=move |_| {
-                    spawn_local(async move {
-                        match ipc::project_pick().await {
-                            Ok(_) => refresh(),
-                            Err(error) => leptos::logging::warn!(
-                                "project could not be added: {}",
-                                error.message
-                            ),
-                        }
-                    });
-                }
+                on:click=move |_| navigate(route, Route::Projects)
             >
-                "Add project"
+                "Manage"
             </button>
         </div>
     }

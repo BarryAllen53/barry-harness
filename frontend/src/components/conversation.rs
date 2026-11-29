@@ -1,9 +1,11 @@
-use leptos::{html::Div, prelude::*};
+use bh_types::ipc::ToolDecision;
+use leptos::{html::Div, prelude::*, task::spawn_local};
 
 use crate::{
     components::icon::{Icon, IconName},
+    ipc,
     logic::{
-        reducer::TurnView,
+        reducer::{ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -63,7 +65,10 @@ impl Entry {
 const FOLLOW_THRESHOLD_PX: i32 = 32;
 
 #[component]
-pub fn Conversation(entries: RwSignal<Vec<Entry>>) -> impl IntoView {
+pub fn Conversation(
+    entries: RwSignal<Vec<Entry>>,
+    session: RwSignal<Option<String>>,
+) -> impl IntoView {
     let log = NodeRef::<Div>::new();
     let following = RwSignal::new(true);
     let scroll_to_latest = move || {
@@ -103,7 +108,7 @@ pub fn Conversation(entries: RwSignal<Vec<Entry>>) -> impl IntoView {
             </Show>
             <ol class="messages">
                 <For each=move || entries.get() key=Entry::id let(entry)>
-                    <li>{render_entry(entry)}</li>
+                    <li>{render_entry(entry, session)}</li>
                 </For>
             </ol>
         </div>
@@ -123,7 +128,7 @@ pub fn Conversation(entries: RwSignal<Vec<Entry>>) -> impl IntoView {
     }
 }
 
-fn render_entry(entry: Entry) -> AnyView {
+fn render_entry(entry: Entry, session: RwSignal<Option<String>>) -> AnyView {
     match entry {
         Entry::User { id, stamp, text } => view! {
             <article
@@ -147,11 +152,16 @@ fn render_entry(entry: Entry) -> AnyView {
             </article>
         }
         .into_any(),
-        Entry::Assistant { id, stamp, state } => assistant_article(id, stamp, state),
+        Entry::Assistant { id, stamp, state } => assistant_article(id, stamp, state, session),
     }
 }
 
-fn assistant_article(id: u64, stamp: Stamp, state: RwSignal<AssistantState>) -> AnyView {
+fn assistant_article(
+    id: u64,
+    stamp: Stamp,
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+) -> AnyView {
     let busy = move || state.with(|current| current.final_message.is_none());
     let has_reasoning = move || state.with(|current| !current.view.reasoning_text().is_empty());
     view! {
@@ -196,8 +206,187 @@ fn assistant_article(id: u64, stamp: Stamp, state: RwSignal<AssistantState>) -> 
                     {move || state.with(|current| current.view.answer_text())}
                 </div>
             </Show>
+            {move || tool_section(state)}
+            {move || approval_section(state, session)}
             {move || state.with(final_answer)}
         </article>
+    }
+    .into_any()
+}
+
+fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
+    let lines = state.with(|current| current.view.tools());
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        view! {
+            <div class="tool-lines">
+                <For each=move || state.with(|current| current.view.tools()) key=|line| line.call_id.clone() let:line>
+                    {tool_line(line)}
+                </For>
+            </div>
+        }
+        .into_any(),
+    )
+}
+
+fn tool_line(line: ToolLine) -> AnyView {
+    let class = match line.state {
+        ToolState::Running => "tool-line running",
+        ToolState::Ok => "tool-line ok",
+        ToolState::Denied => "tool-line denied",
+        ToolState::Failed => "tool-line failed",
+    };
+    view! {
+        <details class=class>
+            <summary>
+                <span class="tool-name">{line.name.clone()}</span>
+                <span class="tool-state">{state_label(line.state)}</span>
+                <span class="tool-title">{line.preview.title.clone()}</span>
+            </summary>
+            {line
+                .preview
+                .command
+                .clone()
+                .map(|command| view! { <pre class="tool-command">{command}</pre> })}
+            {line
+                .preview
+                .diff
+                .clone()
+                .map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
+            {line
+                .preview
+                .note
+                .clone()
+                .map(|note| view! { <p class="tool-note">{note}</p> })}
+        </details>
+    }
+    .into_any()
+}
+
+fn state_label(state: ToolState) -> &'static str {
+    match state {
+        ToolState::Running => "running",
+        ToolState::Ok => "done",
+        ToolState::Denied => "denied",
+        ToolState::Failed => "failed",
+    }
+}
+
+fn approval_section(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+) -> Option<AnyView> {
+    let cards = state.with(|current| current.view.approvals());
+    if cards.is_empty() {
+        return None;
+    }
+    Some(
+        view! {
+            <div class="approvals">
+                <For each=move || state.with(|current| current.view.approvals()) key=|card| card.call_id.clone() let:card>
+                    {approval_card(state, session, card)}
+                </For>
+            </div>
+        }
+        .into_any(),
+    )
+}
+
+fn decide(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    call_id: String,
+) -> impl Fn(ToolDecision) + Copy + Send + Sync + 'static {
+    let call_id = StoredValue::new(call_id);
+    move |decision: ToolDecision| {
+        let call_id = call_id.get_value();
+        let _ = state.try_update(|current| current.view.resolve(&call_id, decision));
+        let session_id = session.get_untracked();
+        spawn_local(async move {
+            if let Some(session_id) = session_id {
+                let _ = ipc::tool_decide(&session_id, &call_id, decision).await;
+            }
+        });
+    }
+}
+
+fn approval_card(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    card: crate::logic::reducer::ApprovalCard,
+) -> AnyView {
+    let click_allow = decide(state, session, card.call_id.clone());
+    let click_session = decide(state, session, card.call_id.clone());
+    let click_deny = decide(state, session, card.call_id.clone());
+    let key_allow = decide(state, session, card.call_id.clone());
+    let key_deny = decide(state, session, card.call_id.clone());
+    let shell = card.name == "run_shell";
+    view! {
+        <div
+            class="approval-card"
+            tabindex="0"
+            on:keydown=move |event| match event.key().as_str() {
+                "y" => {
+                    event.prevent_default();
+                    (&key_allow)(ToolDecision::Allow);
+                }
+                "n" => {
+                    event.prevent_default();
+                    (&key_deny)(ToolDecision::Deny);
+                }
+                _ => {}
+            }
+        >
+            <p class="approval-tool">{card.name.clone()}</p>
+            <p class="approval-title">{card.preview.title.clone()}</p>
+            {card
+                .preview
+                .path
+                .clone()
+                .map(|path| view! { <p class="approval-path">{path}</p> })}
+            {card
+                .preview
+                .command
+                .clone()
+                .map(|command| view! { <pre class="approval-command">{command}</pre> })}
+            {card
+                .preview
+                .diff
+                .clone()
+                .map(|diff| view! { <pre class="approval-diff">{diff}</pre> })}
+            {card
+                .preview
+                .note
+                .clone()
+                .map(|note| view! { <p class="approval-note">{note}</p> })}
+            <div class="approval-actions">
+                <button
+                    type="button"
+                    class="button"
+                    on:click=move |_| (&click_allow)(ToolDecision::Allow)
+                >
+                    "Allow"
+                </button>
+                <Show when=move || shell>
+                    <button
+                        type="button"
+                        class="button button-quiet"
+                        on:click=move |_| (&click_session)(ToolDecision::AllowSession)
+                    >
+                        "Allow for this session"
+                    </button>
+                </Show>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    on:click=move |_| (&click_deny)(ToolDecision::Deny)
+                >
+                    "Deny"
+                </button>
+            </div>
+        </div>
     }
     .into_any()
 }
