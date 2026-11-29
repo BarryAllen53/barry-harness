@@ -39,7 +39,8 @@ pub(crate) fn encode(
                 ContentBlock::Text(text) => Some(text.text.as_str()),
                 ContentBlock::Reasoning(_)
                 | ContentBlock::ToolUse(_)
-                | ContentBlock::ToolResult(_) => None,
+                | ContentBlock::ToolResult(_)
+                | ContentBlock::Image(_) => None,
             })
             .collect::<Vec<_>>()
             .join("\n\n");

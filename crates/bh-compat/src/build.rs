@@ -185,8 +185,8 @@ fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
         max_output_tokens: spec.max_output.unwrap_or(DEFAULT_MAX_OUTPUT),
         efforts,
         reasoning_display,
-        tools: true,
-        parallel_tool_calls: true,
+        tools: false,
+        parallel_tool_calls: false,
         vision_input: false,
         cache: CacheCapabilities {
             mode: CacheMode::ExplicitBreakpoints,
@@ -195,7 +195,7 @@ fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
             ttls: Vec::new(),
             lookback_blocks: 0,
         },
-        streaming_tool_args: true,
+        streaming_tool_args: false,
     })
 }
 

@@ -426,8 +426,8 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         max_output_tokens: if known { 65_536 } else { 8_192 },
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
-        tools: known,
-        parallel_tool_calls: known,
+        tools: false,
+        parallel_tool_calls: false,
         vision_input: known,
         cache: CacheCapabilities {
             mode: CacheMode::AutomaticPrefixWithKey,
@@ -436,6 +436,6 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
             ttls: Vec::new(),
             lookback_blocks: 0,
         },
-        streaming_tool_args: known,
+        streaming_tool_args: false,
     }
 }
