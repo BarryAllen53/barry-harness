@@ -70,6 +70,13 @@ pub fn ComposerToolbar(
                 .map_or_else(|| "auto".to_owned(), |settings| settings.shell.clone())
         })
     };
+    let auto_update = move || {
+        settings.with(|current| {
+            current
+                .as_ref()
+                .is_some_and(|settings| settings.auto_update)
+        })
+    };
     view! {
         <div class="composer-toolbar">
             <ModelPicker
@@ -146,6 +153,17 @@ pub fn ComposerToolbar(
                         .map(|(value, label)| view! { <option value=value>{label}</option> })
                         .collect_view()}
                 </select>
+            </label>
+            <label class="toolbar-field toolbar-check">
+                <input
+                    type="checkbox"
+                    prop:checked=auto_update
+                    on:change=move |event| {
+                        let value = event_target_checked(&event);
+                        persist(settings, move |current| current.auto_update = value);
+                    }
+                />
+                <span>"Auto deps"</span>
             </label>
         </div>
     }

@@ -245,6 +245,36 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         ),
         (
+            "gh_pr_checks",
+            "Show the checks of a pull request.",
+            r#"{"type":"object","properties":{"number":{"type":"integer"}},"required":["number"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_pr_merge",
+            "Merge a pull request.",
+            r#"{"type":"object","properties":{"number":{"type":"integer"},"method":{"type":"string","enum":["squash","merge","rebase"]},"delete_branch":{"type":"boolean"}},"required":["number"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_pr_review",
+            "Approve, comment on or request changes on a pull request.",
+            r#"{"type":"object","properties":{"number":{"type":"integer"},"action":{"type":"string","enum":["approve","comment","request-changes"]},"body":{"type":"string"}},"required":["number","action"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_run_view",
+            "Show one GitHub Actions run.",
+            r#"{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_release_list",
+            "List releases of the current repository.",
+            r#"{"type":"object","properties":{"limit":{"type":"integer"}},"additionalProperties":false}"#,
+        ),
+        (
+            "gh_release_create",
+            "Create a release.",
+            r#"{"type":"object","properties":{"tag":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"}},"required":["tag"],"additionalProperties":false}"#,
+        ),
+        (
             "project_check",
             "Run the project's own checks: fmt, lint, test, unused dependencies or outdated dependencies.",
             r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"]}},"required":["kind"],"additionalProperties":false}"#,
@@ -408,7 +438,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 35);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

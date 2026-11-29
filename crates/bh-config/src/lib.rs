@@ -38,6 +38,8 @@ pub struct Settings {
     #[serde(default = "default_shell")]
     pub shell: String,
     #[serde(default)]
+    pub auto_update: bool,
+    #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
@@ -71,6 +73,7 @@ impl Default for Settings {
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
             shell: default_shell(),
+            auto_update: false,
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),

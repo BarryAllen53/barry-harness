@@ -10,6 +10,7 @@ mod commands;
 mod errors;
 mod guard;
 mod logging;
+mod maintenance;
 mod menu;
 mod navigation;
 mod providers;
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
             {
                 tracing::warn!(%error, "the webview cache could not be cleared");
             }
+            maintenance::spawn(app.handle().clone());
             Ok(())
         })
         .menu(menu::build)

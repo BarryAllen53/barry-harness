@@ -10,7 +10,18 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_OUTPUT_CHARS: usize = 30_000;
 
 pub fn is_read_only(name: &str) -> bool {
-    !matches!(name, "gh_pr_create" | "gh_issue_create")
+    matches!(
+        name,
+        "gh_status"
+            | "gh_pr_list"
+            | "gh_pr_view"
+            | "gh_pr_checks"
+            | "gh_issue_list"
+            | "gh_run_list"
+            | "gh_run_view"
+            | "gh_repo_view"
+            | "gh_release_list"
+    )
 }
 
 pub async fn run(
@@ -28,27 +39,26 @@ pub async fn run(
     execute(context, &built).await
 }
 
+#[allow(clippy::too_many_lines)]
 fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
-    let mut built: Vec<String>;
-    match name {
-        "gh_status" => {
-            built = vec!["auth".to_owned(), "status".to_owned()];
-        }
-        "gh_pr_list" => {
-            built = vec![
-                "pr".to_owned(),
-                "list".to_owned(),
-                "--state".to_owned(),
-                state(input)?,
-                "--limit".to_owned(),
-                limit(input),
-            ];
-        }
-        "gh_pr_view" => {
-            built = vec!["pr".to_owned(), "view".to_owned(), number(input, "number")?];
-        }
+    let built = match name {
+        "gh_status" => vec!["auth".to_owned(), "status".to_owned()],
+        "gh_pr_list" => vec![
+            "pr".to_owned(),
+            "list".to_owned(),
+            "--state".to_owned(),
+            state(input, &["open", "closed", "merged", "all"])?,
+            "--limit".to_owned(),
+            limit(input),
+        ],
+        "gh_pr_view" => vec!["pr".to_owned(), "view".to_owned(), number(input, "number")?],
+        "gh_pr_checks" => vec![
+            "pr".to_owned(),
+            "checks".to_owned(),
+            number(input, "number")?,
+        ],
         "gh_pr_create" => {
-            built = vec![
+            let mut argv = vec![
                 "pr".to_owned(),
                 "create".to_owned(),
                 "--title".to_owned(),
@@ -57,43 +67,109 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                 body(input),
             ];
             if let Some(base) = optional_string(input, "base")? {
-                built.push("--base".to_owned());
-                built.push(safe_ref(&base)?);
+                argv.push("--base".to_owned());
+                argv.push(safe_ref(&base)?);
             }
             if flag_arg(input, "draft") {
-                built.push("--draft".to_owned());
+                argv.push("--draft".to_owned());
             }
+            argv
         }
-        "gh_issue_list" => {
-            built = vec![
-                "issue".to_owned(),
-                "list".to_owned(),
-                "--state".to_owned(),
-                state(input)?,
-                "--limit".to_owned(),
-                limit(input),
+        "gh_pr_merge" => {
+            let mut argv = vec![
+                "pr".to_owned(),
+                "merge".to_owned(),
+                number(input, "number")?,
             ];
+            let method = optional_string(input, "method")?.unwrap_or_else(|| "squash".to_owned());
+            argv.push(match method.as_str() {
+                "squash" => "--squash".to_owned(),
+                "merge" => "--merge".to_owned(),
+                "rebase" => "--rebase".to_owned(),
+                other => {
+                    return Err(ToolError::new(
+                        ErrorCode::ToolInvalidInput,
+                        format!("unknown merge method {other}; use squash, merge or rebase"),
+                    ));
+                }
+            });
+            if flag_arg(input, "delete_branch") {
+                argv.push("--delete-branch".to_owned());
+            }
+            argv
         }
-        "gh_issue_create" => {
-            built = vec![
-                "issue".to_owned(),
+        "gh_pr_review" => {
+            let mut argv = vec![
+                "pr".to_owned(),
+                "review".to_owned(),
+                number(input, "number")?,
+            ];
+            let action = string_arg(input, "action")?;
+            argv.push(match action.as_str() {
+                "approve" => "--approve".to_owned(),
+                "comment" => "--comment".to_owned(),
+                "request-changes" => "--request-changes".to_owned(),
+                other => {
+                    return Err(ToolError::new(
+                        ErrorCode::ToolInvalidInput,
+                        format!(
+                            "unknown review action {other}; use approve, comment or request-changes"
+                        ),
+                    ));
+                }
+            });
+            if let Some(body) = optional_string(input, "body")? {
+                argv.push("--body".to_owned());
+                argv.push(body.chars().take(60_000).collect());
+            }
+            argv
+        }
+        "gh_issue_list" => vec![
+            "issue".to_owned(),
+            "list".to_owned(),
+            "--state".to_owned(),
+            state(input, &["open", "closed", "all"])?,
+            "--limit".to_owned(),
+            limit(input),
+        ],
+        "gh_issue_create" => vec![
+            "issue".to_owned(),
+            "create".to_owned(),
+            "--title".to_owned(),
+            title(input)?,
+            "--body".to_owned(),
+            body(input),
+        ],
+        "gh_run_list" => vec![
+            "run".to_owned(),
+            "list".to_owned(),
+            "--limit".to_owned(),
+            limit(input),
+        ],
+        "gh_run_view" => vec!["run".to_owned(), "view".to_owned(), number(input, "id")?],
+        "gh_repo_view" => vec!["repo".to_owned(), "view".to_owned()],
+        "gh_release_list" => vec![
+            "release".to_owned(),
+            "list".to_owned(),
+            "--limit".to_owned(),
+            limit(input),
+        ],
+        "gh_release_create" => {
+            let mut argv = vec![
+                "release".to_owned(),
                 "create".to_owned(),
-                "--title".to_owned(),
-                title(input)?,
-                "--body".to_owned(),
-                body(input),
+                safe_ref(&string_arg(input, "tag")?)?,
             ];
-        }
-        "gh_run_list" => {
-            built = vec![
-                "run".to_owned(),
-                "list".to_owned(),
-                "--limit".to_owned(),
-                limit(input),
-            ];
-        }
-        "gh_repo_view" => {
-            built = vec!["repo".to_owned(), "view".to_owned()];
+            if let Some(title) = optional_string(input, "title")? {
+                argv.push("--title".to_owned());
+                argv.push(title);
+            }
+            argv.push("--notes".to_owned());
+            argv.push(body(input));
+            if flag_arg(input, "draft") {
+                argv.push("--draft".to_owned());
+            }
+            argv
         }
         other => {
             return Err(ToolError::new(
@@ -101,18 +177,19 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                 format!("there is no GitHub tool named {other}"),
             ));
         }
-    }
+    };
     Ok(built)
 }
 
-fn state(input: &Value) -> Result<String, ToolError> {
+fn state(input: &Value, allowed: &[&str]) -> Result<String, ToolError> {
     let value = optional_string(input, "state")?.unwrap_or_else(|| "open".to_owned());
-    match value.as_str() {
-        "open" | "closed" | "merged" | "all" => Ok(value),
-        other => Err(ToolError::new(
+    if allowed.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
-            format!("unknown state {other}; use open, closed, merged or all"),
-        )),
+            format!("unknown state {value}"),
+        ))
     }
 }
 
@@ -162,7 +239,7 @@ fn safe_ref(value: &str) -> Result<String, ToolError> {
     } else {
         Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
-            "the branch is not a name git can use",
+            "the name is not one git can use",
         ))
     }
 }
@@ -242,10 +319,15 @@ mod tests {
     use super::{argv, is_read_only};
 
     #[test]
-    fn creating_a_pull_request_needs_approval() {
+    fn creating_and_merging_need_approval() {
         assert!(!is_read_only("gh_pr_create"));
         assert!(!is_read_only("gh_issue_create"));
+        assert!(!is_read_only("gh_pr_merge"));
+        assert!(!is_read_only("gh_pr_review"));
+        assert!(!is_read_only("gh_release_create"));
         assert!(is_read_only("gh_pr_list"));
+        assert!(is_read_only("gh_pr_checks"));
+        assert!(is_read_only("gh_release_list"));
         assert!(is_read_only("gh_status"));
     }
 
@@ -262,6 +344,23 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_defaults_to_squash() {
+        let built = argv("gh_pr_merge", &json!({ "number": 7 })).unwrap();
+        assert_eq!(built, ["pr", "merge", "7", "--squash"]);
+    }
+
+    #[test]
+    fn a_release_tag_keeps_its_name() {
+        let built = argv(
+            "gh_release_create",
+            &json!({ "tag": "v0.2.0", "title": "0.2.0", "body": "notes" }),
+        )
+        .unwrap();
+        assert_eq!(built[2], "v0.2.0");
+        assert!(built.contains(&"--notes".to_owned()));
+    }
+
+    #[test]
     fn an_unknown_state_is_refused() {
         assert!(argv("gh_pr_list", &json!({ "state": "everything" })).is_err());
     }
@@ -269,5 +368,10 @@ mod tests {
     #[test]
     fn a_branch_that_looks_like_a_flag_is_refused() {
         assert!(argv("gh_pr_create", &json!({ "title": "x", "base": "--main" })).is_err());
+    }
+
+    #[test]
+    fn an_unknown_review_action_is_refused() {
+        assert!(argv("gh_pr_review", &json!({ "number": 1, "action": "shrug" })).is_err());
     }
 }
