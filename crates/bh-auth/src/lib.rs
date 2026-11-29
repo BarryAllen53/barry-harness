@@ -205,6 +205,7 @@ impl Pending {
 }
 
 pub fn account_fingerprint(provider: ProviderId, credential: &Credential) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
     hasher.update(b"barry-catalog-account\0");
     hasher.update(provider.account_name().as_bytes());
@@ -227,8 +228,11 @@ pub fn account_fingerprint(provider: ProviderId, credential: &Credential) -> Str
         .finalize()
         .iter()
         .take(12)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .fold(String::with_capacity(24), |mut hex, byte| {
+            hex.push(char::from(HEX[usize::from(byte >> 4)]));
+            hex.push(char::from(HEX[usize::from(byte & 0x0f)]));
+            hex
+        })
 }
 
 fn authorize_url(

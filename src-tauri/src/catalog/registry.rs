@@ -122,13 +122,12 @@ impl Registry {
         let models: Vec<ModelInfo> = target
             .disk_key()
             .and_then(|key| self.disk.load(&key, unix_now()))
-            .map(|stored| {
+            .map_or_default(|stored| {
                 stored
                     .into_iter()
                     .map(|model| super::restored_model(&target.provider, model))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let state = if models.is_empty() {
             ListState::Loading
         } else {
@@ -315,7 +314,7 @@ mod tests {
             .await;
         let failed = registry.view(&target("account-a"));
         assert_eq!(failed.status.state, ListState::Error);
-        assert!(failed.models.is_empty());
+        assert_eq!(failed.models, Vec::<ModelInfo>::new());
         assert!(!failed.due);
         assert!(
             failed
@@ -366,7 +365,7 @@ mod tests {
 
         let other_account = restarted.view(&target("account-b"));
         assert_eq!(other_account.status.state, ListState::Loading);
-        assert!(other_account.models.is_empty());
+        assert_eq!(other_account.models, Vec::<ModelInfo>::new());
     }
 
     #[tokio::test]

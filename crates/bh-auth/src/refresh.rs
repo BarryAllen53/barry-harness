@@ -57,7 +57,7 @@ impl Refresher {
         provider: ProviderId,
     ) -> Result<Option<Tokens>, AuthError> {
         let mut slot = self.slot(provider).lock().await;
-        let Some(current) = current(&slot, vault, provider)? else {
+        let Some(current) = current(slot.as_ref(), vault, provider)? else {
             return Ok(None);
         };
         let now = token::now_secs();
@@ -85,7 +85,7 @@ impl Refresher {
         rejected: &Tokens,
     ) -> Result<Tokens, AuthError> {
         let mut slot = self.slot(provider).lock().await;
-        let Some(current) = current(&slot, vault, provider)? else {
+        let Some(current) = current(slot.as_ref(), vault, provider)? else {
             return Err(revoked(provider));
         };
         if current.access != rejected.access
@@ -146,7 +146,7 @@ impl Refresher {
 }
 
 fn current(
-    slot: &Option<Tokens>,
+    slot: Option<&Tokens>,
     vault: &dyn TokenVault,
     provider: ProviderId,
 ) -> Result<Option<Tokens>, AuthError> {

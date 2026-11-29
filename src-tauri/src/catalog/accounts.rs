@@ -417,17 +417,17 @@ fn level_names(items: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn only_none() -> Option<Vec<String>> {
-    Some(vec!["none".to_owned()])
+fn only_none() -> Vec<String> {
+    vec!["none".to_owned()]
 }
 
 fn anthropic_efforts(capability: Option<&Value>) -> Option<Vec<String>> {
     match capability? {
         Value::Array(levels) => with_none(level_names(levels)),
-        Value::Bool(false) => only_none(),
+        Value::Bool(false) => Some(only_none()),
         Value::Object(fields) => {
             if fields.get("supported") == Some(&Value::Bool(false)) {
-                return only_none();
+                return Some(only_none());
             }
             ["levels", "values", "supported_levels"]
                 .iter()
@@ -439,7 +439,7 @@ fn anthropic_efforts(capability: Option<&Value>) -> Option<Vec<String>> {
 }
 
 fn thinking_efforts(thinking: Option<bool>) -> Option<Vec<String>> {
-    (thinking == Some(false)).then(only_none).flatten()
+    (thinking == Some(false)).then(only_none)
 }
 
 fn anthropic_page(body: &Value) -> Result<Page, ListError> {
@@ -909,7 +909,7 @@ mod tests {
             )
             .await
             .expect("an empty list is a valid answer");
-        assert!(models.is_empty());
+        assert_eq!(models, Vec::<crate::catalog::ModelInfo>::new());
     }
 
     #[tokio::test]
@@ -1157,7 +1157,7 @@ mod tests {
         );
         assert_eq!(page.next.as_deref(), Some("claude-haiku-4-5"));
         let last = anthropic_page(&json!({ "data": [], "has_more": false })).unwrap();
-        assert!(last.models.is_empty());
+        assert_eq!(last.models, Vec::<Listed>::new());
         assert_eq!(last.next, None);
         assert!(anthropic_page(&json!({ "error": {} })).is_err());
     }

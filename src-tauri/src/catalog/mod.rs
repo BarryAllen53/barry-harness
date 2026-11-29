@@ -390,15 +390,14 @@ async fn collect(app: &AppHandle, state: &AppState) -> Vec<ModelInfo> {
         }
     }
     if !loading.is_empty() {
-        match tokio::time::timeout(FIRST_LIST_WAIT, futures_util::future::join_all(loading)).await {
-            Ok(finished) => {
-                for outcome in finished {
-                    if let Err(error) = outcome {
-                        tracing::warn!(%error, "a model list refresh stopped");
-                    }
-                }
+        if let Ok(finished) =
+            tokio::time::timeout(FIRST_LIST_WAIT, futures_util::future::join_all(loading)).await
+        {
+            for error in finished.into_iter().filter_map(Result::err) {
+                tracing::warn!(%error, "a model list refresh stopped");
             }
-            Err(_) => tracing::info!("some model lists are still loading"),
+        } else {
+            tracing::info!("some model lists are still loading");
         }
     }
     let mut models: Vec<ModelInfo> = active
