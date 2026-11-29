@@ -35,13 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a key for a provider also switches that provider on, so its models appear without a second step.
 - Per-model limits from the gateway's model list: the picker shows each context window and a turn uses the model's own output limit instead of a fixed default, and the reasoning levels the list names become the effort menu.
 - Gateways that publish reasoning levels accept `reasoning_effort`, which the OpenCode and OpenKodo entries now send.
-- `crates/bh-compat`: builds an adapter from a provider definition, lists that provider's models from its own endpoint with a static fallback, and refuses a stored key that belongs to another origin.
+- `crates/bh-compat`: builds an adapter from a provider definition, lists that provider's models from its own endpoint, or returns the typed ids of a provider without a list endpoint, and refuses a stored key that belongs to another origin.
 - Provider management in Settings: enable a provider, save or remove its key, add a provider of your own and delete one. The model picker groups its options by where the provider comes from.
-- Model catalog: configurable providers list their models live and fall back to their static list; models.dev only fills in names and limits. The result is cached for ten minutes and dropped when a key changes.
+- Model catalog: configurable providers list their models live; models.dev only fills in names and limits. The result is refreshed after ten minutes and starts over when the key or the address changes.
 - `cargo xtask lint-secrets`, `cargo xtask selfcheck` and `cargo xtask smoke`; CI runs the offline self check.
 - `providers_list`, `custom_provider_save`, `custom_provider_delete` and `provider_enable` commands, granted in the main window capability.
 - `ModelInfo.stale`, the `models_refresh` and `provider_status` commands (status `ok`, `stale`, `needs_login`, `error` or `loading` with a message) and the `models-changed` event, emitted only when a background list refresh changes what a provider shows. The picker and Settings use them to show cached lists, provider states and retry. `ProviderStatus` names the provider (`providerName`).
-- `%APPDATA%\BarryHarness\catalog-cache.json`: the last model list of each built-in account, read with a sign-in or an API key, for up to seven days, keyed by a hashed account fingerprint and holding only model ids, names, efforts and limits.
+- `%APPDATA%\BarryHarness\catalog-cache.json`: the last model list of each built-in account, read with a sign-in or an API key, and of each configurable provider, for up to seven days, keyed by a hashed account or key fingerprint and holding only model ids, names, families, efforts and limits.
 
 ### Changed
 
@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A refused sign-in is remembered until a new sign-in or other stored tokens, so its refresh token is not posted again on every call and a saved API key keeps working; a renewal refused after a 401 counts the same way.
 - One model list refresh per provider at a time, and `models-changed` only for a visible change, so the UI reloading on each event no longer multiplies the refreshes.
 - Stored credentials for the model list and the token refresh are read on a blocking thread instead of an async worker.
+- Configurable providers (OpenCode, OpenCode Go, OpenKodo, OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Ollama, LM Studio and your own providers with a list path) no longer fall back to a fixed model list. `bh_compat::list_models` returns an error for a failed request, a refused key (401 or 403), an unreadable answer or an empty list, and the catalog treats them like the account lists: a passing failure is retried with backoff, a refused key is not, the last successful list is saved in `catalog-cache.json` under a fingerprint of the provider, its address and its key and shown as stale, and without one the provider shows no models and says why, with a retry. A local server that is not running says so. A provider without a list path still lists the ids typed for it.
+- `ProviderSpec.fallback_models` is now `static_models`, used only by a provider without a list endpoint; `settings.json` files with the old name still load. Saving a custom provider with a list path no longer keeps typed ids, and the Settings field says the ids are for a provider without a list path.
 
 ### Fixed
 
@@ -80,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The fixed fallback model lists of the DeepSeek and Ollama presets.
 - `ProviderInfo.hasKey`; `keySource` already says whether and where a key is found.
 - The ChatGPT requests identify as Codex `0.172.0` (`codex_cli_rs/0.172.0`, the latest `openai/codex` release on 2026-11-24) instead of `0.20.0`, so the model list is not narrowed to models an old client may use.
 

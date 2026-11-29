@@ -177,7 +177,7 @@ pub struct ProviderSpec {
     pub auth: AuthStyle,
     #[serde(default)] pub extra_headers: Vec<(String, String)>,
     pub models: ModelSource,
-    #[serde(default)] pub fallback_models: Vec<String>,
+    #[serde(default, alias = "fallback_models")] pub static_models: Vec<String>,
     #[serde(default)] pub models_dev_key: Option<String>,
     #[serde(default)] pub reasoning: ReasoningStyle,
     #[serde(default)] pub reasoning_delta_fields: Vec<String>,
@@ -210,6 +210,8 @@ pub enum ModelSource {
 #[serde(tag = "kind", content = "field", rename_all = "snake_case")]
 pub enum ReasoningStyle { #[default] None, EffortField(String), NestedEffort(String), ThinkingToggle(String) }
 ```
+
+`static_models` is the model list of a `ModelSource::Static` provider, the ids the user typed for an endpoint without a list path, and its only source of models. It is not a fallback: a `ModelSource::Live` provider never reads it, so when its live list fails, comes back empty or cannot be parsed, `bh_compat::list_models` returns an error instead of these ids. No ready-made provider carries any. Saving a custom provider with a list path empties the field. The field was named `fallback_models` before; the `alias` keeps older `settings.json` files loading, and the next save writes `static_models`. `validate` does not check the field, so a saved provider that carries old ids next to a list path still loads instead of being dropped.
 
 `ProviderSpec::validate(&self) -> Result<(), SpecError>` rejects a spec when:
 
