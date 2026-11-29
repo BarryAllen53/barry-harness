@@ -27,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Model catalog: configurable providers list their models live and fall back to their static list; models.dev only fills in names and limits. The result is cached for ten minutes and dropped when a key changes.
 - `cargo xtask lint-secrets`, `cargo xtask selfcheck` and `cargo xtask smoke`; CI runs the offline self check.
 - `providers_list`, `custom_provider_save`, `custom_provider_delete` and `provider_enable` commands, granted in the main window capability.
-- `ModelInfo.stale`, the `models_refresh` and `provider_status` commands (status `ok`, `stale`, `needs_login`, `error` or `loading` with a message) and the `models-changed` event after a background list refresh. The frontend does not use them yet.
-- `%APPDATA%\BarryHarness\catalog-cache.json`: the last model list of each built-in account for up to seven days, keyed by a hashed account fingerprint and holding only model ids, names, efforts and limits.
+- `ModelInfo.stale`, the `models_refresh` and `provider_status` commands (status `ok`, `stale`, `needs_login`, `error` or `loading` with a message) and the `models-changed` event, emitted only when a background list refresh changes what a provider shows. The picker and Settings use them to show cached lists, provider states and retry. `ProviderStatus` names the provider (`providerName`).
+- `%APPDATA%\BarryHarness\catalog-cache.json`: the last model list of each built-in account, read with a sign-in or an API key, for up to seven days, keyed by a hashed account fingerprint and holding only model ids, names, efforts and limits.
 
 ### Changed
 
@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account fingerprint of the catalog cache is salted per installation, and a sign-in without an account id is never cached on disk.
 - The account model list no longer waits for models.dev; it uses the copy in hand or waits at most two seconds.
 - When a revoked sign-in falls back to the saved API key, the provider status says so.
+- A refused sign-in is remembered until a new sign-in or other stored tokens, so its refresh token is not posted again on every call and a saved API key keeps working; a renewal refused after a 401 counts the same way.
+- One model list refresh per provider at a time, and `models-changed` only for a visible change, so the UI reloading on each event no longer multiplies the refreshes.
+- Stored credentials for the model list and the token refresh are read on a blocking thread instead of an async worker.
+
+### Removed
+
+- `ProviderInfo.hasKey`; `keySource` already says whether and where a key is found.
 - The ChatGPT requests identify as Codex `0.172.0` (`codex_cli_rs/0.172.0`, the latest `openai/codex` release on 2026-11-24) instead of `0.20.0`, so the model list is not narrowed to models an old client may use.
 
 ## [0.1.0] - 2026-11-27

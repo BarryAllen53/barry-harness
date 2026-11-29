@@ -72,7 +72,7 @@ Signing in with a Claude account uses the OAuth client of Anthropic's Claude Cod
 
 ### Model list
 
-The Claude, ChatGPT, OpenAI, Gemini and Antigravity entries list only the models your signed-in account or saved API key can use right now, read from the provider itself; an expiring sign-in is refreshed before the list is read. There is no built-in or public fallback list: when an account cannot be listed its provider shows no models, and the provider status the backend keeps names the reason, for example that you need to sign in again (the picker does not show that status yet). The last list of each Claude, ChatGPT, OpenAI or Gemini account is kept in `%APPDATA%\BarryHarness\catalog-cache.json` for up to seven days and offered, marked stale, until a fresh one arrives; it holds model ids, names and limits only, under a hashed account fingerprint.
+The Claude, ChatGPT, OpenAI, Gemini and Antigravity entries list only the models your signed-in account or saved API key can use right now, read from the provider itself; an expiring sign-in is refreshed before the list is read. There is no built-in or public fallback list: when an account cannot be listed its provider shows no models, and the picker and Settings show the reason, for example that you need to sign in again, with a retry. The last list of each Claude, ChatGPT, OpenAI or Gemini account, whether it was read with a sign-in or an API key, is kept in `%APPDATA%\BarryHarness\catalog-cache.json` for up to seven days and offered, marked as cached, until a fresh one arrives; it holds model ids, names and limits only, under an account fingerprint salted per installation.
 
 ### Antigravity
 
@@ -121,7 +121,8 @@ To add your own provider, fill in the id, the display name, the base URL, the pr
 | --- | --- |
 | `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale, projects, the provider definitions you added and the ones you switched on. Never a key. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
-| `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each signed-in account: model ids, names and limits under a hashed account fingerprint. Never a key or token. |
+| `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each Claude, ChatGPT, OpenAI or Gemini account, read with a sign-in or an API key: model ids, names and limits under a hashed account fingerprint. Never a key or token. |
+| `%APPDATA%\BarryHarness\catalog-salt.bin` | 32 random bytes that salt the account fingerprints of the model list cache, made on first use. Not a credential. |
 | `%LOCALAPPDATA%\BarryHarness\logs\` | Application log. Keys and tokens are never logged. |
 
 ## Command line
