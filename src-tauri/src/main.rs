@@ -20,7 +20,7 @@ mod turn;
 
 use std::process::ExitCode;
 
-use tauri::{Manager, WindowEvent, webview::PageLoadEvent};
+use tauri::Manager;
 
 use crate::commands::AppState;
 
@@ -40,11 +40,6 @@ fn main() -> ExitCode {
             }
             allowed
         })
-        .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Started {
-                webview.state::<AppState>().reset_window(webview.label());
-            }
-        })
         .build();
     let result = tauri::Builder::default()
         .manage(AppState::from_environment())
@@ -63,7 +58,6 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
             commands::cancel_turn,
-            commands::new_chat,
             commands::tool_decide,
             account::settings_get,
             account::settings_set,
@@ -90,11 +84,6 @@ fn main() -> ExitCode {
             sessions::session_delete,
             sessions::session_set_project
         ])
-        .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                window.state::<AppState>().reset_window(window.label());
-            }
-        })
         .run(tauri::generate_context!());
     match result {
         Ok(()) => ExitCode::SUCCESS,

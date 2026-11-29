@@ -1,7 +1,6 @@
-pub const APP_COMMANDS: [&str; 28] = [
+pub const APP_COMMANDS: [&str; 27] = [
     "send_prompt",
     "cancel_turn",
-    "new_chat",
     "tool_decide",
     "session_new",
     "session_load",

@@ -1,9 +1,6 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bh_auth::{CredentialStore, Pending, ProviderId, Refresher};
 use bh_config::Settings;
@@ -39,7 +36,6 @@ pub struct AppState {
     conversations: Conversations,
     approvals: Approvals,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
-    sessions: Mutex<HashMap<String, String>>,
     history: Option<Arc<bh_store::Store>>,
 }
 
@@ -53,7 +49,6 @@ impl AppState {
             conversations: Conversations::default(),
             approvals: Approvals::default(),
             pending: tokio::sync::Mutex::new(None),
-            sessions: Mutex::new(HashMap::new()),
             history: open_store(),
         }
     }
@@ -64,29 +59,6 @@ impl AppState {
 
     pub fn approvals(&self) -> &Approvals {
         &self.approvals
-    }
-
-    pub fn new_session(&self, label: &str) -> String {
-        let id = next_session_id(self.history.as_deref());
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(label.to_owned(), id.clone());
-        id
-    }
-
-    pub fn reset_window(&self, label: &str) {
-        let session = self
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(label);
-        if let Some(session) = session {
-            if self.conversations.reset(&session) {
-                tracing::info!(%session, "conversation reset");
-            }
-            self.approvals.forget(&session);
-        }
     }
 
     pub fn seed_session(&self, id: &str, stored: &[bh_store::StoredMessage]) {
@@ -148,18 +120,6 @@ fn settings_error(message: String) -> ErrorEnvelope {
         request_id: None,
         correlation_id: "settings".to_owned(),
     }
-}
-
-fn next_session_id(store: Option<&bh_store::Store>) -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    store.map_or_else(
-        || {
-            COUNTER
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                .to_string()
-        },
-        bh_store::Store::new_session_id,
-    )
 }
 
 fn open_store() -> Option<Arc<bh_store::Store>> {
@@ -402,12 +362,6 @@ pub fn tool_decide(
     decision: ToolDecision,
 ) -> Result<(), ErrorEnvelope> {
     state.approvals().decide(&session, &call_id, decision)
-}
-
-#[tauri::command]
-pub fn new_chat(window: Window, state: tauri::State<'_, AppState>) {
-    state.reset_window(window.label());
-    state.new_session(window.label());
 }
 
 #[tauri::command]

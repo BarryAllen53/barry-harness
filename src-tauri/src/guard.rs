@@ -23,16 +23,6 @@ impl Conversations {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn reset(&self, session: &str) -> bool {
-        match self.lock().remove(session) {
-            Some(conversation) => {
-                conversation.cancel();
-                true
-            }
-            None => false,
-        }
-    }
-
     pub fn seed(&self, session: &str, messages: Vec<Message>) {
         let mut conversations = self.lock();
         if conversations

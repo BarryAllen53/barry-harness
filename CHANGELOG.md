@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The unused `new_chat` command, its permission and the window-to-session map behind it. The New chat menu item already opens the root route, which starts a conversation when the first message is sent.
 - The fixed fallback model lists of the DeepSeek and Ollama presets.
 - `ProviderInfo.hasKey`; `keySource` already says whether and where a key is found.
 - The ChatGPT requests identify as Codex `0.172.0` (`codex_cli_rs/0.172.0`, the latest `openai/codex` release on 2026-11-24) instead of `0.20.0`, so the model list is not narrowed to models an old client may use.
