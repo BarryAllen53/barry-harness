@@ -392,7 +392,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{Shell, ToolContext, builtins, execute, note_read};
-    use crate::guard::resolve;
+    use crate::guard::{link_leaves_the_computer, resolve};
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -443,6 +443,54 @@ mod tests {
         let error = resolve(&root, r"\\bh-unreachable.invalid\share\file.txt").unwrap_err();
         assert_eq!(error.code, ErrorCode::PolicyDenied);
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        clean(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_network_or_device_path_is_recognised() {
+        let link = Path::new(r"C:\work\app\shared");
+        for target in [
+            r"\\host\share",
+            r"\\?\UNC\host\share\folder",
+            r"\\.\pipe\name",
+            r"//host/share",
+        ] {
+            assert!(
+                link_leaves_the_computer(link, Path::new(target)),
+                "{target}"
+            );
+        }
+        for target in [r"C:\other", r"\\?\D:\data", r"..\sibling", "nested"] {
+            assert!(
+                !link_leaves_the_computer(link, Path::new(target)),
+                "{target}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_inside_the_root_to_a_network_share_is_refused() {
+        let root = scratch();
+        let made = std::os::windows::fs::symlink_dir(
+            r"\\bh-unreachable.invalid\share",
+            root.join("shared"),
+        );
+        if made.is_ok() {
+            let started = std::time::Instant::now();
+            let error = resolve(&root, "shared/file.txt").unwrap_err();
+            assert_eq!(error.code, ErrorCode::PolicyDenied);
+            assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        }
+        clean(&root);
+    }
+
+    #[test]
+    fn a_folder_without_links_is_not_refused_for_links() {
+        let root = scratch();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        assert!(resolve(&root, "plain/file.txt").is_ok());
         clean(&root);
     }
 
