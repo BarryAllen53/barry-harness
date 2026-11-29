@@ -6,17 +6,32 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use bh_types::ContentBlock;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
     pub title: String,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub role: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<ContentBlock>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionView {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub messages: Vec<StoredMessage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,6 +40,8 @@ struct Session {
     title: String,
     created_at: i64,
     updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     messages: Vec<StoredMessage>,
 }
 
@@ -96,6 +113,52 @@ impl Store {
         format!("s-{}-{count}", now())
     }
 
+    pub fn create_session(
+        &self,
+        id: &str,
+        title: &str,
+        project: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let now = now();
+        let mut data = self.lock();
+        if data.sessions.iter().any(|entry| entry.id == id) {
+            return Ok(());
+        }
+        data.sessions.push(Session {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            created_at: now,
+            updated_at: now,
+            project: project.map(str::to_owned),
+            messages: Vec::new(),
+        });
+        self.persist(&data)
+    }
+
+    pub fn append_message(
+        &self,
+        session: &str,
+        title: &str,
+        role: &str,
+        text: &str,
+        blocks: Option<Vec<ContentBlock>>,
+    ) -> Result<(), StoreError> {
+        let now = now();
+        let mut data = self.lock();
+        let index = entry_index(&mut data, session, title, now);
+        let entry = &mut data.sessions[index];
+        if entry.title.is_empty() {
+            title.clone_into(&mut entry.title);
+        }
+        entry.updated_at = now;
+        entry.messages.push(StoredMessage {
+            role: role.to_owned(),
+            text: text.to_owned(),
+            blocks,
+        });
+        self.persist(&data)
+    }
+
     pub fn append_turn(
         &self,
         session: &str,
@@ -103,35 +166,34 @@ impl Store {
         user: &str,
         assistant: &str,
     ) -> Result<(), StoreError> {
-        let now = now();
+        self.append_message(session, title, "user", user, None)?;
+        self.append_message(session, title, "assistant", assistant, None)
+    }
+
+    pub fn set_project(&self, session: &str, project: Option<&str>) -> Result<(), StoreError> {
         let mut data = self.lock();
-        let index = if let Some(index) = data.sessions.iter().position(|entry| entry.id == session)
-        {
-            index
-        } else {
-            data.sessions.push(Session {
-                id: session.to_owned(),
-                title: String::from(title),
-                created_at: now,
-                updated_at: now,
-                messages: Vec::new(),
-            });
-            data.sessions.len() - 1
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
         };
-        let entry = &mut data.sessions[index];
-        if entry.title.is_empty() {
-            entry.title = String::from(title);
-        }
-        entry.updated_at = now;
-        entry.messages.push(StoredMessage {
-            role: "user".to_owned(),
-            text: user.to_owned(),
-        });
-        entry.messages.push(StoredMessage {
-            role: "assistant".to_owned(),
-            text: assistant.to_owned(),
-        });
+        entry.project = project.map(str::to_owned);
+        entry.updated_at = now();
         self.persist(&data)
+    }
+
+    pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
+        let data = self.lock();
+        Ok(data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .map(|entry| SessionView {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                project: entry.project.clone(),
+                messages: entry.messages.clone(),
+            }))
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
@@ -143,6 +205,7 @@ impl Store {
                 id: entry.id.clone(),
                 title: entry.title.clone(),
                 updated_at: entry.updated_at,
+                project: entry.project.clone(),
             })
             .collect();
         summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
@@ -170,4 +233,109 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0))
+}
+
+fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
+    if let Some(index) = data.sessions.iter().position(|entry| entry.id == session) {
+        return index;
+    }
+    data.sessions.push(Session {
+        id: session.to_owned(),
+        title: title.to_owned(),
+        created_at: now,
+        updated_at: now,
+        project: None,
+        messages: Vec::new(),
+    });
+    data.sessions.len() - 1
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use bh_types::{ContentBlock, TextBlock};
+
+    use super::Store;
+
+    fn scratch() -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "bh-store-test-{}-{}.json",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        std::env::temp_dir().join(name)
+    }
+
+    fn text_block(text: &str) -> ContentBlock {
+        ContentBlock::Text(TextBlock {
+            text: text.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_session_keeps_its_project_and_blocks() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .create_session("s-1", "First", Some("project-1"))
+            .unwrap();
+        store
+            .append_message("s-1", "First", "user", "hi", None)
+            .unwrap();
+        store
+            .append_message(
+                "s-1",
+                "First",
+                "assistant",
+                "hello",
+                Some(vec![text_block("hello")]),
+            )
+            .unwrap();
+        let view = store.view("s-1").unwrap().unwrap();
+        assert_eq!(view.project.as_deref(), Some("project-1"));
+        assert_eq!(view.messages.len(), 2);
+        let blocks = view.messages[1].blocks.as_deref().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(&blocks[0], ContentBlock::Text(text) if text.text == "hello"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_old_session_without_blocks_still_reads() {
+        let path = scratch();
+        let legacy = r#"{"sessions":[{"id":"s-old","title":"Old","created_at":1,"updated_at":2,"messages":[{"role":"user","text":"legacy"}]}]}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let store = Store::open(&path).unwrap();
+        let view = store.view("s-old").unwrap().unwrap();
+        assert_eq!(view.messages.len(), 1);
+        assert_eq!(view.messages[0].role, "user");
+        assert_eq!(view.messages[0].text, "legacy");
+        assert!(view.messages[0].blocks.is_none());
+        assert_eq!(store.list(10).unwrap()[0].project, None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn creating_a_session_twice_keeps_one_record() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "First", None).unwrap();
+        store.create_session("s-1", "Second", Some("p")).unwrap();
+        assert_eq!(store.list(10).unwrap().len(), 1);
+        assert_eq!(store.view("s-1").unwrap().unwrap().title, "First");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn setting_the_project_of_an_unknown_session_fails() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        assert!(store.set_project("s-missing", Some("p")).is_err());
+        std::fs::remove_file(path).ok();
+    }
 }
