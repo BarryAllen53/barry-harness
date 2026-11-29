@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.20.0";
+pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.172.0";
 const CHATGPT_HEADERS: [&str; 3] = ["chatgpt-account-id", "originator", "session_id"];
 const RESERVED_HEADERS: [&str; 13] = [
     "authorization",
