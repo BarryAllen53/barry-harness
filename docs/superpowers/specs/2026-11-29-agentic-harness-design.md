@@ -283,3 +283,10 @@ Where the build differs from this document:
 - OpenAI, Gemini and OpenAI-compatible providers report `tools: false`. Their request bodies drop tool blocks, so claiming tool support would show the model work it cannot do. Anthropic carries the full tool arc; images serialize on Anthropic only.
 - The session rail stays a left column above 900 px and stacks above the chat below it.
 
+Second round, same branch:
+
+- The shell is a setting: Auto, PowerShell 7, Windows PowerShell, Command Prompt or Bash. `run_shell` no longer hardcodes PowerShell. Auto resolves by looking for `pwsh`, then `powershell`, then falls back to `cmd` on Windows and `bash` elsewhere.
+- Twelve git tools run git natively with an argument list and no shell: init, status, diff, log, add, commit, push, pull, fetch, checkout, stash, remote. Read-only ones skip the approval card; the rest show the exact command.
+- A write guard checks `write_file` and `edit_file` results before saving. Unbalanced brackets in a set of C-like source extensions, or invalid JSON, refuse the write. This is the feature neither the reference harnesses nor the earlier design had.
+- GitHub's own API (issues, pull requests, releases, checks) is not built. Git operations reach GitHub through the remote and the system credential helper.
+

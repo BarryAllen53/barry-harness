@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A shell setting: Auto, PowerShell 7, Windows PowerShell, Command Prompt or Bash. `run_shell` uses the chosen shell; Auto picks PowerShell 7 when it is installed, then Windows PowerShell, then Command Prompt on Windows and Bash elsewhere.
+- Native git tools: `git_init`, `git_status`, `git_diff`, `git_log`, `git_add`, `git_commit`, `git_push`, `git_pull`, `git_fetch`, `git_checkout`, `git_stash` and `git_remote`. Each runs git directly with an argument list, in the project folder, without a shell, with the terminal prompt disabled and a 180 second timeout. Read-only calls run on their own; the rest show the exact command in the approval card.
+- A write guard: `write_file` and `edit_file` check the result before saving. Unbalanced brackets in Rust, JavaScript, TypeScript, CSS, Go, Java, C, C++, C# and similar sources, or invalid JSON, refuse the write and leave the file as it was.
 - Sessions have addresses: the window parses `/conversation/<id>`, `/projects` and `/settings`, the rail lists recent sessions with delete, and a reload lands in the same transcript.- `session_new`, `session_load`, `session_list`, `session_delete` and `session_set_project` commands. A session keeps the project it was opened in.
 - The agent loop: a turn carries the project path and the seven built-in tools, runs approved tool calls, feeds results back to the model and stops at 50 iterations or 100 calls.
 - `crates/bh-tools`: `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` and `run_shell`, one path guard that rejects anything outside the project root, a read-before-write rule, and diff previews.
