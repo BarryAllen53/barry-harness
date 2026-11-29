@@ -296,4 +296,9 @@ Third round, same branch:
 - `project_check` maps fmt, lint, test, unused and outdated to the project's own tooling, detected from `Cargo.toml`, `package.json`, `go.mod` or a Python manifest. Rust unused dependencies use `cargo-machete` when it is installed; Rust outdated falls back to `cargo update --dry-run`; Python checks that need a tool the project does not declare return a message instead of guessing.
 - `deps_update` runs the ecosystem's update command and needs approval. It is on demand, not scheduled. A Dependabot-style scheduler that opens pull requests on a timer is a separate subsystem and is not built.
 
+Fourth round, same branch:
+
+- Six more `gh` tools: checks, merge, review, run view, release list and release create. Merge, review and release create need approval.
+- `auto_update` setting, off by default and shown as "Auto deps" in the composer toolbar. At startup and every six hours: clean tree, selected project, dependency update, then branch `barry/auto-deps-<minutes>`, commit, push and a draft pull request through `gh`. It aborts if a non-dependency file changed, never force-pushes and never merges. This is the scheduled system; a pull request per package with its own changelog and version bump is not built.
+
 
