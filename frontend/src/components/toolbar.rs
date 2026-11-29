@@ -20,6 +20,14 @@ const PERMISSIONS: [(&str, &str); 3] = [
     ("deny", "No tools"),
 ];
 
+const SHELLS: [(&str, &str); 5] = [
+    ("auto", "Auto"),
+    ("pwsh", "PowerShell 7"),
+    ("powershell", "Windows PowerShell"),
+    ("cmd", "Command Prompt"),
+    ("bash", "Bash"),
+];
+
 pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mut ipc::Settings)) {
     let Some(mut current) = settings.get_untracked() else {
         return;
@@ -34,6 +42,7 @@ pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mu
 }
 
 #[component]
+#[allow(clippy::too_many_lines)]
 pub fn ComposerToolbar(
     settings: RwSignal<Option<ipc::Settings>>,
     catalog: Catalog,
@@ -52,6 +61,13 @@ pub fn ComposerToolbar(
             current
                 .as_ref()
                 .map_or_else(String::new, |settings| settings.permission_mode.clone())
+        })
+    };
+    let shell = move || {
+        settings.with(|current| {
+            current
+                .as_ref()
+                .map_or_else(|| "auto".to_owned(), |settings| settings.shell.clone())
         })
     };
     view! {
@@ -111,6 +127,21 @@ pub fn ComposerToolbar(
                     }
                 >
                     {PERMISSIONS
+                        .into_iter()
+                        .map(|(value, label)| view! { <option value=value>{label}</option> })
+                        .collect_view()}
+                </select>
+            </label>
+            <label class="toolbar-field">
+                <span>"Shell"</span>
+                <select
+                    prop:value=shell
+                    on:change=move |event| {
+                        let value = event_target_value(&event);
+                        persist(settings, move |current| current.shell = value);
+                    }
+                >
+                    {SHELLS
                         .into_iter()
                         .map(|(value, label)| view! { <option value=value>{label}</option> })
                         .collect_view()}

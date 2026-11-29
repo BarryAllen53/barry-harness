@@ -11,11 +11,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::guard::ToolError;
 
+mod git;
 mod guard;
 mod preview;
 mod read;
 mod search;
 mod shell;
+mod syntax;
 mod write;
 
 type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;
@@ -25,8 +27,11 @@ static READS: OnceLock<ReadMap> = OnceLock::new();
 pub struct ToolContext<'a> {
     pub session: &'a str,
     pub root: &'a Path,
+    pub shell: Shell,
     pub cancel: CancellationToken,
 }
+
+pub use shell::Shell;
 
 pub struct ToolOutcome {
     pub content: String,
@@ -72,10 +77,30 @@ fn digest(content: &str) -> [u8; 32] {
     Sha256::digest(content.as_bytes()).into()
 }
 
-pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "read_file" | "list_dir" | "glob" | "grep")
+pub(crate) fn which(program: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for directory in std::env::split_paths(&path) {
+        if directory.join(program).is_file() {
+            return true;
+        }
+        if cfg!(windows) {
+            for extension in ["exe", "cmd", "bat"] {
+                if directory.join(format!("{program}.{extension}")).is_file() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
+pub fn is_read_only(name: &str) -> bool {
+    matches!(name, "read_file" | "list_dir" | "glob" | "grep") || git::is_read_only(name)
+}
+
+#[allow(clippy::too_many_lines)]
 pub fn builtins() -> Vec<ToolSpec> {
     [
         (
@@ -110,8 +135,68 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "run_shell",
-            "Run a PowerShell command in the project folder. Do not start background processes.",
+            "Run a command in the configured shell inside the project folder. Do not start background processes.",
             r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"],"additionalProperties":false}"#,
+        ),
+        (
+            "git_init",
+            "Create a git repository in the project folder.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "git_status",
+            "Show the working tree status and the current branch.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "git_diff",
+            "Show unstaged or staged changes.",
+            r#"{"type":"object","properties":{"staged":{"type":"boolean"},"path":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_log",
+            "Show recent commits, one line each.",
+            r#"{"type":"object","properties":{"limit":{"type":"integer"},"path":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_add",
+            "Stage paths, or every change with all.",
+            r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"}},"all":{"type":"boolean"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_commit",
+            "Create a commit with the staged changes.",
+            r#"{"type":"object","properties":{"message":{"type":"string"},"add_all":{"type":"boolean"}},"required":["message"],"additionalProperties":false}"#,
+        ),
+        (
+            "git_push",
+            "Push a branch to a remote.",
+            r#"{"type":"object","properties":{"remote":{"type":"string"},"branch":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_pull",
+            "Pull a branch from a remote.",
+            r#"{"type":"object","properties":{"remote":{"type":"string"},"branch":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_fetch",
+            "Fetch from a remote without merging.",
+            r#"{"type":"object","properties":{"remote":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_checkout",
+            "Switch to a branch, or create it with create.",
+            r#"{"type":"object","properties":{"branch":{"type":"string"},"create":{"type":"boolean"}},"required":["branch"],"additionalProperties":false}"#,
+        ),
+        (
+            "git_stash",
+            "Push, pop, apply, list or drop a stash.",
+            r#"{"type":"object","properties":{"action":{"type":"string","enum":["push","pop","apply","list","drop"]},"message":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_remote",
+            "List the configured remotes.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         ),
     ]
     .into_iter()
@@ -142,6 +227,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
         "run_shell" => shell::run(context, &args).await,
+        other if other.starts_with("git_") => git::run(other, context, &args).await,
         other => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             format!("there is no tool named {other}"),
@@ -216,7 +302,7 @@ mod tests {
     use bh_types::ErrorCode;
     use tokio_util::sync::CancellationToken;
 
-    use super::{ToolContext, builtins, execute, note_read};
+    use super::{Shell, ToolContext, builtins, execute, note_read};
     use crate::guard::resolve;
 
     fn scratch() -> PathBuf {
@@ -234,6 +320,7 @@ mod tests {
         ToolContext {
             session: "test-session",
             root,
+            shell: Shell::Auto,
             cancel: CancellationToken::new(),
         }
     }
@@ -262,8 +349,36 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 19);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_write_that_breaks_brackets_is_refused() {
+        let root = scratch();
+        let outcome = execute(
+            "write_file",
+            r#"{"path":"a.rs","content":"fn main() {"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(outcome.is_error);
+        assert!(!root.join("a.rs").exists());
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn git_runs_natively_when_git_is_installed() {
+        if !crate::which("git") {
+            return;
+        }
+        let root = scratch();
+        let init = execute("git_init", "{}", &context(&root)).await;
+        assert!(!init.is_error, "{}", init.content);
+        let status = execute("git_status", "{}", &context(&root)).await;
+        assert!(!status.is_error, "{}", status.content);
+        assert!(status.content.contains("branch") || status.content.contains("##"));
+        clean(&root);
     }
 
     #[tokio::test]

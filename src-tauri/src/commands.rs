@@ -27,7 +27,7 @@ use crate::{
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder and run commands there with the provided tools. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. After a change, say what changed.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, and use the git tools to inspect and record work. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
 pub struct AppState {
     settings: Mutex<Settings>,
@@ -223,6 +223,7 @@ pub async fn send_prompt(
     let provider = resolved.provider;
     let capabilities = provider.capabilities(&settings.model);
     let permission = PermissionMode::parse(&settings.permission_mode);
+    let shell = bh_tools::Shell::parse(&settings.shell);
     let project = project_root(&state, &session);
     let tools = if permission == PermissionMode::Deny || !capabilities.tools {
         Vec::new()
@@ -315,6 +316,7 @@ pub async fn send_prompt(
             session: &session,
             project: project.as_deref(),
             permission,
+            shell,
             approvals: managed.approvals(),
             cancel: ticket.cancel,
             correlation: guard.correlation_id(),

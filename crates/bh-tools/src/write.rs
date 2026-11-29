@@ -34,6 +34,7 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
         }
     }
     ensure_parent(&path)?;
+    crate::syntax::check(&path, &text)?;
     std::fs::write(&path, &text).map_err(|error| {
         ToolError::new(
             ErrorCode::ToolFailed,
@@ -86,6 +87,7 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     } else {
         original.replacen(&old, &new, 1)
     };
+    crate::syntax::check(&path, &edited)?;
     std::fs::write(&path, &edited).map_err(|error| {
         ToolError::new(
             ErrorCode::ToolFailed,

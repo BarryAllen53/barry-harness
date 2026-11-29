@@ -19,7 +19,33 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
         "run_shell" => shell(&args),
+        git if git.starts_with("git_") => git_preview(git, &args),
         _ => simple(name, &args, root),
+    }
+}
+
+fn git_preview(name: &str, args: &Value) -> ToolPreview {
+    let subcommand = name.trim_start_matches("git_").replace('_', "-");
+    let mut command = format!("git {subcommand}");
+    if let Some(message) = args.get("message").and_then(Value::as_str) {
+        command.push_str(" -m ");
+        command.push_str(message);
+    }
+    for key in ["branch", "remote", "path", "action"] {
+        if let Some(value) = args.get(key).and_then(Value::as_str) {
+            command.push(' ');
+            command.push_str(value);
+        }
+    }
+    if args.get("all").and_then(Value::as_bool) == Some(true) {
+        command.push_str(" --all");
+    }
+    ToolPreview {
+        title: format!("Run git {subcommand}"),
+        path: None,
+        command: Some(command),
+        diff: None,
+        note: None,
     }
 }
 

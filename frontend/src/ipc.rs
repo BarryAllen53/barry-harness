@@ -232,6 +232,8 @@ pub struct Settings {
     pub theme: String,
     pub permission_mode: String,
     #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
@@ -353,6 +355,7 @@ impl Default for Settings {
             font_scale: 1.0,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
+            shell: "auto".to_owned(),
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),

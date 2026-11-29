@@ -16,6 +16,7 @@ const BUILT_IN_PROVIDERS: [&str; 4] = ["anthropic", "openai", "gemini", "antigra
 const MAX_PROVIDER_ID_LEN: usize = 40;
 const MAX_CUSTOM_PROVIDERS: usize = 64;
 const MAX_ENABLED_PROVIDERS: usize = 128;
+pub const SHELLS: [&str; 5] = ["auto", "powershell", "pwsh", "cmd", "bash"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEntry {
@@ -34,6 +35,8 @@ pub struct Settings {
     pub font_scale: f32,
     pub theme: String,
     pub permission_mode: String,
+    #[serde(default = "default_shell")]
+    pub shell: String,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
@@ -67,6 +70,7 @@ impl Default for Settings {
             font_scale: 1.0,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
+            shell: default_shell(),
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),
@@ -85,6 +89,9 @@ impl Settings {
             self.font_scale = 1.0;
         }
         self.font_scale = self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
+        if !SHELLS.contains(&self.shell.as_str()) {
+            self.shell = default_shell();
+        }
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
@@ -100,6 +107,10 @@ impl Settings {
             || self.custom_providers.iter().any(|spec| spec.id == id)
             || self.enabled_providers.iter().any(|enabled| enabled == id)
     }
+}
+
+fn default_shell() -> String {
+    "auto".to_owned()
 }
 
 pub fn is_provider_id(id: &str) -> bool {

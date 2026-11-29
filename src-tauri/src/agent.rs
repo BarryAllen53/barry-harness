@@ -68,6 +68,7 @@ pub struct Agent<'a> {
     pub session: &'a str,
     pub project: Option<&'a Path>,
     pub permission: PermissionMode,
+    pub shell: bh_tools::Shell,
     pub approvals: &'a Approvals,
     pub cancel: CancellationToken,
     pub correlation: &'a str,
@@ -236,6 +237,7 @@ async fn run_tool(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_too
     let context = bh_tools::ToolContext {
         session: agent.session,
         root,
+        shell: agent.shell,
         cancel: agent.cancel.clone(),
     };
     bh_tools::execute(&call.name, call.arguments.as_str(), &context).await
@@ -483,6 +485,7 @@ mod tests {
             session: "s-1",
             project: Some(&root),
             permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
             approvals: &approvals,
             cancel: CancellationToken::new(),
             correlation: "test",
