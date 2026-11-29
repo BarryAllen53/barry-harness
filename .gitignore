@@ -4,3 +4,4 @@ src-tauri/gen/
 *.pdb
 .env
 .env.*
+graphify-out/
