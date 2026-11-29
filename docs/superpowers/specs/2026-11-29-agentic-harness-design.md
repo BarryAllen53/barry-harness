@@ -129,7 +129,7 @@ The system prompt gains a static segment describing the tools and the rule that 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
 | `read_file` | `path`, `offset?`, `limit?` | UTF-8 text, line numbers in the result, 2000 lines default, refuses binary files and files over 10 MB |
-| `write_file` | `path`, `content` | Creates or replaces; creates parent directories; refuses to overwrite a file that changed since the model last read it |
+| `write_file` | `path`, `content` | Creates or replaces; creates parent directories; refuses to overwrite a file that was never read or changed since it was read |
 | `edit_file` | `path`, `old_string`, `new_string`, `replace_all?` | Exact string replace; fails when `old_string` is absent or ambiguous |
 | `list_dir` | `path?` | One level, directories first, caps at 500 entries |
 | `glob` | `pattern`, `path?` | Patterns matched with `glob` crate rules, caps at 200 paths, newest first |
