@@ -116,6 +116,16 @@ For models without native tools, test one shared strict fenced-JSON text protoco
 
 At this design stage all conformance entries are unverified. Fill the final protocol table from passing tests; no live endpoint checks are claimed.
 
+| Protocol | Tool declarations, calls and results | Stop reason for a call | Evidence |
+| --- | --- | --- | --- |
+| Anthropic Messages | Yes, native | `tool_use` | Existing adapter tests and `src-tauri` agent tests |
+| OpenAI Chat Completions | Yes, native | `tool_calls` | `crates/bh-openai/src/chat_tests.rs` |
+| OpenAI Responses | Yes, native, with reasoning replay | `ToolUse` from ready calls | `crates/bh-openai/src/responses_tests.rs` |
+| Gemini and Cloud Code | Yes, native, function declarations and responses, thought signature kept per model | `ToolUse` when a call part arrived | `crates/bh-gemini/src/encode_tests.rs`, `crates/bh-gemini/src/stream.rs` tests |
+| Compatible providers | Through the protocol they are configured with | Same as that protocol | `crates/bh-compat/src/build.rs` |
+
+The cross-adapter fake-server matrix (one script run through every protocol) is not built yet. Each adapter carries its own decoder tests today.
+
 ## Phases and acceptance
 
 | Phase | Deliverable |

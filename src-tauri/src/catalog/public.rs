@@ -149,5 +149,61 @@ pub fn enrich(models: &mut [ModelInfo], catalog: &Value, dev_key: &str) {
         if model.max_output.is_none() {
             model.max_output = limit.and_then(|limit| fetch::number(limit, "output"));
         }
+        if model.tools.is_none() {
+            model.tools = entry.get("tool_call").and_then(Value::as_bool);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::catalog::ModelInfo;
+
+    fn model(id: &str, tools: Option<bool>) -> ModelInfo {
+        ModelInfo {
+            provider: "groq".to_owned(),
+            provider_name: "Groq".to_owned(),
+            group: "gateway".to_owned(),
+            family: "Other".to_owned(),
+            id: id.to_owned(),
+            label: id.to_owned(),
+            efforts: Vec::new(),
+            context_window: None,
+            max_output: None,
+            free: false,
+            note: None,
+            stale: false,
+            tools,
+        }
+    }
+
+    #[test]
+    fn a_public_entry_fills_the_tool_flag_only_when_the_model_has_none() {
+        let catalog = json!({
+            "groq": {
+                "models": {
+                    "with-tools": {"name": "With Tools", "tool_call": true},
+                    "without-tools": {"name": "Plain", "tool_call": false},
+                    "silent": {"name": "Silent"}
+                }
+            }
+        });
+        let mut models = vec![
+            model("with-tools", None),
+            model("without-tools", None),
+            model("silent", None),
+            model("with-tools", Some(false)),
+        ];
+        super::enrich(&mut models, &catalog, "groq");
+        assert_eq!(models[0].tools, Some(true));
+        assert_eq!(models[1].tools, Some(false));
+        assert_eq!(models[2].tools, None);
+        assert_eq!(
+            models[3].tools,
+            Some(false),
+            "a flag the provider published is not replaced"
+        );
     }
 }

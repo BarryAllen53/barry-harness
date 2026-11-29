@@ -472,12 +472,16 @@ impl Provider for OpenAiProvider {
     }
 
     fn capabilities(&self, model: &str) -> ProviderCapabilities {
-        if let Some(capabilities) = &self.capabilities_override {
-            return capabilities.clone();
-        }
-        match self.protocol {
+        let modelled = match self.protocol {
             OpenAiProtocol::Responses => capabilities_for(model),
             OpenAiProtocol::Chat => chat_capabilities(model, &self.reasoning),
+        };
+        match &self.capabilities_override {
+            Some(capabilities) => ProviderCapabilities {
+                tools: modelled.tools,
+                ..capabilities.clone()
+            },
+            None => modelled,
         }
     }
 
@@ -550,6 +554,16 @@ impl Redactor {
     }
 }
 
+fn known_tools(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.starts_with("gpt-4")
+        || model.starts_with("gpt-5")
+        || model.starts_with("gpt-3.5")
+        || model.starts_with("chatgpt-4")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+}
+
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gpt-5") || model.starts_with("gpt-4.1");
     let (context_window, max_output_tokens) = if known {
@@ -562,7 +576,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         max_output_tokens,
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
-        tools: false,
+        tools: known_tools(model),
         parallel_tool_calls: false,
         vision_input: known,
         cache: CacheCapabilities {
@@ -586,7 +600,6 @@ fn chat_capabilities(model: &str, reasoning: &ReasoningStyle) -> ProviderCapabil
     };
     ProviderCapabilities {
         efforts,
-        tools: false,
         parallel_tool_calls: false,
         vision_input: false,
         streaming_tool_args: false,

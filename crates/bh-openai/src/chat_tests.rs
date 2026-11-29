@@ -10,10 +10,44 @@ use bh_types::{
 use serde_json::{Value, json};
 
 use crate::{
-    OpenAiConfig, OpenAiProtocol, OpenAiProvider,
+    OpenAiConfig, OpenAiProtocol, OpenAiProvider, chat_capabilities,
     chat_stream::ChatDecoder,
     stream::{Decode, Item},
 };
+
+use bh_types::ReasoningStyle;
+
+#[test]
+fn the_chat_route_reports_tools_only_for_a_known_tool_capable_model() {
+    assert!(chat_capabilities("gpt-4o", &ReasoningStyle::None).tools);
+    assert!(chat_capabilities("gpt-5-codex", &ReasoningStyle::None).tools);
+    assert!(!chat_capabilities("text-embedding-3-large", &ReasoningStyle::None).tools);
+    assert!(!chat_capabilities("o1-mini", &ReasoningStyle::None).tools);
+}
+
+#[test]
+fn a_provider_override_keeps_the_tool_rule_of_the_model() {
+    use bh_provider::Provider;
+
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.base_url = "http://127.0.0.1:1/v1".to_owned();
+    config.kind = ProviderKind::Compatible;
+    config.origin = Some("http://127.0.0.1:1".to_owned());
+    let mut base = bh_openai_test_capabilities();
+    base.tools = false;
+    config.capabilities_override = Some(base);
+    let provider = OpenAiProvider::new(&config).unwrap();
+    assert!(provider.capabilities("gpt-4o").tools);
+    assert!(!provider.capabilities("glm-5.3").tools);
+}
+
+fn bh_openai_test_capabilities() -> bh_provider::ProviderCapabilities {
+    let mut capabilities = crate::capabilities_for("gpt-4o");
+    capabilities.context_window = 200_000;
+    capabilities.tools = false;
+    capabilities
+}
 
 pub(super) fn request(messages: Vec<Message>) -> ProviderRequest {
     ProviderRequest {

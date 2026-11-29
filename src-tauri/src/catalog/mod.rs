@@ -56,6 +56,7 @@ pub struct ModelInfo {
     pub free: bool,
     pub note: Option<String>,
     pub stale: bool,
+    pub tools: Option<bool>,
 }
 
 pub struct Catalog {
@@ -121,7 +122,24 @@ fn efforts_for(provider: &str) -> Vec<String> {
     scale.iter().map(|value| (*value).to_owned()).collect()
 }
 
+fn known_tools(provider: &str, id: &str) -> Option<bool> {
+    let id = id.to_ascii_lowercase();
+    match provider {
+        "anthropic" => id.starts_with("claude").then_some(true),
+        "openai" => (id.starts_with("gpt-4")
+            || id.starts_with("gpt-5")
+            || id.starts_with("gpt-3.5")
+            || id.starts_with("chatgpt-4")
+            || id.starts_with("o3")
+            || id.starts_with("o4"))
+        .then_some(true),
+        "gemini" => id.starts_with("gemini").then_some(true),
+        _ => None,
+    }
+}
+
 fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
+    let tools = known_tools(provider, &listed.id);
     ModelInfo {
         provider: provider.to_owned(),
         provider_name: built_in_name(provider),
@@ -135,6 +153,7 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
         free: false,
         note: None,
         stale: false,
+        tools,
     }
 }
 
@@ -162,6 +181,7 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
         free: stored.free,
         note: note_for(provider, stored.free),
         stale: false,
+        tools: stored.tools,
     }
 }
 
@@ -197,6 +217,7 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         free: false,
         note: None,
         stale: false,
+        tools: None,
     }
 }
 
@@ -241,6 +262,7 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         context_window: model.context_window.or(spec.context_window),
         max_output: model.max_output.or(spec.max_output),
         stale: false,
+        tools: model.tools,
     }
 }
 
@@ -608,6 +630,7 @@ mod tests {
             free: false,
             note: None,
             stale: false,
+            tools: None,
         }
     }
 
@@ -621,6 +644,7 @@ mod tests {
             max_output: None,
             efforts: Vec::new(),
             free,
+            tools: None,
         }
     }
 
@@ -703,6 +727,62 @@ mod tests {
             session_header: None,
             notes_url: None,
         }
+    }
+
+    #[test]
+    fn a_built_in_model_gets_a_conservative_tool_rule() {
+        assert_eq!(
+            super::known_tools("anthropic", "claude-sonnet-4-5"),
+            Some(true)
+        );
+        assert_eq!(super::known_tools("openai", "gpt-4o"), Some(true));
+        assert_eq!(super::known_tools("openai", "gpt-5-codex"), Some(true));
+        assert_eq!(super::known_tools("openai", "o3-mini"), Some(true));
+        assert_eq!(super::known_tools("gemini", "gemini-2.5-pro"), Some(true));
+        assert_eq!(super::known_tools("openai", "o1-mini"), None);
+        assert_eq!(super::known_tools("openai", "text-embedding-3-large"), None);
+        assert_eq!(super::known_tools("antigravity", "claude-sonnet-4"), None);
+    }
+
+    #[test]
+    fn a_listed_model_keeps_the_tool_flag_it_published() {
+        let spec = spec(ReasoningStyle::None);
+        let mut published = listed("with-tools", false);
+        published.tools = Some(true);
+        let info = listed_model_info(&spec, &[], published);
+        assert_eq!(info.tools, Some(true));
+        let unknown = listed_model_info(&spec, &[], listed("plain", false));
+        assert_eq!(unknown.tools, None);
+    }
+
+    #[test]
+    fn a_built_in_model_with_a_known_family_is_marked_and_the_rest_is_unknown() {
+        let claude = super::accounts::Listed {
+            id: "claude-sonnet-4-5".to_owned(),
+            label: None,
+            context_window: None,
+            max_output: None,
+            efforts: None,
+        };
+        assert_eq!(built_in_model("anthropic", claude).tools, Some(true));
+        let unknown = super::accounts::Listed {
+            id: "mystery-model".to_owned(),
+            label: None,
+            context_window: None,
+            max_output: None,
+            efforts: None,
+        };
+        assert_eq!(built_in_model("anthropic", unknown).tools, None);
+    }
+
+    #[test]
+    fn the_model_wire_carries_the_tool_flag() {
+        let wire = serde_json::to_value(model("openai", "lab", "gpt-4o")).unwrap();
+        assert_eq!(wire["tools"], serde_json::Value::Null);
+        let mut marked = model("openai", "lab", "gpt-4o");
+        marked.tools = Some(true);
+        let wire = serde_json::to_value(marked).unwrap();
+        assert_eq!(wire["tools"], serde_json::json!(true));
     }
 
     #[test]

@@ -163,6 +163,7 @@ fn stored(model: &ModelInfo) -> StoredModel {
         family: Some(model.family.clone()),
         group: Some(model.group.clone()),
         free: model.free,
+        tools: model.tools,
     }
 }
 

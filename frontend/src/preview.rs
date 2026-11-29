@@ -323,6 +323,7 @@ fn models() -> Vec<ModelInfo> {
                 efforts: Vec::new(),
                 context_window: Some(context),
                 max_output: None,
+                tools: Some(true),
             },
         )
         .collect()

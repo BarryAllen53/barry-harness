@@ -26,6 +26,7 @@ pub struct ListedModel {
     pub max_output: Option<u32>,
     pub efforts: Vec<String>,
     pub free: bool,
+    pub tools: Option<bool>,
 }
 
 pub fn family_of(id: &str) -> &'static str {
@@ -415,6 +416,7 @@ fn parse(
                     .or_else(|| nested_number(item, "top_provider", "max_completion_tokens")),
                 efforts: efforts_of(item),
                 free: is_free(item),
+                tools: tools_of(item),
             })
         })
         .collect())
@@ -433,6 +435,23 @@ fn is_free(item: &serde_json::Value) -> bool {
     costs_nothing("input") && costs_nothing("output")
 }
 
+fn tools_of(item: &serde_json::Value) -> Option<bool> {
+    if let Some(tools) = item.get("capabilities").and_then(|caps| caps.get("tools")) {
+        return tools.as_bool();
+    }
+    if let Some(tools) = item.get("tool_call") {
+        return tools.as_bool();
+    }
+    item.get("supported_parameters")
+        .and_then(serde_json::Value::as_array)
+        .map(|parameters| {
+            parameters
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|parameter| parameter == "tools")
+        })
+}
+
 fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
     spec.static_models
         .iter()
@@ -445,6 +464,7 @@ fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
             max_output: spec.max_output,
             efforts: Vec::new(),
             free: false,
+            tools: None,
         })
         .collect()
 }
@@ -575,6 +595,7 @@ mod tests {
                 max_output: None,
                 efforts: Vec::new(),
                 free: false,
+                tools: None,
             }]
         );
     }
@@ -625,6 +646,54 @@ mod tests {
                 ("no-cost", false),
             ]
         );
+    }
+
+    #[test]
+    fn a_gateway_marks_the_models_that_publish_tool_support_and_leaves_the_rest_unknown() {
+        let body = serde_json::json!({
+            "data": [
+                {"id": "with-tools", "supported_parameters": ["tools", "temperature"]},
+                {"id": "without-tools", "supported_parameters": ["temperature"]},
+                {"id": "capability-false", "capabilities": {"tools": false}},
+                {"id": "capability-true", "capabilities": {"tools": true}},
+                {"id": "flat-flag", "tool_call": true},
+                {"id": "plain"}
+            ]
+        });
+        let listed = super::parse(
+            &serde_json::to_vec(&body).unwrap(),
+            "data",
+            "id",
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let tools: Vec<(&str, Option<bool>)> = listed
+            .iter()
+            .map(|model| (model.id.as_str(), model.tools))
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                ("with-tools", Some(true)),
+                ("without-tools", Some(false)),
+                ("capability-false", Some(false)),
+                ("capability-true", Some(true)),
+                ("flat-flag", Some(true)),
+                ("plain", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_typed_model_id_says_nothing_about_tool_support() {
+        let typed = super::typed_models(&spec(
+            "http://127.0.0.1:9/v1",
+            ModelSource::Static,
+            &["typed-model"],
+        ));
+        assert_eq!(typed[0].tools, None);
     }
 
     #[tokio::test]

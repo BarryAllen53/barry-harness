@@ -279,6 +279,8 @@ pub struct ModelInfo {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub max_output: Option<u32>,
+    #[serde(default)]
+    pub tools: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

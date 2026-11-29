@@ -27,6 +27,8 @@ pub struct StoredModel {
     pub group: Option<String>,
     #[serde(default)]
     pub free: bool,
+    #[serde(default)]
+    pub tools: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,6 +131,7 @@ mod tests {
             family: Some("Claude".to_owned()),
             group: Some("lab".to_owned()),
             free: false,
+            tools: Some(true),
         }
     }
 
