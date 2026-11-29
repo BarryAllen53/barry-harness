@@ -288,5 +288,12 @@ Second round, same branch:
 - The shell is a setting: Auto, PowerShell 7, Windows PowerShell, Command Prompt or Bash. `run_shell` no longer hardcodes PowerShell. Auto resolves by looking for `pwsh`, then `powershell`, then falls back to `cmd` on Windows and `bash` elsewhere.
 - Twelve git tools run git natively with an argument list and no shell: init, status, diff, log, add, commit, push, pull, fetch, checkout, stash, remote. Read-only ones skip the approval card; the rest show the exact command.
 - A write guard checks `write_file` and `edit_file` results before saving. Unbalanced brackets in a set of C-like source extensions, or invalid JSON, refuse the write. This is the feature neither the reference harnesses nor the earlier design had.
-- GitHub's own API (issues, pull requests, releases, checks) is not built. Git operations reach GitHub through the remote and the system credential helper.
+- GitHub's own REST API (releases, checks, reviews) is not built. The GitHub CLI tools cover pull requests, issues, workflow runs and the repository view through an installed and signed-in `gh`; git covers commit, push and pull through the system credential helper.
+
+Third round, same branch:
+
+- Eight `gh` tools: `gh_status`, `gh_pr_list`, `gh_pr_view`, `gh_pr_create`, `gh_issue_list`, `gh_issue_create`, `gh_run_list`, `gh_repo_view`. `gh` owns the sign-in; creating needs approval, listing does not.
+- `project_check` maps fmt, lint, test, unused and outdated to the project's own tooling, detected from `Cargo.toml`, `package.json`, `go.mod` or a Python manifest. Rust unused dependencies use `cargo-machete` when it is installed; Rust outdated falls back to `cargo update --dry-run`; Python checks that need a tool the project does not declare return a message instead of guessing.
+- `deps_update` runs the ecosystem's update command and needs approval. It is on demand, not scheduled. A Dependabot-style scheduler that opens pull requests on a timer is a separate subsystem and is not built.
+
 

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- GitHub CLI tools: `gh_status`, `gh_pr_list`, `gh_pr_view`, `gh_pr_create`, `gh_issue_list`, `gh_issue_create`, `gh_run_list` and `gh_repo_view`. They run the installed `gh`, which owns the sign-in; the app never reads a GitHub token. Creating a pull request or an issue needs approval; listing does not. Without `gh` the call fails with the install and `gh auth login` steps.
+- Project checks: `project_check` runs the project's own fmt, lint, test, unused dependency or outdated dependency command, detected from `Cargo.toml`, `package.json`, `go.mod` or a Python manifest. `deps_update` updates dependencies on demand and needs approval.
 - A shell setting: Auto, PowerShell 7, Windows PowerShell, Command Prompt or Bash. `run_shell` uses the chosen shell; Auto picks PowerShell 7 when it is installed, then Windows PowerShell, then Command Prompt on Windows and Bash elsewhere.
 - Native git tools: `git_init`, `git_status`, `git_diff`, `git_log`, `git_add`, `git_commit`, `git_push`, `git_pull`, `git_fetch`, `git_checkout`, `git_stash` and `git_remote`. Each runs git directly with an argument list, in the project folder, without a shell, with the terminal prompt disabled and a 180 second timeout. Read-only calls run on their own; the rest show the exact command in the approval card.
 - A write guard: `write_file` and `edit_file` check the result before saving. Unbalanced brackets in Rust, JavaScript, TypeScript, CSS, Go, Java, C, C++, C# and similar sources, or invalid JSON, refuse the write and leave the file as it was.
