@@ -40,6 +40,8 @@ struct Session {
     title: String,
     created_at: i64,
     updated_at: i64,
+    #[serde(default)]
+    change: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -51,6 +53,15 @@ struct Session {
 struct Data {
     #[serde(default)]
     sessions: Vec<Session>,
+    #[serde(default)]
+    changes: u64,
+}
+
+impl Data {
+    fn next_change(&mut self) -> u64 {
+        self.changes += 1;
+        self.changes
+    }
 }
 
 #[derive(Debug)]
@@ -85,23 +96,19 @@ impl Store {
             std::fs::create_dir_all(directory)
                 .map_err(|error| StoreError::Open(error.to_string()))?;
         }
-        let data = match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str(&text) {
+        let data = match std::fs::read(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
+            Err(_) => {
+                set_aside(path, None)?;
+                Data::default()
+            }
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(data) => data,
-                Err(error) => {
-                    let kept = path.with_extension(format!("unreadable-{}.json", now()));
-                    std::fs::rename(path, &kept)
-                        .map_err(|error| StoreError::Open(error.to_string()))?;
-                    tracing::warn!(
-                        category = ?error.classify(),
-                        kept = %kept.display(),
-                        "the session file could not be read and was set aside"
-                    );
+                Err(_) => {
+                    set_aside(path, Some(&bytes))?;
                     Data::default()
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
-            Err(error) => return Err(StoreError::Open(error.to_string())),
         };
         Ok(Self {
             path: path.to_path_buf(),
@@ -139,11 +146,13 @@ impl Store {
         if data.sessions.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
+        let change = data.next_change();
         data.sessions.push(Session {
             id: id.to_owned(),
             title: title.to_owned(),
             created_at: now,
             updated_at: now,
+            change,
             project: project.map(str::to_owned),
             detached: false,
             messages: Vec::new(),
@@ -162,7 +171,9 @@ impl Store {
         let now = now();
         let mut data = self.lock();
         let index = entry_index(&mut data, session, title, now);
+        let change = data.next_change();
         let entry = &mut data.sessions[index];
+        entry.change = change;
         if entry.messages.is_empty() || entry.title.is_empty() {
             title.clone_into(&mut entry.title);
         }
@@ -188,11 +199,13 @@ impl Store {
 
     pub fn set_project(&self, session: &str, project: Option<&str>) -> Result<(), StoreError> {
         let mut data = self.lock();
+        let change = data.next_change();
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
             )));
         };
+        entry.change = change;
         entry.project = project.map(str::to_owned);
         entry.detached = project.is_none();
         entry.updated_at = now();
@@ -228,20 +241,18 @@ impl Store {
 
     pub fn list(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
         let data = self.lock();
-        let mut summaries: Vec<SessionSummary> = data
-            .sessions
-            .iter()
+        let mut entries: Vec<&Session> = data.sessions.iter().rev().collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
+        Ok(entries
+            .into_iter()
+            .take(limit)
             .map(|entry| SessionSummary {
                 id: entry.id.clone(),
                 title: entry.title.clone(),
                 updated_at: entry.updated_at,
                 project: entry.project.clone(),
             })
-            .rev()
-            .collect();
-        summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
-        summaries.truncate(limit);
-        Ok(summaries)
+            .collect())
     }
 
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
@@ -260,6 +271,21 @@ impl Store {
     }
 }
 
+fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<(), StoreError> {
+    let kept = path.with_extension(format!("unreadable-{}.json", now()));
+    if std::fs::rename(path, &kept).is_err() {
+        let bytes = bytes.ok_or_else(|| {
+            StoreError::Open("the session file cannot be read or set aside".to_owned())
+        })?;
+        std::fs::write(&kept, bytes).map_err(|error| StoreError::Open(error.to_string()))?;
+    }
+    tracing::warn!(
+        kept = %kept.display(),
+        "the session file could not be read and was set aside"
+    );
+    Ok(())
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -275,6 +301,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         title: title.to_owned(),
         created_at: now,
         updated_at: now,
+        change: 0,
         project: None,
         detached: false,
         messages: Vec::new(),
@@ -363,6 +390,23 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
+    fn kept_beside(path: &std::path::Path) -> Vec<PathBuf> {
+        let prefix = format!(
+            "{}.unreadable-",
+            path.file_stem().unwrap().to_string_lossy()
+        );
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| {
+                candidate
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .collect()
+    }
+
     #[test]
     fn an_unreadable_file_is_kept_aside_instead_of_overwritten() {
         let path = scratch();
@@ -370,22 +414,43 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.list(10).unwrap(), Vec::new());
         store.create_session("s-1", "New", None).unwrap();
-        let directory = path.parent().unwrap();
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let kept: Vec<PathBuf> = std::fs::read_dir(directory)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|candidate| {
-                candidate != &path
-                    && candidate
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with(&format!("{stem}.")))
-            })
-            .collect();
+        let kept = kept_beside(&path);
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "{ not json");
         std::fs::remove_file(&kept[0]).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_session_file_that_is_not_utf8_is_kept_byte_for_byte() {
+        let path = scratch();
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "{\"sessions\":[]}".encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "", None).unwrap();
+        let kept = kept_beside(&path);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), bytes);
+        std::fs::remove_file(&kept[0]).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_changed_session_lists_before_one_created_later() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-old", "", None).unwrap();
+        store.create_session("s-new", "", None).unwrap();
+        store
+            .append_message("s-old", "Old", "user", "again", None)
+            .unwrap();
+        assert_eq!(store.list(10).unwrap()[0].id, "s-old");
+        store.set_project("s-new", Some("p")).unwrap();
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.list(10).unwrap()[0].id, "s-new");
         std::fs::remove_file(path).ok();
     }
 

@@ -203,27 +203,51 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     save_to(&settings_path(), settings)
 }
 
+enum Stored {
+    Missing,
+    Readable(Settings),
+    Unreadable(Option<Vec<u8>>),
+}
+
+fn stored(path: &Path) -> Stored {
+    match fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::Missing,
+        Err(_) => Stored::Unreadable(None),
+        Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(settings) => Stored::Readable(settings),
+            Err(_) => Stored::Unreadable(Some(bytes)),
+        },
+    }
+}
+
+fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let kept = path.with_extension(format!("unreadable-{stamp}.json"));
+    if fs::rename(path, &kept).is_ok() {
+        return Ok(kept);
+    }
+    let bytes =
+        bytes.ok_or_else(|| format!("{} cannot be read or set aside", path.display()))?;
+    fs::write(&kept, bytes)
+        .map_err(|error| format!("cannot keep a copy of {}: {error}", path.display()))?;
+    Ok(kept)
+}
+
 fn load_from(path: &Path) -> Settings {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Settings::default();
-    };
-    match serde_json::from_str::<Settings>(&text) {
-        Ok(settings) => settings.sanitized(),
-        Err(error) => {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            let kept = path.with_extension(format!("unreadable-{stamp}.json"));
-            match fs::rename(path, &kept) {
-                Ok(()) => tracing::warn!(
-                    category = ?error.classify(),
+    match stored(path) {
+        Stored::Missing => Settings::default(),
+        Stored::Readable(settings) => settings.sanitized(),
+        Stored::Unreadable(bytes) => {
+            match set_aside(path, bytes.as_deref()) {
+                Ok(kept) => tracing::warn!(
                     kept = %kept.display(),
                     "the settings file could not be read and was set aside"
                 ),
-                Err(rename) => tracing::warn!(
-                    category = ?error.classify(),
-                    %rename,
-                    "the settings file could not be read or set aside"
+                Err(reason) => tracing::warn!(
+                    %reason,
+                    "the settings file could not be read; it will not be replaced"
                 ),
             }
             Settings::default()
@@ -236,6 +260,9 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    }
+    if let Stored::Unreadable(bytes) = stored(path) {
+        set_aside(path, bytes.as_deref())?;
     }
     let text = serde_json::to_string_pretty(&settings)
         .map_err(|error| format!("cannot encode the settings: {error}"))?;
@@ -257,6 +284,84 @@ mod tests {
             std::env::temp_dir().join(format!("bh-config-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         directory
+    }
+
+    fn kept_copies(directory: &std::path::Path, path: &std::path::Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|candidate| candidate != path)
+            .map(|candidate| std::fs::read(candidate).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_settings_file_that_is_not_utf8_is_kept_byte_for_byte() {
+        let directory = scratch("utf16");
+        let path = directory.join("settings.json");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "{\"provider\":\"openai\"}".encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        save_to(&path, &Settings::default()).unwrap();
+        assert_eq!(kept_copies(&directory, &path), vec![bytes]);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn saving_over_an_unreadable_file_keeps_it_first() {
+        let directory = scratch("save-over");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, b"\xC3\x28 not utf8").unwrap();
+        save_to(&path, &Settings::default()).unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        assert_eq!(
+            kept_copies(&directory, &path),
+            vec![b"\xC3\x28 not utf8".to_vec()]
+        );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_that_cannot_be_set_aside_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = scratch("locked");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, "{ broken").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        assert!(save_to(&path, &Settings::default()).is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
+        assert_eq!(kept_copies(&directory, &path), Vec::<Vec<u8>>::new());
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_renamed_is_copied_aside() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = scratch("copied");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, "{ broken").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
+        assert_eq!(kept_copies(&directory, &path), vec![b"{ broken".to_vec()]);
+        std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]
