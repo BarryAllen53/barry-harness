@@ -54,8 +54,9 @@ fn payload_len(event: &UiEvent) -> usize {
             CompletedBlock::ToolUse { name, input, .. } => name.len() + input.len(),
             CompletedBlock::ToolResult { preview, .. } => preview_len(preview),
         },
-        UiEvent::ToolCall { name, preview, .. } => name.len() + preview_len(preview),
-        UiEvent::ToolResult { name, preview, .. } => name.len() + preview_len(preview),
+        UiEvent::ToolCall { name, preview, .. } | UiEvent::ToolResult { name, preview, .. } => {
+            name.len() + preview_len(preview)
+        }
     }
 }
 

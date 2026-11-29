@@ -102,13 +102,14 @@ impl Store {
                 set_aside(path, None)?;
                 Data::default()
             }
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(data) => data,
-                Err(_) => {
+            Ok(bytes) => {
+                if let Ok(data) = serde_json::from_slice(&bytes) {
+                    data
+                } else {
                     set_aside(path, Some(&bytes))?;
                     Data::default()
                 }
-            },
+            }
         };
         Ok(Self {
             path: path.to_path_buf(),

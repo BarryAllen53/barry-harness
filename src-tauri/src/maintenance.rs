@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::AppState;
 
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const INTERVAL: Duration = Duration::from_hours(6);
 const SESSION: &str = "maintenance";
 
 pub fn spawn(app: tauri::AppHandle) {
@@ -94,7 +94,7 @@ async fn pass(app: &tauri::AppHandle) -> Result<(), String> {
     .await;
     match pull_request {
         Ok(output) => {
-            tracing::info!(project = %entry.name, %output, "automatic dependency update opened a pull request")
+            tracing::info!(project = %entry.name, %output, "automatic dependency update opened a pull request");
         }
         Err(reason) => tracing::warn!(
             project = %entry.name,
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn the_branch_header_is_not_a_change() {
         let status = "## main...origin/main\n";
-        assert!(changed_paths(status).is_empty());
+        assert_eq!(changed_paths(status), Vec::<String>::new());
     }
 
     #[test]

@@ -278,12 +278,7 @@ pub async fn send_prompt(
                 model: settings.model.clone(),
             },
         )
-        .map_err(|_| {
-            errors::invalid_request(
-                "A response is already being generated. Stop it or wait for it to finish.",
-                "busy",
-            )
-        })?;
+        .map_err(|_| busy())?;
     let guard = TurnGuard::new(
         state.conversations.clone(),
         session.clone(),
@@ -298,12 +293,7 @@ pub async fn send_prompt(
         attachments,
         capabilities.vision_input && provider.kind() == bh_types::ProviderKind::Anthropic,
     )?;
-    let mut history = ticket.history;
-    if !attachment_blocks.is_empty()
-        && let Some(user) = history.last_mut()
-    {
-        user.blocks.extend(attachment_blocks);
-    }
+    let history = with_attachments(ticket.history, attachment_blocks);
     let cache = bh_anthropic::plan_cache(&tools, &system, &history, &capabilities.cache);
     let request = ProviderRequest {
         model: settings.model,
@@ -326,25 +316,7 @@ pub async fn send_prompt(
         store.record_user(&user_text);
     }
     let app = window.app_handle().clone();
-    let renew_app = app.clone();
-    let signed_in = resolved.signed_in;
-    let renew: Renew = Box::new(move || {
-        let signed_in = signed_in.clone();
-        let app = renew_app.clone();
-        Box::pin(async move {
-            let (id, rejected) = signed_in?;
-            let state = app.state::<AppState>();
-            providers::renewed(state.inner(), id, &rejected)
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!(
-                        code = error.code.as_str(),
-                        "the sign-in could not be renewed"
-                    );
-                })
-                .ok()
-        })
-    });
+    let renew = renewal(app.clone(), resolved.signed_in);
     tauri::async_runtime::spawn(async move {
         let managed = app.state::<AppState>();
         let agent = Agent {
@@ -364,6 +336,45 @@ pub async fn send_prompt(
     Ok(())
 }
 
+fn busy() -> ErrorEnvelope {
+    errors::invalid_request(
+        "A response is already being generated. Stop it or wait for it to finish.",
+        "busy",
+    )
+}
+
+fn with_attachments(
+    mut history: Vec<bh_types::Message>,
+    blocks: Vec<bh_types::ContentBlock>,
+) -> Vec<bh_types::Message> {
+    if !blocks.is_empty()
+        && let Some(user) = history.last_mut()
+    {
+        user.blocks.extend(blocks);
+    }
+    history
+}
+
+fn renewal(app: tauri::AppHandle, signed_in: Option<(ProviderId, bh_auth::Tokens)>) -> Renew {
+    Box::new(move || {
+        let signed_in = signed_in.clone();
+        let app = app.clone();
+        Box::pin(async move {
+            let (id, rejected) = signed_in?;
+            let state = app.state::<AppState>();
+            providers::renewed(state.inner(), id, &rejected)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        code = error.code.as_str(),
+                        "the sign-in could not be renewed"
+                    );
+                })
+                .ok()
+        })
+    })
+}
+
 #[tauri::command]
 pub fn tool_decide(
     state: tauri::State<'_, AppState>,
@@ -381,15 +392,11 @@ pub fn new_chat(window: Window, state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn cancel_turn(
-    state: tauri::State<'_, AppState>,
-    session: String,
-) -> Result<(), ErrorEnvelope> {
+pub fn cancel_turn(state: tauri::State<'_, AppState>, session: String) {
     if let Some(conversation) = state.conversations.lock().get(&session) {
         conversation.cancel();
     }
     state.approvals().forget(&session);
-    Ok(())
 }
 
 fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {

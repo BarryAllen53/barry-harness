@@ -1,3 +1,5 @@
+#![allow(clippy::needless_pass_by_value)]
+
 use std::path::{Path, PathBuf};
 
 use bh_config::{ProjectEntry, Settings};
@@ -121,14 +123,14 @@ pub fn create(
     let id = store.new_session_id();
     store
         .create_session(&id, "New session", project.as_deref())
-        .map_err(store_error)?;
+        .map_err(|error| store_error(&error))?;
     load(store, &id)
 }
 
 pub fn load(store: &Store, id: &str) -> Result<SessionView, ErrorEnvelope> {
     store
         .view(id)
-        .map_err(store_error)?
+        .map_err(|error| store_error(&error))?
         .ok_or_else(|| invalid("This conversation no longer exists. Open a new one."))
 }
 
@@ -136,11 +138,11 @@ pub fn list(store: &Store, limit: u32) -> Result<Vec<SessionSummary>, ErrorEnvel
     let limit = usize::try_from(limit)
         .unwrap_or(LIST_LIMIT)
         .clamp(1, LIST_LIMIT);
-    store.list(limit).map_err(store_error)
+    store.list(limit).map_err(|error| store_error(&error))
 }
 
 pub fn delete(store: &Store, id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
-    store.delete(id).map_err(store_error)?;
+    store.delete(id).map_err(|error| store_error(&error))?;
     list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))
 }
 
@@ -156,9 +158,9 @@ pub fn bind_project(
     };
     store
         .set_project(id, project.as_deref())
-        .map_err(|error| match error {
+        .map_err(|error| match &error {
             StoreError::Query(_) => invalid("This conversation no longer exists. Open a new one."),
-            other => store_error(other),
+            StoreError::Open(_) => store_error(&error),
         })?;
     load(store, id)
 }
@@ -177,7 +179,7 @@ fn known_project<'a>(settings: &'a Settings, id: &str) -> Result<&'a ProjectEntr
     Ok(entry)
 }
 
-fn store_error(error: StoreError) -> ErrorEnvelope {
+fn store_error(error: &StoreError) -> ErrorEnvelope {
     envelope(
         ErrorCode::Internal,
         format!("The session store rejected the request: {error}"),
@@ -274,7 +276,7 @@ mod tests {
         let created = create(&store, &settings, None).unwrap();
         assert_eq!(list(&store, 10).unwrap().len(), 1);
         let remaining = delete(&store, &created.id).unwrap();
-        assert!(remaining.is_empty());
+        assert_eq!(remaining, Vec::new());
         std::fs::remove_file(path).ok();
     }
 

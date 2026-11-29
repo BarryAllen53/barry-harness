@@ -205,7 +205,7 @@ pub fn save(settings: &Settings) -> Result<(), String> {
 
 enum Stored {
     Missing,
-    Readable(Settings),
+    Readable(Box<Settings>),
     Unreadable(Option<Vec<u8>>),
 }
 
@@ -214,7 +214,7 @@ fn stored(path: &Path) -> Stored {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::Missing,
         Err(_) => Stored::Unreadable(None),
         Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(settings) => Stored::Readable(settings),
+            Ok(settings) => Stored::Readable(Box::new(settings)),
             Err(_) => Stored::Unreadable(Some(bytes)),
         },
     }
@@ -228,8 +228,7 @@ fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<PathBuf, String> {
     if fs::rename(path, &kept).is_ok() {
         return Ok(kept);
     }
-    let bytes =
-        bytes.ok_or_else(|| format!("{} cannot be read or set aside", path.display()))?;
+    let bytes = bytes.ok_or_else(|| format!("{} cannot be read or set aside", path.display()))?;
     fs::write(&kept, bytes)
         .map_err(|error| format!("cannot keep a copy of {}: {error}", path.display()))?;
     Ok(kept)
