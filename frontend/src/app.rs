@@ -30,6 +30,7 @@ struct Chat {
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
     turn: StoredValue<u64>,
+    loading: StoredValue<bool>,
     announcements: Announcements,
 }
 
@@ -40,7 +41,7 @@ impl Chat {
     }
 
     fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
-        if self.generating.get_untracked() {
+        if self.generating.get_untracked() || self.loading.get_value() {
             return false;
         }
         let Some(session) = session else {
@@ -121,6 +122,7 @@ impl Chat {
     }
 
     fn leave(self) {
+        self.loading.set_value(true);
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
         self.generating.set(false);
@@ -241,6 +243,7 @@ pub fn App() -> impl IntoView {
         generating: RwSignal::new(false),
         next_id: StoredValue::new(0),
         turn: StoredValue::new(0),
+        loading: StoredValue::new(false),
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
@@ -273,6 +276,7 @@ pub fn App() -> impl IntoView {
         });
     };
     refresh_sessions();
+    let loads = StoredValue::new(0_u64);
     Effect::new(move || match route.get() {
         Route::Root => {
             spawn_local(async move {
@@ -304,11 +308,14 @@ pub fn App() -> impl IntoView {
                 }
                 chat.leave();
                 session_project.set(None);
+                loads.update_value(|load| *load += 1);
+                let load = loads.get_value();
                 spawn_local(async move {
                     let loaded = ipc::session_load(&id).await;
-                    if active.get_untracked().as_deref() != Some(id.as_str()) {
+                    if loads.get_value() != load {
                         return;
                     }
+                    chat.loading.set_value(false);
                     match loaded {
                         Ok(view) => {
                             session_project.set(view.project.clone());
