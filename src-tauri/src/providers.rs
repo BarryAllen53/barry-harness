@@ -13,7 +13,9 @@ use bh_config::Settings;
 use bh_gemini::{GeminiConfig, GeminiProvider};
 use bh_openai::{OpenAiConfig, OpenAiProvider};
 use bh_provider::{ApiKey, Provider};
-use bh_types::{ErrorCode, ProviderGroup, ProviderSpec, UserAction, ipc::ErrorEnvelope};
+use bh_types::{
+    ErrorCode, ModelSource, ProviderGroup, ProviderSpec, UserAction, ipc::ErrorEnvelope,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -374,7 +376,7 @@ fn provider_key(
     }
 }
 
-fn environment_key(name: &str) -> Option<String> {
+pub fn environment_key(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|key| key.trim().to_owned())
@@ -560,6 +562,9 @@ fn prepare(mut spec: ProviderSpec, settings: &Settings) -> Result<ProviderSpec, 
     spec.credential_key.clone_from(&spec.id);
     spec.name = spec.name.trim().to_owned();
     spec.base_url = spec.base_url.trim().to_owned();
+    if matches!(spec.models, ModelSource::Live { .. }) {
+        spec.static_models.clear();
+    }
     if spec.name.is_empty() {
         return Err(settings_error("Give the provider a name."));
     }
@@ -761,7 +766,7 @@ mod tests {
             auth: AuthStyle::Bearer,
             extra_headers: Vec::new(),
             models: ModelSource::Static,
-            fallback_models: Vec::new(),
+            static_models: Vec::new(),
             models_dev_key: None,
             reasoning: ReasoningStyle::None,
             reasoning_delta_fields: Vec::new(),
@@ -830,6 +835,26 @@ mod tests {
         let mut preset = custom_base();
         preset.id = "openrouter".to_owned();
         assert!(prepare(preset, &Settings::default()).is_err());
+    }
+
+    #[test]
+    fn typed_model_ids_are_kept_only_for_a_provider_without_a_list_path() {
+        let typed = vec!["own-model".to_owned()];
+        let mut fixed = custom_base();
+        fixed.static_models.clone_from(&typed);
+        let prepared = prepare(fixed, &Settings::default()).expect("a static provider is accepted");
+        assert_eq!(prepared.static_models, typed);
+        let mut listed = custom_base();
+        listed.static_models = typed;
+        listed.models = ModelSource::Live {
+            path: "/models".to_owned(),
+            list_key: "data".to_owned(),
+            id_key: "id".to_owned(),
+            label_key: None,
+        };
+        let prepared =
+            prepare(listed, &Settings::default()).expect("a listed provider is accepted");
+        assert_eq!(prepared.static_models, Vec::<String>::new());
     }
 
     #[test]

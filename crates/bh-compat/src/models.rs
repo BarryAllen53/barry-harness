@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use bh_provider::{
-    ProviderError,
+    ProviderError, TimeoutPhase,
     http::{bearer_header, client_builder, read_limited, sensitive_header, validate_base_url},
+    parse_retry_after, redact_secrets,
 };
-use bh_types::{AuthStyle, ModelSource, Protocol, ProviderSpec};
+use bh_types::{AuthStyle, ErrorCode, ModelSource, Protocol, ProviderSpec};
 use reqwest::{
     Url,
-    header::{HeaderMap, HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
 };
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -82,43 +83,55 @@ pub async fn list_models(
         label_key,
     } = &spec.models
     else {
-        return Ok(static_models(spec));
+        return Ok(typed_models(spec));
     };
-    let Some(url) = spec
+    let url = spec
         .models_url
         .as_deref()
         .and_then(|listed| Url::parse(listed).ok())
         .or_else(|| models_url(&spec.base_url, path))
-    else {
-        tracing::warn!(provider = %spec.id, "the model list URL cannot be built");
-        return Ok(static_models(spec));
-    };
-    let Ok(client) = client_builder(&url, CONNECT_TIMEOUT)
+        .ok_or_else(|| ProviderError::InvalidRequest {
+            reason: "the model list address cannot be built".to_owned(),
+        })?;
+    let client = client_builder(&url, CONNECT_TIMEOUT)
         .timeout(CLIENT_TIMEOUT)
         .build()
-    else {
-        tracing::warn!(provider = %spec.id, "the model list client could not start");
-        return Ok(static_models(spec));
-    };
-    let request = client.get(url).headers(headers(spec, key));
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(error) => {
+        .map_err(|error| ProviderError::Transport {
+            message: redact_secrets(&error.without_url().to_string()),
+        })?;
+    let response = client
+        .get(url)
+        .headers(headers(spec, key))
+        .send()
+        .await
+        .map_err(|error| {
+            let error = request_failure(error);
             tracing::warn!(
                 provider = %spec.id,
-                error = %error.without_url(),
+                %error,
                 "the model list request failed"
             );
-            return Ok(static_models(spec));
-        }
-    };
-    if !response.status().is_success() {
+            error
+        })?;
+    let status = response.status();
+    if !status.is_success() {
         tracing::warn!(
             provider = %spec.id,
-            status = %response.status(),
+            status = %status,
             "the model list request was refused"
         );
-        return Ok(static_models(spec));
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
+        let body = read_limited(response, BODY_LIMIT, BODY_TIMEOUT).await;
+        return Err(ProviderError::http(
+            status.as_u16(),
+            &body,
+            None,
+            retry_after,
+        ));
     }
     let body = read_limited(response, BODY_LIMIT, BODY_TIMEOUT).await;
     let required_api = spec
@@ -132,13 +145,51 @@ pub async fn list_models(
         label_key.as_deref(),
         required_api,
         routable_only,
-    );
+    )
+    .inspect_err(|_| {
+        tracing::warn!(provider = %spec.id, "the model list answer could not be read");
+    })?;
     remember_apis(&spec.id, &parsed);
     if parsed.is_empty() {
         tracing::warn!(provider = %spec.id, "the model list was empty");
-        return Ok(static_models(spec));
+        return Err(no_models());
     }
     Ok(parsed)
+}
+
+fn no_models() -> ProviderError {
+    ProviderError::Reported {
+        code: ErrorCode::ModelUnavailable,
+        message: "the provider lists no models this key can use".to_owned(),
+    }
+}
+
+pub fn lists_no_models(error: &ProviderError) -> bool {
+    matches!(
+        error,
+        ProviderError::Reported {
+            code: ErrorCode::ModelUnavailable,
+            ..
+        }
+    )
+}
+
+fn request_failure(error: reqwest::Error) -> ProviderError {
+    if error.is_timeout() {
+        ProviderError::Timeout {
+            phase: TimeoutPhase::FirstEvent,
+        }
+    } else {
+        ProviderError::Transport {
+            message: redact_secrets(&error.without_url().to_string()),
+        }
+    }
+}
+
+fn unreadable(message: &str) -> ProviderError {
+    ProviderError::Protocol {
+        message: message.to_owned(),
+    }
 }
 
 static LEARNED: std::sync::Mutex<
@@ -328,14 +379,14 @@ fn parse(
     label_key: Option<&str>,
     required_api: Option<&str>,
     routable_only: bool,
-) -> Vec<ListedModel> {
-    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    let Some(items) = body.get(list_key).and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    items
+) -> Result<Vec<ListedModel>, ProviderError> {
+    let body = serde_json::from_slice::<serde_json::Value>(body)
+        .map_err(|_| unreadable("the model list answer is not JSON"))?;
+    let items = body
+        .get(list_key)
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| unreadable("the model list answer holds no list of models"))?;
+    Ok(items
         .iter()
         .filter(|item| is_chat_entry(item))
         .filter(|item| required_api.is_none_or(|required| served_here(item, required)))
@@ -366,7 +417,7 @@ fn parse(
                 free: is_free(item),
             })
         })
-        .collect()
+        .collect())
 }
 
 fn is_free(item: &serde_json::Value) -> bool {
@@ -382,8 +433,8 @@ fn is_free(item: &serde_json::Value) -> bool {
     costs_nothing("input") && costs_nothing("output")
 }
 
-fn static_models(spec: &ProviderSpec) -> Vec<ListedModel> {
-    spec.fallback_models
+fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
+    spec.static_models
         .iter()
         .map(|id| ListedModel {
             id: id.clone(),
@@ -436,15 +487,18 @@ fn efforts_of(item: &serde_json::Value) -> Vec<String> {
 mod tests {
     use std::time::Duration;
 
-    use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+    use bh_provider::ProviderError;
+    use bh_types::{
+        AuthStyle, ErrorCode, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle,
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
 
-    use super::{ListedModel, list_models};
+    use super::{ListedModel, list_models, lists_no_models};
 
-    fn spec(base_url: &str, models: ModelSource, fallback: &[&str]) -> ProviderSpec {
+    fn spec(base_url: &str, models: ModelSource, typed: &[&str]) -> ProviderSpec {
         ProviderSpec {
             id: "example".to_owned(),
             name: "Example".to_owned(),
@@ -454,7 +508,7 @@ mod tests {
             auth: AuthStyle::Bearer,
             extra_headers: Vec::new(),
             models,
-            fallback_models: fallback.iter().map(|id| (*id).to_owned()).collect(),
+            static_models: typed.iter().map(|id| (*id).to_owned()).collect(),
             models_dev_key: None,
             reasoning: ReasoningStyle::None,
             reasoning_delta_fields: Vec::new(),
@@ -480,7 +534,11 @@ mod tests {
         }
     }
 
-    async fn serve(response: &'static str) -> String {
+    async fn answer(status: &str, body: &str) -> String {
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -493,13 +551,17 @@ mod tests {
         base
     }
 
+    async fn failure(status: &str, body: &str) -> ProviderError {
+        let base = answer(status, body).await;
+        list_models(&spec(&base, live(), &["typed-model"]), Some("sk-1"))
+            .await
+            .expect_err("a live list that fails is an error")
+    }
+
     #[tokio::test]
-    async fn a_live_list_is_read_from_the_spec_keys() {
-        let base = serve(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 55\r\n\r\n{\"data\":[{\"id\":\"a-model\",\"name\":\"A Model\"}]}",
-        )
-        .await;
-        let listed = list_models(&spec(&base, live(), &["fallback"]), Some("sk-1"))
+    async fn a_live_list_is_read_from_the_spec_keys_and_ignores_typed_ids() {
+        let base = answer("200 OK", r#"{"data":[{"id":"a-model","name":"A Model"}]}"#).await;
+        let listed = list_models(&spec(&base, live(), &["typed-model"]), Some("sk-1"))
             .await
             .expect("a live list is read");
         assert_eq!(
@@ -547,7 +609,8 @@ mod tests {
             None,
             None,
             false,
-        );
+        )
+        .unwrap();
         let free: Vec<(&str, bool)> = listed
             .iter()
             .map(|model| (model.id.as_str(), model.free))
@@ -565,21 +628,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refused_or_unreadable_list_falls_back_to_the_static_models() {
-        let refused =
-            serve("HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n").await;
-        let listed = list_models(&spec(&refused, live(), &["fallback"]), Some("sk-1"))
-            .await
-            .expect("a refused list falls back");
-        assert_eq!(listed[0].id, "fallback");
-        let html = serve(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 13\r\n\r\n<html></html>",
-        )
-        .await;
-        let listed = list_models(&spec(&html, live(), &["fallback"]), Some("sk-1"))
-            .await
-            .expect("an unreadable body falls back");
-        assert_eq!(listed[0].id, "fallback");
+    async fn a_refused_list_is_an_http_error_and_never_the_typed_ids() {
+        let outage = failure("500 Internal Server Error", "").await;
+        assert!(matches!(outage, ProviderError::Http { status: 500, .. }));
+        assert!(outage.is_retryable());
+        let unauthorized =
+            failure("401 Unauthorized", r#"{"error":"bad key sk-abcdef0123"}"#).await;
+        assert!(matches!(
+            unauthorized,
+            ProviderError::Http { status: 401, .. }
+        ));
+        assert_eq!(unauthorized.code(), ErrorCode::AuthInvalid);
+        assert!(!unauthorized.is_retryable());
+        assert!(!unauthorized.to_string().contains("sk-abcdef0123"));
+        let forbidden = failure("403 Forbidden", "{}").await;
+        assert_eq!(forbidden.code(), ErrorCode::PermissionDenied);
+        assert!(!forbidden.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_empty_list_is_an_error_of_its_own_kind() {
+        let html = failure("200 OK", "<html></html>").await;
+        assert!(matches!(html, ProviderError::Protocol { .. }));
+        assert!(!html.is_retryable());
+        assert!(!lists_no_models(&html));
+        let unlisted = failure("200 OK", r#"{"models":[]}"#).await;
+        assert!(matches!(unlisted, ProviderError::Protocol { .. }));
+        let empty = failure("200 OK", r#"{"data":[]}"#).await;
+        assert!(lists_no_models(&empty));
+        assert!(!empty.is_retryable());
+        let only_media = failure("200 OK", r#"{"data":[{"id":"text-embedding-3-small"}]}"#).await;
+        assert!(lists_no_models(&only_media));
     }
 
     #[test]
@@ -606,7 +685,8 @@ mod tests {
             Some("name"),
             None,
             false,
-        );
+        )
+        .unwrap();
         assert_eq!(listed[0].context_window, Some(1_000_000));
         assert_eq!(listed[0].max_output, Some(131_072));
         assert_eq!(listed[0].efforts, ["low", "high", "max"]);
@@ -638,15 +718,18 @@ mod tests {
             ]
         });
         let bytes = serde_json::to_vec(&body).unwrap();
-        let chat = super::parse(&bytes, "data", "id", None, Some("chat-completions"), false);
+        let parse = |required, routable| {
+            super::parse(&bytes, "data", "id", None, required, routable).unwrap()
+        };
+        let chat = parse(Some("chat-completions"), false);
         let ids: Vec<&str> = chat.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, ["glm-5.3", "no-metadata"]);
-        let messages = super::parse(&bytes, "data", "id", None, Some("messages"), false);
+        let messages = parse(Some("messages"), false);
         let ids: Vec<&str> = messages.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(ids, ["claude-sonnet-5-5", "no-metadata"]);
-        let unfiltered = super::parse(&bytes, "data", "id", None, None, false);
+        let unfiltered = parse(None, false);
         assert_eq!(unfiltered.len(), 5);
-        let routable = super::parse(&bytes, "data", "id", None, None, true);
+        let routable = parse(None, true);
         let ids: Vec<&str> = routable.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -655,7 +738,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_static_source_never_opens_a_request() {
+    async fn a_static_source_returns_its_typed_ids_without_a_request() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let listed = list_models(&spec(&base, ModelSource::Static, &["only-model"]), None)
@@ -667,13 +750,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_host_falls_back() {
+    async fn an_unreachable_host_is_a_retryable_transport_error_without_its_address() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let base = format!("http://{address}");
         drop(listener);
-        let listed = list_models(&spec(&base, live(), &["fallback"]), Some("sk-1"))
+        let error = list_models(&spec(&base, live(), &["typed-model"]), Some("sk-1"))
             .await
-            .expect("an unreachable host falls back");
-        assert_eq!(listed[0].id, "fallback");
+            .expect_err("an unreachable host is an error");
+        assert!(matches!(error, ProviderError::Transport { .. }));
+        assert!(error.is_retryable());
+        assert!(!error.to_string().contains(&address.to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_times_out_is_a_retryable_timeout() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/models", listener.local_addr().unwrap());
+        let silent = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(socket);
+        });
+        let error = reqwest::Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .expect_err("a silent server times out");
+        let mapped = super::request_failure(error);
+        assert!(matches!(mapped, ProviderError::Timeout { .. }));
+        assert!(mapped.is_retryable());
+        silent.abort();
     }
 }

@@ -21,6 +21,12 @@ pub struct StoredModel {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub max_output: Option<u32>,
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub free: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +126,9 @@ mod tests {
             efforts: vec!["none".to_owned(), "high".to_owned()],
             context_window: Some(200_000),
             max_output: Some(64_000),
+            family: Some("Claude".to_owned()),
+            group: Some("lab".to_owned()),
+            free: false,
         }
     }
 

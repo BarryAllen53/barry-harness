@@ -23,7 +23,7 @@ fn gateway(id: &str, name: &str, base_url: &str) -> ProviderSpec {
         auth: AuthStyle::Bearer,
         extra_headers: Vec::new(),
         models: live(),
-        fallback_models: Vec::new(),
+        static_models: Vec::new(),
         models_dev_key: None,
         reasoning: ReasoningStyle::None,
         reasoning_delta_fields: Vec::new(),
@@ -60,11 +60,6 @@ fn catalog(mut spec: ProviderSpec, key: &str) -> ProviderSpec {
 
 fn notes(mut spec: ProviderSpec, url: &str) -> ProviderSpec {
     spec.notes_url = Some(url.to_owned());
-    spec
-}
-
-fn fallback(mut spec: ProviderSpec, models: &[&str]) -> ProviderSpec {
-    spec.fallback_models = models.iter().map(|id| (*id).to_owned()).collect();
     spec
 }
 
@@ -138,18 +133,15 @@ fn gateways() -> Vec<ProviderSpec> {
             "https://console.groq.com/docs",
         ),
         notes(
-            fallback(
-                reasoning_delta(
-                    catalog(
-                        env(
-                            gateway("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
-                            "DEEPSEEK_API_KEY",
-                        ),
-                        "deepseek",
+            reasoning_delta(
+                catalog(
+                    env(
+                        gateway("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
+                        "DEEPSEEK_API_KEY",
                     ),
-                    "reasoning_content",
+                    "deepseek",
                 ),
-                &["deepseek-chat", "deepseek-reasoner"],
+                "reasoning_content",
             ),
             "https://api-docs.deepseek.com",
         ),
@@ -273,10 +265,7 @@ fn open_kodo() -> Vec<ProviderSpec> {
 fn locals() -> Vec<ProviderSpec> {
     vec![
         notes(
-            fallback(
-                local("ollama", "Ollama", "http://127.0.0.1:11434/v1"),
-                &["llama3.2"],
-            ),
+            local("ollama", "Ollama", "http://127.0.0.1:11434/v1"),
             "https://github.com/ollama/ollama/blob/main/docs/openai.md",
         ),
         notes(
@@ -300,7 +289,7 @@ pub fn free_model_note(provider: &str) -> Option<&'static str> {
 mod tests {
     use std::collections::HashSet;
 
-    use bh_types::{AuthStyle, ProviderGroup};
+    use bh_types::{AuthStyle, ModelSource, ProviderGroup};
 
     use super::{find, ready};
 
@@ -309,6 +298,18 @@ mod tests {
         for spec in ready() {
             spec.validate()
                 .unwrap_or_else(|error| panic!("{}: {error}", spec.id));
+        }
+    }
+
+    #[test]
+    fn every_preset_lists_its_models_live_and_carries_no_typed_ids() {
+        for spec in ready() {
+            assert!(
+                matches!(spec.models, ModelSource::Live { .. }),
+                "{}",
+                spec.id
+            );
+            assert!(spec.static_models.is_empty(), "{}", spec.id);
         }
     }
 

@@ -7,7 +7,7 @@ use bh_auth::CompatCredential;
 use bh_types::{AuthStyle, ProviderSpec};
 
 pub use build::build;
-pub use models::{ListedModel, family_of, list_models};
+pub use models::{ListedModel, family_of, list_models, lists_no_models};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyState {
@@ -57,7 +57,7 @@ mod tests {
             auth: AuthStyle::Bearer,
             extra_headers: Vec::new(),
             models: bh_types::ModelSource::Static,
-            fallback_models: Vec::new(),
+            static_models: Vec::new(),
             models_dev_key: None,
             reasoning: bh_types::ReasoningStyle::None,
             reasoning_delta_fields: Vec::new(),

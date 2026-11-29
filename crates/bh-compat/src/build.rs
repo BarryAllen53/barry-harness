@@ -228,7 +228,7 @@ mod tests {
             auth,
             extra_headers: Vec::new(),
             models: ModelSource::Static,
-            fallback_models: vec!["a-model".to_owned()],
+            static_models: vec!["a-model".to_owned()],
             models_dev_key: None,
             reasoning: ReasoningStyle::None,
             reasoning_delta_fields: Vec::new(),

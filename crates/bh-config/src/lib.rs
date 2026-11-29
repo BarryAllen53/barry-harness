@@ -463,4 +463,56 @@ mod tests {
         assert_eq!(load_from(&path).settings, written);
         std::fs::remove_dir_all(directory).ok();
     }
+
+    #[test]
+    fn a_settings_file_with_the_old_fallback_models_field_still_loads() {
+        let directory = scratch("fallback-models");
+        let path = directory.join("settings.json");
+        let provider = |id: &str, models: serde_json::Value| {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+                "group": "custom",
+                "base_url": "https://api.example.com/v1",
+                "protocol": "openai_chat",
+                "auth": { "kind": "bearer" },
+                "models": models,
+                "fallback_models": ["typed-model"],
+                "credential_key": id
+            })
+        };
+        let file = serde_json::json!({
+            "version": 1,
+            "provider": "anthropic",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+            "system_prompt": "",
+            "font_scale": 1.0,
+            "theme": "system",
+            "permission_mode": "ask",
+            "custom_providers": [
+                provider("typed", serde_json::json!({ "kind": "static" })),
+                provider("listed", serde_json::json!({
+                    "kind": "live", "path": "/models", "list_key": "data", "id_key": "id"
+                }))
+            ]
+        });
+        std::fs::write(&path, file.to_string()).unwrap();
+        let loaded = load_from(&path);
+        assert!(!loaded.unread);
+        let ids: Vec<(&str, &[String])> = loaded
+            .settings
+            .custom_providers
+            .iter()
+            .map(|spec| (spec.id.as_str(), spec.static_models.as_slice()))
+            .collect();
+        let typed = ["typed-model".to_owned()];
+        assert_eq!(ids, [("typed", &typed[..]), ("listed", &typed[..])]);
+        save_to(&path, &loaded.settings, false).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"static_models\""));
+        assert!(!saved.contains("fallback_models"));
+        assert_eq!(load_from(&path).settings, loaded.settings);
+        std::fs::remove_dir_all(directory).ok();
+    }
 }

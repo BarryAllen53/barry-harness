@@ -1,6 +1,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 mod accounts;
+mod compatible;
 mod disk;
 mod fetch;
 mod public;
@@ -14,7 +15,9 @@ mod test_server;
 use std::time::Duration;
 
 use bh_antigravity::{AntigravityConfig, AntigravityProvider, CatalogModel};
-use bh_auth::{Credential, FingerprintSalt, Mode, ProviderId, account_fingerprint};
+use bh_auth::{
+    Credential, FingerprintSalt, Mode, ProviderId, account_fingerprint, compatible_fingerprint,
+};
 use bh_compat::{KeyState, ListedModel, family_of, presets};
 use bh_config::{ProjectEntry, Settings};
 use bh_types::{
@@ -135,12 +138,18 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
     }
 }
 
-fn restored_model(provider: &str, stored: StoredModel) -> ModelInfo {
+fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
+    let provider = target.provider.as_str();
+    let family = stored
+        .family
+        .unwrap_or_else(|| family_of(&stored.id).to_owned());
     ModelInfo {
         provider: provider.to_owned(),
-        provider_name: built_in_name(provider),
-        group: group_for(provider).to_owned(),
-        family: family_of(&stored.id).to_owned(),
+        provider_name: target.name.clone(),
+        group: stored
+            .group
+            .unwrap_or_else(|| group_for(provider).to_owned()),
+        family,
         efforts: if stored.efforts.is_empty() {
             efforts_for(provider)
         } else {
@@ -150,8 +159,8 @@ fn restored_model(provider: &str, stored: StoredModel) -> ModelInfo {
         label: stored.label,
         context_window: stored.context_window,
         max_output: stored.max_output,
-        free: false,
-        note: None,
+        free: stored.free,
+        note: note_for(provider, stored.free),
         stale: false,
     }
 }
@@ -235,56 +244,42 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
     }
 }
 
-async fn compatible_models(
-    app: &AppHandle,
-    state: &AppState,
-    spec: &ProviderSpec,
-) -> Result<Vec<ModelInfo>, Failure> {
-    let credential_key = spec.credential_key.clone();
-    let stored = off_thread(app, move |state| state.store().get_compat(&credential_key))
-        .await
-        .map_err(|error| unreadable_credentials(&error))?
+fn compatible_key(state: &AppState, spec: &ProviderSpec) -> Result<Option<String>, Failure> {
+    let stored = state
+        .store()
+        .get_compat(&spec.credential_key)
         .inspect_err(|error| {
             tracing::warn!(provider = %spec.id, kind = ?error.kind, "the stored key could not be read");
         })
         .ok()
         .flatten();
-    let key = match bh_compat::key_for(spec, stored.as_ref()) {
-        KeyState::Usable(key) => Some(key),
-        KeyState::NotNeeded => None,
-        KeyState::Missing => spec
-            .env_var
-            .as_deref()
-            .and_then(|name| std::env::var(name).ok())
-            .map(|key| key.trim().to_owned())
-            .filter(|key| !key.is_empty()),
+    match bh_compat::key_for(spec, stored.as_ref()) {
+        KeyState::Usable(key) => Ok(Some(key)),
+        KeyState::NotNeeded => Ok(None),
+        KeyState::Missing => Ok(spec.env_var.as_deref().and_then(providers::environment_key)),
         KeyState::WrongOrigin => {
             tracing::warn!(
                 provider = %spec.id,
                 "the stored key belongs to another host, so this provider has no models"
             );
-            return Err(Failure::Failed(format!(
+            Err(Failure::Failed(format!(
                 "The saved key for {} belongs to another host. Save the key again.",
                 spec.name
-            )));
+            )))
         }
-    };
-    let listed = bh_compat::list_models(spec, key.as_deref())
-        .await
-        .map_err(|error| {
-            tracing::warn!(provider = %spec.id, error = %error, "the model list failed");
-            Failure::Failed(format!("{} could not list models.", spec.name))
-        })?;
-    let efforts = compatible_efforts(spec);
-    let mut models: Vec<ModelInfo> = listed
-        .into_iter()
-        .map(|model| listed_model_info(spec, &efforts, model))
-        .collect();
-    if models.is_empty() {
-        return Err(Failure::Failed(format!("{} listed no models.", spec.name)));
     }
-    if let Some(dev_key) = &spec.models_dev_key
-        && let Some(catalog) = state.catalog().accounts.public().await
+}
+
+async fn compatible_models(
+    state: &AppState,
+    spec: &ProviderSpec,
+    key: Option<&str>,
+) -> Result<Vec<ModelInfo>, Failure> {
+    let accounts = &state.catalog().accounts;
+    let mut models = compatible::models(spec, key, accounts.retry()).await?;
+    if !models.is_empty()
+        && let Some(dev_key) = &spec.models_dev_key
+        && let Some(catalog) = accounts.public().await
     {
         public::enrich(&mut models, &catalog, dev_key);
     }
@@ -294,7 +289,10 @@ async fn compatible_models(
 #[derive(Clone)]
 enum Source {
     Account(ProviderId),
-    Compatible(Box<ProviderSpec>),
+    Compatible {
+        spec: Box<ProviderSpec>,
+        key: Result<Option<String>, Failure>,
+    },
 }
 
 const BUILT_IN_ACCOUNTS: [ProviderId; 3] = [
@@ -344,13 +342,25 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
         })
         .collect();
     active.extend(compatible_specs(state, &settings).into_iter().map(|spec| {
+        let key = compatible_key(state, &spec);
+        let account = key.as_ref().ok().map(|key| {
+            compatible_fingerprint(
+                &state.catalog().salt,
+                &spec.id,
+                &spec.base_url,
+                key.as_deref(),
+            )
+        });
         (
             Target {
                 provider: spec.id.clone(),
                 name: spec.name.clone(),
-                account: None,
+                account,
             },
-            Source::Compatible(Box::new(spec)),
+            Source::Compatible {
+                spec: Box::new(spec),
+                key,
+            },
         )
     }));
     active
@@ -369,7 +379,12 @@ fn unreadable_credentials(error: &tauri::Error) -> Failure {
     Failure::Failed("The saved credentials could not be read.".to_owned())
 }
 
-async fn fetch(app: &AppHandle, state: &AppState, source: &Source) -> Result<Listing, Failure> {
+async fn fetch(
+    app: &AppHandle,
+    state: &AppState,
+    target: &Target,
+    source: &Source,
+) -> Result<Listing, Failure> {
     match source {
         Source::Account(provider) => {
             let id = *provider;
@@ -393,7 +408,14 @@ async fn fetch(app: &AppHandle, state: &AppState, source: &Source) -> Result<Lis
                 notice: listed.notice.map(str::to_owned),
             })
         }
-        Source::Compatible(spec) => compatible_models(app, state, spec).await.map(Listing::of),
+        Source::Compatible { spec, key } => {
+            let key = key.clone()?;
+            Ok(Listing {
+                models: compatible_models(state, spec, key.as_deref()).await?,
+                account: target.account.clone(),
+                notice: None,
+            })
+        }
     }
 }
 
@@ -419,7 +441,7 @@ fn spawn_refresh(app: &AppHandle, target: Target, source: Source, claim: Claim) 
         let changed = state
             .catalog()
             .registry
-            .refresh(&target, claim, fetch(&app, state, &source))
+            .refresh(&target, claim, fetch(&app, state, &target, &source))
             .await;
         if changed && let Err(error) = app.emit(MODELS_CHANGED, &target.provider) {
             tracing::warn!(%error, "the model list change could not be announced");
@@ -662,7 +684,7 @@ mod tests {
             auth: AuthStyle::Bearer,
             extra_headers: Vec::new(),
             models: ModelSource::Static,
-            fallback_models: Vec::new(),
+            static_models: Vec::new(),
             models_dev_key: None,
             reasoning,
             reasoning_delta_fields: Vec::new(),

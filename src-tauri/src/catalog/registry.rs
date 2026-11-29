@@ -51,16 +51,6 @@ pub struct Listing {
     pub notice: Option<String>,
 }
 
-impl Listing {
-    pub fn of(models: Vec<ModelInfo>) -> Self {
-        Self {
-            models,
-            account: None,
-            notice: None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub provider: String,
@@ -170,6 +160,9 @@ fn stored(model: &ModelInfo) -> StoredModel {
         efforts: model.efforts.clone(),
         context_window: model.context_window,
         max_output: model.max_output,
+        family: Some(model.family.clone()),
+        group: Some(model.group.clone()),
+        free: model.free,
     }
 }
 
@@ -194,7 +187,7 @@ impl Registry {
             .map_or_default(|stored| {
                 stored
                     .into_iter()
-                    .map(|model| super::restored_model(&target.provider, model))
+                    .map(|model| super::restored_model(target, model))
                     .collect()
             });
         let state = if models.is_empty() {
@@ -401,6 +394,14 @@ mod tests {
         }
     }
 
+    fn unowned(models: Vec<ModelInfo>) -> Listing {
+        Listing {
+            models,
+            account: None,
+            notice: None,
+        }
+    }
+
     fn named(provider: &str) -> Target {
         Target {
             provider: provider.to_owned(),
@@ -429,7 +430,7 @@ mod tests {
                 let changed = registry
                     .refresh(&target, claim, async move {
                         tokio::time::sleep(delay).await;
-                        Ok(Listing::of(vec![listed("model-a", None)]))
+                        Ok(unowned(vec![listed("model-a", None)]))
                     })
                     .await;
                 if changed {
@@ -473,13 +474,13 @@ mod tests {
         let registry = Registry::new(DiskCache::new(scratch.cache_file()));
         let target = named("p0");
         let first = refresh(&registry, &target, async {
-            Ok(Listing::of(vec![listed("model-a", None)]))
+            Ok(unowned(vec![listed("model-a", None)]))
         })
         .await;
         assert!(first);
         registry.expire(None);
         let again = refresh(&registry, &target, async {
-            Ok(Listing::of(vec![listed("model-a", None)]))
+            Ok(unowned(vec![listed("model-a", None)]))
         })
         .await;
         assert!(!again);
@@ -506,7 +507,7 @@ mod tests {
                 registry
                     .refresh(&target, claim, async {
                         tokio::time::sleep(Duration::from_millis(20)).await;
-                        Ok(Listing::of(vec![listed("model-a", None)]))
+                        Ok(unowned(vec![listed("model-a", None)]))
                     })
                     .await
             })
@@ -530,7 +531,7 @@ mod tests {
         registry.invalidate("p0");
         let changed = registry
             .refresh(&target, claim, async {
-                Ok(Listing::of(vec![listed("model-a", None)]))
+                Ok(unowned(vec![listed("model-a", None)]))
             })
             .await;
         assert!(!changed);
@@ -684,7 +685,7 @@ mod tests {
             account: None,
         };
         refresh(&registry, &compatible, async {
-            Ok(Listing::of(vec![listed("model-a", None)]))
+            Ok(unowned(vec![listed("model-a", None)]))
         })
         .await;
         assert_eq!(registry.view(&compatible).status.state, ListState::Ok);

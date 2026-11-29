@@ -46,8 +46,8 @@ pub struct ProviderSpec {
     #[serde(default)]
     pub extra_headers: Vec<(String, String)>,
     pub models: ModelSource,
-    #[serde(default)]
-    pub fallback_models: Vec<String>,
+    #[serde(default, alias = "fallback_models")]
+    pub static_models: Vec<String>,
     #[serde(default)]
     pub models_dev_key: Option<String>,
     #[serde(default)]

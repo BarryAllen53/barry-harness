@@ -616,9 +616,8 @@ pub async fn providers_list() -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
 pub async fn custom_provider_save(
     draft: &CustomProviderDraft,
 ) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
-    let models = if draft.models_path.trim().is_empty() {
-        serde_json::json!({ "kind": "static" })
-    } else {
+    let listed = !draft.models_path.trim().is_empty();
+    let models = if listed {
         serde_json::json!({
             "kind": "live",
             "path": draft.models_path.trim(),
@@ -626,6 +625,8 @@ pub async fn custom_provider_save(
             "id_key": "id",
             "label_key": "name"
         })
+    } else {
+        serde_json::json!({ "kind": "static" })
     };
     let auth = match draft.auth.as_str() {
         "header" => serde_json::json!({ "kind": "header", "name": draft.auth_header.trim() }),
@@ -633,13 +634,17 @@ pub async fn custom_provider_save(
         "none" => serde_json::json!({ "kind": "none" }),
         _ => serde_json::json!({ "kind": "bearer" }),
     };
-    let fallback: Vec<String> = draft
-        .model_ids
-        .split(',')
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let typed: Vec<String> = if listed {
+        Vec::new()
+    } else {
+        draft
+            .model_ids
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     let spec = serde_json::json!({
         "id": draft.id.trim(),
         "name": draft.name.trim(),
@@ -649,7 +654,7 @@ pub async fn custom_provider_save(
         "auth": auth,
         "extra_headers": [],
         "models": models,
-        "fallback_models": fallback,
+        "static_models": typed,
         "models_dev_key": serde_json::Value::Null,
         "reasoning": { "kind": "none" },
         "reasoning_delta_fields": [],

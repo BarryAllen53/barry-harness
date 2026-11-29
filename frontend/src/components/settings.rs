@@ -640,7 +640,7 @@ pub fn SettingsView(
                                     />
                                 </label>
                                 <label class="field">
-                                    <span>"Model ids, comma separated"</span>
+                                    <span>"Model ids, comma separated, when there is no list path"</span>
                                     <input
                                         type="text"
                                         autocomplete="off"

@@ -108,6 +108,10 @@ impl Accounts {
         self.public.get(PUBLIC_PATIENCE).await
     }
 
+    pub fn retry(&self) -> &RetryPolicy {
+        &self.sources.retry
+    }
+
     pub async fn models(
         &self,
         refresher: &Refresher,
