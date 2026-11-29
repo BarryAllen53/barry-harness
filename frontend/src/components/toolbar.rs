@@ -29,15 +29,29 @@ const SHELLS: [(&str, &str); 5] = [
     ("bash", "Bash"),
 ];
 
-pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mut ipc::Settings)) {
-    let Some(mut current) = settings.get_untracked() else {
+fn persist(
+    settings: RwSignal<Option<ipc::Settings>>,
+    notice: RwSignal<Option<String>>,
+    apply: impl FnOnce(&mut ipc::Settings),
+) {
+    let Some(previous) = settings.get_untracked() else {
         return;
     };
+    let mut current = previous.clone();
     apply(&mut current);
     settings.set(Some(current.clone()));
     spawn_local(async move {
-        if let Ok(saved) = ipc::settings_set(&current).await {
-            settings.set(Some(saved));
+        match ipc::settings_set(&current).await {
+            Ok(saved) => {
+                notice.set(None);
+                settings.set(Some(saved));
+            }
+            Err(error) => {
+                if settings.get_untracked().as_ref() == Some(&current) {
+                    settings.set(Some(previous));
+                }
+                notice.set(Some(format!("Not saved: {}", error.message)));
+            }
         }
     });
 }
@@ -50,6 +64,7 @@ pub fn ComposerToolbar(
     on_open_settings: Callback<()>,
 ) -> impl IntoView {
     let models = catalog.models;
+    let notice = RwSignal::new(None::<String>);
     let effort = move || {
         settings.with(|current| {
             current
@@ -84,7 +99,7 @@ pub fn ComposerToolbar(
                 settings=settings
                 catalog=catalog
                 on_select=Callback::new(move |(provider, model): (String, String)| {
-                    persist(settings, move |current| {
+                    persist(settings, notice, move |current| {
                         current.provider = provider;
                         current.model = model;
                     });
@@ -97,7 +112,7 @@ pub fn ComposerToolbar(
                     prop:value=effort
                     on:change=move |event| {
                         let value = event_target_value(&event);
-                        persist(settings, move |current| current.effort = value);
+                        persist(settings, notice, move |current| current.effort = value);
                     }
                 >
                     {move || {
@@ -131,7 +146,7 @@ pub fn ComposerToolbar(
                     prop:value=permission
                     on:change=move |event| {
                         let value = event_target_value(&event);
-                        persist(settings, move |current| current.permission_mode = value);
+                        persist(settings, notice, move |current| current.permission_mode = value);
                     }
                 >
                     {PERMISSIONS
@@ -146,7 +161,7 @@ pub fn ComposerToolbar(
                     prop:value=shell
                     on:change=move |event| {
                         let value = event_target_value(&event);
-                        persist(settings, move |current| current.shell = value);
+                        persist(settings, notice, move |current| current.shell = value);
                     }
                 >
                     {SHELLS
@@ -161,11 +176,14 @@ pub fn ComposerToolbar(
                     prop:checked=auto_update
                     on:change=move |event| {
                         let value = event_target_checked(&event);
-                        persist(settings, move |current| current.auto_update = value);
+                        persist(settings, notice, move |current| current.auto_update = value);
                     }
                 />
                 <span>"Auto deps"</span>
             </label>
+            <p class="toolbar-notice" role="status">
+                {move || notice.get().unwrap_or_default()}
+            </p>
         </div>
     }
 }
