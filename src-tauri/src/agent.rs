@@ -17,6 +17,9 @@ use crate::{
 
 pub const MAX_ITERATIONS: usize = 50;
 pub const MAX_CALLS: usize = 100;
+const MALFORMED_ARGUMENTS: &str = "The arguments for this tool call were not a JSON object, so it was not run. Call the tool again with a JSON object.";
+const UNANSWERED_CALL: &str =
+    "The turn stopped before this tool call ran, so it produced no result.";
 
 pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
 
@@ -134,24 +137,30 @@ pub async fn run(
             };
         }
         let mut results = Vec::with_capacity(uses.len());
-        for call in uses {
+        let mut close = None;
+        for call in &uses {
             calls += 1;
             if calls > MAX_CALLS {
-                return stopped(
+                close = Some(failed(
                     agent,
-                    messages,
                     "This turn reached the tool call limit. Send a shorter request.",
-                );
+                ));
+                break;
             }
-            match execute_call(agent, &call, sink).await {
+            if outcome.malformed.contains(&call.call_id) {
+                results.push(result(call, MALFORMED_ARGUMENTS, true));
+                continue;
+            }
+            match execute_call(agent, call, sink).await {
                 CallOutcome::Result(block) => results.push(block),
                 CallOutcome::Stopped => {
-                    return AgentRun {
-                        messages,
-                        close: CloseReason::Cancelled,
-                    };
+                    close = Some(CloseReason::Cancelled);
+                    break;
                 }
             }
+        }
+        for call in &uses[results.len()..] {
+            results.push(result(call, UNANSWERED_CALL, true));
         }
         let results = Message {
             role: Role::User,
@@ -160,6 +169,9 @@ pub async fn run(
         };
         record(agent, &results);
         messages.push(results);
+        if let Some(close) = close {
+            return AgentRun { messages, close };
+        }
     }
     stopped(
         agent,
@@ -168,16 +180,20 @@ pub async fn run(
     )
 }
 
-fn stopped(agent: &Agent<'_>, messages: Vec<Message>, message: &str) -> AgentRun {
+fn failed(agent: &Agent<'_>, message: &str) -> CloseReason {
     tracing::warn!(
         correlation_id = agent.correlation,
         "the tool loop stopped early"
     );
+    CloseReason::Failed {
+        error: errors::invalid_request(message, agent.correlation),
+    }
+}
+
+fn stopped(agent: &Agent<'_>, messages: Vec<Message>, message: &str) -> AgentRun {
     AgentRun {
         messages,
-        close: CloseReason::Failed {
-            error: errors::invalid_request(message, agent.correlation),
-        },
+        close: failed(agent, message),
     }
 }
 
@@ -363,7 +379,7 @@ mod tests {
 
     struct Scripted {
         calls: AtomicUsize,
-        script: Box<dyn Fn(usize) -> Vec<ProviderEvent> + Send + Sync>,
+        script: Box<dyn Fn(usize) -> Vec<Result<ProviderEvent, ProviderError>> + Send + Sync>,
     }
 
     impl Provider for Scripted {
@@ -398,9 +414,7 @@ mod tests {
         ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
             let index = self.calls.fetch_add(1, Ordering::SeqCst);
             let events = (self.script)(index);
-            Box::pin(
-                async move { Ok(futures_util::stream::iter(events.into_iter().map(Ok)).boxed()) },
-            )
+            Box::pin(async move { Ok(futures_util::stream::iter(events).boxed()) })
         }
     }
 
@@ -474,6 +488,12 @@ mod tests {
     async fn run_with(
         script: impl Fn(usize) -> Vec<ProviderEvent> + Send + Sync + 'static,
     ) -> (AgentRun, usize, std::path::PathBuf) {
+        run_items(move |index| script(index).into_iter().map(Ok).collect()).await
+    }
+
+    async fn run_items(
+        script: impl Fn(usize) -> Vec<Result<ProviderEvent, ProviderError>> + Send + Sync + 'static,
+    ) -> (AgentRun, usize, std::path::PathBuf) {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         let provider = Scripted {
@@ -494,6 +514,53 @@ mod tests {
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
         (run, calls, root)
+    }
+
+    struct Cancelling(CancellationToken);
+
+    impl FrameSink for Cancelling {
+        fn send(&self, frame: bh_types::ipc::StreamFrame) -> Result<(), String> {
+            if matches!(frame, bh_types::ipc::StreamFrame::Approval { .. }) {
+                self.0.cancel();
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_turn_records_a_result_for_every_unanswered_call() {
+        let root = scratch();
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|_| {
+                vec![
+                    Ok(tool_event(0, "run_shell", r#"{"command":"echo one"}"#)),
+                    Ok(tool_event(1, "run_shell", r#"{"command":"echo two"}"#)),
+                    Ok(stop(bh_types::StopReason::ToolUse)),
+                ]
+            }),
+        };
+        let cancel = CancellationToken::new();
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: cancel.clone(),
+            correlation: "test",
+            store: None,
+        };
+        let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
+        assert!(matches!(run.close, CloseReason::Cancelled));
+        let results = &run.messages.last().unwrap().blocks;
+        assert_eq!(results.len(), 2);
+        for (index, block) in results.iter().enumerate() {
+            assert!(matches!(block, bh_types::ContentBlock::ToolResult(result)
+                if result.is_error && result.call_id.as_str() == format!("call-{index}")));
+        }
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]
@@ -546,6 +613,77 @@ mod tests {
         })
         .await;
         assert_eq!(calls, super::MAX_ITERATIONS);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn malformed_arguments_return_a_tool_error_and_keep_the_other_calls() {
+        let (run, calls, root) = run_items(|index| {
+            if index == 0 {
+                vec![
+                    Ok(ProviderEvent::BlockStart {
+                        index: 0,
+                        kind: bh_provider::BlockKind::ToolUse {
+                            call_id: ToolCallId::new("call-0"),
+                            name: "read_file".to_owned(),
+                        },
+                    }),
+                    Err(ProviderError::MalformedToolArguments {
+                        call_id: ToolCallId::new("call-0"),
+                        raw: "{bad".to_owned(),
+                    }),
+                    Ok(tool_event(1, "read_file", r#"{"path":"a.txt"}"#)),
+                    Ok(stop(bh_types::StopReason::ToolUse)),
+                ]
+            } else {
+                vec![
+                    Ok(text_event(0, "done")),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ]
+            }
+        })
+        .await;
+        assert_eq!(calls, 2);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        let uses: Vec<_> = run.messages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                bh_types::ContentBlock::ToolUse(call) => {
+                    Some((call.call_id.as_str(), call.arguments.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(uses, [("call-0", "{}"), ("call-1", r#"{"path":"a.txt"}"#)]);
+        let results: Vec<_> = run.messages[1]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                bh_types::ContentBlock::ToolResult(result) => {
+                    Some((result.call_id.as_str(), result.is_error))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("call-0", true), ("call-1", false)]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn malformed_arguments_for_an_unstarted_call_fail_the_turn() {
+        let (run, calls, root) = run_items(|_| {
+            vec![
+                Err(ProviderError::MalformedToolArguments {
+                    call_id: ToolCallId::new("unknown"),
+                    raw: "{bad".to_owned(),
+                }),
+                Ok(stop(bh_types::StopReason::ToolUse)),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 1);
         assert!(matches!(run.close, CloseReason::Failed { .. }));
         std::fs::remove_dir_all(root).ok();
     }

@@ -1,0 +1,767 @@
+use bh_provider::{
+    BlockKind, CachePlan, ProviderError, ProviderEvent, ProviderRequest, ReasoningConfig,
+    ReasoningDisplay, SseEvent,
+};
+use bh_types::{
+    ContentBlock, Effort, JsonText, Message, ModelRef, ProviderKind, ReasoningBlock, Role,
+    StopReason, SystemPrompt, TextBlock, ToolCallId, ToolOrigin, ToolResultBlock, ToolResultPart,
+    ToolSpec, ToolUseBlock,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    OpenAiConfig, OpenAiProtocol, OpenAiProvider,
+    chat_stream::ChatDecoder,
+    stream::{Decode, Item},
+};
+
+pub(super) fn request(messages: Vec<Message>) -> ProviderRequest {
+    ProviderRequest {
+        model: "model".to_owned(),
+        system: SystemPrompt::default(),
+        messages,
+        tools: vec![ToolSpec {
+            name: "read_file".to_owned(),
+            description: "Read a project file.".to_owned(),
+            input_schema: serde_json::value::to_raw_value(&json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"],
+                "additionalProperties": false
+            }))
+            .unwrap(),
+            origin: ToolOrigin::Builtin,
+        }],
+        max_output_tokens: 100,
+        reasoning: ReasoningConfig {
+            effort: Effort::None,
+            display: ReasoningDisplay::Summarized,
+        },
+        cache: CachePlan::default(),
+    }
+}
+
+fn provider() -> OpenAiProvider {
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.base_url = "http://127.0.0.1:1/v1".to_owned();
+    config.kind = ProviderKind::Compatible;
+    config.origin = Some("http://127.0.0.1:1".to_owned());
+    config.reasoning_delta_fields = vec!["reasoning_content".to_owned()];
+    OpenAiProvider::new(&config).unwrap()
+}
+
+fn encoded(messages: Vec<Message>) -> Value {
+    serde_json::from_slice(&provider().encode(&request(messages)).unwrap()).unwrap()
+}
+
+pub(super) fn message(role: Role, blocks: Vec<ContentBlock>) -> Message {
+    Message {
+        role,
+        blocks,
+        origin: None,
+    }
+}
+
+fn text(value: &str) -> ContentBlock {
+    ContentBlock::Text(TextBlock {
+        text: value.to_owned(),
+    })
+}
+
+pub(super) fn call(id: &str, arguments: &str) -> ContentBlock {
+    ContentBlock::ToolUse(ToolUseBlock {
+        call_id: ToolCallId::new(id),
+        name: "read_file".to_owned(),
+        arguments: JsonText::new(arguments.to_owned()).unwrap(),
+        provider_item_id: None,
+    })
+}
+
+pub(super) fn result(id: &str, value: &str) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock {
+        call_id: ToolCallId::new(id),
+        content: vec![ToolResultPart::Text {
+            text: value.to_owned(),
+        }],
+        is_error: false,
+    })
+}
+
+fn decoder() -> ChatDecoder {
+    ChatDecoder::new(
+        "model".to_owned(),
+        vec!["reasoning_content".to_owned()],
+        ProviderKind::Compatible,
+        Some("origin".to_owned()),
+    )
+}
+
+fn feed(decoder: &mut ChatDecoder, value: &Value) -> Vec<Item> {
+    decoder.decode(&SseEvent {
+        event: "message".to_owned(),
+        data: value.to_string(),
+    })
+}
+
+fn delta(decoder: &mut ChatDecoder, value: &Value) -> Vec<Item> {
+    feed(decoder, &json!({ "choices": [{ "delta": value }] }))
+}
+
+fn finish(decoder: &mut ChatDecoder) -> Vec<Item> {
+    let mut events = feed(
+        decoder,
+        &json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+    );
+    events.extend(decoder.end_of_stream());
+    events
+}
+
+fn completed_calls(events: &[Item]) -> Vec<&ToolUseBlock> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ProviderEvent::BlockDone {
+                block: ContentBlock::ToolUse(call),
+                ..
+            }) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn chat_requests_include_native_function_definitions() {
+    let body = encoded(Vec::new());
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    assert_eq!(
+        body["tools"][0]["function"]["parameters"]["required"],
+        json!(["path"])
+    );
+    assert_eq!(body["tool_choice"], "auto");
+}
+
+#[test]
+fn assistant_tool_calls_and_tool_results_survive_the_next_request() {
+    let body = encoded(vec![
+        message(
+            Role::Assistant,
+            vec![
+                text("I will read it."),
+                call("a", "{\"path\":\"one\"}"),
+                call("b", "{}"),
+            ],
+        ),
+        message(
+            Role::User,
+            vec![result("a", "contents"), result("b", "other")],
+        ),
+    ]);
+    assert_eq!(body["messages"][0]["content"], "I will read it.");
+    assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "a");
+    assert_eq!(
+        body["messages"][0]["tool_calls"][0]["function"]["arguments"],
+        "{\"path\":\"one\"}"
+    );
+    assert_eq!(
+        body["messages"][1],
+        json!({ "role": "tool", "tool_call_id": "a", "content": "contents" })
+    );
+    assert_eq!(
+        body["messages"][2],
+        json!({ "role": "tool", "tool_call_id": "b", "content": "other" })
+    );
+}
+
+#[test]
+fn a_tool_only_assistant_message_is_not_dropped() {
+    let body = encoded(vec![message(Role::Assistant, vec![call("a", "{}")])]);
+    assert_eq!(body["messages"][0]["role"], "assistant");
+    assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "a");
+}
+
+#[test]
+fn user_text_keeps_its_position_around_tool_results() {
+    let body = encoded(vec![message(
+        Role::User,
+        vec![text("before"), result("a", "output"), text("after")],
+    )]);
+    assert_eq!(
+        body["messages"],
+        json!([
+            { "role": "user", "content": "before" },
+            { "role": "tool", "tool_call_id": "a", "content": "output" },
+            { "role": "user", "content": "after" }
+        ])
+    );
+}
+
+#[test]
+fn chat_reasoning_replays_only_to_its_original_provider_and_origin() {
+    for (kind, origin, model, retained) in [
+        (
+            ProviderKind::Compatible,
+            Some("http://127.0.0.1:1/v1/chat/completions"),
+            "model",
+            true,
+        ),
+        (ProviderKind::Compatible, Some("other"), "model", false),
+        (
+            ProviderKind::Anthropic,
+            Some("http://127.0.0.1:1/v1/chat/completions"),
+            "model",
+            false,
+        ),
+        (ProviderKind::Compatible, None, "model", false),
+        (
+            ProviderKind::Compatible,
+            Some("http://127.0.0.1:1/v1/chat/completions"),
+            "different-model",
+            false,
+        ),
+    ] {
+        let mut assistant = message(
+            Role::Assistant,
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock {
+                    provider: kind,
+                    origin: origin.map(str::to_owned),
+                    raw: serde_json::value::to_raw_value(
+                        &json!({ "field": "reasoning_content", "text": "reason" }),
+                    )
+                    .unwrap(),
+                    summary: Some("reason".to_owned()),
+                }),
+                call("a", "{}"),
+            ],
+        );
+        assistant.origin = Some(ModelRef {
+            provider: ProviderKind::Compatible,
+            model: model.to_owned(),
+        });
+        let body = encoded(vec![assistant]);
+        assert_eq!(
+            body["messages"][0].get("reasoning_content").is_some(),
+            retained
+        );
+    }
+}
+
+#[test]
+fn parallel_chat_calls_keep_separate_argument_fragments_and_ids() {
+    let mut decoder = decoder();
+    let mut events = delta(
+        &mut decoder,
+        &json!({ "content": "Reading.", "reasoning_content": "Plan.", "tool_calls": [
+        { "index": 1, "id": "b", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":" } },
+        { "index": 0, "id": "a", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"o" } }
+    ] }),
+    );
+    events.extend(delta(
+        &mut decoder,
+        &json!({ "tool_calls": [
+        { "index": 0, "function": { "arguments": "ne\"}" } },
+        { "index": 1, "function": { "arguments": "\"two\"}" } }
+    ] }),
+    ));
+    events.extend(finish(&mut decoder));
+    let calls = completed_calls(&events);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].call_id.as_str(), "a");
+    assert_eq!(calls[0].arguments.as_str(), "{\"path\":\"one\"}");
+    assert_eq!(calls[1].call_id.as_str(), "b");
+    assert_eq!(calls[1].arguments.as_str(), "{\"path\":\"two\"}");
+    assert!(events.iter().any(|event| matches!(event, Ok(ProviderEvent::ToolArgumentsDelta { index: 2, fragment }) if fragment == "ne\"}")));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ProviderEvent::MessageStop {
+            stop_reason: StopReason::ToolUse,
+            ..
+        })
+    )));
+    assert!(events.iter().all(Result::is_ok));
+    assert_eq!(decoder.end_of_stream().len(), 0);
+}
+
+#[test]
+fn incomplete_or_invalid_chat_calls_never_become_executable() {
+    for value in [
+        json!({ "index": 0, "function": { "name": "read_file", "arguments": "{}" } }),
+        json!({ "index": 0, "id": "a", "function": { "arguments": "{}" } }),
+        json!({ "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "{bad}" } }),
+        json!({ "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "[]" } }),
+        json!({ "index": 0, "id": "a", "type": "custom", "function": { "name": "read_file", "arguments": "{}" } }),
+        json!({ "index": 100, "id": "a", "function": { "name": "read_file", "arguments": "{}" } }),
+        json!({ "index": -1, "id": "a", "function": { "name": "read_file", "arguments": "{}" } }),
+    ] {
+        let mut decoder = decoder();
+        let mut events = delta(&mut decoder, &json!({ "tool_calls": [value] }));
+        events.extend(finish(&mut decoder));
+        assert_eq!(completed_calls(&events).len(), 0);
+        assert!(events.iter().any(Result::is_err));
+    }
+}
+
+#[test]
+fn duplicate_chat_call_ids_are_rejected() {
+    let mut decoder = decoder();
+    let mut events = delta(
+        &mut decoder,
+        &json!({ "tool_calls": [
+        { "index": 0, "id": "same", "function": { "name": "read_file", "arguments": "{}" } },
+        { "index": 1, "id": "same", "function": { "name": "read_file", "arguments": "{}" } }
+    ] }),
+    );
+    events.extend(finish(&mut decoder));
+    assert_eq!(completed_calls(&events).len(), 0);
+    assert!(events.iter().any(Result::is_err));
+}
+
+#[test]
+fn chat_tool_buffers_reject_oversized_fragments() {
+    let mut decoder = decoder();
+    let events = delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{
+        "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "x".repeat(1024 * 1024 + 1) }
+    }] }),
+    );
+    assert!(events.iter().any(Result::is_err));
+    assert_eq!(completed_calls(&events).len(), 0);
+}
+
+#[test]
+fn chat_tool_stream_without_a_finish_marker_is_truncated() {
+    let mut decoder = decoder();
+    delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{
+        "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "{" }
+    }] }),
+    );
+    assert!(
+        decoder
+            .end_of_stream()
+            .iter()
+            .any(|event| matches!(event, Err(ProviderError::TruncatedStream)))
+    );
+}
+
+#[test]
+fn finish_reason_without_the_promised_calls_is_a_protocol_error() {
+    let mut decoder = decoder();
+    let events = finish(&mut decoder);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Err(ProviderError::Protocol { .. })))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Ok(ProviderEvent::MessageStop { .. })))
+    );
+}
+
+#[test]
+fn chat_usage_counts_cached_input_once() {
+    let mut decoder = decoder();
+    feed(
+        &mut decoder,
+        &json!({ "usage": { "prompt_tokens": 100, "completion_tokens": 12, "prompt_tokens_details": { "cached_tokens": 60 } } }),
+    );
+    feed(
+        &mut decoder,
+        &json!({ "choices": [{ "finish_reason": "stop", "delta": { "content": "answer" } }] }),
+    );
+    let events = decoder.end_of_stream();
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ProviderEvent::MessageStop { usage, .. }) => Some(*usage),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(usage.input_tokens, 40);
+    assert_eq!(usage.cache_read_tokens, 60);
+    assert_eq!(usage.total_input(), 100);
+}
+
+#[test]
+fn reasoning_without_an_explicit_origin_is_bound_to_the_endpoint_and_model() {
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.base_url = "http://127.0.0.1:1/v1".to_owned();
+    config.reasoning_delta_fields = vec!["reasoning_content".to_owned()];
+    let source = OpenAiProvider::new(&config).unwrap();
+    let mut decoder = ChatDecoder::new(
+        "model".to_owned(),
+        config.reasoning_delta_fields.clone(),
+        ProviderKind::OpenAi,
+        source.origin.clone(),
+    );
+    delta(
+        &mut decoder,
+        &json!({ "reasoning_content": "private reasoning", "content": "answer" }),
+    );
+    feed(
+        &mut decoder,
+        &json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }),
+    );
+    let blocks = decoder
+        .end_of_stream()
+        .into_iter()
+        .filter_map(|event| match event.unwrap() {
+            ProviderEvent::BlockDone { block, .. } => Some(block),
+            _ => None,
+        })
+        .collect();
+    let mut request = request(vec![message(Role::Assistant, blocks)]);
+    let same: Value = serde_json::from_slice(&source.encode(&request).unwrap()).unwrap();
+    assert_eq!(
+        same["messages"][0]["reasoning_content"],
+        "private reasoning"
+    );
+    config.base_url = "http://127.0.0.1:2/v1".to_owned();
+    let other = OpenAiProvider::new(&config).unwrap();
+    let foreign: Value = serde_json::from_slice(&other.encode(&request).unwrap()).unwrap();
+    assert!(foreign["messages"][0].get("reasoning_content").is_none());
+    request.model = "other-model".to_owned();
+    let changed_model: Value = serde_json::from_slice(&source.encode(&request).unwrap()).unwrap();
+    assert!(
+        changed_model["messages"][0]
+            .get("reasoning_content")
+            .is_none()
+    );
+}
+
+#[test]
+fn chat_tool_identifiers_are_bounded_and_cannot_change_mid_call() {
+    for value in [
+        json!({ "index": 0, "id": "a".repeat(257), "function": { "name": "read_file", "arguments": "{}" } }),
+        json!({ "index": 0, "id": "a", "function": { "name": "n".repeat(257), "arguments": "{}" } }),
+        json!({ "index": 0, "id": "a\n", "function": { "name": "read_file", "arguments": "{}" } }),
+        json!({ "index": 0, "id": 1, "function": { "name": "read_file", "arguments": "{}" } }),
+    ] {
+        let mut decoder = decoder();
+        let events = delta(&mut decoder, &json!({ "tool_calls": [value] }));
+        assert!(events.iter().any(Result::is_err));
+    }
+    let mut decoder = decoder();
+    delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "{" } }] }),
+    );
+    let events = delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 0, "id": "changed" }] }),
+    );
+    assert!(events.iter().any(Result::is_err));
+}
+
+#[test]
+fn a_forged_configured_replay_origin_is_rejected() {
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.base_url = "http://127.0.0.1:1/v1".to_owned();
+    config.origin = Some("https://different.example".to_owned());
+    assert!(OpenAiProvider::new(&config).is_err());
+}
+
+#[test]
+fn chat_total_argument_buffers_are_bounded_across_parallel_calls() {
+    let mut decoder = decoder();
+    for index in 0..4 {
+        let events = delta(
+            &mut decoder,
+            &json!({ "tool_calls": [{ "index": index, "id": format!("call-{index}"), "function": { "name": "read_file", "arguments": "x".repeat(1024 * 1024) } }] }),
+        );
+        assert!(events.iter().all(Result::is_ok));
+    }
+    let events = delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 4, "id": "overflow", "function": { "name": "read_file", "arguments": "x" } }] }),
+    );
+    assert!(events.iter().any(Result::is_err));
+}
+
+fn malformed(events: &[Item]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Err(ProviderError::MalformedToolArguments { call_id, .. }) => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stop_of(events: &[Item]) -> Option<StopReason> {
+    events.iter().find_map(|event| match event {
+        Ok(ProviderEvent::MessageStop { stop_reason, .. }) => Some(*stop_reason),
+        _ => None,
+    })
+}
+
+fn finish_with(decoder: &mut ChatDecoder, reason: &str) -> Vec<Item> {
+    let mut events = feed(
+        decoder,
+        &json!({ "choices": [{ "delta": {}, "finish_reason": reason }] }),
+    );
+    events.extend(decoder.end_of_stream());
+    events
+}
+
+fn done_marker(decoder: &mut ChatDecoder) -> Vec<Item> {
+    decoder.decode(&SseEvent {
+        event: "message".to_owned(),
+        data: "[DONE]".to_owned(),
+    })
+}
+
+fn tool_delta(index: u32, id: &str, arguments: &str) -> Value {
+    json!({ "tool_calls": [{ "index": index, "id": id, "type": "function", "function": { "name": "read_file", "arguments": arguments } }] })
+}
+
+#[test]
+fn an_unreadable_chunk_during_a_call_ends_the_stream_without_a_call() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &tool_delta(0, "a", "{\"path\":\"/"));
+    events.extend(decoder.decode(&SseEvent {
+        event: "message".to_owned(),
+        data: "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"tmp/x".to_owned(),
+    }));
+    events.extend(delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 0, "function": { "arguments": "\"}" } }] }),
+    ));
+    events.extend(finish(&mut decoder));
+    assert_eq!(completed_calls(&events).len(), 0);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Err(ProviderError::Protocol { .. })))
+    );
+    assert!(stop_of(&events).is_none());
+}
+
+#[test]
+fn an_unreadable_chunk_outside_a_call_is_only_a_warning() {
+    let mut decoder = decoder();
+    let events = decoder.decode(&SseEvent {
+        event: "message".to_owned(),
+        data: "{broken".to_owned(),
+    });
+    assert!(matches!(
+        events.as_slice(),
+        [Ok(ProviderEvent::Warning { .. })]
+    ));
+}
+
+#[test]
+fn empty_chat_arguments_become_an_empty_object() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &tool_delta(0, "a", ""));
+    events.extend(delta(&mut decoder, &tool_delta(1, "b", "  ")));
+    events.extend(finish(&mut decoder));
+    let calls = completed_calls(&events);
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.arguments.as_str() == "{}"));
+}
+
+#[test]
+fn malformed_chat_arguments_are_reported_without_losing_parallel_calls() {
+    for bad in ["{bad", "[]", "\"text\""] {
+        let mut decoder = decoder();
+        let mut events = delta(&mut decoder, &tool_delta(0, "a", "{\"path\":\"one\"}"));
+        events.extend(delta(&mut decoder, &tool_delta(1, "b", bad)));
+        events.extend(finish(&mut decoder));
+        let calls = completed_calls(&events);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].call_id.as_str(), "a");
+        assert_eq!(malformed(&events), ["b"]);
+        assert_eq!(stop_of(&events), Some(StopReason::ToolUse));
+    }
+}
+
+#[test]
+fn complete_calls_with_a_stop_finish_reason_are_tool_use() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &tool_delta(0, "a", "{}"));
+    events.extend(finish_with(&mut decoder, "stop"));
+    assert_eq!(completed_calls(&events).len(), 1);
+    assert_eq!(stop_of(&events), Some(StopReason::ToolUse));
+    assert!(events.iter().all(Result::is_ok));
+}
+
+#[test]
+fn calls_cut_off_by_the_length_limit_are_never_executable() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &json!({ "content": "partial" }));
+    events.extend(delta(&mut decoder, &tool_delta(0, "a", "{\"path\":")));
+    events.extend(finish_with(&mut decoder, "length"));
+    assert_eq!(completed_calls(&events).len(), 0);
+    assert_eq!(stop_of(&events), Some(StopReason::MaxTokens));
+    assert!(events.iter().all(Result::is_ok));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ProviderEvent::BlockDone {
+            block: ContentBlock::Text(_),
+            ..
+        })
+    )));
+}
+
+#[test]
+fn a_done_marker_without_a_finish_reason_completes_whole_calls() {
+    let mut whole = decoder();
+    let mut events = delta(&mut whole, &tool_delta(0, "a", "{}"));
+    events.extend(done_marker(&mut whole));
+    assert_eq!(completed_calls(&events).len(), 1);
+    assert_eq!(stop_of(&events), Some(StopReason::ToolUse));
+    let mut partial = decoder();
+    let mut events = delta(&mut partial, &tool_delta(0, "a", "{\"path\":"));
+    events.extend(done_marker(&mut partial));
+    assert_eq!(completed_calls(&events).len(), 0);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Err(ProviderError::TruncatedStream)))
+    );
+}
+
+#[test]
+fn a_repeated_finish_reports_the_message_once() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &tool_delta(0, "a", "{}"));
+    events.extend(feed(
+        &mut decoder,
+        &json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+    ));
+    events.extend(feed(
+        &mut decoder,
+        &json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+    ));
+    events.extend(done_marker(&mut decoder));
+    events.extend(done_marker(&mut decoder));
+    events.extend(decoder.end_of_stream());
+    assert_eq!(completed_calls(&events).len(), 1);
+    let stops = events
+        .iter()
+        .filter(|event| matches!(event, Ok(ProviderEvent::MessageStop { .. })))
+        .count();
+    assert_eq!(stops, 1);
+}
+
+#[test]
+fn arguments_that_arrive_before_the_call_identity_follow_its_start() {
+    let mut decoder = decoder();
+    let mut events = delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 0, "function": { "arguments": "{\"path\":" } }] }),
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Ok(ProviderEvent::ToolArgumentsDelta { .. })))
+    );
+    events.extend(delta(
+        &mut decoder,
+        &json!({ "tool_calls": [{ "index": 0, "id": "a", "function": { "name": "read_file", "arguments": "\"one\"}" } }] }),
+    ));
+    let start = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                Ok(ProviderEvent::BlockStart {
+                    kind: BlockKind::ToolUse { .. },
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    let fragments: Vec<&str> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(position, event)| match event {
+            Ok(ProviderEvent::ToolArgumentsDelta { fragment, .. }) => {
+                assert!(position > start);
+                Some(fragment.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fragments.concat(), "{\"path\":\"one\"}");
+    events.extend(finish(&mut decoder));
+    assert_eq!(
+        completed_calls(&events)[0].arguments.as_str(),
+        "{\"path\":\"one\"}"
+    );
+}
+
+#[test]
+fn a_reasoning_only_assistant_message_is_not_sent() {
+    let mut assistant = message(
+        Role::Assistant,
+        vec![ContentBlock::Reasoning(ReasoningBlock {
+            provider: ProviderKind::Compatible,
+            origin: Some("http://127.0.0.1:1/v1/chat/completions".to_owned()),
+            raw: serde_json::value::to_raw_value(
+                &json!({ "field": "reasoning_content", "text": "reason", "model": "model" }),
+            )
+            .unwrap(),
+            summary: Some("reason".to_owned()),
+        })],
+    );
+    assistant.origin = Some(ModelRef {
+        provider: ProviderKind::Compatible,
+        model: "model".to_owned(),
+    });
+    let body = encoded(vec![assistant]);
+    assert_eq!(body["messages"], json!([]));
+}
+
+#[test]
+fn error_tool_results_are_marked_in_their_content() {
+    let mut failed = result("a", "no such file");
+    if let ContentBlock::ToolResult(block) = &mut failed {
+        block.is_error = true;
+    }
+    let body = encoded(vec![message(Role::User, vec![failed, result("b", "fine")])]);
+    assert_eq!(body["messages"][0]["content"], "Error: no such file");
+    assert_eq!(body["messages"][1]["content"], "fine");
+}
+
+#[test]
+fn legacy_reasoning_bound_to_the_endpoint_origin_is_replayed() {
+    for (origin, retained) in [("http://127.0.0.1:1", true), ("http://127.0.0.1:2", false)] {
+        let mut assistant = message(
+            Role::Assistant,
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock {
+                    provider: ProviderKind::Compatible,
+                    origin: Some(origin.to_owned()),
+                    raw: serde_json::value::to_raw_value(
+                        &json!({ "field": "reasoning_content", "text": "reason" }),
+                    )
+                    .unwrap(),
+                    summary: Some("reason".to_owned()),
+                }),
+                call("a", "{}"),
+            ],
+        );
+        assistant.origin = Some(ModelRef {
+            provider: ProviderKind::Compatible,
+            model: "model".to_owned(),
+        });
+        let body = encoded(vec![assistant.clone()]);
+        assert_eq!(
+            body["messages"][0].get("reasoning_content").is_some(),
+            retained
+        );
+        assistant.origin = None;
+        let body = encoded(vec![assistant]);
+        assert!(body["messages"][0].get("reasoning_content").is_none());
+    }
+}

@@ -1,8 +1,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use bh_provider::{Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream};
+use bh_provider::{
+    BlockKind, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream,
+};
 use bh_types::{
-    ContentBlock, StopReason, TextBlock,
+    ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock,
     ipc::{CloseReason, CompletedBlock, StreamFrame, UiEvent},
 };
 use futures_util::StreamExt;
@@ -24,6 +26,7 @@ impl FrameSink for tauri::ipc::Channel<StreamFrame> {
 #[derive(Debug)]
 pub struct TurnRun {
     pub blocks: Vec<ContentBlock>,
+    pub malformed: Vec<ToolCallId>,
     pub close: CloseReason,
 }
 
@@ -31,6 +34,8 @@ pub struct TurnRun {
 struct BlockCollector {
     done: BTreeMap<u32, ContentBlock>,
     partial_text: BTreeMap<u32, String>,
+    started_calls: Vec<(u32, ToolCallId, String)>,
+    malformed: Vec<ToolCallId>,
 }
 
 impl BlockCollector {
@@ -39,12 +44,45 @@ impl BlockCollector {
             ProviderEvent::TextDelta { index, text } => {
                 self.partial_text.entry(*index).or_default().push_str(text);
             }
+            ProviderEvent::BlockStart {
+                index,
+                kind: BlockKind::ToolUse { call_id, name },
+            } => self
+                .started_calls
+                .push((*index, call_id.clone(), name.clone())),
             ProviderEvent::BlockDone { index, block } => {
                 self.partial_text.remove(index);
                 self.done.insert(*index, block.clone());
             }
             _ => {}
         }
+    }
+
+    fn malformed_call(&mut self, call_id: &ToolCallId) -> bool {
+        let Some((index, _, name)) = self
+            .started_calls
+            .iter()
+            .find(|(_, started, _)| started == call_id)
+        else {
+            return false;
+        };
+        if self.done.contains_key(index) || self.malformed.contains(call_id) {
+            return false;
+        }
+        let Ok(arguments) = JsonText::new("{}".to_owned()) else {
+            return false;
+        };
+        self.done.insert(
+            *index,
+            ContentBlock::ToolUse(ToolUseBlock {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                arguments,
+                provider_item_id: None,
+            }),
+        );
+        self.malformed.push(call_id.clone());
+        true
     }
 
     fn into_blocks(self) -> Vec<ContentBlock> {
@@ -105,8 +143,10 @@ pub async fn drive(
             }
         }
     };
+    let malformed = std::mem::take(&mut collector.malformed);
     TurnRun {
         blocks: collector.into_blocks(),
+        malformed,
         close,
     }
 }
@@ -132,6 +172,8 @@ async fn pump(
             () = cancel.cancelled() => break Err(ProviderError::Cancelled),
             item = events.next() => match item {
                 None => break stop_reason.ok_or(ProviderError::TruncatedStream),
+                Some(Err(ProviderError::MalformedToolArguments { call_id, .. }))
+                    if collector.malformed_call(&call_id) => {}
                 Some(Err(error)) => break Err(error),
                 Some(Ok(event)) => {
                     if let ProviderEvent::MessageStop { stop_reason: reason, .. } = &event {

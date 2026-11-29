@@ -1,6 +1,13 @@
 mod body;
 mod chat_body;
 mod chat_stream;
+#[cfg(test)]
+mod chat_tests;
+#[cfg(test)]
+mod chat_transport_tests;
+mod responses_stream;
+#[cfg(test)]
+mod responses_tests;
 mod stream;
 
 use std::time::Duration;
@@ -272,6 +279,16 @@ impl OpenAiProvider {
         let credential = credential(&config.auth)?;
         let extra_headers = extra_headers(&config.extra_headers, &credential)?;
         let endpoint = endpoint(&config.base_url, path)?;
+        if config
+            .origin
+            .as_deref()
+            .is_some_and(|origin| origin != endpoint.origin().ascii_serialization())
+        {
+            return Err(invalid(
+                "configured reasoning origin does not match the endpoint".to_owned(),
+            ));
+        }
+        let origin = Some(endpoint.as_str().to_owned());
         let http = client_builder(&endpoint, config.timeouts.connect)
             .build()
             .map_err(transport)?;
@@ -285,7 +302,7 @@ impl OpenAiProvider {
             reasoning_delta_fields: config.reasoning_delta_fields.clone(),
             token_limit: config.token_limit,
             kind: config.kind,
-            origin: config.origin.clone(),
+            origin,
             capabilities_override: config.capabilities_override.clone(),
             retry: config.retry,
             timeouts: config.timeouts,
@@ -362,8 +379,15 @@ impl OpenAiProvider {
 
     fn encode(&self, request: &ProviderRequest) -> Result<Vec<u8>, ProviderError> {
         match self.protocol {
-            OpenAiProtocol::Responses => body::encode(request),
-            OpenAiProtocol::Chat => chat_body::encode(request, &self.reasoning, self.token_limit),
+            OpenAiProtocol::Responses => body::encode(request, self.kind, self.origin.as_deref()),
+            OpenAiProtocol::Chat => chat_body::encode(
+                request,
+                &self.reasoning,
+                self.token_limit,
+                self.kind,
+                self.origin.as_deref(),
+                &self.reasoning_delta_fields,
+            ),
         }
     }
 }
@@ -476,9 +500,16 @@ impl Provider for OpenAiProvider {
                 idle: self.timeouts.idle,
             };
             let events = match self.protocol {
-                OpenAiProtocol::Responses => {
-                    stream::provider_events(chunks, stream::ResponsesDecoder, cancel, deadlines)
-                }
+                OpenAiProtocol::Responses => stream::provider_events(
+                    chunks,
+                    responses_stream::ResponsesDecoder::new(
+                        &request.model,
+                        self.kind,
+                        self.origin.as_deref(),
+                    ),
+                    cancel,
+                    deadlines,
+                ),
                 OpenAiProtocol::Chat => stream::provider_events(
                     chunks,
                     chat_stream::ChatDecoder::new(

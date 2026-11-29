@@ -1,5 +1,5 @@
 use bh_provider::{ProviderError, ProviderRequest};
-use bh_types::{ContentBlock, Effort, ReasoningStyle, Role};
+use bh_types::{ContentBlock, Effort, Message, ProviderKind, ReasoningStyle, Role};
 use serde_json::{Map, Value, json};
 
 use crate::{TokenLimitField, body};
@@ -19,8 +19,14 @@ pub(crate) fn encode(
     request: &ProviderRequest,
     reasoning: &ReasoningStyle,
     token_limit: TokenLimitField,
+    kind: ProviderKind,
+    origin: Option<&str>,
+    reasoning_fields: &[String],
 ) -> Result<Vec<u8>, ProviderError> {
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
+    let legacy_origin = origin
+        .and_then(|endpoint| reqwest::Url::parse(endpoint).ok())
+        .map(|endpoint| endpoint.origin().ascii_serialization());
     let system = request
         .system
         .segments
@@ -32,26 +38,21 @@ pub(crate) fn encode(
         messages.push(json!({ "role": "system", "content": system }));
     }
     for message in &request.messages {
-        let text = message
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(text.text.as_str()),
-                ContentBlock::Reasoning(_)
-                | ContentBlock::ToolUse(_)
-                | ContentBlock::ToolResult(_)
-                | ContentBlock::Image(_) => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if text.is_empty() {
-            continue;
+        match message.role {
+            Role::User => push_user(&mut messages, message),
+            Role::Assistant => {
+                if let Some(encoded) = assistant(
+                    message,
+                    &request.model,
+                    kind,
+                    origin,
+                    legacy_origin.as_deref(),
+                    reasoning_fields,
+                )? {
+                    messages.push(encoded);
+                }
+            }
         }
-        let role = match message.role {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        };
-        messages.push(json!({ "role": role, "content": text }));
     }
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(request.model));
@@ -66,8 +67,120 @@ pub(crate) fn encode(
         TokenLimitField::MaxCompletionTokens => "max_completion_tokens",
     };
     body.insert(limit_field.to_owned(), json!(request.max_output_tokens));
+    if !request.tools.is_empty() {
+        let tools: Vec<_> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.input_schema,
+                    },
+                })
+            })
+            .collect();
+        body.insert("tools".to_owned(), Value::Array(tools));
+        body.insert("tool_choice".to_owned(), json!("auto"));
+    }
     apply_reasoning(&mut body, reasoning, request.reasoning.effort);
     body::to_bytes(&Value::Object(body))
+}
+
+fn push_user(messages: &mut Vec<Value>, message: &Message) {
+    let mut text = Vec::new();
+    for block in &message.blocks {
+        match block {
+            ContentBlock::Text(block) => text.push(block.text.as_str()),
+            ContentBlock::ToolResult(result) => {
+                push_user_text(messages, &mut text);
+                messages.push(json!({ "role": "tool", "tool_call_id": result.call_id.as_str(), "content": body::result_text(result) }));
+            }
+            _ => {}
+        }
+    }
+    push_user_text(messages, &mut text);
+}
+
+fn push_user_text(messages: &mut Vec<Value>, text: &mut Vec<&str>) {
+    let content = text.join("\n\n");
+    text.clear();
+    if !content.is_empty() {
+        messages.push(json!({ "role": "user", "content": content }));
+    }
+}
+
+fn assistant(
+    message: &Message,
+    model: &str,
+    kind: ProviderKind,
+    origin: Option<&str>,
+    legacy_origin: Option<&str>,
+    reasoning_fields: &[String],
+) -> Result<Option<Value>, ProviderError> {
+    let mut text = Vec::new();
+    let mut calls = Vec::new();
+    let mut encoded = json!({ "role": "assistant", "content": null });
+    for block in &message.blocks {
+        match block {
+            ContentBlock::Text(block) => text.push(block.text.as_str()),
+            ContentBlock::ToolUse(call) => {
+                body::check_arguments(call)?;
+                calls.push(
+                    json!({ "id": call.call_id.as_str(), "type": "function", "function": {
+                    "name": call.name,
+                    "arguments": call.arguments.as_str(),
+                } }),
+                );
+            }
+            ContentBlock::Reasoning(block)
+                if block.provider == kind
+                    && message
+                        .origin
+                        .as_ref()
+                        .is_none_or(|source| source.provider == kind && source.model == model) =>
+            {
+                let raw: Value = serde_json::from_str(block.raw.get()).map_err(|_| {
+                    ProviderError::InvalidRequest {
+                        reason: "stored reasoning is not valid JSON".to_owned(),
+                    }
+                })?;
+                let bound = (origin.is_some() && block.origin.as_deref() == origin)
+                    || (legacy_origin.is_some()
+                        && block.origin.as_deref() == legacy_origin
+                        && raw.get("model").is_none());
+                let matching_model = raw
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| message.origin.is_some(), |source| source == model);
+                if let (Some(field), Some(value)) = (
+                    raw.get("field").and_then(Value::as_str),
+                    raw.get("text").and_then(Value::as_str),
+                ) && bound
+                    && matching_model
+                    && reasoning_fields.iter().any(|allowed| allowed == field)
+                    && !matches!(
+                        field,
+                        "role" | "content" | "tool_calls" | "tool_call_id" | "function_call"
+                    )
+                {
+                    encoded[field] = json!(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = text.join("\n\n");
+    if !text.is_empty() {
+        encoded["content"] = json!(text);
+    }
+    let calls_empty = calls.is_empty();
+    if !calls_empty {
+        encoded["tool_calls"] = Value::Array(calls);
+    }
+    Ok((!text.is_empty() || !calls_empty).then_some(encoded))
 }
 
 fn apply_reasoning(body: &mut Map<String, Value>, style: &ReasoningStyle, effort: Effort) {
