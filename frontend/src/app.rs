@@ -38,10 +38,13 @@ impl Chat {
         self.next_id.get_value()
     }
 
-    fn send(self, session: String, text: String, attachments: Vec<Attachment>) {
+    fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
         if self.generating.get_untracked() {
-            return;
+            return false;
         }
+        let Some(session) = session else {
+            return false;
+        };
         let state = RwSignal::new(AssistantState::default());
         let user = Entry::User {
             id: self.allocate_id(),
@@ -72,6 +75,7 @@ impl Chat {
                 }
             }
         });
+        true
     }
 
     fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame) {
@@ -478,16 +482,17 @@ pub fn App() -> impl IntoView {
                             <Composer
                                 generating=chat.generating.into()
                                 input=input
-                                on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| {
-                                    if let Some(session) = active.get_untracked() {
-                                        chat.send(session, text, attachments);
+                                on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                    let accepted = chat.send(active.get_untracked(), text, attachments);
+                                    if accepted {
+                                        focus_input();
                                     } else {
                                         chat.announcements.say(
-                                            "Open a conversation first.",
+                                            "Open a conversation first, or wait for the current response.",
                                             Urgency::Terminal,
                                         );
                                     }
-                                    focus_input();
+                                    accepted
                                 })
                                 on_stop=Callback::new(move |()| stop())
                                 on_blocked=Callback::new(move |()| {

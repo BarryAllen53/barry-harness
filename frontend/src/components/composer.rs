@@ -15,7 +15,7 @@ use crate::components::icon::{Icon, IconName};
 pub fn Composer(
     generating: Signal<bool>,
     input: NodeRef<Textarea>,
-    on_send: Callback<(String, Vec<Attachment>)>,
+    on_send: Callback<(String, Vec<Attachment>), bool>,
     on_stop: Callback<()>,
     on_blocked: Callback<()>,
 ) -> impl IntoView {
@@ -31,10 +31,12 @@ pub fn Composer(
         if draft.with_untracked(|text| text.trim().is_empty()) {
             return;
         }
+        let text = draft.get_untracked();
         let attachments = files.get_untracked();
-        files.set(Vec::new());
-        on_send.run((draft.get_untracked(), attachments));
-        draft.set(String::new());
+        if on_send.run((text, attachments)) {
+            draft.set(String::new());
+            files.set(Vec::new());
+        }
     };
     let on_keydown = move |event: ev::KeyboardEvent| {
         if event.key() == "Enter" && !event.shift_key() && !event.is_composing() {

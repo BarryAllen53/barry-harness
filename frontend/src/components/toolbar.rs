@@ -1,4 +1,5 @@
 use leptos::{prelude::*, task::spawn_local};
+use wasm_bindgen::JsCast;
 
 use crate::{
     components::{catalog::Catalog, model_picker::ModelPicker},
@@ -169,6 +170,16 @@ pub fn ComposerToolbar(
     }
 }
 
+fn focus_composer() {
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("composer-input"))
+        && let Ok(input) = element.dyn_into::<web_sys::HtmlTextAreaElement>()
+    {
+        let _ = input.focus();
+    }
+}
+
 #[component]
 pub fn ProjectBar(
     settings: RwSignal<Option<ipc::Settings>>,
@@ -202,7 +213,10 @@ pub fn ProjectBar(
                 Some(value.as_str())
             };
             match ipc::session_set_project(&id, wanted).await {
-                Ok(view) => project.set(view.project.clone()),
+                Ok(view) => {
+                    project.set(view.project.clone());
+                    focus_composer();
+                }
                 Err(error) => {
                     leptos::logging::warn!("project could not be changed: {}", error.message);
                 }

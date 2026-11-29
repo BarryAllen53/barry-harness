@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A project is now bound to the open session when it is added, and a session without a project adopts the active project when it loads or when its next message is sent. The folder reaches the model in the system prompt instead of the model answering that it sees no project.
+- Sending no longer empties the message box before the turn is accepted. A refused send keeps the text and the button enabled, and choosing a project returns focus to the message box.
+- The turn start is logged with the session, the project and the tool count, so a missing project shows up in `barry.log`.
 
 ### Removed
 

@@ -227,6 +227,12 @@ pub async fn send_prompt(
         agent::tools_for(true)
     };
     let system = turn_system(&settings, project.as_deref(), !tools.is_empty());
+    tracing::info!(
+        session = %session,
+        project = ?project,
+        tools = tools.len(),
+        "turn started"
+    );
     let ticket = state
         .conversations
         .lock()
