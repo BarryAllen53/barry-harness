@@ -60,8 +60,13 @@ impl TokenResponse {
     fn account_uuid(&self) -> Option<String> {
         [&self.account, &self.organization]
             .into_iter()
-            .find_map(|reference| reference.as_ref()?.uuid.clone())
-            .filter(|uuid| !uuid.is_empty())
+            .find_map(|reference| {
+                reference
+                    .as_ref()?
+                    .uuid
+                    .clone()
+                    .filter(|uuid| !uuid.is_empty())
+            })
     }
 }
 
@@ -297,6 +302,9 @@ mod tests {
         assert_eq!(organization_only.account_id.as_deref(), Some("org-1"));
         let empty = tokens(r#"{"access_token":"a","account":{"uuid":""}}"#);
         assert_eq!(empty.account_id, None);
+        let empty_account =
+            tokens(r#"{"access_token":"a","account":{"uuid":""},"organization":{"uuid":"org-2"}}"#);
+        assert_eq!(empty_account.account_id.as_deref(), Some("org-2"));
     }
 
     #[test]

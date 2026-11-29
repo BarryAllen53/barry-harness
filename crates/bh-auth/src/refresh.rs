@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::sync::Mutex;
+use tokio::{runtime::RuntimeFlavor, sync::Mutex};
 
 use crate::{
     AuthError, AuthErrorKind, Credential, CredentialStore, Mode, ProviderId, Tokens, endpoints,
@@ -15,26 +15,65 @@ pub trait TokenVault: Send + Sync {
     fn delete(&self, provider: ProviderId) -> Result<(), AuthError>;
 }
 
+fn off_the_worker<R>(work: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}
+
 impl TokenVault for CredentialStore {
     fn load(&self, provider: ProviderId) -> Result<Option<Tokens>, AuthError> {
-        match self.get(provider, Mode::OAuth)? {
+        match off_the_worker(|| self.get(provider, Mode::OAuth))? {
             Some(Credential::OAuth(tokens)) => Ok(Some(tokens)),
             Some(Credential::ApiKey(_)) | None => Ok(None),
         }
     }
 
     fn save(&self, provider: ProviderId, tokens: &Tokens) -> Result<(), AuthError> {
-        self.set(provider, Mode::OAuth, &Credential::OAuth(tokens.clone()))
+        off_the_worker(|| self.set(provider, Mode::OAuth, &Credential::OAuth(tokens.clone())))
     }
 
     fn delete(&self, provider: ProviderId) -> Result<(), AuthError> {
-        CredentialStore::delete(self, provider, Mode::OAuth)
+        off_the_worker(|| CredentialStore::delete(self, provider, Mode::OAuth))
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    tokens: Option<Tokens>,
+    revoked: Option<Tokens>,
+}
+
+impl Slot {
+    fn current(
+        &self,
+        vault: &dyn TokenVault,
+        provider: ProviderId,
+    ) -> Result<Option<Tokens>, AuthError> {
+        match &self.tokens {
+            Some(tokens) => Ok(Some(tokens.clone())),
+            None => vault.load(provider),
+        }
+    }
+
+    fn known_revoked(&self, current: &Tokens) -> bool {
+        self.revoked.as_ref() == Some(current)
+    }
+
+    fn remember(&mut self, current: Tokens, error: &AuthError) {
+        if error.kind == AuthErrorKind::Revoked {
+            self.tokens = None;
+            self.revoked = Some(current);
+        }
     }
 }
 
 pub struct Refresher {
     token_url: Option<String>,
-    slots: [Mutex<Option<Tokens>>; 3],
+    slots: [Mutex<Slot>; 3],
     revoked: [AtomicBool; 3],
 }
 
@@ -81,28 +120,35 @@ impl Refresher {
 
     async fn usable(
         &self,
-        slot: &mut Option<Tokens>,
+        slot: &mut Slot,
         vault: &dyn TokenVault,
         provider: ProviderId,
     ) -> Result<Option<Tokens>, AuthError> {
-        let Some(current) = current(slot.as_ref(), vault, provider)? else {
+        let Some(current) = slot.current(vault, provider)? else {
+            slot.revoked = None;
             return Ok(None);
         };
+        if slot.known_revoked(&current) {
+            return Err(revoked(provider));
+        }
         let now = token::now_secs();
         if usable_until(&current, now + REFRESH_AHEAD_SECONDS) {
-            *slot = Some(current.clone());
+            slot.tokens = Some(current.clone());
             return Ok(Some(current));
         }
         match self.exchange(vault, provider, &current).await {
             Ok(fresh) => {
-                *slot = Some(fresh.clone());
+                slot.tokens = Some(fresh.clone());
                 Ok(Some(fresh))
             }
             Err(error) if error.kind == AuthErrorKind::Network && usable_until(&current, now) => {
-                *slot = Some(current.clone());
+                slot.tokens = Some(current.clone());
                 Ok(Some(current))
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                slot.remember(current, &error);
+                Err(error)
+            }
         }
     }
 
@@ -120,22 +166,32 @@ impl Refresher {
 
     async fn renewed(
         &self,
-        slot: &mut Option<Tokens>,
+        slot: &mut Slot,
         vault: &dyn TokenVault,
         provider: ProviderId,
         rejected: &Tokens,
     ) -> Result<Tokens, AuthError> {
-        let Some(current) = current(slot.as_ref(), vault, provider)? else {
+        let Some(current) = slot.current(vault, provider)? else {
             return Err(revoked(provider));
         };
+        if slot.known_revoked(&current) {
+            return Err(revoked(provider));
+        }
         if current.access != rejected.access
             && usable_until(&current, token::now_secs() + REFRESH_AHEAD_SECONDS)
         {
             return Ok(current);
         }
-        let fresh = self.exchange(vault, provider, &current).await?;
-        *slot = Some(fresh.clone());
-        Ok(fresh)
+        match self.exchange(vault, provider, &current).await {
+            Ok(fresh) => {
+                slot.tokens = Some(fresh.clone());
+                Ok(fresh)
+            }
+            Err(error) => {
+                slot.remember(current, &error);
+                Err(error)
+            }
+        }
     }
 
     pub async fn replace(
@@ -145,12 +201,12 @@ impl Refresher {
         tokens: Option<&Tokens>,
     ) -> Result<(), AuthError> {
         let mut slot = self.slots[index(provider)].lock().await;
-        *slot = None;
+        *slot = Slot::default();
         match tokens {
             Some(tokens) => vault.save(provider, tokens)?,
             None => vault.delete(provider)?,
         }
-        *slot = tokens.cloned();
+        slot.tokens = tokens.cloned();
         self.revoked[index(provider)].store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -202,17 +258,6 @@ impl Refresher {
             );
         }
         Ok(merged)
-    }
-}
-
-fn current(
-    slot: Option<&Tokens>,
-    vault: &dyn TokenVault,
-    provider: ProviderId,
-) -> Result<Option<Tokens>, AuthError> {
-    match slot {
-        Some(tokens) => Ok(Some(tokens.clone())),
-        None => vault.load(provider),
     }
 }
 
@@ -311,6 +356,7 @@ mod tests {
         (url, hits)
     }
 
+    const REFUSED: &str = r#"{"error":"invalid_grant"}"#;
     const FRESH: &str =
         r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#;
 
@@ -551,6 +597,50 @@ connection: close
         let kept = vault.tokens.lock().unwrap().clone().unwrap();
         assert_eq!(kept.access, "access-other");
         assert_eq!(kept.account_id.as_deref(), Some("other-account"));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_sign_in_is_not_sent_to_the_token_endpoint_again() {
+        let (url, hits) = token_server("400 Bad Request", REFUSED).await;
+        let refresher = Refresher::with_token_url(url);
+        let vault = MemoryVault::holding(tokens("access-1", -10));
+        for _ in 0..3 {
+            let error = refresher
+                .tokens(&vault, ProviderId::OpenAi)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, AuthErrorKind::Revoked);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let mut elsewhere = tokens("access-2", -10);
+        elsewhere.refresh = Some("refresh-2".to_owned());
+        *vault.tokens.lock().unwrap() = Some(elsewhere);
+        refresher
+            .tokens(&vault, ProviderId::OpenAi)
+            .await
+            .unwrap_err();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_token_whose_renewal_is_refused_stays_revoked() {
+        let (url, hits) = token_server("400 Bad Request", REFUSED).await;
+        let refresher = Refresher::with_token_url(url);
+        let rejected = tokens("access-1", 3_600);
+        let vault = MemoryVault::holding(rejected.clone());
+        let error = refresher
+            .renew(&vault, ProviderId::Anthropic, &rejected)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, AuthErrorKind::Revoked);
+        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        let again = refresher
+            .tokens(&vault, ProviderId::Anthropic)
+            .await
+            .unwrap_err();
+        assert_eq!(again.kind, AuthErrorKind::Revoked);
+        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
