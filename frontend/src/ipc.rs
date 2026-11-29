@@ -201,6 +201,10 @@ pub struct ModelInfo {
     #[serde(default)]
     pub free: bool,
     #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
     pub efforts: Vec<String>,
     #[serde(default)]
     pub context_window: Option<u32>,
@@ -217,8 +221,36 @@ pub struct ProviderInfo {
     pub protocol: String,
     pub base_url: String,
     pub enabled: bool,
-    pub has_key: bool,
+    #[serde(default)]
+    pub key_source: Option<KeySource>,
     pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeySource {
+    Stored,
+    Environment,
+    NotNeeded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListState {
+    Ok,
+    Stale,
+    NeedsLogin,
+    Error,
+    Loading,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub provider: String,
+    pub state: ListState,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 impl ProviderInfo {
@@ -374,7 +406,9 @@ fn preview_value<T: DeserializeOwned>(
             .map_err(|error| internal_error(&error.to_string()))?,
         "providers_list" => serde_wasm_bindgen::to_value(&preview_providers())
             .map_err(|error| internal_error(&error.to_string()))?,
-        "models_list" => serde_wasm_bindgen::to_value(&preview_models())
+        "models_list" | "models_refresh" => serde_wasm_bindgen::to_value(&preview_models())
+            .map_err(|error| internal_error(&error.to_string()))?,
+        "provider_status" => serde_wasm_bindgen::to_value(&preview_provider_status())
             .map_err(|error| internal_error(&error.to_string()))?,
         other => {
             return Err(ErrorEnvelope {
@@ -413,7 +447,7 @@ fn preview_statuses() -> Vec<SignInStatus> {
         .collect()
 }
 
-const PREVIEW_MODELS: [(&str, &str, &str, &str, &str, u32, bool); 31] = [
+const PREVIEW_MODELS: [(&str, &str, &str, &str, &str, u32, bool); 28] = [
     (
         "opencode-go",
         "OpenCode Go",
@@ -660,25 +694,6 @@ const PREVIEW_MODELS: [(&str, &str, &str, &str, &str, u32, bool); 31] = [
         200_000,
         false,
     ),
-    ("openai", "", "GPT", "gpt-5.5", "GPT 5.5", 400_000, false),
-    (
-        "gemini",
-        "",
-        "Gemini",
-        "gemini-3-pro",
-        "Gemini 3 Pro",
-        1_000_000,
-        false,
-    ),
-    (
-        "gemini",
-        "",
-        "Gemini",
-        "gemini-3-flash",
-        "Gemini 3 Flash",
-        1_000_000,
-        false,
-    ),
 ];
 
 fn preview_models() -> Vec<ModelInfo> {
@@ -693,6 +708,9 @@ fn preview_models() -> Vec<ModelInfo> {
                 id: id.to_owned(),
                 label: label.to_owned(),
                 free,
+                note: (free && provider == "opencode")
+                    .then(|| "May return 429 through an API key".to_owned()),
+                stale: provider == "openrouter",
                 efforts: Vec::new(),
                 context_window: Some(context),
                 max_output: None,
@@ -701,18 +719,59 @@ fn preview_models() -> Vec<ModelInfo> {
         .collect()
 }
 
+fn preview_provider_status() -> Vec<ProviderStatus> {
+    [
+        ("opencode-go", ListState::Ok, None),
+        ("opencode", ListState::Ok, None),
+        (
+            "openrouter",
+            ListState::Stale,
+            Some("The list could not be refreshed. Showing the last one that loaded."),
+        ),
+        ("anthropic", ListState::Ok, None),
+        (
+            "openai",
+            ListState::NeedsLogin,
+            Some("Your sign-in was refused. Sign in again to list models."),
+        ),
+        (
+            "gemini",
+            ListState::Error,
+            Some("The model list request failed. Check your connection and try again."),
+        ),
+    ]
+    .into_iter()
+    .map(|(provider, state, message)| ProviderStatus {
+        provider: provider.to_owned(),
+        state,
+        message: message.map(str::to_owned),
+    })
+    .collect()
+}
+
 fn preview_providers() -> Vec<ProviderInfo> {
-    ["anthropic", "openai", "gemini", "antigravity"]
+    let built_in = ["anthropic", "openai", "gemini", "antigravity"]
         .into_iter()
-        .map(|id| ProviderInfo {
+        .map(|id| (id, "builtin", None));
+    let configurable = [
+        ("opencode", Some(KeySource::Stored)),
+        ("openrouter", Some(KeySource::Environment)),
+        ("ollama", Some(KeySource::NotNeeded)),
+        ("together", None),
+    ]
+    .into_iter()
+    .map(|(id, source)| (id, "configurable", source));
+    built_in
+        .chain(configurable)
+        .map(|(id, kind, key_source)| ProviderInfo {
             id: id.to_owned(),
             name: id.to_owned(),
             group: "lab".to_owned(),
             protocol: "built_in".to_owned(),
             base_url: String::new(),
             enabled: true,
-            has_key: false,
-            kind: "builtin".to_owned(),
+            key_source,
+            kind: kind.to_owned(),
         })
         .collect()
 }
@@ -741,33 +800,55 @@ struct MenuEvent {
     payload: String,
 }
 
-pub fn listen_menu(handler: impl Fn(String) + 'static) {
-    let callback =
-        Closure::<dyn FnMut(JsValue)>::new(
-            move |raw: JsValue| match serde_wasm_bindgen::from_value::<MenuEvent>(raw) {
-                Ok(event) => handler(event.payload),
-                Err(error) => logging::error!("malformed menu event: {error}"),
-            },
-        );
+fn listen_event(event: &'static str, handler: impl Fn(JsValue) + 'static) {
+    if in_browser_only() {
+        return;
+    }
+    let callback = Closure::<dyn FnMut(JsValue)>::new(handler);
     let Ok(id) = transform_callback(callback.as_ref().unchecked_ref(), false) else {
-        logging::error!("the menu listener could not be registered");
+        logging::error!("the {event} listener could not be registered");
         return;
     };
     callback.forget();
     let args = serde_json::json!({
-        "event": "menu",
+        "event": event,
         "target": { "kind": "Any" },
         "handler": id
     });
     spawn_local(async move {
         if let Err(error) = invoke_raw("plugin:event|listen", &args).await {
-            logging::error!("the menu listener was rejected: {}", error.message);
+            logging::error!("the {event} listener was rejected: {}", error.message);
         }
     });
 }
 
+pub fn listen_menu(handler: impl Fn(String) + 'static) {
+    listen_event("menu", move |raw| {
+        match serde_wasm_bindgen::from_value::<MenuEvent>(raw) {
+            Ok(event) => handler(event.payload),
+            Err(error) => logging::error!("malformed menu event: {error}"),
+        }
+    });
+}
+
+pub fn listen_models_changed(handler: impl Fn() + 'static) {
+    listen_event("models-changed", move |_| handler());
+}
+
 pub async fn models_list() -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     invoke_value("models_list", &()).await
+}
+
+pub async fn models_refresh(provider: Option<&str>) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
+    invoke_value(
+        "models_refresh",
+        &serde_json::json!({ "provider": provider }),
+    )
+    .await
+}
+
+pub async fn provider_status() -> Result<Vec<ProviderStatus>, ErrorEnvelope> {
+    invoke_value("provider_status", &()).await
 }
 
 pub async fn providers_list() -> Result<Vec<ProviderInfo>, ErrorEnvelope> {

@@ -1,4 +1,5 @@
 pub mod announcer;
+pub mod catalog;
 pub mod composer;
 pub mod conversation;
 pub mod icon;

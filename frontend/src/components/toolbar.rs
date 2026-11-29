@@ -1,6 +1,9 @@
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::{components::model_picker::ModelPicker, ipc};
+use crate::{
+    components::{catalog::Catalog, model_picker::ModelPicker},
+    ipc,
+};
 
 const ALL_EFFORTS: [(&str, &str); 5] = [
     ("none", "Off"),
@@ -32,9 +35,10 @@ pub fn persist(settings: RwSignal<Option<ipc::Settings>>, apply: impl FnOnce(&mu
 #[component]
 pub fn ComposerToolbar(
     settings: RwSignal<Option<ipc::Settings>>,
-    models: RwSignal<Vec<ipc::ModelInfo>>,
+    catalog: Catalog,
     on_open_settings: Callback<()>,
 ) -> impl IntoView {
+    let models = catalog.models;
     let effort = move || {
         settings.with(|current| {
             current
@@ -53,7 +57,7 @@ pub fn ComposerToolbar(
         <div class="composer-toolbar">
             <ModelPicker
                 settings=settings
-                models=models
+                catalog=catalog
                 on_select=Callback::new(move |(provider, model): (String, String)| {
                     persist(settings, move |current| {
                         current.provider = provider;

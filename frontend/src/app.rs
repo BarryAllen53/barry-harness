@@ -6,6 +6,7 @@ use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 use crate::{
     components::{
         announcer::{Announcements, AnnouncerRegion},
+        catalog::Catalog,
         composer::Composer,
         conversation::{AssistantState, Conversation, Entry, Stamp},
         icon::{Icon, IconName},
@@ -128,7 +129,7 @@ pub fn App() -> impl IntoView {
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
     let statuses = RwSignal::new(Vec::<ipc::SignInStatus>::new());
-    let models = RwSignal::new(Vec::<ipc::ModelInfo>::new());
+    let catalog = Catalog::new();
     let projects = RwSignal::new(Vec::<ipc::ProjectEntry>::new());
     let show_settings = RwSignal::new(false);
     spawn_local(async move {
@@ -141,12 +142,8 @@ pub fn App() -> impl IntoView {
             Err(error) => leptos::logging::warn!("settings could not be loaded: {}", error.message),
         }
     });
-    spawn_local(async move {
-        match ipc::models_list().await {
-            Ok(list) => models.set(list),
-            Err(error) => leptos::logging::warn!("models could not be listed: {}", error.message),
-        }
-    });
+    catalog.reload();
+    catalog.follow_changes();
     let input = NodeRef::<Textarea>::new();
     let focus_input = move || {
         if let Some(element) = input.get_untracked()
@@ -229,7 +226,7 @@ pub fn App() -> impl IntoView {
             <Conversation entries=chat.entries />
             <ComposerToolbar
                 settings=settings
-                models=models
+                catalog=catalog
                 on_open_settings=Callback::new(move |()| show_settings.set(true))
             />
             <Composer
@@ -250,7 +247,12 @@ pub fn App() -> impl IntoView {
             />
         </main>
         <Show when=move || show_settings.get()>
-            <SettingsView settings=settings statuses=statuses on_close=close_settings />
+            <SettingsView
+                settings=settings
+                statuses=statuses
+                catalog=catalog
+                on_close=close_settings
+            />
         </Show>
         <AnnouncerRegion announcements=chat.announcements />
     }
