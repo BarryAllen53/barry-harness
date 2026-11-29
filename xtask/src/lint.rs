@@ -8,7 +8,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::{Outcome, comments::Language};
 
 const ROOT_ONLY_SKIPPED_DIRECTORIES: [&str; 3] = ["target", "dist", "docs"];
-const SKIPPED_DIRECTORIES: [&str; 2] = [".git", "node_modules"];
+const SKIPPED_DIRECTORIES: [&str; 3] = [".git", "graphify-out", "node_modules"];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Problem {
