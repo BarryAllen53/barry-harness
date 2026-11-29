@@ -35,5 +35,8 @@ web-sys = { workspace = true, features = [
     "Window",
 ] }
 
+[features]
+preview = []
+
 [lints]
 workspace = true
