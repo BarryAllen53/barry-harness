@@ -427,6 +427,44 @@ mod tests {
     }
 
     #[test]
+    fn a_dotdot_path_through_a_missing_folder_is_refused() {
+        let root = scratch();
+        let error = resolve(&root, "missing/../../escape.txt").unwrap_err();
+        assert_ne!(error.code, ErrorCode::ToolInvalidInput);
+        assert!(error.code == ErrorCode::PolicyDenied || error.code == ErrorCode::InvalidRequest);
+        clean(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_path_is_refused_before_it_is_opened() {
+        let root = scratch();
+        let started = std::time::Instant::now();
+        let error = resolve(&root, r"\\bh-unreachable.invalid\share\file.txt").unwrap_err();
+        assert_eq!(error.code, ErrorCode::PolicyDenied);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        clean(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_absolute_path_in_another_spelling_of_the_root_resolves() {
+        let root = scratch();
+        let spelled = format!(
+            "{}/notes.md",
+            root.display().to_string().to_uppercase().replace('\\', "/")
+        );
+        let expected = root.canonicalize().unwrap().join("notes.md");
+        let resolved = resolve(&root, &spelled).unwrap();
+        assert!(
+            resolved
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&expected.to_string_lossy())
+        );
+        clean(&root);
+    }
+
+    #[test]
     fn a_path_inside_the_root_resolves() {
         let root = scratch();
         std::fs::create_dir_all(root.join("notes")).unwrap();

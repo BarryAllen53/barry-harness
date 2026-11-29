@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use bh_types::ErrorCode;
 
@@ -30,13 +30,19 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ToolError> {
             "the path contains a null byte",
         ));
     }
+    let candidate = Path::new(raw);
+    if names_another_volume(root, candidate) {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            format!("{raw} points outside the project folder"),
+        ));
+    }
     let root = root.canonicalize().map_err(|error| {
         ToolError::new(
             ErrorCode::InvalidRequest,
             format!("the project folder cannot be read: {error}"),
         )
     })?;
-    let candidate = Path::new(raw);
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -50,6 +56,15 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ToolError> {
         ));
     }
     Ok(resolved)
+}
+
+fn names_another_volume(root: &Path, candidate: &Path) -> bool {
+    let shared = matches!(
+        candidate.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    shared && !candidate.starts_with(root)
 }
 
 fn resolve_allow_missing(path: &Path) -> Result<PathBuf, ToolError> {
