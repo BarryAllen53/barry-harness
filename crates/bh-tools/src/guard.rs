@@ -33,6 +33,11 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ToolError> {
         ));
     }
     let candidate = Path::new(raw);
+    #[cfg(windows)]
+    {
+        validate_volume_prefix(root)?;
+        validate_volume_prefix(candidate)?;
+    }
     if names_another_volume(root, candidate) {
         return Err(ToolError::new(
             ErrorCode::PolicyDenied,
@@ -134,6 +139,86 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, ToolError> {
                     "the path cannot be resolved",
                 ));
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn validate_volume_prefix(path: &Path) -> Result<(), ToolError> {
+    use std::path::{Component, Prefix};
+
+    if let Some(Component::Prefix(prefix)) = path.components().next()
+        && let Prefix::Verbatim(name) = prefix.kind()
+    {
+        let valid = name.to_str().is_some_and(|name| {
+            let bytes = name.as_bytes();
+            bytes.len() == 44
+                && bytes[..7].eq_ignore_ascii_case(b"Volume{")
+                && bytes[43] == b'}'
+                && bytes[7..43].iter().enumerate().all(|(index, byte)| {
+                    if matches!(index, 8 | 13 | 18 | 23) {
+                        *byte == b'-'
+                    } else {
+                        byte.is_ascii_hexdigit()
+                    }
+                })
+        });
+        if !valid {
+            return Err(ToolError::new(
+                ErrorCode::PolicyDenied,
+                "the verbatim path must name a volume with a valid GUID",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use bh_types::ErrorCode;
+
+    use super::{resolve, validate_volume_prefix};
+
+    #[test]
+    fn canonical_volume_guids_and_standard_paths_pass_format_validation() {
+        for path in [
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file.txt",
+            r"\\?\volume{01234567-89AB-CDEF-0123-456789ABCDEF}\file.txt",
+            r"\\?\C:\project\file.txt",
+            r"\\?\UNC\server\share\file.txt",
+            r"C:\project\file.txt",
+            r"notes\today.md",
+        ] {
+            assert!(
+                validate_volume_prefix(std::path::Path::new(path)).is_ok(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_volume_root_is_denied_before_filesystem_access() {
+        let error =
+            resolve(std::path::Path::new(r"\\?\Volume{bad}\project"), "file.txt").unwrap_err();
+        assert_eq!(error.code, ErrorCode::PolicyDenied);
+    }
+
+    #[test]
+    fn malformed_volume_guids_are_denied_before_filesystem_access() {
+        let root = std::env::temp_dir();
+        for name in [
+            "Volume{}",
+            "Volume{not-a-guid}",
+            "Volume{00000000-0000-0000-0000-00000000000}",
+            "Volume{00000000000000000000000000000000}",
+            "Volume{00000000-0000-0000-0000-00000000000g}",
+            "Volume{00000000_0000-0000-0000-000000000000}",
+            "Volume{00000000-0000-0000-0000-000000000000}extra",
+            "Volume{００００００００-0000-0000-0000-000000000000}",
+        ] {
+            let path = format!(r"\\?\{name}\file.txt");
+            let error = resolve(&root, &path).unwrap_err();
+            assert_eq!(error.code, ErrorCode::PolicyDenied, "{path}");
         }
     }
 }
