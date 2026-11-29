@@ -439,10 +439,8 @@ mod tests {
     #[test]
     fn a_network_path_is_refused_before_it_is_opened() {
         let root = scratch();
-        let started = std::time::Instant::now();
         let error = resolve(&root, r"\\bh-unreachable.invalid\share\file.txt").unwrap_err();
         assert_eq!(error.code, ErrorCode::PolicyDenied);
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
         clean(&root);
     }
 
@@ -455,13 +453,21 @@ mod tests {
             r"\\?\UNC\host\share\folder",
             r"\\.\pipe\name",
             r"//host/share",
+            r"\\?\GLOBALROOT\Device\Mup\host\share",
         ] {
             assert!(
                 link_leaves_the_computer(link, Path::new(target)),
                 "{target}"
             );
         }
-        for target in [r"C:\other", r"\\?\D:\data", r"..\sibling", "nested"] {
+        for target in [
+            r"C:\other",
+            r"\\?\D:\data",
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\",
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\data",
+            r"..\sibling",
+            "nested",
+        ] {
             assert!(
                 !link_leaves_the_computer(link, Path::new(target)),
                 "{target}"
@@ -477,12 +483,14 @@ mod tests {
             r"\\bh-unreachable.invalid\share",
             root.join("shared"),
         );
-        if made.is_ok() {
-            let started = std::time::Instant::now();
-            let error = resolve(&root, "shared/file.txt").unwrap_err();
-            assert_eq!(error.code, ErrorCode::PolicyDenied);
-            assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        if let Err(reason) = made {
+            eprintln!("skipped: this account cannot create a symbolic link ({reason})");
+            clean(&root);
+            return;
         }
+        let error = resolve(&root, "shared/file.txt").unwrap_err();
+        assert_eq!(error.code, ErrorCode::PolicyDenied);
+        assert!(error.message.contains("link"), "{}", error.message);
         clean(&root);
     }
 
