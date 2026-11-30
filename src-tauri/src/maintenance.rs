@@ -48,6 +48,7 @@ async fn pass(app: &tauri::AppHandle) -> Result<(), String> {
         root,
         shell: Shell::parse(&settings.shell),
         cancel: CancellationToken::new(),
+        output: None,
     };
     let status = run("git_status", &context, json!({})).await?;
     if !changed_paths(&status).is_empty() {

@@ -98,6 +98,24 @@ pub enum UiEvent {
         ok: bool,
         preview: ToolPreview,
     },
+    ToolOutput {
+        call_id: String,
+        stream: ToolStream,
+        text: String,
+    },
+    ToolExit {
+        call_id: String,
+        code: Option<i32>,
+        duration_ms: u64,
+        truncated: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStream {
+    Stdout,
+    Stderr,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

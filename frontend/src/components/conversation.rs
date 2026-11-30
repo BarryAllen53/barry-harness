@@ -5,7 +5,7 @@ use crate::{
     components::icon::{Icon, IconName},
     ipc,
     logic::{
-        reducer::{Step, ToolLine, ToolState, TurnView},
+        reducer::{Step, ToolExit, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -363,9 +363,36 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .note
                 .clone()
                 .map(|note| view! { <p class="tool-note">{note}</p> })}
+            {(!line.stdout.is_empty())
+                .then(|| view! { <pre class="tool-output">{tail(&line.stdout, 500)}</pre> })}
+            {(!line.stderr.is_empty())
+                .then(|| view! { <pre class="tool-output stderr">{tail(&line.stderr, 500)}</pre> })}
+            {line.exit.map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
         </details>
     }
     .into_any()
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    if all.len() <= lines {
+        return text.to_owned();
+    }
+    all[all.len() - lines..].join("\n")
+}
+
+fn exit_label(exit: ToolExit) -> String {
+    let code = exit
+        .code
+        .map_or_else(|| "no exit code".to_owned(), |code| format!("exit {code}"));
+    let seconds = exit.duration_ms / 1000;
+    let tenths = (exit.duration_ms % 1000) / 100;
+    let cut = if exit.truncated {
+        ", output truncated"
+    } else {
+        ""
+    };
+    format!("{code}, {seconds}.{tenths}s{cut}")
 }
 
 fn state_label(state: ToolState) -> &'static str {

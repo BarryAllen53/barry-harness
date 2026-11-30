@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{coalescer::Coalescer, errors};
 
-pub trait FrameSink {
+pub trait FrameSink: Send + Sync {
     fn send(&self, frame: StreamFrame) -> Result<(), String>;
 }
 

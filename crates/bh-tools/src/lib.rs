@@ -32,9 +32,16 @@ pub struct ToolContext<'a> {
     pub root: &'a Path,
     pub shell: Shell,
     pub cancel: CancellationToken,
+    pub output: Option<&'a dyn OutputSink>,
+}
+
+pub trait OutputSink: Sync {
+    fn output(&self, stream: supervise::Stream, text: &str);
+    fn exit(&self, code: Option<i32>, duration: std::time::Duration, truncated: bool);
 }
 
 pub use shell::Shell;
+pub use supervise::Stream;
 
 pub struct ToolOutcome {
     pub content: String,
@@ -412,6 +419,7 @@ mod tests {
             root,
             shell: Shell::Auto,
             cancel: CancellationToken::new(),
+            output: None,
         }
     }
 

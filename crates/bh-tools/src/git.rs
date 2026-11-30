@@ -263,6 +263,7 @@ mod tests {
             root,
             shell: Shell::Auto,
             cancel: CancellationToken::new(),
+            output: None,
         }
     }
 

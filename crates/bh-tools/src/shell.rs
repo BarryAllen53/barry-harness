@@ -1,8 +1,7 @@
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
 use bh_types::ErrorCode;
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::{ToolContext, guard::ToolError, number_arg, string_arg};
 
@@ -62,26 +61,6 @@ impl Shell {
             Self::Bash => "bash",
         }
     }
-
-    fn with_command(self, command: &str) -> Command {
-        let mut process = Command::new(self.program());
-        match self {
-            Self::PowerShell | Self::Pwsh | Self::Auto => {
-                process
-                    .arg("-NoProfile")
-                    .arg("-NonInteractive")
-                    .arg("-Command");
-            }
-            Self::Cmd => {
-                process.arg("/C");
-            }
-            Self::Bash => {
-                process.arg("-lc");
-            }
-        }
-        process.arg(command);
-        process
-    }
 }
 
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -90,48 +69,53 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
     let shell = context.shell.resolve();
-    let child = shell
-        .with_command(&command)
-        .current_dir(context.root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| {
-            ToolError::new(
-                ErrorCode::ToolFailed,
-                format!(
-                    "the command could not start in {}: {error}",
-                    shell.program()
-                ),
-            )
-        })?;
-    let outcome = tokio::select! {
-        () = context.cancel.cancelled() => {
-            return Err(ToolError::new(ErrorCode::Cancelled, "the command was stopped"));
+    let mut spec = crate::supervise::Spec::new(
+        shell.program(),
+        context.root.to_path_buf(),
+        Duration::from_millis(timeout),
+    );
+    spec.args = shell
+        .command()
+        .1
+        .iter()
+        .map(|value| (*value).to_owned())
+        .chain(std::iter::once(command.clone()))
+        .collect();
+    let sink = context.output;
+    let mut collected = String::new();
+    let (finished, output) = crate::supervise::run(&spec, &context.cancel, |stream, text| {
+        if let Some(sink) = sink {
+            sink.output(stream, text);
         }
-        result = tokio::time::timeout(Duration::from_millis(timeout), child.wait_with_output()) => result,
-    };
-    let output = match outcome {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+        if collected.chars().count() < MAX_OUTPUT_CHARS {
+            collected.push_str(text);
+        }
+    })
+    .await?;
+    if let Some(sink) = sink {
+        sink.exit(output.code, output.duration, output.truncated);
+    }
+    match finished {
+        crate::supervise::Finished::Cancelled => {
             return Err(ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("the command failed: {error}"),
+                ErrorCode::Cancelled,
+                "the command was stopped",
             ));
         }
-        Err(_) => {
+        crate::supervise::Finished::TimedOut => {
             return Err(ToolError::new(
                 ErrorCode::ToolTimeout,
                 format!("the command ran longer than {timeout} ms and was stopped"),
             ));
         }
-    };
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let text = truncate(&text);
-    let code = output.status.code().unwrap_or(-1);
-    if output.status.success() {
+        crate::supervise::Finished::Exited => {}
+    }
+    let mut text = truncate(&collected);
+    if output.truncated {
+        text.push_str("\n[the rest of the output was not kept]");
+    }
+    let code = output.code.unwrap_or(-1);
+    if output.code == Some(0) {
         Ok(if text.trim().is_empty() {
             format!("exit {code}, no output")
         } else {

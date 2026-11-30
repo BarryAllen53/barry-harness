@@ -47,7 +47,9 @@ impl Coalescer {
 
 fn payload_len(event: &UiEvent) -> usize {
     match event {
-        UiEvent::TextDelta { text, .. } | UiEvent::ReasoningDelta { text, .. } => text.len(),
+        UiEvent::TextDelta { text, .. }
+        | UiEvent::ReasoningDelta { text, .. }
+        | UiEvent::ToolOutput { text, .. } => text.len(),
         UiEvent::BlockDone { block, .. } => match block {
             CompletedBlock::Text { text } => text.len(),
             CompletedBlock::Reasoning { summary } => summary.len(),
@@ -57,6 +59,7 @@ fn payload_len(event: &UiEvent) -> usize {
         UiEvent::ToolCall { name, preview, .. } | UiEvent::ToolResult { name, preview, .. } => {
             name.len() + preview_len(preview)
         }
+        UiEvent::ToolExit { .. } => 0,
     }
 }
 

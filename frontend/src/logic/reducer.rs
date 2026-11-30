@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use bh_types::ipc::{
     CloseReason, CompletedBlock, ErrorEnvelope, RequestUsage, StreamFrame, ToolDecision,
-    ToolPreview, UiEvent,
+    ToolPreview, ToolStream, UiEvent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,30 @@ pub struct ToolLine {
     pub name: String,
     pub preview: ToolPreview,
     pub state: ToolState,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit: Option<ToolExit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolExit {
+    pub code: Option<i32>,
+    pub duration_ms: u64,
+    pub truncated: bool,
+}
+
+const OUTPUT_CAP: usize = 60 * 1024;
+
+fn append_bounded(target: &mut String, text: &str) {
+    target.push_str(text);
+    if target.len() <= OUTPUT_CAP {
+        return;
+    }
+    let mut cut = target.len() - OUTPUT_CAP;
+    while cut < target.len() && !target.is_char_boundary(cut) {
+        cut += 1;
+    }
+    target.drain(..cut);
 }
 
 fn tool_key(index: u32, call_id: &str) -> String {
@@ -213,6 +237,9 @@ impl TurnView {
                 name: name.to_owned(),
                 preview: ToolPreview::default(),
                 state: ToolState::Running,
+                stdout: String::new(),
+                stderr: String::new(),
+                exit: None,
             },
         );
     }
@@ -260,6 +287,9 @@ impl TurnView {
                 name: name.to_owned(),
                 preview: preview.clone(),
                 state,
+                stdout: String::new(),
+                stderr: String::new(),
+                exit: None,
             },
         );
     }
@@ -309,6 +339,38 @@ impl TurnView {
             } => {
                 let state = if ok { ToolState::Ok } else { ToolState::Failed };
                 self.note_tool_result(&call_id, &name, &preview, state);
+            }
+            UiEvent::ToolOutput {
+                call_id,
+                stream,
+                text,
+            } => {
+                for line in self.tools.values_mut() {
+                    if line.call_id != call_id {
+                        continue;
+                    }
+                    match stream {
+                        ToolStream::Stdout => append_bounded(&mut line.stdout, &text),
+                        ToolStream::Stderr => append_bounded(&mut line.stderr, &text),
+                    }
+                }
+            }
+            UiEvent::ToolExit {
+                call_id,
+                code,
+                duration_ms,
+                truncated,
+            } => {
+                for line in self.tools.values_mut() {
+                    if line.call_id != call_id {
+                        continue;
+                    }
+                    line.exit = Some(ToolExit {
+                        code,
+                        duration_ms,
+                        truncated,
+                    });
+                }
             }
         }
     }

@@ -1,10 +1,10 @@
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
 use bh_types::{
     ContentBlock, Message, Role, StopReason, TextBlock, ToolResultBlock, ToolResultPart, ToolSpec,
     ToolUseBlock,
-    ipc::{CloseReason, StreamFrame, ToolDecision, ToolPreview, UiEvent},
+    ipc::{CloseReason, StreamFrame, ToolDecision, ToolPreview, ToolStream, UiEvent},
 };
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
@@ -232,9 +232,9 @@ async fn execute_call(
         },
         ToolDecision::AllowSession => {
             agent.approvals.allow(agent.session, &call.name);
-            run_tool(agent, call, root).await
+            run_tool(agent, call, root, sink).await
         }
-        ToolDecision::Allow => run_tool(agent, call, root).await,
+        ToolDecision::Allow => run_tool(agent, call, root, sink).await,
     };
     if !emit(
         sink,
@@ -250,12 +250,56 @@ async fn execute_call(
     CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
 }
 
-async fn run_tool(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_tools::ToolOutcome {
+struct ToolOutput<'a, S: FrameSink> {
+    sink: &'a S,
+    call_id: &'a str,
+}
+
+impl<S: FrameSink> bh_tools::OutputSink for ToolOutput<'_, S> {
+    fn output(&self, stream: bh_tools::Stream, text: &str) {
+        let stream = match stream {
+            bh_tools::Stream::Stdout => ToolStream::Stdout,
+            bh_tools::Stream::Stderr => ToolStream::Stderr,
+        };
+        let _ = emit(
+            self.sink,
+            UiEvent::ToolOutput {
+                call_id: self.call_id.to_owned(),
+                stream,
+                text: text.to_owned(),
+            },
+        );
+    }
+
+    fn exit(&self, code: Option<i32>, duration: Duration, truncated: bool) {
+        let _ = emit(
+            self.sink,
+            UiEvent::ToolExit {
+                call_id: self.call_id.to_owned(),
+                code,
+                duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+                truncated,
+            },
+        );
+    }
+}
+
+async fn run_tool(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+    sink: &impl FrameSink,
+) -> bh_tools::ToolOutcome {
+    let output = ToolOutput {
+        sink,
+        call_id: call.call_id.as_str(),
+    };
     let context = bh_tools::ToolContext {
         session: agent.session,
         root,
         shell: agent.shell,
         cancel: agent.cancel.clone(),
+        output: Some(&output),
     };
     bh_tools::execute(&call.name, call.arguments.as_str(), &context).await
 }
