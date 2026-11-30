@@ -69,6 +69,7 @@ pub fn Conversation(
     entries: RwSignal<Vec<Entry>>,
     session: RwSignal<Option<String>>,
     retry: Callback<()>,
+    generating: Signal<bool>,
 ) -> impl IntoView {
     let log = NodeRef::<Div>::new();
     let following = RwSignal::new(true);
@@ -123,7 +124,7 @@ pub fn Conversation(
                 }
             >
                 <Icon name=IconName::ChevronDown />
-                <span>"Jump to latest"</span>
+                <span>{move || if generating.get() { "New output below" } else { "Jump to latest" }}</span>
             </button>
         </Show>
     }

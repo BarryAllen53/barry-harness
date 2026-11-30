@@ -580,7 +580,12 @@ pub fn App() -> impl IntoView {
                                     project=session_project
                                     route=route
                                 />
-                                <ConversationView entries=chat.entries session=active retry=retry />
+                                <ConversationView
+                                    entries=chat.entries
+                                    session=active
+                                    retry=retry
+                                    generating=chat.generating.into()
+                                />
                                 <Composer
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
