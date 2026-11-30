@@ -89,6 +89,7 @@ pub fn session_delete(
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
     state.tasks().forget_session(&id);
+    state.todos().forget(&id);
     delete(&store, &id)
 }
 

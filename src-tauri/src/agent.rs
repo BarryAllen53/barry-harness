@@ -77,6 +77,7 @@ pub struct Agent<'a> {
     pub correlation: &'a str,
     pub store: Option<&'a AgentStore>,
     pub tasks: Option<&'a crate::tasks::Registry>,
+    pub todos: Option<&'a crate::todos::Todos>,
 }
 
 pub struct AgentRun {
@@ -204,6 +205,51 @@ async fn execute_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
+    if call.name == "todo_write" {
+        let preview = ToolPreview {
+            title: "Update the task list".to_owned(),
+            ..ToolPreview::default()
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolCall {
+                index,
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                preview: preview.clone(),
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        let outcome = match agent.todos {
+            Some(todos) => match todos.replace(agent.session, call.arguments.as_str()) {
+                Ok(items) => bh_tools::ToolOutcome {
+                    content: format!("the task list now holds {} items", items.len()),
+                    is_error: false,
+                },
+                Err(message) => bh_tools::ToolOutcome {
+                    content: message,
+                    is_error: true,
+                },
+            },
+            None => bh_tools::ToolOutcome {
+                content: "no task list is available in this window".to_owned(),
+                is_error: true,
+            },
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolResult {
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                ok: !outcome.is_error,
+                preview,
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        return CallOutcome::Result(result(call, &outcome.content, outcome.is_error));
+    }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
             call,
@@ -591,6 +637,7 @@ mod tests {
             correlation: "test",
             store: None,
             tasks: None,
+            todos: None,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
@@ -633,6 +680,7 @@ mod tests {
             correlation: "test",
             store: None,
             tasks: None,
+            todos: None,
         };
         let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
         assert!(matches!(run.close, CloseReason::Cancelled));

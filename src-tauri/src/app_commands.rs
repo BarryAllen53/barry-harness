@@ -1,10 +1,11 @@
-pub const APP_COMMANDS: [&str; 32] = [
+pub const APP_COMMANDS: [&str; 33] = [
     "send_prompt",
     "cancel_turn",
     "tool_decide",
     "tasks_list",
     "task_output",
     "task_stop",
+    "todos_list",
     "session_new",
     "session_load",
     "session_list",

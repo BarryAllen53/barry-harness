@@ -19,6 +19,7 @@ mod providers;
 mod session;
 mod sessions;
 mod tasks;
+mod todos;
 mod turn;
 
 use std::process::ExitCode;
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
             tasks::tasks_list,
             tasks::task_output,
             tasks::task_stop,
+            todos::todos_list,
             account::settings_get,
             account::settings_set,
             account::credential_state,

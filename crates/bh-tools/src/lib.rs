@@ -110,7 +110,7 @@ pub(crate) fn which(program: &str) -> bool {
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "glob" | "grep" | "project_check"
+        "read_file" | "list_dir" | "glob" | "grep" | "project_check" | "todo_write"
     ) || git::is_read_only(name)
         || (name.starts_with("gh_") && github::is_read_only(name))
 }
@@ -282,6 +282,11 @@ pub fn builtins() -> Vec<ToolSpec> {
             "gh_release_create",
             "Create a release.",
             r#"{"type":"object","properties":{"tag":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"}},"required":["tag"],"additionalProperties":false}"#,
+        ),
+        (
+            "todo_write",
+            "Replace the task list of this session. Up to 100 items, each up to 500 characters, with status pending, in_progress or completed.",
+            r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["text","status"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}"#,
         ),
         (
             "project_check",
@@ -542,7 +547,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 36);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

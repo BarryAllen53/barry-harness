@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The model gets a `todo_write` tool that replaces the task list of its session: at most 100 items, each name at most 500 characters, status pending, in progress or completed. `todos_list` returns that list for the window, a blank or over-long name is refused with a sentence, and deleting a session drops its list. The pinned panel and the Tasks chip that read it are not built yet.
 - A task registry keeps the last eight tool runs of a session with the tool name, the state, the output capped at 64 KiB, and the reads and the stop through `tasks_list`, `task_output` and `task_stop`. Stopping a task cancels the command, deleting a session drops its tasks, and a task belongs to one session only.
 - A command card with output carries a Jump to end button, so a long log can be read from where it stopped without dragging the scrollbar.
 - The git and GitHub CLI tools stream their output into the tool card the way a shell command does, and a stop, a timeout or the deadline kills the whole process tree for them too.
