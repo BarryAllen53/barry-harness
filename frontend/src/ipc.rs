@@ -168,6 +168,24 @@ pub async fn session_delete(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelo
     invoke_value("session_delete", &serde_json::json!({ "id": id })).await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    pub text: String,
+    pub status: TodoStatus,
+}
+
+pub async fn todos_list(session: &str) -> Result<Vec<TodoItem>, ErrorEnvelope> {
+    invoke_value("todos_list", &serde_json::json!({ "session": session })).await
+}
 pub async fn session_rename(id: &str, title: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value(
         "session_rename",

@@ -9,4 +9,5 @@ pub mod session_list;
 pub mod settings;
 pub mod status_bar;
 pub mod theme;
+pub mod todo_panel;
 pub mod toolbar;

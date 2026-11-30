@@ -1433,3 +1433,41 @@ textarea {
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
+.todo-panel {
+  margin-block: var(--space-2);
+}
+
+.todo-chip {
+  display: inline-flex;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  list-style: none;
+}
+
+.todo-chip::-webkit-details-marker {
+  display: none;
+}
+
+.todo-list {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.todo-item.pending {
+  color: var(--color-text-muted);
+}
+
+.todo-item.in-progress {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.todo-item.completed {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}

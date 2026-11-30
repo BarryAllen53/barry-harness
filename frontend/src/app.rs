@@ -18,6 +18,7 @@ use crate::{
         settings::{SettingsView, apply_font_scale},
         status_bar::StatusBar,
         theme::ThemePicker,
+        todo_panel::TodoPanel,
         toolbar::{ComposerToolbar, ProjectBar},
     },
     ipc,
@@ -260,6 +261,7 @@ pub fn App() -> impl IntoView {
     let active = RwSignal::new(None::<String>);
     let session_project = RwSignal::new(None::<String>);
     let missing = RwSignal::new(None::<String>);
+    let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
     let rail = RwSignal::new(true);
     spawn_local(async move {
         match ipc::settings_get().await {
@@ -285,6 +287,18 @@ pub fn App() -> impl IntoView {
     };
     refresh_sessions();
     let loads = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        if !chat.generating.get() {
+            let session = active.get();
+            spawn_local(async move {
+                if let Some(session) = session
+                    && let Ok(list) = ipc::todos_list(&session).await
+                {
+                    todos.set(list);
+                }
+            });
+        }
+    });
     Effect::new(move || match route.get() {
         Route::Root => {
             spawn_local(async move {
@@ -554,6 +568,7 @@ pub fn App() -> impl IntoView {
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
                                 <StatusBar usage=chat.usage />
+                                <TodoPanel todos=todos />
                             </Show>
                         </main>
                         }
