@@ -96,6 +96,16 @@ The model's todo_write tool replaces a session list with pending, in_progress an
 
 Normalize Usage across adapters so input_tokens excludes separately reported cached input. Usage.total_input then counts each input token once. Context refers to the latest parent request, not a sum across iterations. Use real reported usage and the selected model's catalog window. Show tokens alone when the window is unknown, and an unknown state when usage was absent. Warn at 80% and 95%. Subagent usage remains separate.
 
+### Subagents: the permitted omission
+
+The subagent feature is omitted, which the plan allows when its isolation, cancellation, approval and limit tests cannot be met. The reasons, in the order they decided it:
+
+- The tool loop runs inside one Tauri command with one `Agent` value holding the session's cancel token, approvals and output sink. A child agent needs its own copy of all four plus a parent link for nested activity, and the registry, the store and the UI would each need a parent id to keep the two transcripts apart.
+- The task registry already covers the need that motivated subagents here: work that outlives a turn and can be followed and stopped. A background command returns an id, streams into the registry, and reaches the model through `task_output` and `task_stop`.
+- Approvals for a child would need to appear inside nested activity while the parent keeps its own pending card, and nothing in the current approval path carries a nesting level. Shipping that half-built is what the plan forbids.
+
+No inactive agent chip, no placeholder command and no partial child path exist in the app. Revisit this when the tool loop moves to a per-run runtime with its own identity; that is the change that makes isolation testable.
+
 A subagent has its own history, cancel token and activity stream. It inherits the session's provider, model, project and permission rules unless a supported explicit override is supplied. Its approvals appear inside its nested activity in the parent transcript. Only its final answer returns to the parent. Maximum nesting depth is 1; at most 4 subagents run per app. Stop cancels the relevant child or all children of the stopped parent. If isolation, cancellation, approvals and limit tests cannot pass, omit the entire subagent feature and report the permitted cut. Do not ship inactive agent chips or partial execution paths.
 
 ## Persistence and failures

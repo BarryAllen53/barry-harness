@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The subagent feature is omitted on purpose, with the reasons written in `docs/design/chat.md`; nothing inactive or half wired ships for it. A gate report for the chat redesign lands in `docs/reports`.
 - Task records are saved to `%APPDATA%\BarryHarness\tasks.json` when a run starts, ends or is stopped, and loaded at startup: a run that was going when the app closed shows as stopped, its record survives, and the next id does not collide with the saved ones. Output itself is not saved.
 - The task list is saved to `%APPDATA%\BarryHarness\todos.json` and loaded at startup, so a restart keeps the plan of every session. Deleting a session drops its entry in the same file.
 - A tool card whose call carried a command shows a Copy command button next to it, so the exact line can be run again without selecting text.

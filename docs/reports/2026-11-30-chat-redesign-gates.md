@@ -1,0 +1,47 @@
+# Chat redesign: gate report
+
+State on 2026-11-30 at commit `ad544aa`. This page records what the gates ran and what was not verified. It is not a claim that every phase of the redesign is finished.
+
+## Gates
+
+All of these were run on this commit from `D:\Uygulamalarim\barry-harness-publish`:
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| `cargo clippy --locked -p bh-frontend --target wasm32-unknown-unknown -- -D warnings` | clean |
+| `cargo clippy --locked -p bh-frontend --target wasm32-unknown-unknown --features preview -- -D warnings` | clean |
+| `cargo test --workspace --locked` | 346 tests pass |
+| `cargo xtask lint-comments` | no comments |
+| `cargo xtask lint-secrets` | no credentials |
+| `cargo machete` | no unused dependencies |
+| `cargo deny --locked check` | advisories, bans, licenses and sources ok |
+| `cargo xtask check` | all gates passed |
+| `cargo xtask selfcheck` | all gates passed |
+| `trunk build --locked` | success |
+
+Test counts by crate: `bh-app` 126, `bh-openai` 68, `bh-tools` 48, `bh-compat` 26, `bh-auth` 21, `bh-gemini` 20, `bh-frontend` 19, `bh-store` 10, `bh-config` 7, `bh-anthropic` 1.
+
+## Evidence per redesign task
+
+| Task | Evidence |
+| --- | --- |
+| 1, Chat Completions tools | `crates/bh-openai/src/chat_tests.rs` and `chat_transport_tests.rs` |
+| 2, Responses tools | `crates/bh-openai/src/responses_tests.rs` |
+| 3, Gemini and Cloud Code tools | `crates/bh-gemini/src/encode_tests.rs` and the stream tests, 20 in the crate |
+| 4, per-model tool metadata and conformance | `src-tauri/src/conformance_tests.rs` runs one script through four routes; `catalog::mod` tests cover the family rules |
+| 5, layout and usage | `frontend/src/logic/usage.rs` tests for the 42/80/95 thresholds, the missing window and cached tokens; `src-tauri/src/turn.rs` covers the usage frame |
+| 6, tool cards and approvals | `frontend/src/logic/reducer.rs` tests for step order, a reused call id and a failed result |
+| 7, supervised commands | `crates/bh-tools/src/supervise.rs` tests for live output, stderr, the cap, the deadline, cancellation and split UTF-8 |
+| 8, task registry | `src-tauri/src/tasks.rs` tests for the limit, ownership, stop, output cap, tail read, cleanup and a restart |
+| 9, task list | `src-tauri/src/todos.rs` tests for replacement, isolation, the limit, validation and a restart |
+| 12, Markdown, drafts, actions | `frontend/src/logic/markdown.rs` tests for the unsafe link and the unclosed fence |
+
+## Not verified
+
+Live provider calls were not made. Anthropic, OpenAI, Gemini, Cloud Code, Antigravity, OpenCode Go and OpenKodo were exercised only against fake loopback servers. The Gemini function declaration schema and the thought signature replay in particular have never been sent to the real API.
+
+No browser check was possible in this environment: the Playwright server did not answer. The 360, 768 and 1280 widths, both themes, keyboard use and the accessibility pass on the new layout are unverified.
+
+The text tool protocol (task 10) and subagents (task 11, documented omission in `docs/design/chat.md`) are not built. The settings redesign has not started.
