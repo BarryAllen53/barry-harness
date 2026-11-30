@@ -120,7 +120,7 @@ stdio: write JSON line to child stdin; reader task resolves id -> oneshot
 http:  POST to url; body is JSON or an id-matched SSE frame
 ```
 
-Per-request timeout from the spec. `tools/list` follows `nextCursor` up to 20 pages or 500 tools. `tools/call` sends `{name, arguments}` and renders `content` blocks into text: text blocks concatenated, images as `[image omitted]`, resources as `[resource: <uri>]`, output capped at 100 KiB. `isError` maps to `ToolOutcome { is_error: true }`. Cancellation sends `notifications/cancelled` with the request id and returns a cancelled outcome.
+Per-request timeout from the spec. `tools/list` follows `nextCursor` up to 20 pages or 500 tools. `tools/call` sends `{name, arguments}` and renders `content` blocks: text blocks concatenated up to 100 KiB, up to four png/jpeg/webp/gif images of at most 5 MiB base64 each kept as image parts of the result, audio and unsupported images marked as omitted, resources as `[resource: <uri>]`. The first version of this document turned every image into `[image omitted]`; `docs/design/extensions.md` records the final shape. `isError` maps to `ToolOutcome { is_error: true }`. Cancellation sends `notifications/cancelled` with the request id and returns a cancelled outcome.
 
 The modern branch is a fallback: it triggers only when a server rejects `initialize` with an unsupported-version error. The `_meta` field names follow the 2026-07-28 draft and need a check against the published revision before that path is treated as stable.
 

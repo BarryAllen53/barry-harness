@@ -132,8 +132,8 @@ async fn run(sse: bool) {
         .await
         .expect("the tool is known")
         .expect("the call works");
-    assert_eq!(outcome.0, "from http");
-    assert!(!outcome.1);
+    assert_eq!(outcome.text, "from http");
+    assert!(!outcome.is_error);
 }
 
 #[tokio::test]

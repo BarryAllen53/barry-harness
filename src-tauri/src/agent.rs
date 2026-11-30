@@ -476,9 +476,21 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
 fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
-        content: vec![ToolResultPart::Text {
+        content: vec![bh_types::ToolResultPart::Text {
             text: text.to_owned(),
         }],
+        is_error,
+    })
+}
+
+fn result_parts(
+    call: &ToolUseBlock,
+    parts: Vec<bh_types::ToolResultPart>,
+    is_error: bool,
+) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock {
+        call_id: call.call_id.clone(),
+        content: parts,
         is_error,
     })
 }
@@ -537,6 +549,7 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
                     .iter()
                     .map(|part| match part {
                         ToolResultPart::Text { text } => text.as_str(),
+                        ToolResultPart::Image(_) => "[image]",
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -690,8 +703,8 @@ async fn extension_call(
         agent.approvals.allow(agent.session, &call.name);
     }
     let started = std::time::Instant::now();
-    let (content, is_error) = if decision == ToolDecision::Deny {
-        ("the operator denied this tool call".to_owned(), true)
+    let (parts, is_error) = if decision == ToolDecision::Deny {
+        (vec![text_part("the operator denied this tool call")], true)
     } else {
         run_extension(agent, extensions, kind, call, &args).await
     };
@@ -701,9 +714,10 @@ async fn extension_call(
         elapsed_ms = started.elapsed().as_millis(),
         "extension tool finished"
     );
+    let text = joined_text(&parts);
     let mut preview = preview;
-    if preview.note.is_none() && !content.trim().is_empty() {
-        preview.note = Some(excerpt(&content, 1200));
+    if preview.note.is_none() && !text.trim().is_empty() {
+        preview.note = Some(excerpt(&text, 1200));
     }
     if !emit(
         sink,
@@ -716,7 +730,7 @@ async fn extension_call(
     ) {
         return CallOutcome::Stopped;
     }
-    CallOutcome::Result(result(call, &content, is_error))
+    CallOutcome::Result(result_parts(call, parts, is_error))
 }
 
 async fn extension_preview(
@@ -751,7 +765,7 @@ async fn run_extension(
     kind: ExtensionKind,
     call: &ToolUseBlock,
     args: &serde_json::Value,
-) -> (String, bool) {
+) -> (Vec<bh_types::ToolResultPart>, bool) {
     match kind {
         ExtensionKind::Skill => {
             let name = args
@@ -761,22 +775,55 @@ async fn run_extension(
                 .trim()
                 .to_owned();
             if name.is_empty() {
-                return ("the skill tool needs a name".to_owned(), true);
+                return (vec![text_part("the skill tool needs a name")], true);
             }
             match extensions.read_skill(agent.project, &name) {
-                Ok(text) => (text, false),
-                Err(message) => (message, true),
+                Ok(text) => (vec![text_part(text)], false),
+                Err(message) => (vec![text_part(message)], true),
             }
         }
         ExtensionKind::Mcp => match extensions.mcp().call(&call.name, args, &agent.cancel).await {
-            Some(Ok(outcome)) => outcome,
+            Some(Ok(rendered)) => {
+                let mut parts = Vec::new();
+                if !rendered.text.is_empty() {
+                    parts.push(text_part(rendered.text));
+                }
+                for (media_type, data) in rendered.images {
+                    parts.push(bh_types::ToolResultPart::Image(bh_types::ImageBlock {
+                        media_type,
+                        data,
+                    }));
+                }
+                (parts, rendered.is_error)
+            }
             Some(Err(error)) => (
-                format!("{}: {error}", bh_types::ErrorCode::McpUnavailable.as_str()),
+                vec![text_part(format!(
+                    "{}: {error}",
+                    bh_types::ErrorCode::McpUnavailable.as_str()
+                ))],
                 true,
             ),
-            None => ("that server tool is no longer available".to_owned(), true),
+            None => (
+                vec![text_part("that server tool is no longer available")],
+                true,
+            ),
         },
     }
+}
+
+fn text_part(text: impl Into<String>) -> bh_types::ToolResultPart {
+    bh_types::ToolResultPart::Text { text: text.into() }
+}
+
+fn joined_text(parts: &[bh_types::ToolResultPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            bh_types::ToolResultPart::Text { text } => Some(text.as_str()),
+            bh_types::ToolResultPart::Image(_) => None,
+        })
+        .collect::<Vec<&str>>()
+        .join("\n")
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -1692,9 +1739,9 @@ mod tests {
         let text: String = block
             .content
             .iter()
-            .map(|part| {
-                let bh_types::ToolResultPart::Text { text } = part;
-                text.as_str()
+            .map(|part| match part {
+                bh_types::ToolResultPart::Text { text } => text.as_str(),
+                bh_types::ToolResultPart::Image(_) => "",
             })
             .collect();
         assert!(text.contains("Follow these steps."));

@@ -110,6 +110,7 @@ fn block_characters(block: &ContentBlock) -> u64 {
             .iter()
             .map(|part| match part {
                 ToolResultPart::Text { text } => count(text),
+                ToolResultPart::Image(_) => 6_400,
             })
             .sum(),
         ContentBlock::Image(_) => 6_400,

@@ -119,11 +119,18 @@ struct WireToolUse<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum WireToolResultPart<'a> {
+    Text(WireText<'a>),
+    Image(WireImage<'a>),
+}
+
+#[derive(Serialize)]
 struct WireToolResult<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     tool_use_id: &'a str,
-    content: Vec<WireText<'a>>,
+    content: Vec<WireToolResultPart<'a>>,
     #[serde(skip_serializing_if = "is_false")]
     is_error: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -449,14 +456,54 @@ fn wire_tool_result(
             .content
             .iter()
             .map(|part| match part {
-                ToolResultPart::Text { text } => WireText {
+                ToolResultPart::Text { text } => WireToolResultPart::Text(WireText {
                     kind: "text",
                     text,
                     cache_control: None,
-                },
+                }),
+                ToolResultPart::Image(image) => WireToolResultPart::Image(WireImage {
+                    kind: "image",
+                    source: WireImageSource {
+                        kind: "base64",
+                        media_type: &image.media_type,
+                        data: &image.data,
+                    },
+                }),
             })
             .collect(),
         is_error: result.is_error,
         cache_control,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
+
+    use super::wire_tool_result;
+
+    #[test]
+    fn a_tool_result_keeps_its_image() {
+        let result = ToolResultBlock {
+            call_id: ToolCallId::new("c1"),
+            content: vec![
+                ToolResultPart::Text {
+                    text: "screen".to_owned(),
+                },
+                ToolResultPart::Image(ImageBlock {
+                    media_type: "image/png".to_owned(),
+                    data: "iVBORw0KGgo=".to_owned(),
+                }),
+            ],
+            is_error: false,
+        };
+        let wire = serde_json::to_value(wire_tool_result(&result, None)).unwrap();
+        assert_eq!(wire["tool_use_id"], "c1");
+        assert_eq!(wire["content"][0]["type"], "text");
+        assert_eq!(wire["content"][0]["text"], "screen");
+        assert_eq!(wire["content"][1]["type"], "image");
+        assert_eq!(wire["content"][1]["source"]["type"], "base64");
+        assert_eq!(wire["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(wire["content"][1]["source"]["data"], "iVBORw0KGgo=");
     }
 }

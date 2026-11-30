@@ -273,7 +273,7 @@ impl Manager {
         exposed: &str,
         arguments: &Value,
         cancel: &CancellationToken,
-    ) -> Option<Result<(String, bool), ExtError>> {
+    ) -> Option<Result<wire::RenderedCall, ExtError>> {
         let (client, remote, timeout) = {
             let inner = self.inner.lock().await;
             let (server, remote) = inner.aliases.get(exposed)?.clone();
@@ -289,11 +289,12 @@ impl Manager {
             .request_cancellable("tools/call", params, timeout, cancel)
             .await;
         Some(match outcome {
-            Ok(result) => {
-                let (text, is_error) = wire::render_call(&result);
-                Ok((text, is_error))
-            }
-            Err(ExtError::Cancelled) => Ok(("the operator stopped this call".to_owned(), true)),
+            Ok(result) => Ok(wire::render_call(&result)),
+            Err(ExtError::Cancelled) => Ok(wire::RenderedCall {
+                text: "the operator stopped this call".to_owned(),
+                images: Vec::new(),
+                is_error: true,
+            }),
             Err(error) => Err(error),
         })
     }

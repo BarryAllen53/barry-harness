@@ -93,4 +93,24 @@ pub struct ImageBlock {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolResultPart {
     Text { text: String },
+    Image(ImageBlock),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ImageBlock, ToolResultPart};
+
+    #[test]
+    fn an_image_part_round_trips_through_the_store_shape() {
+        let part = ToolResultPart::Image(ImageBlock {
+            media_type: "image/png".to_owned(),
+            data: "iVBORw0KGgo=".to_owned(),
+        });
+        let text = serde_json::to_string(&part).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"image","media_type":"image/png","data":"iVBORw0KGgo="}"#
+        );
+        assert_eq!(serde_json::from_str::<ToolResultPart>(&text).unwrap(), part);
+    }
 }

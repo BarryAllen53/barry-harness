@@ -38,6 +38,11 @@ fn main() -> std::io::Result<()> {
                     "name": "fail",
                     "description": "Always fails",
                     "inputSchema": {"type": "object", "properties": {}}
+                },
+                {
+                    "name": "screenshot",
+                    "description": "Return a one pixel image",
+                    "inputSchema": {"type": "object", "properties": {}}
                 }
             ]})),
             "tools/call" => Some(call(&message)),
@@ -67,6 +72,11 @@ fn call(message: &Value) -> Value {
             json!({"content": [{"type": "text", "text": value}]})
         }
         "fail" => json!({"content": [{"type": "text", "text": "boom"}], "isError": true}),
+        "screenshot" => json!({"content": [{
+            "type": "image",
+            "mimeType": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }]}),
         _ => json!({"content": [{"type": "text", "text": "no such tool"}], "isError": true}),
     }
 }

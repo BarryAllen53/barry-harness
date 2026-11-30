@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows an MCP launcher that is a `.cmd` or `.bat` file runs through `cmd.exe`, so a server command such as `npx` starts by name instead of failing to resolve.
 - The first MCP sync gets 30 seconds instead of 10, so a cold `npx` download still lists its tools on the first message.
 - An MCP server's own `instructions` from the handshake now reach the system prompt as a project segment, capped at 8 KiB, so a server that documents its tools (browse does) is usable from the first turn.
+- An image an MCP server returns (a browser screenshot, for example) is kept as an image part of the tool result and sent to Anthropic as a tool_result image block. Up to four png, jpeg, webp or gif images of 5 MiB each; the OpenAI and Gemini routes get a text note because their tool results carry text only.
 
 ## [0.1.1] - 2026-11-30
 

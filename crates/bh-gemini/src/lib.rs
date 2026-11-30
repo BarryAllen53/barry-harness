@@ -512,6 +512,9 @@ fn response_body(result: &bh_types::ToolResultBlock) -> Value {
         .iter()
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
+            bh_types::ToolResultPart::Image(_) => {
+                "[an image was returned but Gemini cannot show it in a tool result]"
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");

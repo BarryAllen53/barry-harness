@@ -1,7 +1,7 @@
 use bh_provider::{CachePlan, ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
-    ContentBlock, Effort, JsonText, Message, Role, SystemPrompt, TextBlock, ToolCallId, ToolOrigin,
-    ToolResultBlock, ToolResultPart, ToolSpec, ToolUseBlock,
+    ContentBlock, Effort, ImageBlock, JsonText, Message, Role, SystemPrompt, TextBlock, ToolCallId,
+    ToolOrigin, ToolResultBlock, ToolResultPart, ToolSpec, ToolUseBlock,
 };
 use serde_json::{json, value::RawValue};
 
@@ -226,4 +226,19 @@ fn the_declaration_description_is_sent() {
     ));
     let declarations = &payload["tools"][0]["functionDeclarations"][0];
     assert_eq!(declarations["description"], json!("Read a file."));
+}
+
+#[test]
+fn an_image_in_a_tool_result_becomes_a_note() {
+    let result = ToolResultBlock {
+        call_id: ToolCallId::new("c1"),
+        content: vec![ToolResultPart::Image(ImageBlock {
+            media_type: "image/png".to_owned(),
+            data: "AA==".to_owned(),
+        })],
+        is_error: false,
+    };
+    let body = super::response_body(&result);
+    let text = body["result"].as_str().unwrap();
+    assert!(text.contains("cannot show"), "{text}");
 }

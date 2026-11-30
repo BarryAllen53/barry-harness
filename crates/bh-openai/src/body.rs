@@ -182,6 +182,7 @@ pub(crate) fn check_arguments(call: &ToolUseBlock) -> Result<(), ProviderError> 
 }
 
 const ERROR_PREFIX: &str = "Error: ";
+const IMAGE_NOTE: &str = "[an image was returned but this route cannot show it in a tool result]";
 
 pub(crate) fn result_text(result: &ToolResultBlock) -> String {
     let text = result
@@ -189,6 +190,7 @@ pub(crate) fn result_text(result: &ToolResultBlock) -> String {
         .iter()
         .map(|part| match part {
             ToolResultPart::Text { text } => text.as_str(),
+            ToolResultPart::Image(_) => IMAGE_NOTE,
         })
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -211,5 +213,32 @@ pub(crate) fn effort(effort: Effort) -> Option<&'static str> {
         Effort::Minimal | Effort::Low => Some("low"),
         Effort::Medium => Some("medium"),
         Effort::High | Effort::Xhigh | Effort::Max => Some("high"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
+
+    use super::result_text;
+
+    #[test]
+    fn an_image_in_a_tool_result_becomes_a_note() {
+        let result = ToolResultBlock {
+            call_id: ToolCallId::new("c1"),
+            content: vec![
+                ToolResultPart::Text {
+                    text: "page read".to_owned(),
+                },
+                ToolResultPart::Image(ImageBlock {
+                    media_type: "image/png".to_owned(),
+                    data: "AA==".to_owned(),
+                }),
+            ],
+            is_error: false,
+        };
+        let text = result_text(&result);
+        assert!(text.starts_with("page read"));
+        assert!(text.contains("cannot show it"));
     }
 }

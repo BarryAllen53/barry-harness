@@ -6,6 +6,9 @@ pub const MAX_TOOLS: usize = 500;
 pub const MAX_PAGES: usize = 20;
 pub const MAX_OUTPUT_CHARS: usize = 100_000;
 pub const MAX_DESCRIPTION_CHARS: usize = 2_000;
+pub const MAX_IMAGES: usize = 4;
+pub const MAX_IMAGE_BASE64: usize = 5 * 1024 * 1024;
+const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 pub fn initialize_params() -> Value {
     json!({
@@ -101,21 +104,33 @@ pub fn parse_tools(result: &Value) -> (Vec<ToolDef>, Option<String>) {
     (tools, next)
 }
 
-pub fn render_call(result: &Value) -> (String, bool) {
+pub struct RenderedCall {
+    pub text: String,
+    pub images: Vec<(String, String)>,
+    pub is_error: bool,
+}
+
+pub fn render_call(result: &Value) -> RenderedCall {
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut text = String::new();
+    let mut images: Vec<(String, String)> = Vec::new();
+    let mut full = false;
     if let Some(blocks) = result.get("content").and_then(Value::as_array) {
         for block in blocks {
-            let piece = match block.get("type").and_then(Value::as_str) {
+            let kind = block.get("type").and_then(Value::as_str);
+            if full && kind != Some("image") {
+                continue;
+            }
+            let piece = match kind {
                 Some("text") => block
                     .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                Some("image") => "[image omitted]".to_owned(),
+                Some("image") => image_piece(block, &mut images),
                 Some("audio") => "[audio omitted]".to_owned(),
                 Some("resource") => resource_label(block),
                 Some(other) => format!("[{other} block]"),
@@ -129,7 +144,7 @@ pub fn render_call(result: &Value) -> (String, bool) {
             }
             text.push_str(&piece);
             if text.chars().count() >= MAX_OUTPUT_CHARS {
-                break;
+                full = true;
             }
         }
     }
@@ -142,10 +157,49 @@ pub fn render_call(result: &Value) -> (String, bool) {
         text = text.chars().take(MAX_OUTPUT_CHARS).collect::<String>();
         text.push_str("\n[the output was longer and was cut]");
     }
-    if text.is_empty() {
+    if text.is_empty() && images.is_empty() {
         text.push_str("(the server returned no content)");
     }
-    (text, is_error)
+    RenderedCall {
+        text,
+        images,
+        is_error,
+    }
+}
+
+fn image_piece(block: &Value, images: &mut Vec<(String, String)>) -> String {
+    if images.len() >= MAX_IMAGES {
+        return "[further images were omitted]".to_owned();
+    }
+    match image_of(block) {
+        Ok(image) => {
+            images.push(image);
+            String::new()
+        }
+        Err(reason) => format!("[image omitted: {reason}]"),
+    }
+}
+
+fn image_of(block: &Value) -> Result<(String, String), &'static str> {
+    let media_type = block
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .or_else(|| block.get("mediaType").and_then(Value::as_str))
+        .unwrap_or_default();
+    if !IMAGE_TYPES.contains(&media_type) {
+        return Err("the image type is not supported");
+    }
+    let data = block
+        .get("data")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if data.is_empty() {
+        return Err("the image has no data");
+    }
+    if data.len() > MAX_IMAGE_BASE64 {
+        return Err("the image is too large");
+    }
+    Ok((media_type.to_owned(), data.to_owned()))
 }
 
 fn resource_label(block: &Value) -> String {
@@ -216,29 +270,66 @@ mod tests {
 
     #[test]
     fn text_blocks_are_joined_and_the_error_flag_is_kept() {
-        let (text, is_error) = render_call(&json!({
+        let rendered = render_call(&json!({
             "content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}],
             "isError": true
         }));
-        assert_eq!(text, "one\ntwo");
-        assert!(is_error);
+        assert_eq!(rendered.text, "one\ntwo");
+        assert!(rendered.is_error);
+        assert_eq!(rendered.images.len(), 0);
     }
 
     #[test]
-    fn an_image_block_names_the_omission() {
-        let (text, is_error) = render_call(&json!({
-            "content": [{"type": "image", "mimeType": "image/png", "data": "AA=="}]
+    fn an_image_block_is_kept_as_an_image() {
+        let rendered = render_call(&json!({
+            "content": [
+                {"type": "text", "text": "the page"},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            ]
         }));
-        assert_eq!(text, "[image omitted]");
-        assert!(!is_error);
+        assert_eq!(rendered.text, "the page");
+        assert_eq!(rendered.images.len(), 1);
+        assert_eq!(rendered.images[0].0, "image/png");
+        assert_eq!(rendered.images[0].1, "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn an_image_only_call_has_no_text() {
+        let rendered = render_call(&json!({
+            "content": [{"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}]
+        }));
+        assert_eq!(rendered.text, "");
+        assert_eq!(rendered.images.len(), 1);
+    }
+
+    #[test]
+    fn an_image_after_a_long_text_is_still_kept() {
+        let long = "x".repeat(MAX_OUTPUT_CHARS + 10);
+        let rendered = render_call(&json!({
+            "content": [
+                {"type": "text", "text": long},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            ]
+        }));
+        assert!(rendered.text.ends_with("cut]"));
+        assert_eq!(rendered.images.len(), 1);
+    }
+
+    #[test]
+    fn an_unsupported_image_type_is_named_and_dropped() {
+        let rendered = render_call(&json!({
+            "content": [{"type": "image", "mimeType": "image/tiff", "data": "AA=="}]
+        }));
+        assert_eq!(rendered.images.len(), 0);
+        assert!(rendered.text.contains("image omitted"));
     }
 
     #[test]
     fn a_long_output_is_cut() {
         let long = "x".repeat(MAX_OUTPUT_CHARS + 10);
-        let (text, _) = render_call(&json!({"content": [{"type": "text", "text": long}]}));
-        assert!(text.chars().count() <= MAX_OUTPUT_CHARS + 60);
-        assert!(text.ends_with("cut]"));
+        let rendered = render_call(&json!({"content": [{"type": "text", "text": long}]}));
+        assert!(rendered.text.chars().count() <= MAX_OUTPUT_CHARS + 60);
+        assert!(rendered.text.ends_with("cut]"));
     }
 
     #[test]

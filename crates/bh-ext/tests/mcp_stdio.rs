@@ -40,8 +40,9 @@ async fn a_stdio_server_lists_and_runs_a_tool() {
         .await
         .expect("the tool is known")
         .expect("the call works");
-    assert!(!outcome.1);
-    assert_eq!(outcome.0, "hi");
+    assert!(!outcome.is_error);
+    assert_eq!(outcome.text, "hi");
+    assert_eq!(outcome.images.len(), 0);
 }
 
 #[tokio::test]
@@ -53,8 +54,28 @@ async fn a_tool_error_comes_back_as_an_error_result() {
         .await
         .expect("the tool is known")
         .expect("the call works");
-    assert!(outcome.1);
-    assert_eq!(outcome.0, "boom");
+    assert!(outcome.is_error);
+    assert_eq!(outcome.text, "boom");
+}
+
+#[tokio::test]
+async fn an_image_result_keeps_the_image() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    let outcome = manager
+        .call(
+            "mcp__fixture__screenshot",
+            &json!({}),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("the tool is known")
+        .expect("the call works");
+    assert!(!outcome.is_error);
+    assert_eq!(outcome.text, "");
+    assert_eq!(outcome.images.len(), 1);
+    assert_eq!(outcome.images[0].0, "image/png");
+    assert_ne!(outcome.images[0].1.len(), 0);
 }
 
 #[tokio::test]

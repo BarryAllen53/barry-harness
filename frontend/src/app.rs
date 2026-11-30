@@ -314,6 +314,7 @@ fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
         .iter()
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
+            bh_types::ToolResultPart::Image(_) => "[image]",
         })
         .collect::<Vec<_>>()
         .join("\n")
