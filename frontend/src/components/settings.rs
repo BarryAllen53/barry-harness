@@ -115,6 +115,14 @@ pub fn SettingsView(
 
     let changes = StoredValue::new(0_u64);
     let saved = StoredValue::new(initial.clone());
+    let revision = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        spawn_local(async move {
+            if let Ok(current) = ipc::settings_revision().await {
+                revision.try_update_value(|last| *last = current);
+            }
+        });
+    });
     Effect::new(move |_| {
         let value = draft.get();
         if saved.get_value() == value {
@@ -125,7 +133,7 @@ pub fn SettingsView(
         set_timeout(
             move || {
                 if changes.try_get_value() == Some(expected) {
-                    persist(draft, settings, message, saved);
+                    persist(draft, settings, message, saved, revision);
                 }
             },
             std::time::Duration::from_millis(600),
@@ -142,7 +150,7 @@ pub fn SettingsView(
     });
     on_cleanup(move || {
         if saved.try_get_value().is_some() {
-            persist(draft, settings, message, saved);
+            persist(draft, settings, message, saved, revision);
         }
     });
 
@@ -812,6 +820,7 @@ fn persist(
     settings: RwSignal<Option<ipc::Settings>>,
     message: RwSignal<Option<String>>,
     saved: StoredValue<ipc::Settings>,
+    revision: StoredValue<u64>,
 ) {
     let Some(value) = draft.try_get_untracked() else {
         return;
@@ -820,15 +829,29 @@ fn persist(
         return;
     }
     saved.try_update_value(|last| last.clone_from(&value));
+    let base = revision.try_get_value();
     spawn_local(async move {
-        match ipc::settings_set(&value).await {
+        let result = match base {
+            Some(base) => ipc::settings_set(&value, Some(base)).await,
+            None => ipc::settings_set(&value, None).await,
+        };
+        match result {
             Ok(stored) => {
                 apply_font_scale(stored.font_scale);
                 settings.try_set(Some(stored));
+                if let Ok(next) = ipc::settings_revision().await {
+                    revision.try_update_value(|last| *last = next);
+                }
                 message.try_set(Some("Settings saved.".to_owned()));
             }
             Err(error) => {
                 message.try_set(Some(error.message));
+                if let Ok(current) = ipc::settings_get().await {
+                    draft.try_set(current);
+                    if let Ok(next) = ipc::settings_revision().await {
+                        revision.try_update_value(|last| *last = next);
+                    }
+                }
             }
         }
     });

@@ -17,6 +17,7 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
     let json = match command {
         "settings_get" => serde_json::to_value(Settings::default()),
         "settings_set" => serde_json::to_value(saved_settings(args)),
+        "settings_revision" => serde_json::to_value(0_u64),
         "credential_state" => serde_json::to_value(statuses()),
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),

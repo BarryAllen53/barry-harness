@@ -69,6 +69,7 @@ fn main() -> ExitCode {
             tasks::task_stop,
             todos::todos_list,
             account::settings_get,
+            account::settings_revision,
             account::settings_set,
             account::credential_state,
             account::credential_set,

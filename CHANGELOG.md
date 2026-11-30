@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A settings save could overwrite a newer file: two windows, or a save that started before another change landed, both wrote the full file. Each save now carries the revision it was based on, a save from an older revision is refused with a message, the window re-reads what is stored and the change can be made again. A settings file that could not be read at startup is read once more before it is replaced.
 - A stored text result message whose call could no longer be found was dropped without a trace. It now falls back to its plain bubble, so the raw text stays visible when ids and storage disagree, and a result attaches to the newest call that shares its id.
 - Reopening a conversation that used text tool calls showed the fenced result message as a user bubble and left its tool card running. The stored result message is recognised when the conversation loads, matched to its call and hidden as a bubble, so the card reads done.
 - A malformed fenced call was recorded as a failed `read_file`; it is now recorded as `invalid_json`, so a reopen does not show a read that never happened.

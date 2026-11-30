@@ -41,7 +41,7 @@ fn persist(
     apply(&mut current);
     settings.set(Some(current.clone()));
     spawn_local(async move {
-        match ipc::settings_set(&current).await {
+        match ipc::settings_set(&current, None).await {
             Ok(saved) => {
                 notice.set(None);
                 settings.set(Some(saved));

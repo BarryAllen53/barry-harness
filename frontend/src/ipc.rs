@@ -462,8 +462,19 @@ pub async fn settings_get() -> Result<Settings, ErrorEnvelope> {
     invoke_value("settings_get", &()).await
 }
 
-pub async fn settings_set(settings: &Settings) -> Result<Settings, ErrorEnvelope> {
-    invoke_value("settings_set", &serde_json::json!({ "settings": settings })).await
+pub async fn settings_set(
+    settings: &Settings,
+    base: Option<u64>,
+) -> Result<Settings, ErrorEnvelope> {
+    let payload = match base {
+        Some(base) => serde_json::json!({ "settings": settings, "base": base }),
+        None => serde_json::json!({ "settings": settings }),
+    };
+    invoke_value("settings_set", &payload).await
+}
+
+pub async fn settings_revision() -> Result<u64, ErrorEnvelope> {
+    invoke_value("settings_revision", &()).await
 }
 
 pub async fn credential_state() -> Result<Vec<SignInStatus>, ErrorEnvelope> {

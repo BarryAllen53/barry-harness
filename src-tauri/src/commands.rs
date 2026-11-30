@@ -29,7 +29,7 @@ const PROJECT_PATH_MAX: usize = 400;
 const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
 pub struct AppState {
-    settings: Mutex<bh_config::Loaded>,
+    settings: Mutex<bh_config::Config>,
     store: CredentialStore,
     refresher: Refresher,
     catalog: Catalog,
@@ -44,7 +44,7 @@ pub struct AppState {
 impl AppState {
     pub fn from_environment() -> Self {
         Self {
-            settings: Mutex::new(bh_config::load()),
+            settings: Mutex::new(bh_config::Config::open()),
             store: CredentialStore::new(),
             refresher: Refresher::new(),
             catalog: Catalog::from_environment(),
@@ -81,31 +81,51 @@ impl AppState {
         self.settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .settings
+            .settings()
             .clone()
     }
 
-    pub fn replace_settings(&self, settings: Settings) -> Result<(), ErrorEnvelope> {
-        let settings = settings.sanitized();
-        let mut current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        match bh_config::save(&settings, current.unread) {
-            Ok(()) => {
-                current.settings = settings;
-                Ok(())
-            }
-            Err(bh_config::SaveError::Reloaded(disk)) => {
-                *current = bh_config::Loaded {
-                    settings: *disk,
-                    unread: false,
-                };
-                Err(settings_error(
-                    "The settings file could not be read when Barry started, so it was read again now. Make the change again.".to_owned(),
-                ))
-            }
-            Err(bh_config::SaveError::Failed(message)) => Err(settings_error(message)),
-        }
+    pub fn settings_revision(&self) -> u64 {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .revision()
     }
 
+    pub fn replace_settings(&self, settings: Settings) -> Result<(), ErrorEnvelope> {
+        self.replace_settings_based(None, settings)
+    }
+
+    pub fn replace_settings_at(&self, base: u64, settings: Settings) -> Result<(), ErrorEnvelope> {
+        self.replace_settings_based(Some(base), settings)
+    }
+
+    fn replace_settings_based(
+        &self,
+        base: Option<u64>,
+        settings: Settings,
+    ) -> Result<(), ErrorEnvelope> {
+        let mut current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        let outcome = match base {
+            Some(base) => current.write(base, settings),
+            None => current.replace(settings),
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(bh_config::Refused::Stale) => Err(ErrorEnvelope {
+                code: bh_types::ErrorCode::StoreBusy,
+                message: "The settings changed since this window loaded them, so this change was not saved. The current settings were read again; try the change once more.".to_owned(),
+                retryable: true,
+                user_action: None,
+                request_id: None,
+                correlation_id: "settings".to_owned(),
+            }),
+            Err(bh_config::Refused::Reloaded) => Err(settings_error(
+                "The settings file could not be read when Barry started, so it was read again now. Make the change again.".to_owned(),
+            )),
+            Err(bh_config::Refused::Failed(message)) => Err(settings_error(message)),
+        }
+    }
     pub fn store(&self) -> &CredentialStore {
         &self.store
     }

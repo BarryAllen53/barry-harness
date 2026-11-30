@@ -75,12 +75,21 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
+pub fn settings_revision(state: State<'_, AppState>) -> u64 {
+    state.settings_revision()
+}
+
+#[tauri::command]
 pub fn settings_set(
     state: State<'_, AppState>,
     mut settings: Settings,
+    base: Option<u64>,
 ) -> Result<Settings, ErrorEnvelope> {
     providers::adopt(&mut settings);
-    state.replace_settings(settings)?;
+    match base {
+        Some(base) => state.replace_settings_at(base, settings)?,
+        None => state.replace_settings(settings)?,
+    }
     Ok(state.settings())
 }
 

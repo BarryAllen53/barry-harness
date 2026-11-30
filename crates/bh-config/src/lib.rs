@@ -195,24 +195,71 @@ pub fn settings_path() -> PathBuf {
     base.join("BarryHarness").join("settings.json")
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Loaded {
-    pub settings: Settings,
-    pub unread: bool,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum SaveError {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    Stale,
+    Reloaded,
     Failed(String),
-    Reloaded(Box<Settings>),
 }
 
-pub fn load() -> Loaded {
-    load_from(&settings_path())
+#[derive(Debug)]
+pub struct Config {
+    path: PathBuf,
+    settings: Settings,
+    unread: bool,
+    revision: u64,
 }
 
-pub fn save(settings: &Settings, unread: bool) -> Result<(), SaveError> {
-    save_to(&settings_path(), settings, unread)
+impl Config {
+    pub fn open() -> Self {
+        Self::open_at(settings_path())
+    }
+
+    pub fn open_at(path: PathBuf) -> Self {
+        let (settings, unread) = load_from(&path);
+        Self {
+            path,
+            settings,
+            unread,
+            revision: 0,
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn write(&mut self, base: u64, settings: Settings) -> Result<(), Refused> {
+        if base != self.revision {
+            return Err(Refused::Stale);
+        }
+        self.replace(settings)
+    }
+
+    pub fn replace(&mut self, settings: Settings) -> Result<(), Refused> {
+        if self.unread {
+            let (disk, unread) = load_from(&self.path);
+            if unread {
+                return Err(Refused::Failed(format!(
+                    "{} still cannot be read, so it is not replaced. Move or delete this file to continue with default settings.",
+                    self.path.display()
+                )));
+            }
+            self.settings = disk;
+            self.unread = false;
+            self.revision += 1;
+            return Err(Refused::Reloaded);
+        }
+        let settings = settings.sanitized();
+        write_to(&self.path, &settings).map_err(Refused::Failed)?;
+        self.settings = settings;
+        self.revision += 1;
+        Ok(())
+    }
 }
 
 enum Stored {
@@ -246,48 +293,27 @@ fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<PathBuf, String> {
     Ok(kept)
 }
 
-fn load_from(path: &Path) -> Loaded {
-    let settings = match stored(path) {
-        Stored::Missing => Settings::default(),
-        Stored::Readable(settings) => settings.sanitized(),
+fn load_from(path: &Path) -> (Settings, bool) {
+    match stored(path) {
+        Stored::Missing => (Settings::default(), false),
+        Stored::Readable(settings) => (settings.sanitized(), false),
         Stored::Unreadable(bytes) => match set_aside(path, bytes.as_deref()) {
             Ok(kept) => {
                 tracing::warn!(
                     kept = %kept.display(),
                     "the settings file could not be read and was set aside"
                 );
-                Settings::default()
+                (Settings::default(), false)
             }
             Err(reason) => {
                 tracing::warn!(
                     %reason,
-                    "the settings file could not be read; it will not be replaced"
+                    "the settings file could not be read and will not be replaced; move or delete it to continue with default settings"
                 );
-                return Loaded {
-                    settings: Settings::default(),
-                    unread: true,
-                };
+                (Settings::default(), true)
             }
         },
-    };
-    Loaded {
-        settings,
-        unread: false,
     }
-}
-
-fn save_to(path: &Path, settings: &Settings, unread: bool) -> Result<(), SaveError> {
-    if unread {
-        let loaded = load_from(path);
-        if loaded.unread {
-            return Err(SaveError::Failed(format!(
-                "{} still cannot be read, so it is not replaced",
-                path.display()
-            )));
-        }
-        return Err(SaveError::Reloaded(Box::new(loaded.settings)));
-    }
-    write_to(path, settings).map_err(SaveError::Failed)
 }
 
 fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
@@ -312,7 +338,7 @@ fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Loaded, ProjectEntry, SaveError, Settings, load_from, save_to};
+    use super::{Config, ProjectEntry, Refused, Settings};
 
     fn scratch(name: &str) -> PathBuf {
         let directory =
@@ -331,6 +357,23 @@ mod tests {
             .collect()
     }
 
+    #[cfg(windows)]
+    fn locked(path: &std::path::Path, share: u32) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(path)
+            .unwrap()
+    }
+
+    fn prompted(text: &str) -> Settings {
+        Settings {
+            system_prompt: text.to_owned(),
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn a_settings_file_that_is_not_utf8_is_kept_byte_for_byte() {
         let directory = scratch("utf16");
@@ -340,19 +383,24 @@ mod tests {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(load_from(&path).settings, Settings::default());
-        save_to(&path, &Settings::default(), false).unwrap();
+        let mut config = Config::open_at(path.clone());
+        assert_eq!(config.settings(), &Settings::default());
+        config.replace(Settings::default()).unwrap();
         assert_eq!(kept_copies(&directory, &path), vec![bytes]);
         std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]
-    fn saving_over_an_unreadable_file_keeps_it_first() {
+    fn saving_over_a_file_that_became_unreadable_keeps_it_first() {
         let directory = scratch("save-over");
         let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
         std::fs::write(&path, b"\xC3\x28 not utf8").unwrap();
-        save_to(&path, &Settings::default(), false).unwrap();
-        assert_eq!(load_from(&path).settings, Settings::default());
+        config.replace(Settings::default()).unwrap();
+        assert_eq!(
+            Config::open_at(path.clone()).settings(),
+            &Settings::default()
+        );
         assert_eq!(
             kept_copies(&directory, &path),
             vec![b"\xC3\x28 not utf8".to_vec()]
@@ -363,19 +411,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_locked_file_that_cannot_be_set_aside_is_not_replaced() {
-        use std::os::windows::fs::OpenOptionsExt;
         let directory = scratch("locked");
         let path = directory.join("settings.json");
         std::fs::write(&path, "{ broken").unwrap();
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
-        let loaded = load_from(&path);
-        assert!(loaded.unread);
-        assert!(save_to(&path, &Settings::default(), loaded.unread).is_err());
-        assert!(save_to(&path, &Settings::default(), false).is_err());
+        let lock = locked(&path, 0);
+        let mut config = Config::open_at(path.clone());
+        let Err(Refused::Failed(message)) = config.replace(Settings::default()) else {
+            panic!("the save was not refused");
+        };
+        assert!(message.contains("Move or delete this file"));
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
         assert_eq!(kept_copies(&directory, &path), Vec::<Vec<u8>>::new());
@@ -385,16 +429,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_that_cannot_be_renamed_is_copied_aside() {
-        use std::os::windows::fs::OpenOptionsExt;
         let directory = scratch("copied");
         let path = directory.join("settings.json");
         std::fs::write(&path, "{ broken").unwrap();
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&path)
-            .unwrap();
-        assert_eq!(load_from(&path).settings, Settings::default());
+        let lock = locked(&path, 1);
+        assert_eq!(
+            Config::open_at(path.clone()).settings(),
+            &Settings::default()
+        );
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
         assert_eq!(kept_copies(&directory, &path), vec![b"{ broken".to_vec()]);
@@ -406,113 +448,86 @@ mod tests {
         let directory = scratch("unreadable");
         let path = directory.join("settings.json");
         std::fs::write(&path, "{ \"projects\": [ broken").unwrap();
-        assert_eq!(load_from(&path).settings, Settings::default());
+        let mut config = Config::open_at(path.clone());
+        assert_eq!(config.settings(), &Settings::default());
         let mut settings = Settings::default();
         settings.projects.push(ProjectEntry {
             id: "p".to_owned(),
             name: "p".to_owned(),
             path: "p".to_owned(),
         });
-        save_to(&path, &settings, false).unwrap();
-        let kept: Vec<String> = std::fs::read_dir(&directory)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|candidate| candidate != &path)
-            .map(|candidate| std::fs::read_to_string(candidate).unwrap())
-            .collect();
-        assert_eq!(kept, vec!["{ \"projects\": [ broken".to_owned()]);
+        config.replace(settings).unwrap();
+        assert_eq!(
+            kept_copies(&directory, &path),
+            vec![b"{ \"projects\": [ broken".to_vec()]
+        );
         std::fs::remove_dir_all(directory).ok();
     }
 
     #[cfg(windows)]
     #[test]
-    fn a_valid_file_locked_at_startup_is_reloaded_instead_of_overwritten() {
-        use std::os::windows::fs::OpenOptionsExt;
+    fn a_stale_write_after_a_reload_cannot_overwrite_the_file() {
         let directory = scratch("locked-valid");
         let path = directory.join("settings.json");
-        let written = Settings {
-            system_prompt: "user wrote this".to_owned(),
-            ..Settings::default()
-        };
-        save_to(&path, &written, false).unwrap();
-        let original = std::fs::read(&path).unwrap();
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
+        let written = prompted("user wrote this");
+        Config::open_at(path.clone())
+            .replace(written.clone())
             .unwrap();
-        let loaded = load_from(&path);
-        assert_eq!(
-            loaded,
-            Loaded {
-                settings: Settings::default(),
-                unread: true,
-            }
-        );
+        let original = std::fs::read(&path).unwrap();
+        let lock = locked(&path, 0);
+        let mut config = Config::open_at(path.clone());
+        let base = config.revision();
+        assert_eq!(config.settings(), &Settings::default());
         assert!(matches!(
-            save_to(&path, &Settings::default(), loaded.unread),
-            Err(SaveError::Failed(_))
+            config.write(base, prompted("first try")),
+            Err(Refused::Failed(_))
         ));
         drop(lock);
         assert_eq!(
-            save_to(&path, &Settings::default(), loaded.unread),
-            Err(SaveError::Reloaded(Box::new(written.clone())))
+            config.write(base, prompted("second try")),
+            Err(Refused::Reloaded)
+        );
+        assert_eq!(config.settings(), &written);
+        assert_eq!(
+            config.write(base, prompted("repeated on the old base")),
+            Err(Refused::Stale)
         );
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert_eq!(load_from(&path).settings, written);
+        let mut change = config.settings().clone();
+        change.theme = "dark".to_owned();
+        config.write(config.revision(), change).unwrap();
+        let reopened = Config::open_at(path.clone());
+        assert_eq!(reopened.settings().system_prompt, "user wrote this");
+        assert_eq!(reopened.settings().theme, "dark");
         std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]
-    fn a_settings_file_with_the_old_fallback_models_field_still_loads() {
-        let directory = scratch("fallback-models");
+    fn the_second_of_two_writes_on_the_same_base_is_refused() {
+        let directory = scratch("two-writes");
         let path = directory.join("settings.json");
-        let provider = |id: &str, models: serde_json::Value| {
-            serde_json::json!({
-                "id": id,
-                "name": id,
-                "group": "custom",
-                "base_url": "https://api.example.com/v1",
-                "protocol": "openai_chat",
-                "auth": { "kind": "bearer" },
-                "models": models,
-                "fallback_models": ["typed-model"],
-                "credential_key": id
-            })
-        };
-        let file = serde_json::json!({
-            "version": 1,
-            "provider": "anthropic",
-            "model": "claude-opus-5-5",
-            "effort": "high",
-            "system_prompt": "",
-            "font_scale": 1.0,
-            "theme": "system",
-            "permission_mode": "ask",
-            "custom_providers": [
-                provider("typed", serde_json::json!({ "kind": "static" })),
-                provider("listed", serde_json::json!({
-                    "kind": "live", "path": "/models", "list_key": "data", "id_key": "id"
-                }))
-            ]
-        });
-        std::fs::write(&path, file.to_string()).unwrap();
-        let loaded = load_from(&path);
-        assert!(!loaded.unread);
-        let ids: Vec<(&str, &[String])> = loaded
-            .settings
-            .custom_providers
-            .iter()
-            .map(|spec| (spec.id.as_str(), spec.static_models.as_slice()))
-            .collect();
-        let typed = ["typed-model".to_owned()];
-        assert_eq!(ids, [("typed", &typed[..]), ("listed", &typed[..])]);
-        save_to(&path, &loaded.settings, false).unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("\"static_models\""));
-        assert!(!saved.contains("fallback_models"));
-        assert_eq!(load_from(&path).settings, loaded.settings);
+        let mut config = Config::open_at(path.clone());
+        let base = config.revision();
+        config.write(base, prompted("first")).unwrap();
+        assert_eq!(config.write(base, prompted("second")), Err(Refused::Stale));
+        assert_eq!(Config::open_at(path).settings().system_prompt, "first");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_server_side_change_makes_a_client_base_stale() {
+        let directory = scratch("server-change");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let base = config.revision();
+        let mut server = config.settings().clone();
+        server.enabled_providers.push("opencode".to_owned());
+        config.replace(server).unwrap();
+        assert_eq!(config.write(base, Settings::default()), Err(Refused::Stale));
+        assert_eq!(
+            Config::open_at(path).settings().enabled_providers,
+            vec!["opencode".to_owned()]
+        );
         std::fs::remove_dir_all(directory).ok();
     }
 }

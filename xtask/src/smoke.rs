@@ -8,7 +8,7 @@ use bh_types::ProviderSpec;
 use crate::Outcome;
 
 pub fn run(_root: &Path) -> io::Result<Outcome> {
-    let settings = bh_config::load().settings;
+    let settings = bh_config::Config::open().settings().clone();
     let store = CredentialStore::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
