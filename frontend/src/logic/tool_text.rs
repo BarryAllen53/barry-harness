@@ -33,6 +33,9 @@ pub fn results(text: &str) -> Option<Vec<ResultEntry>> {
             buffer.push('\n');
         }
     }
+    if inside && let Some(entry) = parse(&buffer) {
+        entries.push(entry);
+    }
     Some(entries)
 }
 
@@ -81,5 +84,21 @@ mod tests {
         let entries = results(text).expect("the marker is there");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].call_id, "text-3");
+    }
+
+    #[test]
+    fn a_block_that_never_closes_still_counts() {
+        let text = "Tool results follow.\n\n```tool_result\n{\"call_id\": \"text-4\", \"ok\": true, \"content\": \"last\"}";
+        let entries = results(text).expect("the marker is there");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, "last");
+    }
+
+    #[test]
+    fn content_keeps_quotes_newlines_and_fences() {
+        let text = "Tool results follow.\n\n```tool_result\n{\"call_id\": \"text-5\", \"ok\": true, \"content\": \"say \\\"hi\\\"\\n```\\nend\"}\n```\n";
+        let entries = results(text).expect("the marker is there");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, "say \"hi\"\n```\nend");
     }
 }

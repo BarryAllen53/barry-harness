@@ -202,14 +202,16 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
             });
         } else {
             if let Some(parsed) = crate::logic::tool_text::results(&message.text) {
+                let mut attached = false;
                 for entry in parsed {
                     let Some(position) = owners
                         .iter()
-                        .position(|(call_id, _)| *call_id == entry.call_id)
+                        .rposition(|(call_id, _)| *call_id == entry.call_id)
                     else {
                         continue;
                     };
                     let (_, owner) = owners.remove(position);
+                    attached = true;
                     let completed = CompletedBlock::ToolResult {
                         call_id: entry.call_id,
                         name: String::new(),
@@ -229,7 +231,9 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                         });
                     });
                 }
-                continue;
+                if attached {
+                    continue;
+                }
             }
             for block in message.blocks.iter().flatten() {
                 let ContentBlock::ToolResult(result) = block else {
