@@ -142,11 +142,26 @@ pub fn create(
             .and_then(|id| known_project(settings, id).ok())
             .map(|entry| entry.id.clone()),
     };
+    if let Some(existing) = empty_session(store, project.as_deref())? {
+        return load(store, &existing);
+    }
     let id = store.new_session_id();
     store
         .create_session(&id, "New session", project.as_deref())
         .map_err(|error| store_error(&error))?;
     load(store, &id)
+}
+
+fn empty_session(store: &Store, project: Option<&str>) -> Result<Option<String>, ErrorEnvelope> {
+    for summary in list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))? {
+        if summary.project.as_deref() != project {
+            continue;
+        }
+        if load(store, &summary.id)?.messages.is_empty() {
+            return Ok(Some(summary.id));
+        }
+    }
+    Ok(None)
 }
 
 pub fn load(store: &Store, id: &str) -> Result<SessionView, ErrorEnvelope> {
@@ -266,6 +281,23 @@ mod tests {
         assert_eq!(loaded.id, created.id);
         assert!(loaded.messages.is_empty());
         assert_eq!(loaded.project.as_deref(), Some("p-1"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_second_new_session_reuses_the_empty_one() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let settings = settings_with_project(&std::env::temp_dir());
+        let first = create(&store, &settings, Some("p-1")).unwrap();
+        let again = create(&store, &settings, Some("p-1")).unwrap();
+        assert_eq!(first.id, again.id);
+        store
+            .append_turn(&first.id, "First", "hi", "hello")
+            .unwrap();
+        let third = create(&store, &settings, Some("p-1")).unwrap();
+        assert_ne!(third.id, first.id);
+        assert_eq!(list(&store, 10).unwrap().len(), 2);
         std::fs::remove_file(path).ok();
     }
 
