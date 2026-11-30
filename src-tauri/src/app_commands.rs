@@ -34,3 +34,29 @@ pub const APP_COMMANDS: [&str; 34] = [
     "project_remove",
     "projects_list",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::APP_COMMANDS;
+
+    #[test]
+    fn every_command_has_a_permission_in_the_main_capability() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/main.json");
+        let text = std::fs::read_to_string(path).expect("the capability file is readable");
+        let value: serde_json::Value =
+            serde_json::from_str(&text).expect("the capability file is json");
+        let permissions: Vec<&str> = value["permissions"]
+            .as_array()
+            .expect("the capability has a permissions list")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for command in APP_COMMANDS {
+            let expected = format!("allow-{}", command.replace('_', "-"));
+            assert!(
+                permissions.iter().any(|permission| *permission == expected),
+                "{command} has no {expected} in capabilities/main.json"
+            );
+        }
+    }
+}

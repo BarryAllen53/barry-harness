@@ -2,6 +2,8 @@
 
 mod account;
 mod agent;
+#[cfg(test)]
+mod app_commands;
 mod approvals;
 mod attachments;
 mod catalog;
