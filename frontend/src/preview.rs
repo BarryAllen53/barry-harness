@@ -163,45 +163,59 @@ fn sessions() -> Vec<SessionSummary> {
 }
 
 fn session_view(id: &str) -> SessionView {
+    let mut messages = Vec::new();
+    for step in 0..6 {
+        messages.push(StoredMessage {
+            role: "user".to_owned(),
+            text: format!("Question {step} about the project."),
+            blocks: None,
+        });
+        messages.push(StoredMessage {
+            role: "assistant".to_owned(),
+            text: format!(
+                "Answer {step}. The file holds two lines.\n\n- point {step}\n- and the next one"
+            ),
+            blocks: None,
+        });
+    }
+    messages.push(StoredMessage {
+        role: "user".to_owned(),
+        text: "What is in a.txt?".to_owned(),
+        blocks: Some(vec![ContentBlock::Text(TextBlock {
+            text: "What is in a.txt?".to_owned(),
+        })]),
+    });
+    messages.push(StoredMessage {
+        role: "assistant".to_owned(),
+        text: "It holds two lines.".to_owned(),
+        blocks: Some(vec![
+            ContentBlock::Text(TextBlock {
+                text: "It holds two lines.".to_owned(),
+            }),
+            ContentBlock::ToolUse(ToolUseBlock {
+                call_id: ToolCallId::new("text-1".to_owned()),
+                name: "read_file".to_owned(),
+                arguments: JsonText::new("{\"path\":\"a.txt\"}".to_owned())
+                    .expect("the preview arguments are valid json"),
+                provider_item_id: None,
+            }),
+        ]),
+    });
+    messages.push(StoredMessage {
+        role: "user".to_owned(),
+        text: String::new(),
+        blocks: Some(vec![ContentBlock::ToolResult(ToolResultBlock {
+            call_id: ToolCallId::new("text-1".to_owned()),
+            content: vec![ToolResultPart::Text {
+                text: "one\ntwo".to_owned(),
+            }],
+            is_error: false,
+        })]),
+    });
     SessionView {
         id: id.to_owned(),
         project: Some("preview-project".to_owned()),
-        messages: vec![
-            StoredMessage {
-                role: "user".to_owned(),
-                text: "What is in a.txt?".to_owned(),
-                blocks: Some(vec![ContentBlock::Text(TextBlock {
-                    text: "What is in a.txt?".to_owned(),
-                })]),
-            },
-            StoredMessage {
-                role: "assistant".to_owned(),
-                text: "It holds two lines.".to_owned(),
-                blocks: Some(vec![
-                    ContentBlock::Text(TextBlock {
-                        text: "It holds two lines.".to_owned(),
-                    }),
-                    ContentBlock::ToolUse(ToolUseBlock {
-                        call_id: ToolCallId::new("text-1".to_owned()),
-                        name: "read_file".to_owned(),
-                        arguments: JsonText::new("{\"path\":\"a.txt\"}".to_owned())
-                            .expect("the preview arguments are valid json"),
-                        provider_item_id: None,
-                    }),
-                ]),
-            },
-            StoredMessage {
-                role: "user".to_owned(),
-                text: String::new(),
-                blocks: Some(vec![ContentBlock::ToolResult(ToolResultBlock {
-                    call_id: ToolCallId::new("text-1".to_owned()),
-                    content: vec![ToolResultPart::Text {
-                        text: "one\ntwo".to_owned(),
-                    }],
-                    is_error: false,
-                })]),
-            },
-        ],
+        messages,
     }
 }
 

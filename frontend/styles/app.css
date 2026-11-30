@@ -16,6 +16,7 @@ html {
 body {
   margin: 0;
   block-size: 100dvh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--color-bg);
@@ -1015,13 +1016,16 @@ textarea {
 .app-shell {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-block-size: 0;
 }
 
 .app-main {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-block-size: 0;
 }
 
 .session-rail {
@@ -1120,6 +1124,13 @@ textarea {
   gap: var(--space-4);
   align-items: flex-start;
   padding: var(--space-5);
+}
+
+.screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-block-size: 0;
 }
 
 .screen-head {

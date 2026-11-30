@@ -81,7 +81,8 @@ pub fn Conversation(
     Effect::new(move || {
         entries.with(|list| list.last().map(Entry::track));
         if following.get_untracked() {
-            request_animation_frame(scroll_to_latest);
+            scroll_to_latest();
+            set_timeout(scroll_to_latest, std::time::Duration::ZERO);
         }
     });
     let on_scroll = move |_| {
