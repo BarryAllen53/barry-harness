@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A reply that failed or was cut off offers Try again, which resends the last prompt of that conversation with the files that went with it.
 - An attachment that is too large or cannot be read now says so above the message box instead of disappearing without a word, and the notice clears on the next successful attachment or send.
 - A finished answer has a Copy answer button that puts the whole reply on the clipboard.
 - Attachments follow the draft: a file queued for one conversation stays with it when another session opens, and sending clears only that session's queue.

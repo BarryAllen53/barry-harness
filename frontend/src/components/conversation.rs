@@ -68,6 +68,7 @@ const FOLLOW_THRESHOLD_PX: i32 = 32;
 pub fn Conversation(
     entries: RwSignal<Vec<Entry>>,
     session: RwSignal<Option<String>>,
+    retry: Callback<()>,
 ) -> impl IntoView {
     let log = NodeRef::<Div>::new();
     let following = RwSignal::new(true);
@@ -108,7 +109,7 @@ pub fn Conversation(
             </Show>
             <ol class="messages">
                 <For each=move || entries.get() key=Entry::id let(entry)>
-                    <li>{render_entry(entry, session)}</li>
+                    <li>{render_entry(entry, session, retry)}</li>
                 </For>
             </ol>
         </div>
@@ -128,7 +129,7 @@ pub fn Conversation(
     }
 }
 
-fn render_entry(entry: Entry, session: RwSignal<Option<String>>) -> AnyView {
+fn render_entry(entry: Entry, session: RwSignal<Option<String>>, retry: Callback<()>) -> AnyView {
     match entry {
         Entry::User { id, stamp, text } => view! {
             <article
@@ -152,7 +153,9 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>) -> AnyView {
             </article>
         }
         .into_any(),
-        Entry::Assistant { id, stamp, state } => assistant_article(id, stamp, state, session),
+        Entry::Assistant { id, stamp, state } => {
+            assistant_article(id, stamp, state, session, retry)
+        }
     }
 }
 
@@ -161,6 +164,7 @@ fn assistant_article(
     stamp: Stamp,
     state: RwSignal<AssistantState>,
     session: RwSignal<Option<String>>,
+    retry: Callback<()>,
 ) -> AnyView {
     let busy = move || state.with(|current| current.final_message.is_none());
     let has_reasoning = move || state.with(|current| !current.view.reasoning_text().is_empty());
@@ -214,32 +218,64 @@ fn assistant_article(
             </Show>
             {move || steps_section(state, session)}
             {move || state.with(final_ending)}
-            {move || {
-                state
-                    .with(|current| {
-                        current
-                            .final_message
-                            .as_ref()
-                            .map(|message| message.paragraphs.join("\n\n"))
-                    })
-                    .map(|text| {
-                        let text = StoredValue::new(text);
-                        view! {
-                            <div class="message-actions">
-                                <button
-                                    type="button"
-                                    class="button button-quiet"
-                                    on:click=move |_| copy_text(text.get_value())
-                                >
-                                    "Copy answer"
-                                </button>
-                            </div>
-                        }
-                    })
-            }}
+            {move || message_actions(state, retry)}
         </article>
     }
     .into_any()
+}
+
+fn message_actions(state: RwSignal<AssistantState>, retry: Callback<()>) -> Option<AnyView> {
+    let failed = state.with(|current| {
+        matches!(
+            current
+                .final_message
+                .as_ref()
+                .map(|message| &message.ending),
+            Some(Ending::Failed(_) | Ending::CutOff)
+        )
+    });
+    let text = state.with(|current| {
+        current
+            .final_message
+            .as_ref()
+            .map(|message| message.paragraphs.join("\n\n"))
+            .filter(|text| !text.is_empty())
+    });
+    if !failed && text.is_none() {
+        return None;
+    }
+    let copy = text.map(StoredValue::new);
+    Some(
+        view! {
+            <div class="message-actions">
+                {copy
+                    .map(|text| {
+                        view! {
+                            <button
+                                type="button"
+                                class="button button-quiet"
+                                on:click=move |_| copy_text(text.get_value())
+                            >
+                                "Copy answer"
+                            </button>
+                        }
+                    })}
+                {failed
+                    .then(|| {
+                        view! {
+                            <button
+                                type="button"
+                                class="button button-quiet"
+                                on:click=move |_| retry.run(())
+                            >
+                                "Try again"
+                            </button>
+                        }
+                    })}
+            </div>
+        }
+        .into_any(),
+    )
 }
 
 fn steps_section(

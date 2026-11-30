@@ -34,6 +34,7 @@ struct Chat {
     turn: StoredValue<u64>,
     loading: RwSignal<bool>,
     usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
+    last: StoredValue<Option<(String, Vec<Attachment>)>>,
     announcements: Announcements,
 }
 
@@ -61,6 +62,8 @@ impl Chat {
             stamp: Stamp::now(),
             state,
         };
+        self.last
+            .set_value(Some((text.clone(), attachments.clone())));
         self.entries
             .update(|entries| entries.extend([user, assistant]));
         self.usage.set(None);
@@ -251,6 +254,7 @@ pub fn App() -> impl IntoView {
         turn: StoredValue::new(0),
         loading: RwSignal::new(false),
         usage: RwSignal::new(None),
+        last: StoredValue::new(None),
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
@@ -265,6 +269,11 @@ pub fn App() -> impl IntoView {
     let draft = RwSignal::new(String::new());
     let files = RwSignal::new(Vec::<bh_types::ipc::Attachment>::new());
     let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
+    let retry = Callback::new(move |()| {
+        if let Some((text, files)) = chat.last.get_value() {
+            let _ = chat.send(active.get_untracked(), text, files);
+        }
+    });
     let draft_key = StoredValue::new(String::new());
     let files_by_session = StoredValue::new(std::collections::HashMap::<
         String,
@@ -566,7 +575,7 @@ pub fn App() -> impl IntoView {
                                     project=session_project
                                     route=route
                                 />
-                                <ConversationView entries=chat.entries session=active />
+                                <ConversationView entries=chat.entries session=active retry=retry />
                                 <Composer
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
