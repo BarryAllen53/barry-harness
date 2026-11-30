@@ -129,12 +129,33 @@ pub async fn drive(
     sink: &impl FrameSink,
     renew: impl AsyncFnOnce() -> Option<Arc<dyn Provider>>,
 ) -> TurnRun {
+    let started = std::time::Instant::now();
     let mut collector = BlockCollector::default();
     let context_window = u32::try_from(provider.capabilities(&request.model).context_window).ok();
     let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
-        Ok(events) => pump(events, &cancel, &mut collector, sink).await,
+        Ok(events) => {
+            tracing::info!(
+                correlation_id,
+                elapsed_ms = started.elapsed().as_millis(),
+                "provider stream opened"
+            );
+            pump(
+                events,
+                &cancel,
+                &mut collector,
+                sink,
+                correlation_id,
+                started,
+            )
+            .await
+        }
         Err(error) => Err(error),
     };
+    tracing::info!(
+        correlation_id,
+        elapsed_ms = started.elapsed().as_millis(),
+        "turn stream done"
+    );
     let close = match outcome {
         Ok(stop_reason) => CloseReason::Completed { stop_reason },
         Err(_) if cancel.is_cancelled() => CloseReason::Cancelled,
@@ -169,7 +190,10 @@ async fn pump(
     cancel: &CancellationToken,
     collector: &mut BlockCollector,
     sink: &impl FrameSink,
+    correlation_id: &str,
+    started: std::time::Instant,
 ) -> Result<StopReason, ProviderError> {
+    let mut first_chunk = None;
     let mut coalescer = Coalescer::default();
     let mut stop_reason = None;
     let result = loop {
@@ -189,6 +213,14 @@ async fn pump(
                     if collector.malformed_call(&call_id) => {}
                 Some(Err(error)) => break Err(error),
                 Some(Ok(event)) => {
+                    if first_chunk.is_none() {
+                        first_chunk = Some(started.elapsed());
+                        tracing::info!(
+                            correlation_id,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "first chunk"
+                        );
+                    }
                     if let ProviderEvent::MessageStop { stop_reason: reason, .. } = &event {
                         stop_reason = Some(*reason);
                     }

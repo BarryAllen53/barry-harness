@@ -458,6 +458,17 @@ mod tests {
     }
 
     #[test]
+    fn a_root_pattern_does_not_end_with_a_dangling_under() {
+        let root = Path::new("C:/work");
+        let preview = super::preview(
+            "glob",
+            r#"{"pattern":"**/*change*log*.txt","path":"."}"#,
+            root,
+        );
+        assert_eq!(preview.title, "Find **/*change*log*.txt");
+    }
+
+    #[test]
     fn a_dotdot_path_outside_the_root_is_refused() {
         let root = scratch();
         let error = resolve(&root, "../escape.txt").unwrap_err();

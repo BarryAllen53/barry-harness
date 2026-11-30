@@ -179,7 +179,7 @@ fn shell(args: &Value) -> ToolPreview {
 }
 
 fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
-    let path = path_of(args, root);
+    let path = path_of(args, root).filter(|path| !path.is_empty());
     let title = match (name, &path) {
         ("read_file", Some(path)) => format!("Read {path}"),
         ("list_dir", Some(path)) => format!("List {path}"),

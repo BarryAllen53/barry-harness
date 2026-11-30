@@ -243,6 +243,7 @@ async fn execute_call(
     let Some(decision) = decide(agent, call, &preview, sink).await else {
         return CallOutcome::Stopped;
     };
+    let started = std::time::Instant::now();
     let outcome = match decision {
         ToolDecision::Deny => bh_tools::ToolOutcome {
             content: "the operator denied this tool call".to_owned(),
@@ -254,6 +255,16 @@ async fn execute_call(
         }
         ToolDecision::Allow => run_tool(agent, call, root, sink).await,
     };
+    tracing::info!(
+        tool = %call.name,
+        ok = !outcome.is_error,
+        elapsed_ms = started.elapsed().as_millis(),
+        "tool finished"
+    );
+    let mut preview = preview;
+    if preview.note.is_none() && !outcome.content.trim().is_empty() {
+        preview.note = Some(excerpt(&outcome.content, 1200));
+    }
     if !emit(
         sink,
         UiEvent::ToolResult {
@@ -462,6 +473,15 @@ fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
         }],
         is_error,
     })
+}
+
+fn excerpt(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    let mut kept: String = trimmed.chars().take(limit).collect();
+    if trimmed.chars().count() > limit {
+        kept.push_str("\n...");
+    }
+    kept
 }
 
 fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl FrameSink) {
@@ -828,6 +848,27 @@ mod tests {
             Self {
                 frames: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn notes(&self) -> Vec<String> {
+            let frames = self
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut notes = Vec::new();
+            for frame in frames.iter() {
+                let StreamFrame::Batch { events } = frame else {
+                    continue;
+                };
+                for event in events {
+                    if let UiEvent::ToolResult { preview, .. } = event
+                        && let Some(note) = &preview.note
+                    {
+                        notes.push(note.clone());
+                    }
+                }
+            }
+            notes
         }
 
         fn texts(&self) -> Vec<String> {
@@ -1235,6 +1276,52 @@ mod tests {
         let results = &run.messages[1].blocks;
         assert!(
             matches!(&results[0], bh_types::ContentBlock::ToolResult(result) if !result.is_error && result.content.iter().any(|part| matches!(part, bh_types::ToolResultPart::Text { text } if text.contains("one"))))
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_read_only_tool_result_carries_the_text_the_card_shows() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                if index == 0 {
+                    vec![
+                        Ok(tool_event(0, "read_file", r#"{"path":"a.txt"}"#)),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ]
+                } else {
+                    vec![
+                        Ok(text_event(0, "done")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ]
+                }
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            text_tools: false,
+        };
+        let frames = Recording::new();
+        let _ = run(&provider, request(), &agent, &frames, &renew()).await;
+        let notes = frames.notes();
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("one") && note.contains("two")),
+            "{notes:?}"
         );
         std::fs::remove_dir_all(root).ok();
     }
