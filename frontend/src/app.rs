@@ -17,6 +17,7 @@ use crate::{
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
         status_bar::StatusBar,
+        tasks_panel::TasksPanel,
         theme::ThemePicker,
         todo_panel::TodoPanel,
         toolbar::{ComposerToolbar, ProjectBar},
@@ -266,6 +267,7 @@ pub fn App() -> impl IntoView {
     let session_project = RwSignal::new(None::<String>);
     let missing = RwSignal::new(None::<String>);
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
+    let tasks = RwSignal::new(Vec::<ipc::TaskView>::new());
     let draft = RwSignal::new(String::new());
     let files = RwSignal::new(Vec::<bh_types::ipc::Attachment>::new());
     let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
@@ -330,10 +332,13 @@ pub fn App() -> impl IntoView {
         if !chat.generating.get() {
             let session = active.get();
             spawn_local(async move {
-                if let Some(session) = session
-                    && let Ok(list) = ipc::todos_list(&session).await
-                {
-                    todos.set(list);
+                if let Some(session) = session {
+                    if let Ok(list) = ipc::todos_list(&session).await {
+                        todos.set(list);
+                    }
+                    if let Ok(list) = ipc::tasks_list(&session).await {
+                        tasks.set(list);
+                    }
                 }
             });
         }
@@ -610,6 +615,7 @@ pub fn App() -> impl IntoView {
                                 />
                                 <StatusBar usage=chat.usage />
                                 <TodoPanel todos=todos />
+                                <TasksPanel tasks=tasks session=active />
                             </Show>
                         </main>
                         }

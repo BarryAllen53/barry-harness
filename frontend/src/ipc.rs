@@ -186,6 +186,34 @@ pub struct TodoItem {
 pub async fn todos_list(session: &str) -> Result<Vec<TodoItem>, ErrorEnvelope> {
     invoke_value("todos_list", &serde_json::json!({ "session": session })).await
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Exited { code: Option<i32> },
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskView {
+    pub id: String,
+    pub name: String,
+    pub state: TaskState,
+    pub bytes: usize,
+}
+
+pub async fn tasks_list(session: &str) -> Result<Vec<TaskView>, ErrorEnvelope> {
+    invoke_value("tasks_list", &serde_json::json!({ "session": session })).await
+}
+
+pub async fn task_stop(session: &str, id: &str) -> Result<bool, ErrorEnvelope> {
+    invoke_value(
+        "task_stop",
+        &serde_json::json!({ "session": session, "id": id }),
+    )
+    .await
+}
 pub async fn session_rename(id: &str, title: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value(
         "session_rename",
