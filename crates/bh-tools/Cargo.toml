@@ -19,7 +19,7 @@ globset.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 tokio-util.workspace = true
 walkdir.workspace = true
 

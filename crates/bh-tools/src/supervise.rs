@@ -1,0 +1,415 @@
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use bh_types::ErrorCode;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, BufReader},
+    process::{Child, Command},
+    sync::mpsc,
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::guard::ToolError;
+
+pub const DEFAULT_OUTPUT_LIMIT: usize = 1024 * 1024;
+const READ_CHUNK: usize = 8 * 1024;
+const CHANNEL_DEPTH: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub deadline: Duration,
+    pub limit: usize,
+}
+
+impl Spec {
+    pub fn new(program: impl Into<String>, cwd: PathBuf, deadline: Duration) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            cwd,
+            deadline,
+            limit: DEFAULT_OUTPUT_LIMIT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Output {
+    pub code: Option<i32>,
+    pub duration: Duration,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finished {
+    Exited,
+    TimedOut,
+    Cancelled,
+}
+
+struct Tally {
+    stdout: AtomicU64,
+    stderr: AtomicU64,
+    truncated: AtomicBool,
+}
+
+impl Tally {
+    fn new() -> Self {
+        Self {
+            stdout: AtomicU64::new(0),
+            stderr: AtomicU64::new(0),
+            truncated: AtomicBool::new(false),
+        }
+    }
+
+    fn count(&self, stream: Stream, bytes: usize) {
+        let counter = match stream {
+            Stream::Stdout => &self.stdout,
+            Stream::Stderr => &self.stderr,
+        };
+        counter.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+}
+
+pub async fn run(
+    spec: &Spec,
+    cancel: &CancellationToken,
+    mut sink: impl FnMut(Stream, &str),
+) -> Result<(Finished, Output), ToolError> {
+    let started = Instant::now();
+    let mut child = Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            ToolError::new(
+                ErrorCode::ToolFailed,
+                format!("{} could not start: {error}", spec.program),
+            )
+        })?;
+    let tally = Arc::new(Tally::new());
+    let (sender, mut receiver) = mpsc::channel::<(Stream, Vec<u8>)>(CHANNEL_DEPTH);
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(tokio::spawn(read(
+            stdout,
+            Stream::Stdout,
+            sender.clone(),
+            Arc::clone(&tally),
+            spec.limit,
+        )));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(tokio::spawn(read(
+            stderr,
+            Stream::Stderr,
+            sender.clone(),
+            Arc::clone(&tally),
+            spec.limit,
+        )));
+    }
+    drop(sender);
+
+    let mut stdout_decoder = Decoder::default();
+    let mut stderr_decoder = Decoder::default();
+    let deadline = if spec.deadline.is_zero() {
+        Duration::from_hours(24)
+    } else {
+        spec.deadline
+    };
+    let mut waited = Box::pin(tokio::time::sleep(deadline));
+    let finished = loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break Finished::Cancelled,
+            () = &mut waited => break Finished::TimedOut,
+            item = receiver.recv() => match item {
+                Some((stream, bytes)) => {
+                    let decoder = match stream {
+                        Stream::Stdout => &mut stdout_decoder,
+                        Stream::Stderr => &mut stderr_decoder,
+                    };
+                    for text in decoder.push(&bytes) {
+                        sink(stream, &text);
+                    }
+                }
+                None => break Finished::Exited,
+            },
+        }
+    };
+    if finished != Finished::Exited {
+        kill_tree(&mut child).await;
+    }
+    let status = child.wait().await.ok().and_then(|status| status.code());
+    for reader in readers {
+        reader.abort();
+    }
+    for text in stdout_decoder.finish() {
+        sink(Stream::Stdout, &text);
+    }
+    for text in stderr_decoder.finish() {
+        sink(Stream::Stderr, &text);
+    }
+    Ok((
+        finished,
+        Output {
+            code: status,
+            duration: started.elapsed(),
+            stdout_bytes: tally.stdout.load(Ordering::Relaxed),
+            stderr_bytes: tally.stderr.load(Ordering::Relaxed),
+            truncated: tally.truncated.load(Ordering::Relaxed),
+        },
+    ))
+}
+
+async fn read<R>(
+    stream: R,
+    tag: Stream,
+    sender: mpsc::Sender<(Stream, Vec<u8>)>,
+    tally: Arc<Tally>,
+    limit: usize,
+) where
+    R: AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(stream);
+    let mut buffer = vec![0_u8; READ_CHUNK];
+    let mut sent = 0_usize;
+    loop {
+        let Ok(read) = reader.read(&mut buffer).await else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        tally.count(tag, read);
+        let room = limit.saturating_sub(sent);
+        if room == 0 {
+            tally.truncated.store(true, Ordering::Relaxed);
+            continue;
+        }
+        let take = read.min(room);
+        if take < read {
+            tally.truncated.store(true, Ordering::Relaxed);
+        }
+        sent += take;
+        if sender.send((tag, buffer[..take].to_vec())).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(id) = child.id() {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &id.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.start_kill();
+}
+
+#[derive(Default)]
+struct Decoder {
+    pending: Vec<u8>,
+}
+
+impl Decoder {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    if !text.is_empty() {
+                        out.push(text.to_owned());
+                    }
+                    self.pending.clear();
+                    return out;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    if valid > 0 {
+                        out.push(String::from_utf8_lossy(&self.pending[..valid]).into_owned());
+                        self.pending.drain(..valid);
+                    }
+                    if error.error_len().is_none() && self.pending.len() < 4 {
+                        return out;
+                    }
+                    let take = error.error_len().unwrap_or(1).min(self.pending.len());
+                    if take == 0 {
+                        return out;
+                    }
+                    out.push("\u{fffd}".to_owned());
+                    self.pending.drain(..take);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Vec<String> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        vec![text]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio_util::sync::CancellationToken;
+
+    use super::{Decoder, Finished, Spec, Stream, run};
+
+    #[test]
+    fn a_multi_byte_character_split_across_chunks_stays_whole() {
+        let mut decoder = Decoder::default();
+        let text = "héllo ✓";
+        let bytes = text.as_bytes();
+        let mut out = String::new();
+        for chunk in bytes.chunks(2) {
+            for part in decoder.push(chunk) {
+                out.push_str(&part);
+            }
+        }
+        for part in decoder.finish() {
+            out.push_str(&part);
+        }
+        assert_eq!(out, text);
+    }
+
+    #[test]
+    fn an_invalid_byte_becomes_a_replacement_character() {
+        let mut decoder = Decoder::default();
+        let out = decoder.push(b"a\xffb");
+        assert_eq!(out.concat(), "a\u{fffd}b");
+    }
+
+    #[cfg(windows)]
+    fn script(body: &str) -> Spec {
+        let mut spec = Spec::new("powershell", std::env::temp_dir(), Duration::from_secs(20));
+        spec.args = vec![
+            "-NoProfile".to_owned(),
+            "-NonInteractive".to_owned(),
+            "-Command".to_owned(),
+            body.to_owned(),
+        ];
+        spec
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_output_of_a_running_command_reaches_the_sink() {
+        let mut seen = Vec::new();
+        let (finished, output) = run(
+            &script("Write-Output 'one'; Write-Output 'two'"),
+            &CancellationToken::new(),
+            |stream, text| {
+                assert_eq!(stream, Stream::Stdout);
+                seen.push(text.to_owned());
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(finished, Finished::Exited);
+        assert_eq!(output.code, Some(0));
+        let all = seen.concat();
+        assert!(all.contains("one"), "{all}");
+        assert!(all.contains("two"), "{all}");
+        assert!(output.stdout_bytes > 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stderr_keeps_its_own_stream() {
+        let mut errors = String::new();
+        let (finished, output) = run(
+            &script("[Console]::Error.WriteLine('bad thing')"),
+            &CancellationToken::new(),
+            |stream, text| {
+                if stream == Stream::Stderr {
+                    errors.push_str(text);
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(finished, Finished::Exited);
+        assert!(errors.contains("bad thing"), "{errors}");
+        assert!(output.stderr_bytes > 0);
+        assert_eq!(output.stdout_bytes, 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_long_output_is_capped_and_reported_as_truncated() {
+        let mut spec = script("Write-Output ('x' * 4000)");
+        spec.limit = 16;
+        let mut emitted = 0_usize;
+        let (finished, output) = run(&spec, &CancellationToken::new(), |_, text| {
+            emitted += text.len();
+        })
+        .await
+        .unwrap();
+        assert_eq!(finished, Finished::Exited);
+        assert!(output.truncated);
+        assert!(emitted <= 16, "emitted {emitted}");
+        assert!(output.stdout_bytes > 16);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_command_that_runs_past_its_deadline_is_stopped() {
+        let mut spec = script("Start-Sleep -Seconds 30");
+        spec.deadline = Duration::from_millis(300);
+        let (finished, _) = run(&spec, &CancellationToken::new(), |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(finished, Finished::TimedOut);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_the_turn_stops_the_command() {
+        let cancel = CancellationToken::new();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            stopper.cancel();
+        });
+        let mut spec = script("Start-Sleep -Seconds 30");
+        spec.deadline = Duration::from_secs(30);
+        let (finished, _) = run(&spec, &cancel, |_, _| {}).await.unwrap();
+        assert_eq!(finished, Finished::Cancelled);
+    }
+}

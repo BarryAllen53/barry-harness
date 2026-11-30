@@ -19,6 +19,7 @@ mod quality;
 mod read;
 mod search;
 mod shell;
+pub mod supervise;
 mod syntax;
 mod write;
 
