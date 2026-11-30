@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Settings is split into four tabs (providers and accounts, instructions, appearance, data and about) and saves on its own: a change is written 600 ms after typing stops, the Save button is gone, and the data tab names where the files live.
+- Settings is split into four tabs (providers and accounts, instructions, appearance, data and about) and saves on its own: a change is written 600 ms after typing stops, the Save button is gone, and the data tab names where the files live. The tab strip follows the ARIA tabs pattern: ArrowLeft and ArrowRight cycle, Home and End jump, focus follows the selection, the inactive panels stay hidden, and the strip wraps at narrow widths.
 - When the reader has scrolled up while a reply is still arriving, the button at the bottom says New output below instead of Jump to latest, so it is clear that text is being added out of view.
 - Settings no longer repeats the provider, model id, Effort and tool permission controls that the composer owns; that group is now Instructions and holds the system prompt alone. One place changes each of those, and the sentence that said permissions would be enforced once tools land is gone with the duplicated control.
 - The subagent feature is omitted on purpose, with the reasons written in `docs/design/chat.md`; nothing inactive or half wired ships for it. A gate report for the chat redesign lands in `docs/reports`.

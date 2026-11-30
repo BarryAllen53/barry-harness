@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
-use leptos::{ev, prelude::*, task::spawn_local};
+use leptos::{ev, html::Button, prelude::*, task::spawn_local};
 
 use crate::{
     components::{
@@ -62,6 +62,18 @@ pub fn SettingsView(
     on_close: Callback<()>,
 ) -> impl IntoView {
     let tab = RwSignal::new(Tab::Providers);
+    let tab_buttons = [
+        NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
+    ];
+    let order = [
+        Tab::Providers,
+        Tab::Instructions,
+        Tab::Appearance,
+        Tab::About,
+    ];
     let message = RwSignal::new(None::<String>);
     let code_for = RwSignal::new(None::<String>);
     let sign_in_url = RwSignal::new(String::new());
@@ -132,12 +144,36 @@ pub fn SettingsView(
                     <span>"Back to chat"</span>
                 </button>
             </div>
-            <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+            <div
+                class="settings-tabs"
+                role="tablist"
+                aria-label="Settings sections"
+                on:keydown=move |event: ev::KeyboardEvent| {
+                    let current = tab.get_untracked();
+                    let index = order.iter().position(|value| *value == current).unwrap_or(0);
+                    let next = match event.key().as_str() {
+                        "ArrowRight" => (index + 1) % order.len(),
+                        "ArrowLeft" => (index + order.len() - 1) % order.len(),
+                        "Home" => 0,
+                        "End" => order.len() - 1,
+                        _ => return,
+                    };
+                    event.prevent_default();
+                    tab.set(order[next]);
+                    if let Some(element) = tab_buttons[next].get() {
+                        let _ = element.focus();
+                    }
+                }
+            >
                 <button
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-providers"
+                    aria-controls="settings-panel-providers"
                     aria-selected=move || (tab.get() == Tab::Providers).to_string()
+                    tabindex=move || if tab.get() == Tab::Providers { "0" } else { "-1" }
+                    node_ref=tab_buttons[0]
                     on:click=move |_| tab.set(Tab::Providers)
                 >
                     "Providers and accounts"
@@ -146,7 +182,11 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-instructions"
+                    aria-controls="settings-panel-instructions"
                     aria-selected=move || (tab.get() == Tab::Instructions).to_string()
+                    tabindex=move || if tab.get() == Tab::Instructions { "0" } else { "-1" }
+                    node_ref=tab_buttons[1]
                     on:click=move |_| tab.set(Tab::Instructions)
                 >
                     "Instructions"
@@ -155,7 +195,11 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-appearance"
+                    aria-controls="settings-panel-appearance"
                     aria-selected=move || (tab.get() == Tab::Appearance).to_string()
+                    tabindex=move || if tab.get() == Tab::Appearance { "0" } else { "-1" }
+                    node_ref=tab_buttons[2]
                     on:click=move |_| tab.set(Tab::Appearance)
                 >
                     "Appearance"
@@ -164,14 +208,18 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-about"
+                    aria-controls="settings-panel-about"
                     aria-selected=move || (tab.get() == Tab::About).to_string()
+                    tabindex=move || if tab.get() == Tab::About { "0" } else { "-1" }
+                    node_ref=tab_buttons[3]
                     on:click=move |_| tab.set(Tab::About)
                 >
                     "Data and about"
                 </button>
             </div>
             <div class="settings-body">
-            <Show when=move || tab.get() == Tab::Instructions>
+            <div role="tabpanel" id="settings-panel-instructions" aria-labelledby="settings-tab-instructions" hidden=move || tab.get() != Tab::Instructions>
                 <fieldset class="settings-group">
                     <legend>"Instructions"</legend>
                     <label class="field">
@@ -186,9 +234,9 @@ pub fn SettingsView(
                         ></textarea>
                     </label>
                 </fieldset>
-            </Show>
+            </div>
 
-            <Show when=move || tab.get() == Tab::Providers>
+            <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
                 <fieldset class="settings-group">
                     <legend>"Accounts"</legend>
                     {PROVIDERS
@@ -667,9 +715,9 @@ pub fn SettingsView(
                         </div>
                     </details>
                 </fieldset>
-            </Show>
+            </div>
 
-            <Show when=move || tab.get() == Tab::Appearance>
+            <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden=move || tab.get() != Tab::Appearance>
                 <fieldset class="settings-group">
                     <legend>"Appearance"</legend>
                     <label class="field">
@@ -706,15 +754,15 @@ pub fn SettingsView(
                         </select>
                     </label>
                 </fieldset>
-            </Show>
+            </div>
 
-            <Show when=move || tab.get() == Tab::About>
+            <div role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden=move || tab.get() != Tab::About>
                 <section class="settings-group" aria-label="Data and about">
                     <h2 class="screen-title">"Data and about"</h2>
                     <p class="settings-note">"Settings, sessions, the task list and the task records live in %APPDATA%\\BarryHarness. Model lists are cached there for seven days."</p>
                     <p class="settings-note">"Barry Harness 0.1.0, MIT license."</p>
                 </section>
-            </Show>
+            </div>
 
                 <div class="settings-actions">
                     {move || {

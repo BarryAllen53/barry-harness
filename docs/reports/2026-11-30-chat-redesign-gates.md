@@ -42,6 +42,6 @@ Test counts by crate: `bh-app` 134, `bh-openai` 68, `bh-tools` 48, `bh-compat` 2
 
 Live provider calls were not made. Anthropic, OpenAI, Gemini, Cloud Code, Antigravity, OpenCode Go and OpenKodo were exercised only against fake loopback servers. The Gemini function declaration schema and the thought signature replay in particular have never been sent to the real API.
 
-No browser check was possible in this environment: the Playwright server did not answer. The 360, 768 and 1280 widths, both themes, keyboard use and the accessibility pass on the new layout are unverified.
+The browser pass now has its first half. With `trunk serve --features preview` on 127.0.0.1:1423 and Playwright, the preview was loaded at 360, 768 and 1280 width: no horizontal overflow at any width, the chat column renders in the order message box then controls, and the settings page exposes four tabs with the ARIA tabs pattern (one selected tab with tabindex 0, the rest -1, panels toggled with hidden). ArrowRight moved selection and focus from the providers tab to the next one in the same run. Screenshots are in `D:\DeepSeek\browser-output`. Not covered yet: the light and dark palettes side by side, screen reader output, and the transcript with real messages, because the preview has no desktop bridge and shows the empty state.
 
 The text tool protocol is built and has an agent-level round trip, but it was never sent to the real Antigravity hub. The settings redesign landed in `b29f163` and `be47c10` and has not been looked at in a browser.
