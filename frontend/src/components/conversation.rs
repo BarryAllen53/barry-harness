@@ -364,13 +364,40 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .clone()
                 .map(|note| view! { <p class="tool-note">{note}</p> })}
             {(!line.stdout.is_empty())
-                .then(|| view! { <pre class="tool-output">{tail(&line.stdout, 500)}</pre> })}
+                .then(|| view! { <ToolOutput text=tail(&line.stdout, 500) stderr=false /> })}
             {(!line.stderr.is_empty())
-                .then(|| view! { <pre class="tool-output stderr">{tail(&line.stderr, 500)}</pre> })}
+                .then(|| view! { <ToolOutput text=tail(&line.stderr, 500) stderr=true /> })}
             {line.exit.map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
         </details>
     }
     .into_any()
+}
+
+#[component]
+fn ToolOutput(text: String, stderr: bool) -> impl IntoView {
+    let body = NodeRef::<Div>::new();
+    let jump = move || {
+        if let Some(element) = body.get() {
+            element.set_scroll_top(element.scroll_height());
+        }
+    };
+    let class = if stderr {
+        "tool-output stderr"
+    } else {
+        "tool-output"
+    };
+    view! {
+        <div class="tool-output-wrap">
+            <div class="tool-output-controls">
+                <button type="button" class="button button-quiet" on:click=move |_| jump()>
+                    "Jump to end"
+                </button>
+            </div>
+            <div class=class node_ref=body>
+                {text}
+            </div>
+        </div>
+    }
 }
 
 fn tail(text: &str, lines: usize) -> String {

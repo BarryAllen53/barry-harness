@@ -1399,6 +1399,17 @@ textarea {
 .tool-copy {
   font-size: var(--text-xs);
 }
+.tool-output-wrap {
+  margin-block: var(--space-2) 0;
+}
+
+.tool-output-controls {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: var(--space-1);
+  font-size: var(--text-xs);
+}
+
 .tool-output {
   max-block-size: 12rem;
   margin-block: var(--space-2) 0;

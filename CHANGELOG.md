@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A command card with output carries a Jump to end button, so a long log can be read from where it stopped without dragging the scrollbar.
 - The git and GitHub CLI tools stream their output into the tool card the way a shell command does, and a stop, a timeout or the deadline kills the whole process tree for them too.
 - A shell command reports its output while it runs: stdout and stderr arrive as separate blocks in the tool card, the card shows the exit code and the duration, and the view keeps the last 500 lines of what the tool kept. Stop, a timeout or the deadline now kills the whole process tree instead of only the direct child. The tool context carries an output sink, and the supervisor caps each stream at one mebibyte and says when it cut the rest.
 - A status bar under the transcript shows how many input tokens the last request sent and, when the model reports a context window, what share of it that is. 42% switches the meter to a notice, 80% to high and 95% to critical; cached input tokens count once, and a model that reports no window shows the token count without a percentage. The turn sends this through a `StreamFrame::Usage` frame carrying the last usage and the model's window.
