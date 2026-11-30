@@ -1389,3 +1389,13 @@ textarea {
   color: var(--color-text-muted);
   font-size: var(--text-xs);
 }
+.tool-command-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.tool-copy {
+  font-size: var(--text-xs);
+}

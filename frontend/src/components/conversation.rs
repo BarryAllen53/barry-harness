@@ -307,6 +307,18 @@ fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
     )
 }
 
+fn copy_command(command: String) {
+    spawn_local(async move {
+        let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
+            return;
+        };
+        let promise = clipboard.write_text(&command);
+        if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+            leptos::logging::warn!("the command could not be copied");
+        }
+    });
+}
+
 fn tool_line(line: &ToolLine) -> AnyView {
     let class = match line.state {
         ToolState::Running => "tool-line running",
@@ -325,7 +337,22 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .preview
                 .command
                 .clone()
-                .map(|command| view! { <pre class="tool-command">{command}</pre> })}
+                .map(|command| {
+                    let copy = command.clone();
+                    view! {
+                        <div class="tool-command-block">
+                            <pre class="tool-command">{command}</pre>
+                            <button
+                                type="button"
+                                class="button button-quiet tool-copy"
+                                aria-label="Copy the command"
+                                on:click=move |_| copy_command(copy.clone())
+                            >
+                                "Copy command"
+                            </button>
+                        </div>
+                    }
+                })}
             {line
                 .preview
                 .diff

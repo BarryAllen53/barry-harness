@@ -24,6 +24,7 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "ClipboardEvent",
+    "Clipboard",
     "DataTransfer",
     "DataTransferItem",
     "DataTransferItemList",
@@ -41,6 +42,7 @@ web-sys = { workspace = true, features = [
     "KeyboardEvent",
     "Location",
     "NodeList",
+    "Navigator",
     "PopStateEvent",
     "ScrollIntoViewOptions",
     "ScrollLogicalPosition",

@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A tool card whose call carried a command shows a Copy command button next to it, so the exact line can be run again without selecting text.
 - A pending approval now sits under the tool card it belongs to in the finished transcript instead of in a separate block, and Escape denies it the way n does. While a turn is still running the approval stays in its own live block so a call that has not finished still shows it.
 - Tool cards sit in the transcript where their call happened: text, card, text, card in block order, with a short summary line when a turn made more than one call. A call id reused in a later step keeps its own card, a result that arrives first still gets a card, and a failed result shows as failed. The turn now sends each tool call with the block index that carried it.
 - A model the catalog marks as unable to call tools now says so under the controls and leaves the Permissions control switched off, instead of offering a setting that would do nothing.
