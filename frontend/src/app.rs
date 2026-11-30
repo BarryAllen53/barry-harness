@@ -263,8 +263,13 @@ pub fn App() -> impl IntoView {
     let missing = RwSignal::new(None::<String>);
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
     let draft = RwSignal::new(String::new());
+    let files = RwSignal::new(Vec::<bh_types::ipc::Attachment>::new());
     let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
     let draft_key = StoredValue::new(String::new());
+    let files_by_session = StoredValue::new(std::collections::HashMap::<
+        String,
+        Vec<bh_types::ipc::Attachment>,
+    >::new());
     Effect::new(move |_| {
         let next = active.get().unwrap_or_default();
         let previous = draft_key.get_value();
@@ -272,13 +277,20 @@ pub fn App() -> impl IntoView {
             return;
         }
         drafts.update_value(|map| {
-            map.insert(previous, draft.get_untracked());
+            map.insert(previous.clone(), draft.get_untracked());
+        });
+        files_by_session.update_value(|map| {
+            map.insert(previous, files.get_untracked());
         });
         let restored = drafts
             .with_value(|map| map.get(&next).cloned())
             .unwrap_or_default();
+        let restored_files = files_by_session
+            .with_value(|map| map.get(&next).cloned())
+            .unwrap_or_default();
         draft_key.set_value(next);
         draft.set(restored);
+        files.set(restored_files);
     });
     let rail = RwSignal::new(true);
     spawn_local(async move {
@@ -573,6 +585,7 @@ pub fn App() -> impl IntoView {
                                     })
                                     on_stop=Callback::new(move |()| stop())
                                     draft=draft
+                                    files=files
                                     on_blocked=Callback::new(move |()| {
                                         chat.announcements.say(
                                             "Still generating. Press Control+Period to stop.",
