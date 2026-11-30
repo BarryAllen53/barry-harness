@@ -1,6 +1,6 @@
 # Chat redesign: gate report
 
-State on 2026-11-30 after `e1111bf` and the review fixes that followed it. This page records what the gates ran and what was not verified. It is not a claim that every phase of the redesign is finished.
+State on 2026-11-30 after the review fixes, the settings revision guard and the command checks. This page records what the gates ran and what was not verified. It is not a claim that every phase of the redesign is finished.
 
 ## Gates
 
@@ -12,7 +12,7 @@ All of these were run on this commit from the repository root:
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
 | `cargo clippy --locked -p bh-frontend --target wasm32-unknown-unknown -- -D warnings` | clean |
 | `cargo clippy --locked -p bh-frontend --target wasm32-unknown-unknown --features preview -- -D warnings` | clean |
-| `cargo test --workspace --locked` | 364 tests pass |
+| `cargo test --workspace --locked` | 367 tests pass |
 | `cargo xtask lint-comments` | no comments |
 | `cargo xtask lint-secrets` | no credentials |
 | `cargo machete` | no unused dependencies |
@@ -21,7 +21,7 @@ All of these were run on this commit from the repository root:
 | `cargo xtask selfcheck` | all gates passed |
 | `trunk build --locked` | success |
 
-Test counts by crate: `bh-app` 135, `bh-openai` 68, `bh-tools` 48, `bh-compat` 26, `bh-auth` 21, `bh-gemini` 20, `bh-frontend` 24, `bh-store` 10, `bh-config` 7, `bh-anthropic` 1, plus four in the small helper targets.
+Test counts by crate: `bh-app` 137, `bh-openai` 68, `bh-tools` 48, `bh-compat` 26, `bh-auth` 21, `bh-gemini` 20, `bh-frontend` 24, `bh-store` 10, `bh-config` 8, `bh-anthropic` 1, plus four in the small helper targets.
 
 ## Evidence per redesign task
 
