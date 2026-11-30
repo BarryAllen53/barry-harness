@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An attachment that is too large or cannot be read now says so above the message box instead of disappearing without a word, and the notice clears on the next successful attachment or send.
 - A finished answer has a Copy answer button that puts the whole reply on the clipboard.
 - Attachments follow the draft: a file queued for one conversation stays with it when another session opens, and sending clears only that session's queue.
 - The message box keeps a draft per conversation: switching to another session and back shows what was typed there, and sending clears only the draft of the session that sent it.

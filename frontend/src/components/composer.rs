@@ -23,6 +23,7 @@ pub fn Composer(
     files: RwSignal<Vec<Attachment>>,
 ) -> impl IntoView {
     let file_input = NodeRef::<Input>::new();
+    let notice = RwSignal::new(None::<String>);
     let is_empty = move || draft.with(|text| text.trim().is_empty());
     let submit = move || {
         if generating.get_untracked() {
@@ -40,6 +41,7 @@ pub fn Composer(
         if on_send.run((text, attachments)) {
             draft.set(String::new());
             files.set(Vec::new());
+            notice.set(None);
         }
     };
     let on_keydown = move |event: ev::KeyboardEvent| {
@@ -67,7 +69,7 @@ pub fn Composer(
                 if let Some(data) = event.data_transfer()
                     && let Some(list) = data.files()
                 {
-                    add_files(files, &list);
+                    add_files(files, &list, notice);
                 }
             }
         >
@@ -102,6 +104,11 @@ pub fn Composer(
                     </For>
                 </ul>
             </Show>
+            <Show when=move || notice.get().is_some()>
+                <p class="composer-error" role="alert">
+                    {move || notice.get().unwrap_or_default()}
+                </p>
+            </Show>
             <div class="composer-row">
                 <textarea
                     id="composer-input"
@@ -119,7 +126,7 @@ pub fn Composer(
                             && list.length() > 0
                         {
                             event.prevent_default();
-                            add_files(files, &list);
+                            add_files(files, &list, notice);
                         }
                     }
                 ></textarea>
@@ -170,7 +177,7 @@ pub fn Composer(
                     if let Some(element) = file_input.get_untracked()
                         && let Some(list) = element.files()
                     {
-                        add_files(files, &list);
+                        add_files(files, &list, notice);
                         element.set_value("");
                     }
                 }
@@ -205,19 +212,33 @@ fn attachment_name(attachment: &Attachment) -> String {
     }
 }
 
-fn add_files(files: RwSignal<Vec<Attachment>>, list: &web_sys::FileList) {
+fn add_files(
+    files: RwSignal<Vec<Attachment>>,
+    list: &web_sys::FileList,
+    notice: RwSignal<Option<String>>,
+) {
     for index in 0..list.length() {
         let Some(file) = list.get(index) else {
             continue;
         };
         let image = file.type_().starts_with("image/");
         let limit = if image { 5_000_000.0 } else { 200_000.0 };
+        let name = file.name();
         if file.size() > limit {
+            let megabytes = if image { "5" } else { "0.2" };
+            notice.set(Some(format!(
+                "{name} is too large; the limit is {megabytes} MB"
+            )));
             continue;
         }
+        let message = notice;
         spawn_local(async move {
-            if let Some(attachment) = read_file(file, image).await {
-                files.update(|list| list.push(attachment));
+            match read_file(file, image).await {
+                Some(attachment) => {
+                    files.update(|list| list.push(attachment));
+                    message.set(None);
+                }
+                None => message.set(Some(format!("{name} could not be read"))),
             }
         });
     }

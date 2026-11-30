@@ -1501,3 +1501,8 @@ p code {
   margin-block-start: var(--space-2);
   font-size: var(--text-xs);
 }
+.composer-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+}
