@@ -16,6 +16,7 @@ use crate::{
         projects::ProjectsView,
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
+        status_bar::StatusBar,
         theme::ThemePicker,
         toolbar::{ComposerToolbar, ProjectBar},
     },
@@ -31,6 +32,7 @@ struct Chat {
     next_id: StoredValue<u64>,
     turn: StoredValue<u64>,
     loading: RwSignal<bool>,
+    usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
     announcements: Announcements,
 }
 
@@ -60,6 +62,7 @@ impl Chat {
         };
         self.entries
             .update(|entries| entries.extend([user, assistant]));
+        self.usage.set(None);
         self.turn.update_value(|turn| *turn += 1);
         let turn = self.turn.get_value();
         self.generating.set(true);
@@ -84,20 +87,22 @@ impl Chat {
 
     fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame, turn: u64) {
         let now = js_sys::Date::now();
-        let closed = state
-            .try_update(|current| {
-                let applied = current.view.apply(frame);
-                if applied.reasoning_progressed && current.reasoning_started_at.is_none() {
-                    current.reasoning_started_at = Some(now);
-                }
-                if applied.reasoning_finished {
-                    current.reasoning_elapsed_ms = current
-                        .reasoning_started_at
-                        .map(|started| elapsed_ms(started, now));
-                }
-                applied.closed
-            })
-            .unwrap_or(false);
+        let applied = state.try_update(|current| {
+            let applied = current.view.apply(frame);
+            if applied.reasoning_progressed && current.reasoning_started_at.is_none() {
+                current.reasoning_started_at = Some(now);
+            }
+            if applied.reasoning_finished {
+                current.reasoning_elapsed_ms = current
+                    .reasoning_started_at
+                    .map(|started| elapsed_ms(started, now));
+            }
+            (applied.closed, current.view.usage())
+        });
+        let (closed, usage) = applied.unwrap_or((false, None));
+        if self.turn.get_value() == turn {
+            self.usage.set(usage);
+        }
         if closed {
             self.finish(state, turn);
         }
@@ -244,6 +249,7 @@ pub fn App() -> impl IntoView {
         next_id: StoredValue::new(0),
         turn: StoredValue::new(0),
         loading: RwSignal::new(false),
+        usage: RwSignal::new(None),
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
@@ -507,6 +513,7 @@ pub fn App() -> impl IntoView {
                                     route=route
                                 />
                                 <ConversationView entries=chat.entries session=active />
+                                <StatusBar usage=chat.usage />
                                 <ComposerToolbar
                                     settings=settings
                                     catalog=catalog

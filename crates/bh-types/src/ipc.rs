@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ErrorCode, StopReason, UserAction};
+use crate::{ErrorCode, StopReason, Usage, UserAction};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestUsage {
+    #[serde(default)]
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorEnvelope {
@@ -26,6 +34,7 @@ pub enum StreamFrame {
         name: String,
         preview: ToolPreview,
     },
+    Usage(RequestUsage),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

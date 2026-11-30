@@ -7,5 +7,6 @@ pub mod model_picker;
 pub mod projects;
 pub mod session_list;
 pub mod settings;
+pub mod status_bar;
 pub mod theme;
 pub mod toolbar;

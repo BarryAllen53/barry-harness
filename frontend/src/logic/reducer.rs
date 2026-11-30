@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use bh_types::ipc::{
-    CloseReason, CompletedBlock, ErrorEnvelope, StreamFrame, ToolDecision, ToolPreview, UiEvent,
+    CloseReason, CompletedBlock, ErrorEnvelope, RequestUsage, StreamFrame, ToolDecision,
+    ToolPreview, UiEvent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct TurnView {
     order: Vec<String>,
     approvals: Vec<ApprovalCard>,
     outcome: Option<CloseReason>,
+    usage: Option<RequestUsage>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +70,7 @@ impl TurnView {
                     self.apply_event(event, &mut applied);
                 }
             }
+            StreamFrame::Usage(request) => self.usage = Some(request),
             StreamFrame::Closed { reason } => {
                 self.outcome = Some(reason);
                 applied.closed = true;
@@ -99,6 +102,10 @@ impl TurnView {
 
     pub fn outcome(&self) -> Option<&CloseReason> {
         self.outcome.as_ref()
+    }
+
+    pub fn usage(&self) -> Option<RequestUsage> {
+        self.usage.clone()
     }
 
     pub fn answer_text(&self) -> String {

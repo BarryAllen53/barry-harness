@@ -4,8 +4,8 @@ use bh_provider::{
     BlockKind, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream,
 };
 use bh_types::{
-    ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock,
-    ipc::{CloseReason, CompletedBlock, StreamFrame, UiEvent},
+    ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage,
+    ipc::{CloseReason, CompletedBlock, RequestUsage, StreamFrame, UiEvent},
 };
 use futures_util::StreamExt;
 use tokio::time::{Instant, sleep_until};
@@ -36,6 +36,7 @@ struct BlockCollector {
     partial_text: BTreeMap<u32, String>,
     started_calls: Vec<(u32, ToolCallId, String)>,
     malformed: Vec<ToolCallId>,
+    usage: Option<Usage>,
 }
 
 impl BlockCollector {
@@ -54,6 +55,7 @@ impl BlockCollector {
                 self.partial_text.remove(index);
                 self.done.insert(*index, block.clone());
             }
+            ProviderEvent::UsageUpdate { usage } => self.usage = Some(*usage),
             _ => {}
         }
     }
@@ -128,6 +130,7 @@ pub async fn drive(
     renew: impl AsyncFnOnce() -> Option<Arc<dyn Provider>>,
 ) -> TurnRun {
     let mut collector = BlockCollector::default();
+    let context_window = u32::try_from(provider.capabilities(&request.model).context_window).ok();
     let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
         Ok(events) => pump(events, &cancel, &mut collector, sink).await,
         Err(error) => Err(error),
@@ -143,6 +146,16 @@ pub async fn drive(
             }
         }
     };
+    let usage = collector.usage;
+    if usage.is_some() || context_window.is_some() {
+        let frame = StreamFrame::Usage(RequestUsage {
+            usage,
+            context_window,
+        });
+        if let Err(error) = sink.send(frame) {
+            tracing::warn!(correlation_id, %error, "the usage frame could not be delivered");
+        }
+    }
     let malformed = std::mem::take(&mut collector.malformed);
     TurnRun {
         blocks: collector.into_blocks(),
@@ -254,11 +267,16 @@ mod tests {
 
     use bh_provider::{
         CacheCapabilities, CacheMode, CachePlan, Provider, ProviderCapabilities, ProviderError,
-        ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
+        ProviderEvent, ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
     };
-    use bh_types::{Effort, ProviderKind, SystemPrompt};
+    use bh_types::{
+        Effort, ProviderKind, StopReason, SystemPrompt, Usage,
+        ipc::{CloseReason, StreamFrame},
+    };
     use futures_util::{StreamExt, future::BoxFuture};
     use tokio_util::sync::CancellationToken;
+
+    use super::FrameSink;
 
     use super::open;
 
@@ -410,5 +428,107 @@ mod tests {
         )
         .await;
         assert_eq!(status(outcome), Some(500));
+    }
+
+    #[derive(Clone, Default)]
+    struct Frames(std::sync::Arc<std::sync::Mutex<Vec<StreamFrame>>>);
+
+    impl FrameSink for Frames {
+        fn send(&self, frame: StreamFrame) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(frame);
+            Ok(())
+        }
+    }
+
+    struct Metered;
+
+    impl Provider for Metered {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Anthropic
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                context_window: 1_000_000,
+                max_output_tokens: 1,
+                efforts: Vec::new(),
+                reasoning_display: Vec::new(),
+                tools: false,
+                parallel_tool_calls: false,
+                vision_input: false,
+                cache: CacheCapabilities {
+                    mode: CacheMode::ExplicitBreakpoints,
+                    max_breakpoints: 0,
+                    min_prefix_tokens: 0,
+                    ttls: Vec::new(),
+                    lookback_blocks: 0,
+                },
+                streaming_tool_args: false,
+            }
+        }
+
+        fn stream(
+            &self,
+            _request: ProviderRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            Box::pin(async move {
+                Ok(futures_util::stream::iter(vec![
+                    Ok(ProviderEvent::MessageStart {
+                        id: "msg".to_owned(),
+                        model: "model".to_owned(),
+                        usage: Usage::default(),
+                    }),
+                    Ok(ProviderEvent::TextDelta {
+                        index: 0,
+                        text: "hi".to_owned(),
+                    }),
+                    Ok(ProviderEvent::UsageUpdate {
+                        usage: Usage {
+                            input_tokens: 100,
+                            cache_read_tokens: 20,
+                            ..Usage::default()
+                        },
+                    }),
+                    Ok(ProviderEvent::MessageStop {
+                        stop_reason: StopReason::EndTurn,
+                        raw_stop: None,
+                        usage: Usage::default(),
+                    }),
+                ])
+                .boxed())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_turn_reports_the_usage_and_the_window_it_ran_with() {
+        let frames = Frames::default();
+        let run = super::drive(
+            &Metered,
+            request(),
+            CancellationToken::new(),
+            "test",
+            &frames,
+            async || None,
+        )
+        .await;
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        let frames = frames
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reported = frames
+            .iter()
+            .find_map(|frame| match frame {
+                StreamFrame::Usage(usage) => Some(usage.clone()),
+                _ => None,
+            })
+            .expect("the turn reports its usage");
+        assert_eq!(reported.usage.map(|usage| usage.total_input()), Some(120));
+        assert_eq!(reported.context_window, Some(1_000_000));
     }
 }

@@ -1,0 +1,177 @@
+use bh_types::{Usage, ipc::RequestUsage};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    Calm,
+    Notice,
+    High,
+    Critical,
+}
+
+impl Pressure {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Notice => "notice",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextMeter {
+    pub total_input: u64,
+    pub window: Option<u32>,
+    pub percent: Option<u8>,
+    pub pressure: Pressure,
+}
+
+pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
+    let RequestUsage {
+        usage,
+        context_window,
+    } = request?;
+    let usage: Usage = usage?;
+    let total_input = usage.total_input();
+    let window = context_window.filter(|window| *window > 0);
+    let percent = window.map(|window| {
+        let window = u64::from(window);
+        let value = total_input.saturating_mul(100) / window;
+        u8::try_from(value.min(100)).unwrap_or(100)
+    });
+    let pressure = match percent {
+        Some(percent) if percent >= 95 => Pressure::Critical,
+        Some(percent) if percent >= 80 => Pressure::High,
+        Some(percent) if percent >= 42 => Pressure::Notice,
+        _ => Pressure::Calm,
+    };
+    Some(ContextMeter {
+        total_input,
+        window,
+        percent,
+        pressure,
+    })
+}
+
+impl ContextMeter {
+    pub fn tokens_label(&self) -> String {
+        let sent = compact(self.total_input);
+        match self.window {
+            Some(window) => format!("{sent} / {} tokens", compact(u64::from(window))),
+            None => format!("{sent} tokens sent"),
+        }
+    }
+
+    pub fn percent_label(&self) -> Option<String> {
+        self.percent.map(|percent| format!("{percent}% used"))
+    }
+
+    pub fn detail(&self) -> String {
+        match (self.window, self.percent) {
+            (Some(_), Some(percent)) => format!("{percent}% of the context window"),
+            (None, _) => "the model does not report a context window".to_owned(),
+            (Some(_), None) => "the context window is unknown".to_owned(),
+        }
+    }
+}
+
+fn compact(tokens: u64) -> String {
+    if tokens < 1_000 {
+        return tokens.to_string();
+    }
+    if tokens < 1_000_000 {
+        let whole = tokens / 1_000;
+        let tenth = (tokens % 1_000) / 100;
+        return format!("{whole}.{tenth}k");
+    }
+    let whole = tokens / 1_000_000;
+    let tenth = (tokens % 1_000_000) / 100_000;
+    format!("{whole}.{tenth}m")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pressure, compact, measure};
+    use bh_types::{Usage, ipc::RequestUsage};
+
+    fn request(total: u64, window: Option<u32>) -> RequestUsage {
+        RequestUsage {
+            usage: Some(Usage {
+                input_tokens: total,
+                ..Usage::default()
+            }),
+            context_window: window,
+        }
+    }
+
+    #[test]
+    fn the_pressure_changes_at_forty_two_eighty_and_ninety_five_percent() {
+        for (total, pressure) in [
+            (419, Pressure::Calm),
+            (420, Pressure::Notice),
+            (799, Pressure::Notice),
+            (800, Pressure::High),
+            (949, Pressure::High),
+            (950, Pressure::Critical),
+        ] {
+            let meter = measure(Some(request(total, Some(1_000)))).unwrap();
+            assert_eq!(meter.pressure, pressure, "{total}");
+            assert_eq!(meter.percent, Some(u8::try_from(total / 10).unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_full_or_passed_window_never_shows_more_than_one_hundred_percent() {
+        let meter = measure(Some(request(5_000, Some(1_000)))).unwrap();
+        assert_eq!(meter.percent, Some(100));
+        assert_eq!(meter.pressure, Pressure::Critical);
+    }
+
+    #[test]
+    fn a_missing_window_still_reports_the_tokens_that_were_sent() {
+        let meter = measure(Some(request(1_500, None))).unwrap();
+        assert_eq!(meter.percent, None);
+        assert_eq!(meter.pressure, Pressure::Calm);
+        assert_eq!(meter.tokens_label(), "1.5k tokens sent");
+    }
+
+    #[test]
+    fn a_missing_usage_has_no_meter() {
+        assert!(measure(None).is_none());
+        assert!(
+            measure(Some(RequestUsage {
+                usage: None,
+                context_window: Some(1_000),
+            }))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn cached_tokens_are_counted_once_in_the_total_input() {
+        let usage = Usage {
+            input_tokens: 10,
+            cache_read_tokens: 90,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+        };
+        let meter = measure(Some(RequestUsage {
+            usage: Some(usage),
+            context_window: Some(1_000),
+        }))
+        .unwrap();
+        assert_eq!(meter.total_input, 100);
+        assert_eq!(meter.percent, Some(10));
+    }
+
+    #[test]
+    fn tokens_are_shown_in_a_short_form() {
+        assert_eq!(compact(999), "999");
+        assert_eq!(compact(1_000), "1.0k");
+        assert_eq!(compact(12_400), "12.4k");
+        assert_eq!(compact(1_000_000), "1.0m");
+    }
+}
