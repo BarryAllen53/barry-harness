@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Settings no longer repeats the provider, model id, Effort and tool permission controls that the composer owns; that group is now Instructions and holds the system prompt alone. One place changes each of those, and the sentence that said permissions would be enforced once tools land is gone with the duplicated control.
 - The subagent feature is omitted on purpose, with the reasons written in `docs/design/chat.md`; nothing inactive or half wired ships for it. A gate report for the chat redesign lands in `docs/reports`.
 - Task records are saved to `%APPDATA%\BarryHarness\tasks.json` when a run starts, ends or is stopped, and loaded at startup: a run that was going when the app closed shows as stopped, its record survives, and the next id does not collide with the saved ones. Output itself is not saved.
 - The task list is saved to `%APPDATA%\BarryHarness\todos.json` and loaded at startup, so a restart keeps the plan of every session. Deleting a session drops its entry in the same file.

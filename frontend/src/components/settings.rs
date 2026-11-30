@@ -19,14 +19,6 @@ const PROVIDERS: [(&str, &str); 4] = [
 
 const LOCAL_HUB_PROVIDER: &str = "antigravity";
 
-const EFFORTS: [(&str, &str); 5] = [
-    ("none", "Off"),
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("xhigh", "Extra high"),
-];
-
 const THEMES: [(&str, &str); 4] = [
     ("system", "System"),
     ("light", "Light"),
@@ -132,66 +124,7 @@ pub fn SettingsView(
             </div>
             <div class="settings-body">
                 <fieldset class="settings-group">
-                    <legend>"Model"</legend>
-                    <label class="field">
-                        <span>"Provider"</span>
-                        <select
-                            prop:value=move || draft.get().provider
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.provider = value);
-                            }
-                        >
-                            {move || {
-                                let list = providers.get();
-                                let options: Vec<(String, String)> = if list.is_empty() {
-                                    PROVIDERS
-                                        .iter()
-                                        .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
-                                        .collect()
-                                } else {
-                                    list.into_iter().map(|provider| (provider.id, provider.name)).collect()
-                                };
-                                options
-                                    .into_iter()
-                                    .map(|(value, label)| {
-                                        let selected_for = value.clone();
-                                        view! {
-                                            <option value=value.clone() selected=move || draft.get().provider == selected_for>{label}</option>
-                                        }
-                                    })
-                                    .collect_view()
-                            }}
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span>"Model id"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().model
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.model = value);
-                            }
-                        />
-                    </label>
-                    <label class="field">
-                        <span>"Effort"</span>
-                        <select
-                            prop:value=move || draft.get().effort
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.effort = value);
-                            }
-                        >
-                            {EFFORTS
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    view! { <option value=value selected=move || draft.get().effort == value>{label}</option> }
-                                })
-                                .collect_view()}
-                        </select>
-                    </label>
+                    <legend>"Instructions"</legend>
                     <label class="field">
                         <span>"System prompt"</span>
                         <textarea
@@ -719,23 +652,6 @@ pub fn SettingsView(
                                 .collect_view()}
                         </select>
                     </label>
-                    <label class="field">
-                        <span>"Tool permission mode"</span>
-                        <select
-                            prop:value=move || draft.get().permission_mode
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.permission_mode = value);
-                            }
-                        >
-                            <option value="ask" selected=move || draft.get().permission_mode == "ask">"Ask every time"</option>
-                            <option value="allow" selected=move || draft.get().permission_mode == "allow">"Allow without asking"</option>
-                            <option value="deny" selected=move || draft.get().permission_mode == "deny">"Never run tools"</option>
-                        </select>
-                    </label>
-                    <p class="settings-note">
-                        "The permission mode is stored now and enforced when tools land."
-                    </p>
                 </fieldset>
 
                 <div class="settings-actions">
