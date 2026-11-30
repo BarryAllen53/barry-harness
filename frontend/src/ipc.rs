@@ -65,6 +65,11 @@ pub async fn send_prompt(
     attachments: Vec<bh_types::ipc::Attachment>,
     mut on_frame: impl FnMut(StreamFrame) + 'static,
 ) -> Result<(), ErrorEnvelope> {
+    #[cfg(feature = "preview")]
+    if crate::preview::streams_turns() {
+        crate::preview::stream_turn(&prompt, &mut on_frame);
+        return Ok(());
+    }
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
     let callback_slot = Rc::clone(&slot);
     let mut stream = FrameStream::default();
@@ -136,7 +141,7 @@ pub struct SessionSummary {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SessionView {
     pub id: String,
     #[serde(default)]
@@ -144,7 +149,7 @@ pub struct SessionView {
     pub messages: Vec<StoredMessage>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoredMessage {
     pub role: String,
     pub text: String,
@@ -168,7 +173,7 @@ pub async fn session_delete(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelo
     invoke_value("session_delete", &serde_json::json!({ "id": id })).await
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TodoStatus {
     Pending,
@@ -176,7 +181,7 @@ pub enum TodoStatus {
     Completed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoItem {
     pub text: String,
@@ -186,7 +191,7 @@ pub struct TodoItem {
 pub async fn todos_list(session: &str) -> Result<Vec<TodoItem>, ErrorEnvelope> {
     invoke_value("todos_list", &serde_json::json!({ "session": session })).await
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Running,
@@ -194,7 +199,7 @@ pub enum TaskState {
     Stopped,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,

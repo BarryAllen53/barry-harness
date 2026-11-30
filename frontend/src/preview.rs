@@ -1,10 +1,18 @@
+use bh_types::ipc::{
+    CloseReason, CompletedBlock, RequestUsage, StreamFrame, ToolPreview, ToolStream, UiEvent,
+};
+use bh_types::{
+    ContentBlock, JsonText, TextBlock, ToolCallId, ToolResultBlock, ToolResultPart, ToolUseBlock,
+};
 use serde::Serialize;
 
 use crate::ipc::{
-    KeySource, ListState, ModelInfo, ProviderInfo, ProviderStatus, Settings, SignInStatus,
+    KeySource, ListState, ModelInfo, ProviderInfo, ProviderStatus, SessionSummary, SessionView,
+    Settings, SignInStatus, StoredMessage, TaskState, TaskView, TodoItem, TodoStatus,
 };
 
 pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> {
+    let payload = serde_json::to_value(args).unwrap_or_default();
     let json = match command {
         "settings_get" => serde_json::to_value(Settings::default()),
         "settings_set" => serde_json::to_value(saved_settings(args)),
@@ -12,9 +20,188 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),
         "provider_status" => serde_json::to_value(provider_status()),
+        "session_list" | "session_delete" => serde_json::to_value(sessions()),
+        "session_load" => {
+            let id = payload
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("preview-1");
+            serde_json::to_value(session_view(id))
+        }
+        "session_new" => serde_json::to_value(session_view("preview-new")),
+        "todos_list" => serde_json::to_value(todos()),
+        "tasks_list" => serde_json::to_value(tasks()),
+        "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
+        "task_stop" => serde_json::to_value(true),
         _ => return None,
     };
     json.ok()
+}
+
+pub fn streams_turns() -> bool {
+    true
+}
+
+pub fn stream_turn(prompt: &str, on_frame: &mut impl FnMut(StreamFrame)) {
+    let text = format!("Read `a.txt` for \"{prompt}\".\n\n- **done** in three lines");
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::TextDelta {
+            index: 1,
+            text: text.clone(),
+        }],
+    });
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::BlockDone {
+            index: 1,
+            block: CompletedBlock::Text { text },
+        }],
+    });
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::ToolCall {
+            index: 2,
+            call_id: "text-1".to_owned(),
+            name: "read_file".to_owned(),
+            preview: preview_file(),
+        }],
+    });
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::ToolOutput {
+            call_id: "text-1".to_owned(),
+            stream: ToolStream::Stdout,
+            text: "one\ntwo\n".to_owned(),
+        }],
+    });
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::ToolExit {
+            call_id: "text-1".to_owned(),
+            code: Some(0),
+            duration_ms: 120,
+            truncated: false,
+        }],
+    });
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::ToolResult {
+            call_id: "text-1".to_owned(),
+            name: "read_file".to_owned(),
+            ok: true,
+            preview: preview_file(),
+        }],
+    });
+    on_frame(StreamFrame::Usage(RequestUsage {
+        usage: Some(bh_types::Usage {
+            input_tokens: 12_400,
+            output_tokens: 320,
+            ..bh_types::Usage::default()
+        }),
+        context_window: Some(200_000),
+    }));
+    on_frame(StreamFrame::Closed {
+        reason: CloseReason::Completed {
+            stop_reason: bh_types::StopReason::EndTurn,
+        },
+    });
+}
+
+fn preview_file() -> ToolPreview {
+    ToolPreview {
+        title: "Read a.txt".to_owned(),
+        path: Some("a.txt".to_owned()),
+        ..ToolPreview::default()
+    }
+}
+
+fn sessions() -> Vec<SessionSummary> {
+    vec![
+        SessionSummary {
+            id: "preview-1".to_owned(),
+            title: "Preview conversation".to_owned(),
+            project: Some("preview-project".to_owned()),
+            updated_at: 1,
+        },
+        SessionSummary {
+            id: "preview-2".to_owned(),
+            title: "Second preview".to_owned(),
+            project: None,
+            updated_at: 0,
+        },
+    ]
+}
+
+fn session_view(id: &str) -> SessionView {
+    SessionView {
+        id: id.to_owned(),
+        project: Some("preview-project".to_owned()),
+        messages: vec![
+            StoredMessage {
+                role: "user".to_owned(),
+                text: "What is in a.txt?".to_owned(),
+                blocks: Some(vec![ContentBlock::Text(TextBlock {
+                    text: "What is in a.txt?".to_owned(),
+                })]),
+            },
+            StoredMessage {
+                role: "assistant".to_owned(),
+                text: "It holds two lines.".to_owned(),
+                blocks: Some(vec![
+                    ContentBlock::Text(TextBlock {
+                        text: "It holds two lines.".to_owned(),
+                    }),
+                    ContentBlock::ToolUse(ToolUseBlock {
+                        call_id: ToolCallId::new("text-1".to_owned()),
+                        name: "read_file".to_owned(),
+                        arguments: JsonText::new("{\"path\":\"a.txt\"}".to_owned())
+                            .expect("the preview arguments are valid json"),
+                        provider_item_id: None,
+                    }),
+                ]),
+            },
+            StoredMessage {
+                role: "user".to_owned(),
+                text: String::new(),
+                blocks: Some(vec![ContentBlock::ToolResult(ToolResultBlock {
+                    call_id: ToolCallId::new("text-1".to_owned()),
+                    content: vec![ToolResultPart::Text {
+                        text: "one\ntwo".to_owned(),
+                    }],
+                    is_error: false,
+                })]),
+            },
+        ],
+    }
+}
+
+fn todos() -> Vec<TodoItem> {
+    vec![
+        TodoItem {
+            text: "Read a.txt".to_owned(),
+            status: TodoStatus::Completed,
+        },
+        TodoItem {
+            text: "Summarise it".to_owned(),
+            status: TodoStatus::InProgress,
+        },
+        TodoItem {
+            text: "Write the answer".to_owned(),
+            status: TodoStatus::Pending,
+        },
+    ]
+}
+
+fn tasks() -> Vec<TaskView> {
+    vec![
+        TaskView {
+            id: "task-1".to_owned(),
+            name: "task_background".to_owned(),
+            state: TaskState::Running,
+            bytes: 12,
+        },
+        TaskView {
+            id: "task-2".to_owned(),
+            name: "run_shell".to_owned(),
+            state: TaskState::Exited { code: Some(0) },
+            bytes: 64,
+        },
+    ]
 }
 
 fn saved_settings(args: &impl Serialize) -> Settings {

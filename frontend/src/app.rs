@@ -1,8 +1,8 @@
 #![allow(clippy::too_many_lines)]
 
 use bh_types::{
-    ContentBlock,
-    ipc::{Attachment, CompletedBlock, StreamFrame, ToolPreview, UiEvent},
+    ContentBlock, StopReason,
+    ipc::{Attachment, CloseReason, CompletedBlock, StreamFrame, ToolPreview, UiEvent},
 };
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 
@@ -158,6 +158,8 @@ fn elapsed_ms(started: f64, now: f64) -> u64 {
 
 fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     let mut entries: Vec<Entry> = Vec::with_capacity(messages.len());
+    let mut states: Vec<RwSignal<AssistantState>> = Vec::new();
+    let mut owners: Vec<(String, RwSignal<AssistantState>)> = Vec::new();
     for message in messages {
         let id = chat.allocate_id();
         if message.role == "assistant" {
@@ -187,21 +189,60 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                     current.view.apply(StreamFrame::Batch { events });
                 });
             }
-            let _ = state.try_update(|current| {
-                current.final_message = FinalMessage::assemble(&current.view);
-            });
+            for block in message.blocks.iter().flatten() {
+                if let ContentBlock::ToolUse(call) = block {
+                    owners.push((call.call_id.as_str().to_owned(), state));
+                }
+            }
+            states.push(state);
             entries.push(Entry::Assistant {
                 id,
                 stamp: Stamp::now(),
                 state,
             });
         } else {
+            for block in message.blocks.iter().flatten() {
+                let ContentBlock::ToolResult(result) = block else {
+                    continue;
+                };
+                let Some(position) = owners
+                    .iter()
+                    .position(|(call_id, _)| call_id == result.call_id.as_str())
+                else {
+                    continue;
+                };
+                let (_, owner) = owners.remove(position);
+                let Some(completed) = completed_of(block) else {
+                    continue;
+                };
+                let _ = owner.try_update(|current| {
+                    current.view.apply(StreamFrame::Batch {
+                        events: vec![UiEvent::BlockDone {
+                            index: 0,
+                            block: completed,
+                        }],
+                    });
+                });
+            }
+            if message.text.trim().is_empty() {
+                continue;
+            }
             entries.push(Entry::User {
                 id,
                 stamp: Stamp::now(),
                 text: message.text.clone(),
             });
         }
+    }
+    for state in states {
+        let _ = state.try_update(|current| {
+            current.view.apply(StreamFrame::Closed {
+                reason: CloseReason::Completed {
+                    stop_reason: StopReason::EndTurn,
+                },
+            });
+            current.final_message = FinalMessage::assemble(&current.view);
+        });
     }
     chat.entries.set(entries);
 }

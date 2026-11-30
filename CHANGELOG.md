@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The preview build supplies two sessions with stored history and a scripted turn, so the transcript, tool cards, task chips and the context meter can be checked in a browser without the desktop app.
 - The text tool round trip is covered end to end: a scripted provider answers with a fenced call, the call runs, and the next request carries the fenced result with the file's text while the answer itself no longer holds the block.
 - A provider that refuses native tools can still run them through text: when the tool flag is off and a project is open, the system prompt lists the tools and the fenced call format, the agent strips each ``tool`` block out of the answer, runs the call, and feeds the results back as fenced 	ool_result blocks. A block that is not valid JSON never runs and comes back as a tool error instead of prompting for approval.
 - A Tasks chip under the task list shows how many runs are going and opens them: id, tool or command name, state, size and a Stop button for a running one. It reads `tasks_list` when a turn ends or a session opens and stops through `task_stop`.
@@ -94,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reopening a conversation showed its last answer as still generating and left its tool cards running. A turn loaded from history is now closed, each stored tool result is matched to the card that asked for it, and a message that held only a tool result no longer renders as an empty bubble.
 - Compatible providers reported 	ools: false, so a gateway model such as glm, qwen or deepseek ran with no tools at all: it could not read a file, list a folder or write anything. A compatible endpoint now reports tools for any chat model, because both wire routes carry declarations and results; a native OpenAI model outside the known families still reports false, and Antigravity keeps its no-tools state because its hub refuses tool calls.
 - A Gemini stream that carries an `error` object ends with that status and message, with secrets redacted, instead of a truncated-stream error that hides what the provider said.
 - Starting a new chat no longer adds another empty session: an empty session for the same folder is opened instead, and a new id is made only once that session has a message.
