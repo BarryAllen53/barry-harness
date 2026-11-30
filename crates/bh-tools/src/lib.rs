@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::guard::ToolError;
 
+mod exec;
 mod git;
 mod github;
 mod guard;

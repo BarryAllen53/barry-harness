@@ -36,6 +36,7 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub deadline: Duration,
     pub limit: usize,
+    pub env: Vec<(String, String)>,
 }
 
 impl Spec {
@@ -46,6 +47,7 @@ impl Spec {
             cwd,
             deadline,
             limit: DEFAULT_OUTPUT_LIMIT,
+            env: Vec::new(),
         }
     }
 }
@@ -97,6 +99,11 @@ pub async fn run(
 ) -> Result<(Finished, Output), ToolError> {
     let started = Instant::now();
     let mut child = Command::new(&spec.program)
+        .envs(
+            spec.env
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .stdout(Stdio::piped())

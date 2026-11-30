@@ -1,8 +1,7 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, time::Duration};
 
 use bh_types::ErrorCode;
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::{ToolContext, guard::ToolError, string_arg};
 
@@ -160,48 +159,36 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
     let Some((program, rest)) = argv.split_first() else {
         return Err(ToolError::new(ErrorCode::ToolFailed, "empty command"));
     };
-    let child = Command::new(program)
-        .args(rest)
-        .current_dir(context.root)
-        .env("CARGO_TERM_COLOR", "never")
-        .env("CI", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| {
-            ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("{program} could not start: {error}"),
-            )
-        })?;
-    let outcome = tokio::select! {
-        () = context.cancel.cancelled() => {
-            return Err(ToolError::new(ErrorCode::Cancelled, "the check was stopped"));
+    let captured = match crate::exec::run(
+        context,
+        program,
+        rest,
+        &[("CARGO_TERM_COLOR", "never"), ("CI", "1")],
+        TIMEOUT,
+    )
+    .await
+    {
+        Ok(captured) => captured,
+        Err(crate::exec::Failure::Start(message)) => {
+            return Err(ToolError::new(ErrorCode::ToolFailed, message));
         }
-        result = tokio::time::timeout(TIMEOUT, child.wait_with_output()) => result,
-    };
-    let output = match outcome {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+        Err(crate::exec::Failure::Stopped) => {
             return Err(ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("{program} failed: {error}"),
+                ErrorCode::Cancelled,
+                "the check was stopped",
             ));
         }
-        Err(_) => {
+        Err(crate::exec::Failure::TimedOut) => {
             return Err(ToolError::new(
                 ErrorCode::ToolTimeout,
                 "the check ran longer than 900 seconds and was stopped",
             ));
         }
     };
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let text = truncate(&text);
-    let code = output.status.code().unwrap_or(-1);
+    let text = truncate(&captured.text);
+    let code = captured.code.unwrap_or(-1);
     let head = argv.join(" ");
-    if output.status.success() {
+    if code == 0 {
         Ok(if text.trim().is_empty() {
             format!("{head}: exit {code}, clean")
         } else {
@@ -214,7 +201,6 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
-
 fn truncate(text: &str) -> String {
     if text.chars().count() <= MAX_OUTPUT_CHARS {
         return text.to_owned();
