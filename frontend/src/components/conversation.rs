@@ -214,6 +214,29 @@ fn assistant_article(
             </Show>
             {move || steps_section(state, session)}
             {move || state.with(final_ending)}
+            {move || {
+                state
+                    .with(|current| {
+                        current
+                            .final_message
+                            .as_ref()
+                            .map(|message| message.paragraphs.join("\n\n"))
+                    })
+                    .map(|text| {
+                        let text = StoredValue::new(text);
+                        view! {
+                            <div class="message-actions">
+                                <button
+                                    type="button"
+                                    class="button button-quiet"
+                                    on:click=move |_| copy_text(text.get_value())
+                                >
+                                    "Copy answer"
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
         </article>
     }
     .into_any()
@@ -307,14 +330,14 @@ fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
     )
 }
 
-fn copy_command(command: String) {
+fn copy_text(text: String) {
     spawn_local(async move {
         let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
             return;
         };
-        let promise = clipboard.write_text(&command);
+        let promise = clipboard.write_text(&text);
         if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
-            leptos::logging::warn!("the command could not be copied");
+            leptos::logging::warn!("the text could not be copied");
         }
     });
 }
@@ -346,7 +369,7 @@ fn tool_line(line: &ToolLine) -> AnyView {
                                 type="button"
                                 class="button button-quiet tool-copy"
                                 aria-label="Copy the command"
-                                on:click=move |_| copy_command(copy.clone())
+                                on:click=move |_| copy_text(copy.clone())
                             >
                                 "Copy command"
                             </button>

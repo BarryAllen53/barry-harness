@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A finished answer has a Copy answer button that puts the whole reply on the clipboard.
 - Attachments follow the draft: a file queued for one conversation stays with it when another session opens, and sending clears only that session's queue.
 - The message box keeps a draft per conversation: switching to another session and back shows what was typed there, and sending clears only the draft of the session that sent it.
 - Assistant text renders a small Markdown subset: paragraphs, bullet lists, fenced code blocks, inline code, bold and links. Only `http`, `https` and `mailto` links become anchors and they open with `rel=noopener noreferrer`; anything else, such as a `javascript:` link, stays plain text.
