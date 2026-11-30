@@ -201,6 +201,36 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                 state,
             });
         } else {
+            if let Some(parsed) = crate::logic::tool_text::results(&message.text) {
+                for entry in parsed {
+                    let Some(position) = owners
+                        .iter()
+                        .position(|(call_id, _)| *call_id == entry.call_id)
+                    else {
+                        continue;
+                    };
+                    let (_, owner) = owners.remove(position);
+                    let completed = CompletedBlock::ToolResult {
+                        call_id: entry.call_id,
+                        name: String::new(),
+                        ok: entry.ok,
+                        preview: ToolPreview {
+                            title: "Tool result".to_owned(),
+                            note: Some(entry.content),
+                            ..ToolPreview::default()
+                        },
+                    };
+                    let _ = owner.try_update(|current| {
+                        current.view.apply(StreamFrame::Batch {
+                            events: vec![UiEvent::BlockDone {
+                                index: 0,
+                                block: completed,
+                            }],
+                        });
+                    });
+                }
+                continue;
+            }
             for block in message.blocks.iter().flatten() {
                 let ContentBlock::ToolResult(result) = block else {
                     continue;

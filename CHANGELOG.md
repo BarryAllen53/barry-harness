@@ -95,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reopening a conversation that used text tool calls showed the fenced result message as a user bubble and left its tool card running. The stored result message is recognised when the conversation loads, matched to its call and hidden as a bubble, so the card reads done.
+- A malformed fenced call was recorded as a failed `read_file`; it is now recorded as `invalid_json`, so a reopen does not show a read that never happened.
 - Opening Settings before the stored configuration had arrived could save the defaults over it, and a change made in the last half second before leaving was lost. An unchanged page no longer saves, a late load only replaces an untouched draft, and leaving flushes the pending save.
 - Switching sessions quickly could leave the task or the todo chip showing the previous session's lists; an answer that arrives for an older session is dropped now.
 - On a narrow window the page could not scroll: the body hid overflow while the transcript had turned into ordinary flow, so the end of a long conversation was out of reach. The narrow block leaves the page scrollable again.

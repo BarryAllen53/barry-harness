@@ -558,7 +558,7 @@ fn take_text_calls(
             malformed.push(call_id.clone());
             calls.push(ToolUseBlock {
                 call_id,
-                name: "read_file".to_owned(),
+                name: "invalid_json".to_owned(),
                 arguments,
                 provider_item_id: None,
             });
