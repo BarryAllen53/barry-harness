@@ -27,6 +27,10 @@ async fn a_stdio_server_lists_and_runs_a_tool() {
     let tools = manager.tools().await;
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert!(names.contains(&"mcp__fixture__echo"), "{names:?}");
+    let instructions = manager.instructions().await;
+    assert_eq!(instructions.len(), 1);
+    assert_eq!(instructions[0].0, "fixture");
+    assert!(instructions[0].1.contains("Call echo"));
     let outcome = manager
         .call(
             "mcp__fixture__echo",

@@ -306,6 +306,12 @@ async fn turn_tools(
     };
     let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
     let mut extra = extensions.system_segments(project);
+    for (server, text) in extensions.mcp().instructions().await {
+        extra.push(SystemSegment {
+            text: format!("Instructions from the {server} MCP server:\n\n{text}"),
+            stability: Stability::Project,
+        });
+    }
     if !extra.is_empty()
         || tool_list
             .iter()

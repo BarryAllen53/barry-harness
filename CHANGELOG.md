@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Settings screen has an Extensions tab that lists instruction files, skills, plugins and MCP servers, with add, remove, enable and Sync servers. Two commands back it: `extensions_get` and `mcp_sync`.
 - On Windows an MCP launcher that is a `.cmd` or `.bat` file runs through `cmd.exe`, so a server command such as `npx` starts by name instead of failing to resolve.
 - The first MCP sync gets 30 seconds instead of 10, so a cold `npx` download still lists its tools on the first message.
+- An MCP server's own `instructions` from the handshake now reach the system prompt as a project segment, capped at 8 KiB, so a server that documents its tools (browse does) is usable from the first turn.
 
 ## [0.1.1] - 2026-11-30
 

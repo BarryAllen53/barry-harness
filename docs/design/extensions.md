@@ -49,6 +49,7 @@ Manager::call(exposed, arguments, cancel)
 - Streamable HTTP: one POST per message, `application/json` or `text/event-stream` in the answer, `mcp-session-id` remembered from the response headers. Redirects are not followed. A body over 8 MiB is refused.
 - The client speaks the legacy `initialize` handshake. When a server rejects it with an unsupported-version error, the connection switches to per-request `_meta` and skips the handshake.
 - `tools/list` follows `nextCursor` up to 20 pages. `tools/call` renders text blocks, marks images and audio as omitted, prints resource URIs, and caps the result at 100 KiB. A server `isError` result becomes a tool error with the text intact.
+- A server's `instructions` from `initialize` become one project segment of the system prompt, capped at 8 KiB, so a server that documents its own tools is readable by the model.
 - Cancellation sends `notifications/cancelled` with the request id and returns an error result; the turn keeps its own cancel handling.
 - A server that cannot start is recorded with its message and retried after 30 seconds. Starting is bounded by a 30 second budget on the first sync and 10 seconds after that, so a cold package download gets room and a slow server cannot hold up later turns. Servers start one after another inside that budget.
 

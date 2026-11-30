@@ -20,6 +20,7 @@ use super::{http::Http, stdio::Stdio, wire};
 const MAX_NAME: usize = 64;
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const PREVIEW_CHARS: usize = 400;
+const MAX_INSTRUCTIONS_CHARS: usize = 8_000;
 pub const TOOL_PREFIX: &str = "mcp__";
 
 pub struct Manager {
@@ -37,6 +38,7 @@ struct Running {
     spec: McpServerSpec,
     client: Arc<Connection>,
     tools: Vec<ToolSpec>,
+    instructions: Option<String>,
 }
 
 struct Connection {
@@ -190,7 +192,7 @@ impl Manager {
                 continue;
             }
             match connected {
-                Ok((connection, tools)) => {
+                Ok((connection, tools, instructions)) => {
                     let mut taken: HashSet<String> = inner.aliases.keys().cloned().collect();
                     let mut specs_for_server = Vec::new();
                     for tool in tools.into_iter().take(wire::MAX_TOOLS) {
@@ -217,6 +219,7 @@ impl Manager {
                             spec: spec.clone(),
                             client: Arc::new(connection),
                             tools: specs_for_server,
+                            instructions,
                         },
                     );
                     inner.failed.remove(&spec.id);
@@ -232,6 +235,22 @@ impl Manager {
             }
         }
         report
+    }
+
+    pub async fn instructions(&self) -> Vec<(String, String)> {
+        let inner = self.inner.lock().await;
+        let mut found: Vec<(String, String)> = inner
+            .running
+            .iter()
+            .filter_map(|(id, running)| {
+                running
+                    .instructions
+                    .as_ref()
+                    .map(|text| (id.clone(), text.clone()))
+            })
+            .collect();
+        found.sort_by(|left, right| left.0.cmp(&right.0));
+        found
     }
 
     pub async fn knows(&self, exposed: &str) -> bool {
@@ -336,25 +355,46 @@ impl Default for Manager {
 async fn connect(
     spec: &McpServerSpec,
     cwd: Option<&Path>,
-) -> Result<(Connection, Vec<wire::ToolDef>), ExtError> {
+) -> Result<(Connection, Vec<wire::ToolDef>, Option<String>), ExtError> {
     let connection = match spec.transport {
         McpTransport::Stdio => Connection::stdio(Stdio::spawn(spec, cwd)?),
         McpTransport::Http => Connection::http(Http::new(spec)?),
     };
     let timeout = Duration::from_millis(spec.timeout_ms);
-    match connection
+    let instructions = match connection
         .request("initialize", wire::initialize_params(), timeout)
         .await
     {
-        Ok(_) => connection.notify(wire::initialized()).await?,
+        Ok(result) => {
+            connection.notify(wire::initialized()).await?;
+            instructions_of(&result)
+        }
         Err(error) if unsupported_version(&error) => {
             tracing::info!(server = %spec.id, "the server speaks the modern mcp protocol");
             connection.make_modern();
+            None
         }
         Err(error) => return Err(error),
-    }
+    };
     let tools = list_tools(&connection, timeout).await?;
-    Ok((connection, tools))
+    Ok((connection, tools, instructions))
+}
+
+fn instructions_of(result: &Value) -> Option<String> {
+    let text = result.get("instructions")?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(cap_instructions(text))
+}
+
+fn cap_instructions(text: &str) -> String {
+    if text.chars().count() <= MAX_INSTRUCTIONS_CHARS {
+        return text.to_owned();
+    }
+    let mut kept: String = text.chars().take(MAX_INSTRUCTIONS_CHARS).collect();
+    kept.push_str("\n[the instructions were longer and were cut]");
+    kept
 }
 
 fn unsupported_version(error: &ExtError) -> bool {

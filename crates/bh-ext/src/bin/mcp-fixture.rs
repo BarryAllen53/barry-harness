@@ -25,7 +25,8 @@ fn main() -> std::io::Result<()> {
             "initialize" => Some(json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "fixture", "version": "1.0.0"}
+                "serverInfo": {"name": "fixture", "version": "1.0.0"},
+                "instructions": "Call echo with a value and it comes back."
             })),
             "tools/list" => Some(json!({"tools": [
                 {
