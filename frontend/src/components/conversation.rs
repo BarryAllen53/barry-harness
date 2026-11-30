@@ -209,15 +209,20 @@ fn assistant_article(
             <Show when=move || busy()>
                 {move || tool_section(state)}
             </Show>
-            {move || steps_section(state)}
-            {move || approval_section(state, session)}
+            <Show when=move || busy()>
+                {move || approval_section(state, session)}
+            </Show>
+            {move || steps_section(state, session)}
             {move || state.with(final_ending)}
         </article>
     }
     .into_any()
 }
 
-fn steps_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
+fn steps_section(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+) -> Option<AnyView> {
     let closed = state.with(|current| current.final_message.is_some());
     if !closed {
         return None;
@@ -236,7 +241,7 @@ fn steps_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
                 {(tools > 1)
                     .then(|| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })}
                 <For each=move || state.with(|current| current.view.steps()) key=step_key let:step>
-                    {render_step(state, step)}
+                    {render_step(state, session, step)}
                 </For>
             </div>
         }
@@ -251,7 +256,11 @@ fn step_key(step: &Step) -> String {
     }
 }
 
-fn render_step(state: RwSignal<AssistantState>, step: Step) -> AnyView {
+fn render_step(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    step: Step,
+) -> AnyView {
     match step {
         Step::Text(index) => {
             let text = state
@@ -260,7 +269,22 @@ fn render_step(state: RwSignal<AssistantState>, step: Step) -> AnyView {
             view! { <p>{text}</p> }.into_any()
         }
         Step::Tool(key) => match state.with(|current| current.view.tool_at(&key)) {
-            Some(line) => tool_line(&line),
+            Some(line) => {
+                let call_id = line.call_id.clone();
+                let card = state.with(|current| {
+                    current
+                        .view
+                        .approvals()
+                        .into_iter()
+                        .find(|card| card.call_id == call_id)
+                });
+                let card = card.map(|card| approval_card(state, session, &card));
+                view! {
+                    {tool_line(&line)}
+                    {card}
+                }
+                .into_any()
+            }
             None => view! { <span></span> }.into_any(),
         },
     }
@@ -384,7 +408,7 @@ fn approval_card(
                     event.prevent_default();
                     key_allow(ToolDecision::Allow);
                 }
-                "n" => {
+                "n" | "Escape" => {
                     event.prevent_default();
                     key_deny(ToolDecision::Deny);
                 }
