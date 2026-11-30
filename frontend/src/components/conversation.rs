@@ -328,25 +328,30 @@ fn render_step(
                 .unwrap_or_default();
             crate::logic::markdown::view(&text)
         }
-        Step::Tool(key) => match state.with(|current| current.view.tool_at(&key)) {
-            Some(line) => {
-                let call_id = line.call_id.clone();
-                let card = state.with(|current| {
-                    current
-                        .view
-                        .approvals()
-                        .into_iter()
-                        .find(|card| card.call_id == call_id)
-                });
-                let card = card.map(|card| approval_card(state, session, &card));
-                view! {
-                    {tool_line(&line)}
-                    {card}
-                }
-                .into_any()
+        Step::Tool(key) => {
+            let line_key = key.clone();
+            let card_key = key;
+            view! {
+                {move || {
+                    state
+                        .with(|current| current.view.tool_at(&line_key))
+                        .map(|line| tool_line(&line))
+                }}
+                {move || {
+                    state
+                        .with(|current| {
+                            let line = current.view.tool_at(&card_key)?;
+                            current
+                                .view
+                                .approvals()
+                                .into_iter()
+                                .find(|card| card.call_id == line.call_id)
+                        })
+                        .map(|card| approval_card(state, session, &card))
+                }}
             }
-            None => view! { <span></span> }.into_any(),
-        },
+            .into_any()
+        }
     }
 }
 

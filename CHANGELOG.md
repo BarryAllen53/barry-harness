@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A finished answer kept its approval card and its tool line kept saying running after Allow or Deny, because the completed transcript built those pieces once. Both now read the state as it changes, so deciding removes the card and marks the tool allowed or denied, and the preview sends an approval frame so the card can be checked in a browser.
 - The file input behind the Attach button was rendered as a visible, unlabelled control under the message box. It is visually hidden now, labelled "Choose files to attach" and out of the tab order, and the settings page is wrapped in the same main landmark as the other screens.
 - Reopening a conversation showed its last answer as still generating and left its tool cards running. A turn loaded from history is now closed, each stored tool result is matched to the card that asked for it, and a message that held only a tool result no longer renders as an empty bubble.
 - Compatible providers reported 	ools: false, so a gateway model such as glm, qwen or deepseek ran with no tools at all: it could not read a file, list a folder or write anything. A compatible endpoint now reports tools for any chat model, because both wire routes carry declarations and results; a native OpenAI model outside the known families still reports false, and Antigravity keeps its no-tools state because its hub refuses tool calls.

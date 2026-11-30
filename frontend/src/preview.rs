@@ -87,6 +87,24 @@ pub fn stream_turn(prompt: &str, on_frame: &mut impl FnMut(StreamFrame)) {
             preview: preview_file(),
         }],
     });
+    let write = ToolPreview {
+        title: "Write b.txt".to_owned(),
+        path: Some("b.txt".to_owned()),
+        ..ToolPreview::default()
+    };
+    on_frame(StreamFrame::Batch {
+        events: vec![UiEvent::ToolCall {
+            index: 3,
+            call_id: "text-2".to_owned(),
+            name: "write_file".to_owned(),
+            preview: write.clone(),
+        }],
+    });
+    on_frame(StreamFrame::Approval {
+        call_id: "text-2".to_owned(),
+        name: "write_file".to_owned(),
+        preview: write,
+    });
     on_frame(StreamFrame::Usage(RequestUsage {
         usage: Some(bh_types::Usage {
             input_tokens: 12_400,
