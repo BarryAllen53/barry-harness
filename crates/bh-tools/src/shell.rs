@@ -53,6 +53,17 @@ impl Shell {
         if cfg!(windows) { Self::Cmd } else { Self::Bash }
     }
 
+    pub fn program_and_args(self, command: &str) -> (String, Vec<String>) {
+        let mut args: Vec<String> = self
+            .command()
+            .1
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        args.push(command.to_owned());
+        (self.program().to_owned(), args)
+    }
+
     fn program(self) -> &'static str {
         match self {
             Self::PowerShell => "powershell",

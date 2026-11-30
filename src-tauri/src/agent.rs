@@ -76,7 +76,7 @@ pub struct Agent<'a> {
     pub cancel: CancellationToken,
     pub correlation: &'a str,
     pub store: Option<&'a AgentStore>,
-    pub tasks: Option<&'a crate::tasks::Registry>,
+    pub tasks: Option<std::sync::Arc<crate::tasks::Registry>>,
     pub todos: Option<&'a crate::todos::Todos>,
 }
 
@@ -303,8 +303,12 @@ async fn run_tool(
     root: &Path,
     sink: &impl FrameSink,
 ) -> bh_tools::ToolOutcome {
+    if call.name == "task_background" {
+        return start_background(agent, call, root);
+    }
     let task = agent
         .tasks
+        .as_deref()
         .and_then(|tasks| tasks.begin(agent.session, &call.name));
     let task_id = task.as_ref().map(|(id, _)| id.clone());
     let cancel = match &task {
@@ -326,7 +330,7 @@ async fn run_tool(
     let output = ToolOutput {
         sink,
         call_id: call.call_id.as_str(),
-        tasks: agent.tasks,
+        tasks: agent.tasks.as_deref(),
         task: task_id.as_deref(),
     };
     let context = bh_tools::ToolContext {
@@ -337,7 +341,7 @@ async fn run_tool(
         output: Some(&output),
     };
     let outcome = bh_tools::execute(&call.name, call.arguments.as_str(), &context).await;
-    if let (Some(tasks), Some(id)) = (agent.tasks, task_id.as_deref()) {
+    if let (Some(tasks), Some(id)) = (agent.tasks.as_deref(), task_id.as_deref()) {
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
     }
     outcome
@@ -385,6 +389,59 @@ fn emit(sink: &impl FrameSink, event: UiEvent) -> bool {
         events: vec![event],
     })
     .is_ok()
+}
+
+fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_tools::ToolOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let command = args
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if command.trim().is_empty() {
+        return bh_tools::ToolOutcome {
+            content: "a command is required".to_owned(),
+            is_error: true,
+        };
+    }
+    let timeout = args
+        .get("timeout_ms")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(120_000, |value| value.clamp(1_000, 600_000));
+    let Some(tasks) = agent.tasks.clone() else {
+        return bh_tools::ToolOutcome {
+            content: "no task list is available in this window".to_owned(),
+            is_error: true,
+        };
+    };
+    let Some((id, cancel)) = tasks.begin(agent.session, "task_background") else {
+        return bh_tools::ToolOutcome {
+            content: "the task list is full; stop a task first".to_owned(),
+            is_error: true,
+        };
+    };
+    let shell = agent.shell.resolve();
+    let (program, args) = shell.program_and_args(&command);
+    let mut spec =
+        bh_tools::supervise::Spec::new(program, root.to_path_buf(), Duration::from_millis(timeout));
+    spec.args = args;
+    let runner = std::sync::Arc::clone(&tasks);
+    let task_id = id.clone();
+    tokio::spawn(async move {
+        let outcome = bh_tools::supervise::run(&spec, &cancel, |_stream, text| {
+            runner.output(&task_id, text);
+        })
+        .await;
+        let code = match outcome {
+            Ok((bh_tools::supervise::Finished::Exited, output)) => output.code,
+            _ => None,
+        };
+        runner.exit(&task_id, code);
+    });
+    bh_tools::ToolOutcome {
+        content: format!("started {id}; read it with task_output and stop it with task_stop"),
+        is_error: false,
+    }
 }
 
 fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
@@ -479,7 +536,7 @@ fn task_call(
             .and_then(serde_json::Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(4_096);
-        let outcome = match agent.tasks {
+        let outcome = match agent.tasks.as_deref() {
             Some(tasks) if !task.is_empty() => {
                 if call.name == "task_output" {
                     match tasks.read(agent.session, task, tail) {

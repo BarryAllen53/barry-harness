@@ -35,7 +35,7 @@ pub struct AppState {
     catalog: Catalog,
     conversations: Conversations,
     approvals: Approvals,
-    tasks: crate::tasks::Registry,
+    tasks: std::sync::Arc<crate::tasks::Registry>,
     todos: crate::todos::Todos,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
@@ -50,7 +50,7 @@ impl AppState {
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
             approvals: Approvals::default(),
-            tasks: crate::tasks::Registry::default(),
+            tasks: std::sync::Arc::new(crate::tasks::Registry::default()),
             todos: crate::todos::Todos::from_environment(),
             pending: tokio::sync::Mutex::new(None),
             history: open_store(),
@@ -65,8 +65,8 @@ impl AppState {
         &self.approvals
     }
 
-    pub fn tasks(&self) -> &crate::tasks::Registry {
-        &self.tasks
+    pub fn tasks(&self) -> std::sync::Arc<crate::tasks::Registry> {
+        std::sync::Arc::clone(&self.tasks)
     }
 
     pub fn todos(&self) -> &crate::todos::Todos {

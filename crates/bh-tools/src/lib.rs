@@ -291,6 +291,11 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{"tag":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"}},"required":["tag"],"additionalProperties":false}"#,
         ),
         (
+            "task_background",
+            "Start a shell command in the background and get its task id. Read it with task_output and stop it with task_stop.",
+            r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"],"additionalProperties":false}"#,
+        ),
+        (
             "task_output",
             "Read the recent output of a task this session started. Give its id from the task list and how many trailing bytes you want.",
             r#"{"type":"object","properties":{"task":{"type":"string"},"tail":{"type":"integer"}},"required":["task"],"additionalProperties":false}"#,
@@ -564,7 +569,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 39);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 
