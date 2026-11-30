@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The model can read the recent output of a task (	ask_output, with a tail size) and stop a running one (	ask_stop). Both only see tasks the same session started, neither needs approval, and an unknown or foreign id comes back as a tool error rather than an empty answer.
 - The task list the model keeps is visible: a Tasks chip under the context meter shows how many items are done and opens the list, with the item in progress in bold and the finished ones struck through. It refreshes when a turn ends and when a session opens; it is not saved across a restart yet.
 - The model gets a `todo_write` tool that replaces the task list of its session: at most 100 items, each name at most 500 characters, status pending, in progress or completed. `todos_list` returns that list for the window, a blank or over-long name is refused with a sentence, and deleting a session drops its list. The pinned panel and the Tasks chip that read it are not built yet.
 - A task registry keeps the last eight tool runs of a session with the tool name, the state, the output capped at 64 KiB, and the reads and the stop through `tasks_list`, `task_output` and `task_stop`. Stopping a task cancels the command, deleting a session drops its tasks, and a task belongs to one session only.

@@ -205,50 +205,11 @@ async fn execute_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
+    if call.name == "task_output" || call.name == "task_stop" {
+        return task_call(agent, index, call, sink);
+    }
     if call.name == "todo_write" {
-        let preview = ToolPreview {
-            title: "Update the task list".to_owned(),
-            ..ToolPreview::default()
-        };
-        if !emit(
-            sink,
-            UiEvent::ToolCall {
-                index,
-                call_id: call.call_id.as_str().to_owned(),
-                name: call.name.clone(),
-                preview: preview.clone(),
-            },
-        ) {
-            return CallOutcome::Stopped;
-        }
-        let outcome = match agent.todos {
-            Some(todos) => match todos.replace(agent.session, call.arguments.as_str()) {
-                Ok(items) => bh_tools::ToolOutcome {
-                    content: format!("the task list now holds {} items", items.len()),
-                    is_error: false,
-                },
-                Err(message) => bh_tools::ToolOutcome {
-                    content: message,
-                    is_error: true,
-                },
-            },
-            None => bh_tools::ToolOutcome {
-                content: "no task list is available in this window".to_owned(),
-                is_error: true,
-            },
-        };
-        if !emit(
-            sink,
-            UiEvent::ToolResult {
-                call_id: call.call_id.as_str().to_owned(),
-                name: call.name.clone(),
-                ok: !outcome.is_error,
-                preview,
-            },
-        ) {
-            return CallOutcome::Stopped;
-        }
-        return CallOutcome::Result(result(call, &outcome.content, outcome.is_error));
+        return todo_call(agent, index, call, sink);
     }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
@@ -482,6 +443,141 @@ pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
         bh_tools::builtins()
     } else {
         Vec::new()
+    }
+}
+
+fn task_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    {
+        let preview = ToolPreview {
+            title: format!("{} task", call.name.trim_start_matches("task_")),
+            ..ToolPreview::default()
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolCall {
+                index,
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                preview: preview.clone(),
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        let args: serde_json::Value =
+            serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+        let task = args
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let tail = args
+            .get("tail")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(4_096);
+        let outcome = match agent.tasks {
+            Some(tasks) if !task.is_empty() => {
+                if call.name == "task_output" {
+                    match tasks.read(agent.session, task, tail) {
+                        Some(text) if !text.is_empty() => bh_tools::ToolOutcome {
+                            content: text,
+                            is_error: false,
+                        },
+                        Some(_) => bh_tools::ToolOutcome {
+                            content: "that task has no output yet".to_owned(),
+                            is_error: false,
+                        },
+                        None => bh_tools::ToolOutcome {
+                            content: "no task with that id belongs to this session".to_owned(),
+                            is_error: true,
+                        },
+                    }
+                } else if tasks.stop(agent.session, task) {
+                    bh_tools::ToolOutcome {
+                        content: format!("task {task} was stopped"),
+                        is_error: false,
+                    }
+                } else {
+                    bh_tools::ToolOutcome {
+                        content: "no running task with that id belongs to this session".to_owned(),
+                        is_error: true,
+                    }
+                }
+            }
+            _ => bh_tools::ToolOutcome {
+                content: "give the id of a task this session started".to_owned(),
+                is_error: true,
+            },
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolResult {
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                ok: !outcome.is_error,
+                preview,
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+    }
+}
+
+fn todo_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    {
+        let preview = ToolPreview {
+            title: "Update the task list".to_owned(),
+            ..ToolPreview::default()
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolCall {
+                index,
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                preview: preview.clone(),
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        let outcome = match agent.todos {
+            Some(todos) => match todos.replace(agent.session, call.arguments.as_str()) {
+                Ok(items) => bh_tools::ToolOutcome {
+                    content: format!("the task list now holds {} items", items.len()),
+                    is_error: false,
+                },
+                Err(message) => bh_tools::ToolOutcome {
+                    content: message,
+                    is_error: true,
+                },
+            },
+            None => bh_tools::ToolOutcome {
+                content: "no task list is available in this window".to_owned(),
+                is_error: true,
+            },
+        };
+        if !emit(
+            sink,
+            UiEvent::ToolResult {
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                ok: !outcome.is_error,
+                preview,
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
     }
 }
 

@@ -110,7 +110,14 @@ pub(crate) fn which(program: &str) -> bool {
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "glob" | "grep" | "project_check" | "todo_write"
+        "read_file"
+            | "list_dir"
+            | "glob"
+            | "grep"
+            | "project_check"
+            | "todo_write"
+            | "task_output"
+            | "task_stop"
     ) || git::is_read_only(name)
         || (name.starts_with("gh_") && github::is_read_only(name))
 }
@@ -282,6 +289,16 @@ pub fn builtins() -> Vec<ToolSpec> {
             "gh_release_create",
             "Create a release.",
             r#"{"type":"object","properties":{"tag":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"draft":{"type":"boolean"}},"required":["tag"],"additionalProperties":false}"#,
+        ),
+        (
+            "task_output",
+            "Read the recent output of a task this session started. Give its id from the task list and how many trailing bytes you want.",
+            r#"{"type":"object","properties":{"task":{"type":"string"},"tail":{"type":"integer"}},"required":["task"],"additionalProperties":false}"#,
+        ),
+        (
+            "task_stop",
+            "Stop a running task this session started.",
+            r#"{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false}"#,
         ),
         (
             "todo_write",
@@ -547,7 +564,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 38);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 
