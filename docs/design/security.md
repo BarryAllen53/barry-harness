@@ -112,7 +112,7 @@ Definition (stored in user config and, if the project is trusted, in project con
 [[hook]]
 event = "PreToolUse"
 match = { tool = "shell" }
-command = ["pwsh", "-NoProfile", "-File", "C:\\Users\\me\\hooks\\check.ps1"]
+command = ["pwsh", "-NoProfile", "-File", "C:\\path\\to\\check.ps1"]
 timeout_ms = 5000
 on_failure = "deny"
 ```
