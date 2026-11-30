@@ -260,6 +260,7 @@ pub fn App() -> impl IntoView {
     let active = RwSignal::new(None::<String>);
     let session_project = RwSignal::new(None::<String>);
     let missing = RwSignal::new(None::<String>);
+    let rail = RwSignal::new(true);
     spawn_local(async move {
         match ipc::settings_get().await {
             Ok(loaded) => {
@@ -430,11 +431,20 @@ pub fn App() -> impl IntoView {
         <a class="skip-link" href="#composer-input">
             "Skip to message box"
         </a>
-        <div class="app-shell">
+        <div class="app-shell" class:rail-hidden=move || !rail.get()>
             <SessionRail sessions=sessions route=route />
             <div class="app-main">
                 <header class="app-header">
                     <div class="brand">
+                        <button
+                            type="button"
+                            class="button button-quiet rail-toggle"
+                            aria-pressed=move || rail.get().to_string()
+                            aria-label="Show or hide the session list"
+                            on:click=move |_| rail.update(|open| *open = !*open)
+                        >
+                            <span>"Sessions"</span>
+                        </button>
                         <Icon name=IconName::LogoMark />
                         <span class="brand-name">"Barry Harness"</span>
                     </div>
@@ -513,12 +523,6 @@ pub fn App() -> impl IntoView {
                                     route=route
                                 />
                                 <ConversationView entries=chat.entries session=active />
-                                <StatusBar usage=chat.usage />
-                                <ComposerToolbar
-                                    settings=settings
-                                    catalog=catalog
-                                    on_open_settings=Callback::new(move |()| open_settings())
-                                />
                                 <Composer
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
@@ -544,6 +548,12 @@ pub fn App() -> impl IntoView {
                                         focus_input();
                                     })
                                 />
+                                <ComposerToolbar
+                                    settings=settings
+                                    catalog=catalog
+                                    on_open_settings=Callback::new(move |()| open_settings())
+                                />
+                                <StatusBar usage=chat.usage />
                             </Show>
                         </main>
                         }

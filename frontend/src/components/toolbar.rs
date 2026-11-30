@@ -155,32 +155,35 @@ pub fn ComposerToolbar(
                         .collect_view()}
                 </select>
             </label>
-            <label class="toolbar-field">
-                <span>"Shell"</span>
-                <select
-                    prop:value=shell
-                    on:change=move |event| {
-                        let value = event_target_value(&event);
-                        persist(settings, notice, move |current| current.shell = value);
-                    }
-                >
-                    {SHELLS
-                        .into_iter()
-                        .map(|(value, label)| view! { <option value=value>{label}</option> })
-                        .collect_view()}
-                </select>
-            </label>
-            <label class="toolbar-field toolbar-check">
-                <input
-                    type="checkbox"
-                    prop:checked=auto_update
-                    on:change=move |event| {
-                        let value = event_target_checked(&event);
-                        persist(settings, notice, move |current| current.auto_update = value);
-                    }
-                />
-                <span>"Auto deps"</span>
-            </label>
+            <details class="toolbar-more">
+                <summary class="toolbar-more-summary">"More"</summary>
+                <label class="toolbar-field">
+                    <span>"Shell"</span>
+                    <select
+                        prop:value=shell
+                        on:change=move |event| {
+                            let value = event_target_value(&event);
+                            persist(settings, notice, move |current| current.shell = value);
+                        }
+                    >
+                        {SHELLS
+                            .into_iter()
+                            .map(|(value, label)| view! { <option value=value>{label}</option> })
+                            .collect_view()}
+                    </select>
+                </label>
+                <label class="toolbar-field toolbar-check">
+                    <input
+                        type="checkbox"
+                        prop:checked=auto_update
+                        on:change=move |event| {
+                            let value = event_target_checked(&event);
+                            persist(settings, notice, move |current| current.auto_update = value);
+                        }
+                    />
+                    <span>"Auto deps"</span>
+                </label>
+            </details>
             <p class="toolbar-notice" role="status">
                 {move || notice.get().unwrap_or_default()}
             </p>

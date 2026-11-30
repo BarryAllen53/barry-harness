@@ -102,58 +102,27 @@ pub fn Composer(
                     </For>
                 </ul>
             </Show>
-            <textarea
-                id="composer-input"
-                class="composer-input"
-                rows="1"
-                autofocus
-                aria-describedby="composer-hint"
-                node_ref=input
-                prop:value=move || draft.get()
-                on:input=move |event| draft.set(event_target_value(&event))
-                on:keydown=on_keydown
-                on:paste=move |event: ev::ClipboardEvent| {
-                    if let Some(data) = event.clipboard_data()
-                        && let Some(list) = data.files()
-                        && list.length() > 0
-                    {
-                        event.prevent_default();
-                        add_files(files, &list);
+            <div class="composer-row">
+                <textarea
+                    id="composer-input"
+                    class="composer-input"
+                    rows="1"
+                    autofocus
+                    aria-describedby="composer-hint"
+                    node_ref=input
+                    prop:value=move || draft.get()
+                    on:input=move |event| draft.set(event_target_value(&event))
+                    on:keydown=on_keydown
+                    on:paste=move |event: ev::ClipboardEvent| {
+                        if let Some(data) = event.clipboard_data()
+                            && let Some(list) = data.files()
+                            && list.length() > 0
+                        {
+                            event.prevent_default();
+                            add_files(files, &list);
+                        }
                     }
-                }
-            ></textarea>
-            <input
-                type="file"
-                multiple
-                class="attachment-input"
-                node_ref=file_input
-                on:change=move |_| {
-                    if let Some(element) = file_input.get_untracked()
-                        && let Some(list) = element.files()
-                    {
-                        add_files(files, &list);
-                        element.set_value("");
-                    }
-                }
-            />
-            <div class="composer-bar">
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    aria-label="Attach a file"
-                    on:click=pick
-                >
-                    <Icon name=IconName::File />
-                </button>
-                <p class="composer-hint" id="composer-hint">
-                    "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
-                </p>
-                <span class="visually-hidden" id="send-reason">
-                    "Type a message to send"
-                </span>
-                <p class="composer-loading" id="composer-loading" role="status">
-                    {move || loading.get().then_some("Conversation is loading")}
-                </p>
+                ></textarea>
                 {move || {
                     if generating.get() {
                         view! {
@@ -191,6 +160,39 @@ pub fn Composer(
                             .into_any()
                     }
                 }}
+            </div>
+            <input
+                type="file"
+                multiple
+                class="attachment-input"
+                node_ref=file_input
+                on:change=move |_| {
+                    if let Some(element) = file_input.get_untracked()
+                        && let Some(list) = element.files()
+                    {
+                        add_files(files, &list);
+                        element.set_value("");
+                    }
+                }
+            />
+            <div class="composer-bar">
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    aria-label="Attach a file"
+                    on:click=pick
+                >
+                    <Icon name=IconName::File />
+                </button>
+                <p class="composer-hint" id="composer-hint">
+                    "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
+                </p>
+                <span class="visually-hidden" id="send-reason">
+                    "Type a message to send"
+                </span>
+                <p class="composer-loading" id="composer-loading" role="status">
+                    {move || loading.get().then_some("Conversation is loading")}
+                </p>
             </div>
         </form>
     }
