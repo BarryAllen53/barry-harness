@@ -76,6 +76,7 @@ pub struct Agent<'a> {
     pub cancel: CancellationToken,
     pub correlation: &'a str,
     pub store: Option<&'a AgentStore>,
+    pub tasks: Option<&'a crate::tasks::Registry>,
 }
 
 pub struct AgentRun {
@@ -253,6 +254,8 @@ async fn execute_call(
 struct ToolOutput<'a, S: FrameSink> {
     sink: &'a S,
     call_id: &'a str,
+    tasks: Option<&'a crate::tasks::Registry>,
+    task: Option<&'a str>,
 }
 
 impl<S: FrameSink> bh_tools::OutputSink for ToolOutput<'_, S> {
@@ -261,6 +264,9 @@ impl<S: FrameSink> bh_tools::OutputSink for ToolOutput<'_, S> {
             bh_tools::Stream::Stdout => ToolStream::Stdout,
             bh_tools::Stream::Stderr => ToolStream::Stderr,
         };
+        if let (Some(tasks), Some(task)) = (self.tasks, self.task) {
+            tasks.output(task, text);
+        }
         let _ = emit(
             self.sink,
             UiEvent::ToolOutput {
@@ -290,18 +296,44 @@ async fn run_tool(
     root: &Path,
     sink: &impl FrameSink,
 ) -> bh_tools::ToolOutcome {
+    let task = agent
+        .tasks
+        .and_then(|tasks| tasks.begin(agent.session, &call.name));
+    let task_id = task.as_ref().map(|(id, _)| id.clone());
+    let cancel = match &task {
+        Some((_, token)) => {
+            let combined = CancellationToken::new();
+            let turn = agent.cancel.clone();
+            let own = token.clone();
+            let target = combined.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = turn.cancelled() => target.cancel(),
+                    () = own.cancelled() => target.cancel(),
+                }
+            });
+            combined
+        }
+        None => agent.cancel.clone(),
+    };
     let output = ToolOutput {
         sink,
         call_id: call.call_id.as_str(),
+        tasks: agent.tasks,
+        task: task_id.as_deref(),
     };
     let context = bh_tools::ToolContext {
         session: agent.session,
         root,
         shell: agent.shell,
-        cancel: agent.cancel.clone(),
+        cancel,
         output: Some(&output),
     };
-    bh_tools::execute(&call.name, call.arguments.as_str(), &context).await
+    let outcome = bh_tools::execute(&call.name, call.arguments.as_str(), &context).await;
+    if let (Some(tasks), Some(id)) = (agent.tasks, task_id.as_deref()) {
+        tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
+    }
+    outcome
 }
 
 async fn decide(
@@ -558,6 +590,7 @@ mod tests {
             cancel: CancellationToken::new(),
             correlation: "test",
             store: None,
+            tasks: None,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
@@ -599,6 +632,7 @@ mod tests {
             cancel: cancel.clone(),
             correlation: "test",
             store: None,
+            tasks: None,
         };
         let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
         assert!(matches!(run.close, CloseReason::Cancelled));

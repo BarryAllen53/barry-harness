@@ -35,6 +35,7 @@ pub struct AppState {
     catalog: Catalog,
     conversations: Conversations,
     approvals: Approvals,
+    tasks: crate::tasks::Registry,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
 }
@@ -48,6 +49,7 @@ impl AppState {
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
             approvals: Approvals::default(),
+            tasks: crate::tasks::Registry::default(),
             pending: tokio::sync::Mutex::new(None),
             history: open_store(),
         }
@@ -59,6 +61,10 @@ impl AppState {
 
     pub fn approvals(&self) -> &Approvals {
         &self.approvals
+    }
+
+    pub fn tasks(&self) -> &crate::tasks::Registry {
+        &self.tasks
     }
 
     pub fn seed_session(&self, id: &str, stored: &[bh_store::StoredMessage]) {
@@ -307,6 +313,7 @@ pub async fn send_prompt(
             cancel: ticket.cancel,
             correlation: guard.correlation_id(),
             store: store.as_ref(),
+            tasks: Some(managed.tasks()),
         };
         let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
         drop(agent);

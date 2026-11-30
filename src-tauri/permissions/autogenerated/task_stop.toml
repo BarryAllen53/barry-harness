@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-task-stop"
+description = "Enables the task_stop command without any pre-configured scope."
+commands.allow = ["task_stop"]
+
+[[permission]]
+identifier = "deny-task-stop"
+description = "Denies the task_stop command without any pre-configured scope."
+commands.deny = ["task_stop"]

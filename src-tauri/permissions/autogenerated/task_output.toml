@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-task-output"
+description = "Enables the task_output command without any pre-configured scope."
+commands.allow = ["task_output"]
+
+[[permission]]
+identifier = "deny-task-output"
+description = "Denies the task_output command without any pre-configured scope."
+commands.deny = ["task_output"]

@@ -18,6 +18,7 @@ mod navigation;
 mod providers;
 mod session;
 mod sessions;
+mod tasks;
 mod turn;
 
 use std::process::ExitCode;
@@ -61,6 +62,9 @@ fn main() -> ExitCode {
             commands::send_prompt,
             commands::cancel_turn,
             commands::tool_decide,
+            tasks::tasks_list,
+            tasks::task_output,
+            tasks::task_stop,
             account::settings_get,
             account::settings_set,
             account::credential_state,
