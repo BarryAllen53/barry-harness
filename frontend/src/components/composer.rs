@@ -171,7 +171,9 @@ pub fn Composer(
             <input
                 type="file"
                 multiple
-                class="attachment-input"
+                class="attachment-input visually-hidden"
+                aria-label="Choose files to attach"
+                tabindex="-1"
                 node_ref=file_input
                 on:change=move |_| {
                     if let Some(element) = file_input.get_untracked()

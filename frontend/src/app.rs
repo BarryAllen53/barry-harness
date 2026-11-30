@@ -574,12 +574,14 @@ pub fn App() -> impl IntoView {
                     }
                     .into_any(),
                     Route::Settings => view! {
-                        <SettingsView
-                            settings=settings
-                            statuses=statuses
-                            catalog=catalog
-                            on_close=close_settings
-                        />
+                        <main id="main" class="screen">
+                            <SettingsView
+                                settings=settings
+                                statuses=statuses
+                                catalog=catalog
+                                on_close=close_settings
+                            />
+                        </main>
                     }
                     .into_any(),
                     _ => {

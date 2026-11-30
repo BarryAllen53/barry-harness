@@ -144,7 +144,7 @@ textarea {
 
 .chat-title,
 .messages,
-.composer > :not(.visually-hidden) {
+.composer > :not(.visually-hidden):not(.attachment-input) {
   inline-size: 100%;
   max-inline-size: var(--layout-composer-max);
   margin-inline: auto;
