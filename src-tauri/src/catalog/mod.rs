@@ -185,22 +185,31 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
     }
 }
 
-async fn antigravity_models() -> Vec<ModelInfo> {
-    match AntigravityProvider::connect(&AntigravityConfig::default()).await {
-        Ok(provider) => {
-            let today = quota::utc_today();
-            provider
-                .catalog()
-                .models()
-                .iter()
-                .map(|model| antigravity_model(model, &today))
-                .collect()
-        }
-        Err(error) => {
+async fn antigravity_listing() -> Result<Listing, Failure> {
+    let provider = AntigravityProvider::connect(&AntigravityConfig::default())
+        .await
+        .map_err(|error| {
             tracing::debug!(%error, "antigravity models are not available");
-            Vec::new()
-        }
-    }
+            Failure::Failed(
+                "The Antigravity hub could not be reached. Start Antigravity, then retry."
+                    .to_owned(),
+            )
+        })?;
+    let today = quota::utc_today();
+    let models: Vec<ModelInfo> = provider
+        .catalog()
+        .models()
+        .iter()
+        .map(|model| antigravity_model(model, &today))
+        .collect();
+    let notice = models
+        .is_empty()
+        .then(|| format!("{} lists no models.", built_in_name(providers::ANTIGRAVITY)));
+    Ok(Listing {
+        models,
+        account: Some("local".to_owned()),
+        notice,
+    })
 }
 
 fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
@@ -311,6 +320,7 @@ async fn compatible_models(
 #[derive(Clone)]
 enum Source {
     Account(ProviderId),
+    Antigravity,
     Compatible {
         spec: Box<ProviderSpec>,
         key: Result<Option<String>, Failure>,
@@ -385,6 +395,14 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
             },
         )
     }));
+    active.push((
+        Target {
+            provider: providers::ANTIGRAVITY.to_owned(),
+            name: built_in_name(providers::ANTIGRAVITY),
+            account: Some("local".to_owned()),
+        },
+        Source::Antigravity,
+    ));
     active
 }
 
@@ -430,6 +448,7 @@ async fn fetch(
                 notice: listed.notice.map(str::to_owned),
             })
         }
+        Source::Antigravity => antigravity_listing().await,
         Source::Compatible { spec, key } => {
             let key = key.clone()?;
             let models = compatible_models(state, spec, key.as_deref()).await?;
@@ -476,7 +495,6 @@ fn spawn_refresh(app: &AppHandle, target: Target, source: Source, claim: Claim) 
 }
 
 async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
-    let antigravity = antigravity_models().await;
     let active = active_off_thread(app).await?;
     let registry = &state.catalog().registry;
     for (target, source) in &active {
@@ -488,12 +506,11 @@ async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, Er
     if !registry.wait_while_loading(&targets, FIRST_LIST_WAIT).await {
         tracing::info!("some model lists are still loading");
     }
-    let mut models: Vec<ModelInfo> = registry
+    let models: Vec<ModelInfo> = registry
         .snapshot(&targets)
         .into_iter()
         .flat_map(|view| view.models)
         .collect();
-    models.extend(antigravity);
     let count = |provider: &str| {
         models
             .iter()

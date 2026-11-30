@@ -89,6 +89,21 @@ impl Target {
     }
 }
 
+#[cfg(test)]
+mod key_tests {
+    use super::Target;
+
+    #[test]
+    fn the_antigravity_target_keeps_one_stable_cache_key() {
+        let target = Target {
+            provider: "antigravity".to_owned(),
+            name: "Antigravity".to_owned(),
+            account: Some("local".to_owned()),
+        };
+        assert_eq!(target.disk_key().as_deref(), Some("antigravity:local"));
+    }
+}
+
 pub struct View {
     pub models: Vec<ModelInfo>,
     pub status: ProviderStatus,
