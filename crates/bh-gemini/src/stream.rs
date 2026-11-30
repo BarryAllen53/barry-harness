@@ -1,6 +1,8 @@
 use std::{collections::VecDeque, pin::Pin, time::Duration};
 
-use bh_provider::{ProviderError, ProviderEvent, ProviderStream, SseDecoder, TimeoutPhase};
+use bh_provider::{
+    ProviderError, ProviderEvent, ProviderStream, SseDecoder, TimeoutPhase, redact_secrets,
+};
 use bh_types::{ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage};
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::Value;
@@ -144,6 +146,23 @@ where
     }
 
     fn apply(&mut self, data: &Value) {
+        if let Some(error) = data.get("error") {
+            self.finished = true;
+            let kind = error
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("error");
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+                .unwrap_or("the provider reported an error");
+            self.pending.push_back(Err(ProviderError::Stream {
+                kind: kind.to_owned(),
+                message: redact_secrets(message),
+            }));
+            return;
+        }
         if !self.started {
             self.started = true;
             let model = data
@@ -504,6 +523,20 @@ mod tests {
             "a thought is not answer text"
         );
         assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn a_stream_error_object_ends_the_stream_with_its_message() {
+        let items = events(vec![sse(&json!({
+            "error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "the request is bad"}
+        }))])
+        .await;
+        assert!(matches!(
+            items.first(),
+            Some(Err(ProviderError::Stream { kind, message }))
+                if kind == "INVALID_ARGUMENT" && message == "the request is bad"
+        ));
+        assert_eq!(items.len(), 1);
     }
 
     #[tokio::test]

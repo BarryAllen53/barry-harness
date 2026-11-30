@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Gemini stream that carries an `error` object ends with that status and message, with secrets redacted, instead of a truncated-stream error that hides what the provider said.
 - Starting a new chat no longer adds another empty session: an empty session for the same folder is opened instead, and a new id is made only once that session has a message.
 - A link to a conversation that is no longer in the store shows a panel that says so, with a button to start a new one, instead of quietly creating a session and changing the address under the reader.
 - The path guard rejects a `\\?\Volume{...}` root whose GUID is malformed, before anything touches the filesystem.
