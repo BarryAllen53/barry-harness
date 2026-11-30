@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The message box keeps a draft per conversation: switching to another session and back shows what was typed there, and sending clears only the draft of the session that sent it.
 - Assistant text renders a small Markdown subset: paragraphs, bullet lists, fenced code blocks, inline code, bold and links. Only `http`, `https` and `mailto` links become anchors and they open with `rel=noopener noreferrer`; anything else, such as a `javascript:` link, stays plain text.
 - The model can read the recent output of a task (	ask_output, with a tail size) and stop a running one (	ask_stop). Both only see tasks the same session started, neither needs approval, and an unknown or foreign id comes back as a tool error rather than an empty answer.
 - The task list the model keeps is visible: a Tasks chip under the context meter shows how many items are done and opens the list, with the item in progress in bold and the finished ones struck through. It refreshes when a turn ends and when a session opens; it is not saved across a restart yet.

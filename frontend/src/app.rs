@@ -262,6 +262,24 @@ pub fn App() -> impl IntoView {
     let session_project = RwSignal::new(None::<String>);
     let missing = RwSignal::new(None::<String>);
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
+    let draft = RwSignal::new(String::new());
+    let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
+    let draft_key = StoredValue::new(String::new());
+    Effect::new(move |_| {
+        let next = active.get().unwrap_or_default();
+        let previous = draft_key.get_value();
+        if previous == next {
+            return;
+        }
+        drafts.update_value(|map| {
+            map.insert(previous, draft.get_untracked());
+        });
+        let restored = drafts
+            .with_value(|map| map.get(&next).cloned())
+            .unwrap_or_default();
+        draft_key.set_value(next);
+        draft.set(restored);
+    });
     let rail = RwSignal::new(true);
     spawn_local(async move {
         match ipc::settings_get().await {
@@ -554,6 +572,7 @@ pub fn App() -> impl IntoView {
                                         accepted
                                     })
                                     on_stop=Callback::new(move |()| stop())
+                                    draft=draft
                                     on_blocked=Callback::new(move |()| {
                                         chat.announcements.say(
                                             "Still generating. Press Control+Period to stop.",

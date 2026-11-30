@@ -19,8 +19,8 @@ pub fn Composer(
     on_send: Callback<(String, Vec<Attachment>), bool>,
     on_stop: Callback<()>,
     on_blocked: Callback<()>,
+    draft: RwSignal<String>,
 ) -> impl IntoView {
-    let draft = RwSignal::new(String::new());
     let files = RwSignal::new(Vec::<Attachment>::new());
     let file_input = NodeRef::<Input>::new();
     let is_empty = move || draft.with(|text| text.trim().is_empty());
