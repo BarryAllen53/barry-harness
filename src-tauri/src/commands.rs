@@ -50,7 +50,7 @@ impl AppState {
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
             approvals: Approvals::default(),
-            tasks: std::sync::Arc::new(crate::tasks::Registry::default()),
+            tasks: std::sync::Arc::new(crate::tasks::Registry::from_environment()),
             todos: crate::todos::Todos::from_environment(),
             pending: tokio::sync::Mutex::new(None),
             history: open_store(),

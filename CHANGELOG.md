@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Task records are saved to `%APPDATA%\BarryHarness\tasks.json` when a run starts, ends or is stopped, and loaded at startup: a run that was going when the app closed shows as stopped, its record survives, and the next id does not collide with the saved ones. Output itself is not saved.
 - The task list is saved to `%APPDATA%\BarryHarness\todos.json` and loaded at startup, so a restart keeps the plan of every session. Deleting a session drops its entry in the same file.
 - A tool card whose call carried a command shows a Copy command button next to it, so the exact line can be run again without selecting text.
 - A pending approval now sits under the tool card it belongs to in the finished transcript instead of in a separate block, and Escape denies it the way n does. While a turn is still running the approval stays in its own live block so a call that has not finished still shows it.

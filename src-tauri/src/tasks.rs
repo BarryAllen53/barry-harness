@@ -2,10 +2,11 @@
 
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Mutex, PoisonError},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio_util::sync::CancellationToken;
 
@@ -14,7 +15,7 @@ use crate::commands::AppState;
 pub const MAX_TASKS: usize = 8;
 const OUTPUT_CAP: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Running,
@@ -22,7 +23,7 @@ pub enum TaskState {
     Stopped,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,
@@ -40,8 +41,93 @@ struct Task {
 
 #[derive(Default)]
 pub struct Registry {
+    path: Option<PathBuf>,
     tasks: Mutex<BTreeMap<String, (String, Task)>>,
     next: Mutex<u64>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Stored {
+    #[serde(default)]
+    sessions: BTreeMap<String, Vec<TaskView>>,
+}
+
+impl Registry {
+    pub fn new(path: PathBuf) -> Self {
+        let stored = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .unwrap_or_default();
+        let mut tasks = BTreeMap::new();
+        let mut highest = 0_u64;
+        for (owner, views) in stored.sessions {
+            for view in views {
+                if let Some(number) = view
+                    .id
+                    .strip_prefix("task-")
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    highest = highest.max(number);
+                }
+                tasks.insert(
+                    view.id,
+                    (
+                        owner.clone(),
+                        Task {
+                            name: view.name,
+                            state: TaskState::Stopped,
+                            output: String::new(),
+                            cancel: CancellationToken::new(),
+                        },
+                    ),
+                );
+            }
+        }
+        Self {
+            path: Some(path),
+            tasks: Mutex::new(tasks),
+            next: Mutex::new(highest),
+        }
+    }
+
+    pub fn from_environment() -> Self {
+        let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
+        Self::new(base.join("BarryHarness").join("tasks.json"))
+    }
+
+    fn persist(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let sessions = {
+            let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut sessions: BTreeMap<String, Vec<TaskView>> = BTreeMap::new();
+            for (id, (owner, task)) in tasks.iter() {
+                sessions.entry(owner.clone()).or_default().push(TaskView {
+                    id: id.clone(),
+                    name: task.name.clone(),
+                    state: task.state,
+                    bytes: task.output.len(),
+                });
+            }
+            sessions
+        };
+        let Ok(text) = serde_json::to_string(&Stored { sessions }) else {
+            return;
+        };
+        if let Some(directory) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(directory)
+        {
+            tracing::warn!(%error, "the task record directory could not be created");
+            return;
+        }
+        let temporary = path.with_extension("json.tmp");
+        if let Err(error) =
+            std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))
+        {
+            tracing::warn!(%error, "the task records could not be saved");
+        }
+    }
 }
 
 impl Registry {
@@ -66,6 +152,8 @@ impl Registry {
                 },
             ),
         );
+        drop(tasks);
+        self.persist();
         Some((id, cancel))
     }
 
@@ -91,6 +179,8 @@ impl Registry {
         {
             task.state = TaskState::Exited { code };
         }
+        drop(tasks);
+        self.persist();
     }
 
     pub fn stop(&self, session: &str, id: &str) -> bool {
@@ -103,6 +193,8 @@ impl Registry {
         }
         task.cancel.cancel();
         task.state = TaskState::Stopped;
+        drop(tasks);
+        self.persist();
         true
     }
 
@@ -139,6 +231,8 @@ impl Registry {
     pub fn forget_session(&self, session: &str) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks.retain(|_, (owner, _)| owner != session);
+        drop(tasks);
+        self.persist();
     }
 }
 
@@ -218,6 +312,22 @@ mod tests {
         assert!(bytes <= 64 * 1024, "{bytes}");
         let tail = registry.read("s-1", &id, 3).unwrap();
         assert_eq!(tail, "end");
+    }
+
+    #[test]
+    fn a_recorded_run_is_listed_after_a_restart_as_stopped() {
+        let path = std::env::temp_dir().join(format!("bh-tasks-test-{}.json", std::process::id()));
+        let first = Registry::new(path.clone());
+        let (id, _) = first.begin("s-1", "cargo test").unwrap();
+        first.exit(&id, Some(0));
+        let second = Registry::new(path.clone());
+        let list = second.list("s-1");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id);
+        assert_eq!(list[0].state, TaskState::Stopped);
+        let (next, _) = second.begin("s-1", "again").unwrap();
+        assert_ne!(next, id);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
