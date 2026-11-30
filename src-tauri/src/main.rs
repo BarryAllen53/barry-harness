@@ -77,6 +77,7 @@ fn main() -> ExitCode {
             providers::custom_provider_save,
             providers::custom_provider_delete,
             providers::provider_enable,
+            catalog::project_rename,
             catalog::project_pick,
             catalog::project_remove,
             catalog::projects_list,
@@ -84,6 +85,7 @@ fn main() -> ExitCode {
             sessions::session_load,
             sessions::session_list,
             sessions::session_delete,
+            sessions::session_rename,
             sessions::session_set_project
         ])
         .run(tauri::generate_context!());

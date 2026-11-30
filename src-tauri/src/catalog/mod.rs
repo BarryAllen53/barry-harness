@@ -26,7 +26,7 @@ use bh_types::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{commands::AppState, providers};
+use crate::{commands::AppState, errors, providers};
 
 pub use registry::ProviderStatus;
 
@@ -40,6 +40,7 @@ use self::{
 pub const MODELS_CHANGED: &str = "models-changed";
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 const FIRST_LIST_WAIT: Duration = Duration::from_secs(8);
+const PROJECT_NAME_MAX: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -613,6 +614,35 @@ pub fn project_remove(
     if settings.active_project.as_deref() == Some(id.as_str()) {
         settings.active_project = settings.projects.first().map(|project| project.id.clone());
     }
+    state.replace_settings(settings)?;
+    Ok(state.settings().projects)
+}
+
+#[tauri::command]
+pub fn project_rename(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(errors::invalid_request(
+            "A project name cannot be empty.",
+            "project",
+        ));
+    }
+    let mut settings = state.settings();
+    let Some(project) = settings
+        .projects
+        .iter_mut()
+        .find(|project| project.id == id)
+    else {
+        return Err(errors::invalid_request(
+            "That project is not in the list any more.",
+            "project",
+        ));
+    };
+    project.name = name.chars().take(PROJECT_NAME_MAX).collect();
     state.replace_settings(settings)?;
     Ok(state.settings().projects)
 }

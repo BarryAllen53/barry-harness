@@ -168,6 +168,14 @@ pub async fn session_delete(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelo
     invoke_value("session_delete", &serde_json::json!({ "id": id })).await
 }
 
+pub async fn session_rename(id: &str, title: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value(
+        "session_rename",
+        &serde_json::json!({ "id": id, "title": title }),
+    )
+    .await
+}
+
 pub async fn session_set_project(
     id: &str,
     project: Option<&str>,
@@ -684,6 +692,14 @@ pub async fn provider_enable(id: &str, enabled: bool) -> Result<Vec<ProviderInfo
 
 pub async fn project_pick() -> Result<Option<ProjectEntry>, ErrorEnvelope> {
     invoke_value("project_pick", &()).await
+}
+
+pub async fn project_rename(id: &str, name: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
+    invoke_value(
+        "project_rename",
+        &serde_json::json!({ "id": id, "name": name }),
+    )
+    .await
 }
 
 pub async fn project_remove(id: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {

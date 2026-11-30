@@ -226,6 +226,20 @@ impl Store {
         Ok(true)
     }
 
+    pub fn rename_session(&self, session: &str, title: &str) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        let change = data.next_change();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        entry.change = change;
+        title.clone_into(&mut entry.title);
+        entry.updated_at = now();
+        self.persist(&data)
+    }
+
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -335,6 +349,24 @@ mod tests {
         ContentBlock::Text(TextBlock {
             text: text.to_owned(),
         })
+    }
+
+    #[test]
+    fn a_renamed_session_keeps_its_messages_and_changes_the_title() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "First", None).unwrap();
+        store
+            .append_message("s-1", "First", "user", "hi", None)
+            .unwrap();
+        store.rename_session("s-1", "Renamed").unwrap();
+        let view = store.view("s-1").unwrap().unwrap();
+        assert_eq!(view.title, "Renamed");
+        assert_eq!(view.messages.len(), 1);
+        let summaries = store.list(10).unwrap();
+        assert_eq!(summaries[0].title, "Renamed");
+        assert!(store.rename_session("s-404", "Name").is_err());
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

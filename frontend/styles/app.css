@@ -1083,6 +1083,37 @@ textarea {
   cursor: pointer;
 }
 
+.session-rename-open {
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.session-rename,
+.project-rename {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-1) 0;
+}
+
+.session-rename .input,
+.project-rename .input {
+  flex: 1;
+  min-width: 8rem;
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
 .projects-screen {
   display: flex;
   flex-direction: column;

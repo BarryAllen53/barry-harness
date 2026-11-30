@@ -10,6 +10,7 @@ use tauri::State;
 use crate::commands::AppState;
 
 pub const LIST_LIMIT: usize = 200;
+const TITLE_MAX: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectContext {
@@ -98,6 +99,27 @@ pub fn session_set_project(
 ) -> Result<SessionView, ErrorEnvelope> {
     let store = open(&state)?;
     bind_project(&store, &state.settings(), &id, project.as_deref())
+}
+
+#[tauri::command]
+pub fn session_rename(
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    rename(&store, &id, &title)
+}
+
+fn rename(store: &Store, id: &str, title: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let title: String = title.trim().chars().take(TITLE_MAX).collect();
+    if title.is_empty() {
+        return Err(invalid("A session name cannot be empty."));
+    }
+    store
+        .rename_session(id, &title)
+        .map_err(|error| store_error(&error))?;
+    list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))
 }
 
 fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {

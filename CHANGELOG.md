@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Rename a session in the rail and a project on the Projects screen. The name is trimmed, capped at 120 characters, and an empty name is refused. `session_rename` and `project_rename` are the two new commands.
 - A conformance test runs one scripted answer through the Chat Completions, Responses, Anthropic and Gemini routes against a loopback server and asserts that each reports the same text deltas, tool use blocks, tool use stop reason and usage, and that every request body carries the tool declarations.
 - A `tools` flag on every catalog model: true or false when the provider's own list, models.dev or a known family rule establishes it, and null when nothing does. A compatible provider's list is read from `supported_parameters`, `capabilities.tools` or `tool_call`; models.dev fills it from `tool_call`.
 - Six more GitHub CLI tools: `gh_pr_checks`, `gh_pr_merge`, `gh_pr_review`, `gh_run_view`, `gh_release_list` and `gh_release_create`. Checks and release listing are read-only; merge, review and release creation need approval.
