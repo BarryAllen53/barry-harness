@@ -4,6 +4,7 @@ use bh_types::ipc::{
 use bh_types::{
     ContentBlock, JsonText, TextBlock, ToolCallId, ToolResultBlock, ToolResultPart, ToolUseBlock,
 };
+use leptos::prelude::set_timeout;
 use serde::Serialize;
 
 use crate::ipc::{
@@ -42,84 +43,100 @@ pub fn streams_turns() -> bool {
     true
 }
 
-pub fn stream_turn(prompt: &str, on_frame: &mut impl FnMut(StreamFrame)) {
+type Sink = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(StreamFrame)>>>;
+
+pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) {
+    let sink: Sink = std::rc::Rc::new(std::cell::RefCell::new(Box::new(on_frame)));
+    for (index, frame) in frames(prompt).into_iter().enumerate() {
+        let sink = std::rc::Rc::clone(&sink);
+        set_timeout(
+            move || {
+                (sink.borrow_mut())(frame);
+            },
+            std::time::Duration::from_millis(180 * (index as u64 + 1)),
+        );
+    }
+}
+
+fn frames(prompt: &str) -> Vec<StreamFrame> {
     let text = format!("Read `a.txt` for \"{prompt}\".\n\n- **done** in three lines");
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::TextDelta {
-            index: 1,
-            text: text.clone(),
-        }],
-    });
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::BlockDone {
-            index: 1,
-            block: CompletedBlock::Text { text },
-        }],
-    });
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::ToolCall {
-            index: 2,
-            call_id: "text-1".to_owned(),
-            name: "read_file".to_owned(),
-            preview: preview_file(),
-        }],
-    });
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::ToolOutput {
-            call_id: "text-1".to_owned(),
-            stream: ToolStream::Stdout,
-            text: "one\ntwo\n".to_owned(),
-        }],
-    });
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::ToolExit {
-            call_id: "text-1".to_owned(),
-            code: Some(0),
-            duration_ms: 120,
-            truncated: false,
-        }],
-    });
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::ToolResult {
-            call_id: "text-1".to_owned(),
-            name: "read_file".to_owned(),
-            ok: true,
-            preview: preview_file(),
-        }],
-    });
     let write = ToolPreview {
         title: "Write b.txt".to_owned(),
         path: Some("b.txt".to_owned()),
         ..ToolPreview::default()
     };
-    on_frame(StreamFrame::Batch {
-        events: vec![UiEvent::ToolCall {
-            index: 3,
+    vec![
+        StreamFrame::Batch {
+            events: vec![UiEvent::TextDelta {
+                index: 1,
+                text: text.clone(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::BlockDone {
+                index: 1,
+                block: CompletedBlock::Text { text },
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 2,
+                call_id: "text-1".to_owned(),
+                name: "read_file".to_owned(),
+                preview: preview_file(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolOutput {
+                call_id: "text-1".to_owned(),
+                stream: ToolStream::Stdout,
+                text: "one\ntwo\n".to_owned(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolExit {
+                call_id: "text-1".to_owned(),
+                code: Some(0),
+                duration_ms: 120,
+                truncated: false,
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "text-1".to_owned(),
+                name: "read_file".to_owned(),
+                ok: true,
+                preview: preview_file(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 3,
+                call_id: "text-2".to_owned(),
+                name: "write_file".to_owned(),
+                preview: write.clone(),
+            }],
+        },
+        StreamFrame::Approval {
             call_id: "text-2".to_owned(),
             name: "write_file".to_owned(),
-            preview: write.clone(),
-        }],
-    });
-    on_frame(StreamFrame::Approval {
-        call_id: "text-2".to_owned(),
-        name: "write_file".to_owned(),
-        preview: write,
-    });
-    on_frame(StreamFrame::Usage(RequestUsage {
-        usage: Some(bh_types::Usage {
-            input_tokens: 12_400,
-            output_tokens: 320,
-            ..bh_types::Usage::default()
-        }),
-        context_window: Some(200_000),
-    }));
-    on_frame(StreamFrame::Closed {
-        reason: CloseReason::Completed {
-            stop_reason: bh_types::StopReason::EndTurn,
+            preview: write,
         },
-    });
+        StreamFrame::Usage(RequestUsage {
+            usage: Some(bh_types::Usage {
+                input_tokens: 12_400,
+                output_tokens: 320,
+                ..bh_types::Usage::default()
+            }),
+            context_window: Some(200_000),
+        }),
+        StreamFrame::Closed {
+            reason: CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn,
+            },
+        },
+    ]
 }
-
 fn preview_file() -> ToolPreview {
     ToolPreview {
         title: "Read a.txt".to_owned(),

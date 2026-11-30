@@ -67,7 +67,7 @@ pub async fn send_prompt(
 ) -> Result<(), ErrorEnvelope> {
     #[cfg(feature = "preview")]
     if crate::preview::streams_turns() {
-        crate::preview::stream_turn(&prompt, &mut on_frame);
+        crate::preview::schedule_turn(&prompt, on_frame);
         return Ok(());
     }
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
