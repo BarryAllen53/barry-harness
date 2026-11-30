@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-30
+
 ### Added
 
 - The preview build supplies two sessions with stored history and a scripted turn that arrives frame by frame, so the transcript, tool cards, task chips and the context meter can be checked in a browser without the desktop app.
@@ -162,5 +164,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bh chat` command line for one-shot streaming chats with the Anthropic API.
 - `cargo xtask check` and `cargo xtask lint-comments` repository gates, CI on Windows and a release workflow for tagged versions.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.1.1
 [0.1.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.1.0
