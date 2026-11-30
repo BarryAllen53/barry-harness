@@ -20,6 +20,7 @@ mod session;
 mod sessions;
 mod tasks;
 mod todos;
+mod tool_text;
 mod turn;
 
 use std::process::ExitCode;

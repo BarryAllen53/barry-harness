@@ -186,6 +186,22 @@ fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> Sy
     SystemPrompt { segments }
 }
 
+fn turn_system_for(
+    settings: &Settings,
+    context: &ProjectContext,
+    tools: bool,
+    text_tools: bool,
+) -> SystemPrompt {
+    let mut system = turn_system(settings, context, tools || text_tools);
+    if text_tools {
+        system.segments.push(SystemSegment {
+            text: crate::tool_text::instructions(&bh_tools::builtins()),
+            stability: Stability::Static,
+        });
+    }
+    system
+}
+
 fn project_text(project: &ProjectContext, tools: bool) -> String {
     let (entry, readable) = match project {
         ProjectContext::Open(entry) => (entry, true),
@@ -250,7 +266,8 @@ pub async fn send_prompt(
     } else {
         agent::tools_for(true)
     };
-    let system = turn_system(&settings, &context, !tools.is_empty());
+    let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
+    let system = turn_system_for(&settings, &context, !tools.is_empty(), text_tools);
     tracing::info!(
         session = %session,
         project = ?project,
@@ -321,6 +338,7 @@ pub async fn send_prompt(
             store: store.as_ref(),
             tasks: Some(managed.tasks()),
             todos: Some(managed.todos()),
+            text_tools,
         };
         let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
         drop(agent);

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A provider that refuses native tools can still run them through text: when the tool flag is off and a project is open, the system prompt lists the tools and the fenced call format, the agent strips each ``tool`` block out of the answer, runs the call, and feeds the results back as fenced 	ool_result blocks. A block that is not valid JSON never runs and comes back as a tool error instead of prompting for approval.
 - A Tasks chip under the task list shows how many runs are going and opens them: id, tool or command name, state, size and a Stop button for a running one. It reads `tasks_list` when a turn ends or a session opens and stops through `task_stop`.
 - The model can start a command in the background with `task_background`: it needs approval like any shell call, returns a task id that outlives the turn, and streams into the task registry, where `task_output` and `task_stop` reach it. The eight-task limit and the deadline still apply.
 - A reply that failed or was cut off offers Try again, which resends the last prompt of that conversation with the files that went with it.

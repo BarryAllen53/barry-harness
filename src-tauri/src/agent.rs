@@ -2,8 +2,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
 use bh_types::{
-    ContentBlock, Message, Role, StopReason, TextBlock, ToolResultBlock, ToolResultPart, ToolSpec,
-    ToolUseBlock,
+    ContentBlock, JsonText, Message, Role, StopReason, TextBlock, ToolCallId, ToolResultBlock,
+    ToolResultPart, ToolSpec, ToolUseBlock,
     ipc::{CloseReason, StreamFrame, ToolDecision, ToolPreview, ToolStream, UiEvent},
 };
 use futures_util::future::BoxFuture;
@@ -78,6 +78,7 @@ pub struct Agent<'a> {
     pub store: Option<&'a AgentStore>,
     pub tasks: Option<std::sync::Arc<crate::tasks::Registry>>,
     pub todos: Option<&'a crate::todos::Todos>,
+    pub text_tools: bool,
 }
 
 pub struct AgentRun {
@@ -118,6 +119,8 @@ pub async fn run(
             async || renew().await,
         )
         .await;
+        let mut outcome = outcome;
+        apply_text_tools(agent, &mut outcome);
         let uses = tool_calls(&outcome.blocks);
         let assistant = Message {
             role: Role::Assistant,
@@ -164,6 +167,11 @@ pub async fn run(
         for (_, call) in &uses[results.len()..] {
             results.push(result(call, UNANSWERED_CALL, true));
         }
+        let results = if agent.text_tools {
+            text_tool_results(&results)
+        } else {
+            results
+        };
         let results = Message {
             role: Role::User,
             blocks: results,
@@ -452,6 +460,88 @@ fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
         }],
         is_error,
     })
+}
+
+fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun) {
+    if !agent.text_tools {
+        return;
+    }
+    let calls = take_text_calls(&mut outcome.blocks, &mut outcome.malformed);
+    if calls.is_empty() {
+        return;
+    }
+    outcome
+        .blocks
+        .extend(calls.into_iter().map(ContentBlock::ToolUse));
+    outcome.close = CloseReason::Completed {
+        stop_reason: StopReason::ToolUse,
+    };
+}
+
+fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
+    let entries: Vec<(String, bool, String)> = results
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some((
+                result.call_id.as_str().to_owned(),
+                !result.is_error,
+                result
+                    .content
+                    .iter()
+                    .map(|part| match part {
+                        ToolResultPart::Text { text } => text.as_str(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
+            _ => None,
+        })
+        .collect();
+    vec![ContentBlock::Text(TextBlock {
+        text: crate::tool_text::result_text(&entries),
+    })]
+}
+
+fn take_text_calls(
+    blocks: &mut [ContentBlock],
+    malformed: &mut Vec<ToolCallId>,
+) -> Vec<ToolUseBlock> {
+    let mut calls = Vec::new();
+    let mut next = 0_u8;
+    for block in blocks.iter_mut() {
+        let ContentBlock::Text(text) = block else {
+            continue;
+        };
+        let parsed = crate::tool_text::parse(&text.text);
+        text.text = parsed.text;
+        for call in parsed.calls {
+            next = next.saturating_add(1);
+            let Ok(arguments) = JsonText::new(call.arguments) else {
+                continue;
+            };
+            calls.push(ToolUseBlock {
+                call_id: ToolCallId::new(format!("text-{next}")),
+                name: call.name,
+                arguments,
+                provider_item_id: None,
+            });
+        }
+        for _ in parsed.malformed {
+            next = next.saturating_add(1);
+            let Ok(arguments) = JsonText::new("{}".to_owned()) else {
+                continue;
+            };
+            let call_id = ToolCallId::new(format!("text-{next}"));
+            malformed.push(call_id.clone());
+            calls.push(ToolUseBlock {
+                call_id,
+                name: "read_file".to_owned(),
+                arguments,
+                provider_item_id: None,
+            });
+        }
+    }
+    calls
 }
 
 fn tool_calls(blocks: &[ContentBlock]) -> Vec<(u32, ToolUseBlock)> {
@@ -791,6 +881,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            text_tools: false,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
@@ -834,6 +925,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            text_tools: false,
         };
         let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
         assert!(matches!(run.close, CloseReason::Cancelled));
