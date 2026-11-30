@@ -45,6 +45,7 @@ impl Workspace {
 pub struct Extensions {
     global: PathBuf,
     mcp: mcp::Manager,
+    synced: std::sync::atomic::AtomicBool,
 }
 
 impl Extensions {
@@ -52,6 +53,7 @@ impl Extensions {
         Self {
             global,
             mcp: mcp::Manager::new(),
+            synced: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -187,12 +189,22 @@ impl Extensions {
     }
 
     pub async fn mcp_sync(&self, servers: &[McpServerSpec], project: Option<&Path>) {
+        let budget = self.sync_budget();
         let start = self.mcp.sync(servers, project);
-        if tokio::time::timeout(mcp::SYNC_BUDGET, start).await.is_err() {
+        if tokio::time::timeout(budget, start).await.is_err() {
             tracing::warn!(
-                seconds = mcp::SYNC_BUDGET.as_secs(),
+                seconds = budget.as_secs(),
                 "the mcp servers did not finish starting within the budget"
             );
+        }
+    }
+
+    fn sync_budget(&self) -> std::time::Duration {
+        let first = !self.synced.swap(true, std::sync::atomic::Ordering::SeqCst);
+        if first {
+            mcp::COLD_SYNC_BUDGET
+        } else {
+            mcp::SYNC_BUDGET
         }
     }
 }
@@ -278,6 +290,13 @@ mod tests {
     #[test]
     fn a_missing_variable_is_refused() {
         assert!(expand("${BH_EXT_MISSING_VARIABLE}").is_err());
+    }
+
+    #[test]
+    fn the_first_sync_gets_the_longer_budget() {
+        let extensions = Extensions::new(std::env::temp_dir().join("bh-ext-budget"));
+        assert_eq!(extensions.sync_budget(), super::mcp::COLD_SYNC_BUDGET);
+        assert_eq!(extensions.sync_budget(), super::mcp::SYNC_BUDGET);
     }
 
     #[test]

@@ -91,3 +91,31 @@ async fn a_stopped_server_loses_its_tools() {
     assert_eq!(report.stopped, 1);
     assert!(manager.tools().await.is_empty());
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_batch_launcher_starts_the_server() {
+    let directory = std::env::temp_dir().join(format!("bh-ext-launcher-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let launcher = directory.join("fixture.cmd");
+    std::fs::write(
+        &launcher,
+        format!(
+            "@echo off\r\n\"{}\" %*\r\n",
+            env!("CARGO_BIN_EXE_mcp-fixture")
+        ),
+    )
+    .unwrap();
+    let mut spec = fixture();
+    spec.command = launcher.display().to_string();
+    let manager = Manager::new();
+    let report = manager.sync(&[spec], None).await;
+    assert_eq!(report.started, 1, "{report:?}");
+    let tools = manager.tools().await;
+    assert!(
+        tools.iter().any(|tool| tool.name == "mcp__fixture__echo"),
+        "{:?}",
+        tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
+    );
+    std::fs::remove_dir_all(directory).ok();
+}

@@ -39,8 +39,11 @@ pub struct Stdio {
 
 impl Stdio {
     pub fn spawn(spec: &McpServerSpec, cwd: Option<&Path>) -> Result<Self, ExtError> {
-        let mut command = Command::new(&spec.command);
+        let path = std::env::var_os("PATH");
+        let (program, leading) = program_and_leading_args(&spec.command, path.as_deref());
+        let mut command = Command::new(&program);
         command
+            .args(&leading)
             .args(&spec.args)
             .stdin(ProcessStdio::piped())
             .stdout(ProcessStdio::piped())
@@ -246,6 +249,44 @@ impl Drop for Stdio {
     }
 }
 
+#[cfg(windows)]
+fn program_and_leading_args(
+    command: &str,
+    path: Option<&std::ffi::OsStr>,
+) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
+    let Some(shim) = windows_shim(command, path) else {
+        return (command.into(), Vec::new());
+    };
+    ("cmd".into(), vec!["/C".into(), shim.into_os_string()])
+}
+
+#[cfg(not(windows))]
+fn program_and_leading_args(
+    command: &str,
+    _path: Option<&std::ffi::OsStr>,
+) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
+    (command.into(), Vec::new())
+}
+
+#[cfg(windows)]
+fn windows_shim(command: &str, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let candidate = Path::new(command);
+    if let Some(extension) = candidate.extension() {
+        let extension = extension.to_string_lossy().to_ascii_lowercase();
+        return matches!(extension.as_str(), "cmd" | "bat").then(|| candidate.to_path_buf());
+    }
+    let path = path?;
+    for directory in std::env::split_paths(path) {
+        for extension in ["exe", "cmd", "bat"] {
+            let probe = directory.join(format!("{command}.{extension}"));
+            if probe.is_file() {
+                return (extension != "exe").then_some(probe);
+            }
+        }
+    }
+    None
+}
+
 async fn write_line(stdin: &AsyncMutex<ChildStdin>, message: &Value) -> Result<(), ExtError> {
     let mut text = serde_json::to_string(message)
         .map_err(|error| ExtError::Protocol(format!("the request cannot be encoded: {error}")))?;
@@ -294,5 +335,52 @@ async fn handle(message: &Value, pending: &Mutex<PendingInner>, stdin: &AsyncMut
         .remove(&id);
     if let Some(sender) = sender {
         let _ = sender.send(result);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::program_and_leading_args;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("bh-ext-shim-{}-{name}", std::process::id()));
+        std::fs::remove_dir_all(&path).ok();
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_cmd_shim_is_run_through_cmd() {
+        let directory = scratch("found");
+        std::fs::write(directory.join("probe.cmd"), "@echo off\r\n").unwrap();
+        let (program, leading) = program_and_leading_args("probe", Some(directory.as_os_str()));
+        assert_eq!(program, OsString::from("cmd"));
+        assert_eq!(leading.len(), 2);
+        assert_eq!(leading[0], OsString::from("/C"));
+        assert!(leading[1].to_string_lossy().ends_with("probe.cmd"));
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn an_exe_is_left_to_the_command_runner() {
+        let directory = scratch("exe");
+        std::fs::write(directory.join("probe.exe"), b"not a real exe").unwrap();
+        let (program, leading) = program_and_leading_args("probe", Some(directory.as_os_str()));
+        assert_eq!(program, OsString::from("probe"));
+        assert_eq!(leading.len(), 0);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn an_absolute_batch_file_is_run_through_cmd() {
+        let directory = scratch("absolute");
+        let script = directory.join("probe.bat");
+        std::fs::write(&script, "@echo off\r\n").unwrap();
+        let (program, leading) = program_and_leading_args(&script.display().to_string(), None);
+        assert_eq!(program, OsString::from("cmd"));
+        assert_eq!(leading.len(), 2);
+        std::fs::remove_dir_all(directory).ok();
     }
 }

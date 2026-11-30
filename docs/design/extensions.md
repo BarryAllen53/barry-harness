@@ -45,12 +45,12 @@ Manager::call(exposed, arguments, cancel)
   render content blocks into one text result
 ```
 
-- stdio: the client spawns the command in the project folder, writes newline-delimited JSON to stdin, and reads stdout on a task that resolves request ids. The child is killed when the connection is dropped. stderr is logged and the last 2 KiB is kept for the error message.
+- stdio: the client spawns the command in the project folder, writes newline-delimited JSON to stdin, and reads stdout on a task that resolves request ids. The child is killed when the connection is dropped. stderr is logged and the last 2 KiB is kept for the error message. On Windows a `.cmd` or `.bat` launcher is resolved on `PATH` and run through `cmd.exe`, so a command like `npx` starts by name.
 - Streamable HTTP: one POST per message, `application/json` or `text/event-stream` in the answer, `mcp-session-id` remembered from the response headers. Redirects are not followed. A body over 8 MiB is refused.
 - The client speaks the legacy `initialize` handshake. When a server rejects it with an unsupported-version error, the connection switches to per-request `_meta` and skips the handshake.
 - `tools/list` follows `nextCursor` up to 20 pages. `tools/call` renders text blocks, marks images and audio as omitted, prints resource URIs, and caps the result at 100 KiB. A server `isError` result becomes a tool error with the text intact.
 - Cancellation sends `notifications/cancelled` with the request id and returns an error result; the turn keeps its own cancel handling.
-- A server that cannot start is recorded with its message and retried after 30 seconds. Starting is bounded by a 10 second budget for the whole sync, so a slow server cannot hold up a turn indefinitely. Servers start one after another inside that budget.
+- A server that cannot start is recorded with its message and retried after 30 seconds. Starting is bounded by a 30 second budget on the first sync and 10 seconds after that, so a cold package download gets room and a slow server cannot hold up later turns. Servers start one after another inside that budget.
 
 Tool names are `mcp__<server>__<tool>`, with every character outside `[A-Za-z0-9_]` replaced by `_`, cut to 64 characters, and a numeric suffix when two names collide. The alias map means dispatch never parses a name, and a name that is not in the map is treated as an unknown tool.
 

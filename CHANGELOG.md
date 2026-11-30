@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugin packages: a folder with a `plugin.json` that bundles skills, instruction files and MCP server definitions. Paths are checked against the plugin folder before any read, and a project plugin replaces a global one with the same name.
 - Project instructions: `AGENTS.md` is read from the global config folder, the project root and project subfolders up to six levels deep, and each file becomes a project segment of the system prompt. The caps are 32 files, 32 KiB per file and 96 KiB in total.
 - The Settings screen has an Extensions tab that lists instruction files, skills, plugins and MCP servers, with add, remove, enable and Sync servers. Two commands back it: `extensions_get` and `mcp_sync`.
+- On Windows an MCP launcher that is a `.cmd` or `.bat` file runs through `cmd.exe`, so a server command such as `npx` starts by name instead of failing to resolve.
+- The first MCP sync gets 30 seconds instead of 10, so a cold `npx` download still lists its tools on the first message.
 
 ## [0.1.1] - 2026-11-30
 
