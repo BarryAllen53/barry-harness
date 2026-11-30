@@ -737,7 +737,8 @@ mod tests {
         ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
     };
     use bh_types::{
-        Effort, ProviderKind, SystemPrompt, ToolCallId, ToolUseBlock, ipc::CloseReason,
+        ContentBlock, Effort, ProviderKind, SystemPrompt, TextBlock, ToolCallId, ToolUseBlock,
+        ipc::CloseReason,
     };
     use futures_util::{StreamExt, future::BoxFuture};
     use tokio_util::sync::CancellationToken;
@@ -897,6 +898,144 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct TextScripted {
+        replies: Vec<String>,
+        seen: std::sync::Mutex<Vec<ProviderRequest>>,
+    }
+
+    impl TextScripted {
+        fn new(replies: Vec<String>) -> Self {
+            Self {
+                replies,
+                seen: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn seen(&self) -> Vec<ProviderRequest> {
+            self.seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    impl Provider for TextScripted {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Anthropic
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                context_window: 1_000_000,
+                max_output_tokens: 8_000,
+                efforts: Vec::new(),
+                reasoning_display: Vec::new(),
+                tools: false,
+                parallel_tool_calls: false,
+                vision_input: false,
+                cache: CacheCapabilities {
+                    mode: CacheMode::ExplicitBreakpoints,
+                    max_breakpoints: 0,
+                    min_prefix_tokens: 0,
+                    ttls: Vec::new(),
+                    lookback_blocks: 0,
+                },
+                streaming_tool_args: false,
+            }
+        }
+
+        fn stream(
+            &self,
+            request: ProviderRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            let index = {
+                let mut seen = self
+                    .seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                seen.push(request);
+                seen.len() - 1
+            };
+            let text = self.replies.get(index).cloned().unwrap_or_default();
+            Box::pin(async move {
+                Ok(futures_util::stream::iter(vec![
+                    Ok(ProviderEvent::MessageStart {
+                        id: "msg".to_owned(),
+                        model: "model".to_owned(),
+                        usage: bh_types::Usage::default(),
+                    }),
+                    Ok(ProviderEvent::BlockDone {
+                        index: 0,
+                        block: ContentBlock::Text(TextBlock { text }),
+                    }),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ])
+                .boxed())
+            })
+        }
+    }
+
+    fn text_of(request: &ProviderRequest) -> String {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn a_text_tool_call_runs_and_its_result_reaches_the_next_request() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let provider = TextScripted::new(vec![
+            concat!(
+                "Reading the file.\n",
+                "```tool\n",
+                "{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n",
+                "```\n"
+            )
+            .to_owned(),
+            "It says one and two.".to_owned(),
+        ]);
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            text_tools: true,
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        assert!(matches!(
+            run.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn
+            }
+        ));
+        let seen = provider.seen();
+        assert_eq!(seen.len(), 2, "the loop asks again after the text call");
+        let first_turn = text_of(&seen[0]);
+        assert!(!first_turn.contains("```tool"), "{first_turn}");
+        let second = text_of(&seen[1]);
+        assert!(second.contains("```tool_result"), "{second}");
+        assert!(second.contains("\"ok\": true"), "{second}");
+        assert!(second.contains("one"), "{second}");
+        assert!(!second.contains("```tool\n"), "{second}");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]
