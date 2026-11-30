@@ -1,8 +1,7 @@
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
 use bh_types::ErrorCode;
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::{
     ToolContext, flag_arg,
@@ -160,48 +159,39 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
 }
 
 async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
-    let child = Command::new("git")
-        .args(argv)
-        .current_dir(context.root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_ASKPASS", "echo")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| {
-            ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("git could not start: {error}. Install Git and restart Barry."),
-            )
-        })?;
-    let outcome = tokio::select! {
-        () = context.cancel.cancelled() => {
-            return Err(ToolError::new(ErrorCode::Cancelled, "the git command was stopped"));
+    let captured = match crate::exec::run(
+        context,
+        "git",
+        argv,
+        &[
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_PAGER", "cat"),
+            ("GIT_ASKPASS", "echo"),
+        ],
+        TIMEOUT,
+    )
+    .await
+    {
+        Ok(captured) => captured,
+        Err(crate::exec::Failure::Start(message)) => {
+            return Err(ToolError::new(ErrorCode::ToolFailed, message));
         }
-        result = tokio::time::timeout(TIMEOUT, child.wait_with_output()) => result,
-    };
-    let output = match outcome {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+        Err(crate::exec::Failure::Stopped) => {
             return Err(ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("git failed: {error}"),
+                ErrorCode::Cancelled,
+                "the git command was stopped",
             ));
         }
-        Err(_) => {
+        Err(crate::exec::Failure::TimedOut) => {
             return Err(ToolError::new(
                 ErrorCode::ToolTimeout,
                 "git ran longer than 180 seconds and was stopped",
             ));
         }
     };
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let text = truncate(&text);
-    let code = output.status.code().unwrap_or(-1);
-    if output.status.success() {
+    let text = truncate(&captured.text);
+    let code = captured.code.unwrap_or(-1);
+    if code == 0 {
         let head = format!(
             "git {} (exit {code})",
             argv.first().map_or("", String::as_str)
@@ -221,7 +211,6 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
-
 fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {
     let valid = !value.is_empty()
         && value.len() <= 200
