@@ -119,7 +119,7 @@ pub fn SettingsView(
         let expected = changes.get_value();
         set_timeout(
             move || {
-                if changes.get_value() == expected {
+                if changes.try_get_value() == Some(expected) {
                     persist(draft, settings, message);
                 }
             },
