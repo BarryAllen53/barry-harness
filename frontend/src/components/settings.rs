@@ -79,6 +79,7 @@ pub fn SettingsView(
     let sign_in_url = RwSignal::new(String::new());
     let code = RwSignal::new(String::new());
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
+    let initial = draft.get_untracked();
     let providers = RwSignal::new(Vec::<ipc::ProviderInfo>::new());
     let provider_error = RwSignal::new(None::<String>);
     let new_id = RwSignal::new(String::new());
@@ -113,18 +114,36 @@ pub fn SettingsView(
     };
 
     let changes = StoredValue::new(0_u64);
+    let saved = StoredValue::new(initial.clone());
     Effect::new(move |_| {
-        let _ = draft.get();
+        let value = draft.get();
+        if saved.get_value() == value {
+            return;
+        }
         changes.update_value(|count| *count += 1);
         let expected = changes.get_value();
         set_timeout(
             move || {
                 if changes.try_get_value() == Some(expected) {
-                    persist(draft, settings, message);
+                    persist(draft, settings, message, saved);
                 }
             },
             std::time::Duration::from_millis(600),
         );
+    });
+    Effect::new(move |_| {
+        let Some(loaded) = settings.get() else {
+            return;
+        };
+        if loaded != draft.get_untracked() && draft.get_untracked() == saved.get_value() {
+            saved.update_value(|last| *last = loaded.clone());
+            draft.set(loaded);
+        }
+    });
+    on_cleanup(move || {
+        if saved.try_get_value().is_some() {
+            persist(draft, settings, message, saved);
+        }
     });
 
     let status_of = move |provider: &str| {
@@ -792,16 +811,25 @@ fn persist(
     draft: RwSignal<ipc::Settings>,
     settings: RwSignal<Option<ipc::Settings>>,
     message: RwSignal<Option<String>>,
+    saved: StoredValue<ipc::Settings>,
 ) {
-    let value = draft.get_untracked();
+    let Some(value) = draft.try_get_untracked() else {
+        return;
+    };
+    if saved.try_get_value().as_ref() == Some(&value) {
+        return;
+    }
+    saved.try_update_value(|last| last.clone_from(&value));
     spawn_local(async move {
         match ipc::settings_set(&value).await {
-            Ok(saved) => {
-                apply_font_scale(saved.font_scale);
-                settings.set(Some(saved));
-                message.set(Some("Settings saved.".to_owned()));
+            Ok(stored) => {
+                apply_font_scale(stored.font_scale);
+                settings.try_set(Some(stored));
+                message.try_set(Some("Settings saved.".to_owned()));
             }
-            Err(error) => message.set(Some(error.message)),
+            Err(error) => {
+                message.try_set(Some(error.message));
+            }
         }
     });
 }

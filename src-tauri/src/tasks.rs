@@ -99,19 +99,16 @@ impl Registry {
         let Some(path) = &self.path else {
             return;
         };
-        let sessions = {
-            let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut sessions: BTreeMap<String, Vec<TaskView>> = BTreeMap::new();
-            for (id, (owner, task)) in tasks.iter() {
-                sessions.entry(owner.clone()).or_default().push(TaskView {
-                    id: id.clone(),
-                    name: task.name.clone(),
-                    state: task.state,
-                    bytes: task.output.len(),
-                });
-            }
-            sessions
-        };
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sessions: BTreeMap<String, Vec<TaskView>> = BTreeMap::new();
+        for (id, (owner, task)) in tasks.iter() {
+            sessions.entry(owner.clone()).or_default().push(TaskView {
+                id: id.clone(),
+                name: task.name.clone(),
+                state: task.state,
+                bytes: task.output.len(),
+            });
+        }
         let Ok(text) = serde_json::to_string(&Stored { sessions }) else {
             return;
         };

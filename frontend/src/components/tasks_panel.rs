@@ -56,12 +56,13 @@ pub fn TasksPanel(
                             .map(|task| {
                                 let state = label(task.state);
                                 let is_running = task.state == TaskState::Running;
-                                let id = StoredValue::new(task.id.clone());
+                                let id = task.id;
+                                let stop_id = id.clone();
                                 let name = task.name.clone();
                                 let bytes = task.bytes;
                                 view! {
                                     <li class=format!("task-item {state}")>
-                                        <span class="task-id">{id.get_value()}</span>
+                                        <span class="task-id">{id}</span>
                                         <span class="task-name">{name}</span>
                                         <span class="task-state">{state}</span>
                                         <span class="task-bytes">{format!("{bytes} B")}</span>
@@ -71,7 +72,7 @@ pub fn TasksPanel(
                                                     <button
                                                         type="button"
                                                         class="button button-quiet"
-                                                        on:click=move |_| stop(id.get_value())
+                                                        on:click=move |_| stop(stop_id.clone())
                                                     >
                                                         "Stop"
                                                     </button>

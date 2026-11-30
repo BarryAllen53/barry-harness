@@ -369,15 +369,22 @@ pub fn App() -> impl IntoView {
     };
     refresh_sessions();
     let loads = StoredValue::new(0_u64);
+    let list_loads = StoredValue::new(0_u64);
     Effect::new(move |_| {
         if !chat.generating.get() {
             let session = active.get();
+            list_loads.update_value(|load| *load += 1);
+            let load = list_loads.get_value();
             spawn_local(async move {
                 if let Some(session) = session {
-                    if let Ok(list) = ipc::todos_list(&session).await {
+                    if let Ok(list) = ipc::todos_list(&session).await
+                        && list_loads.try_get_value() == Some(load)
+                    {
                         todos.set(list);
                     }
-                    if let Ok(list) = ipc::tasks_list(&session).await {
+                    if let Ok(list) = ipc::tasks_list(&session).await
+                        && list_loads.try_get_value() == Some(load)
+                    {
                         tasks.set(list);
                     }
                 }

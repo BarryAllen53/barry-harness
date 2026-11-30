@@ -415,6 +415,7 @@ textarea {
   body {
     block-size: auto;
     min-block-size: 100dvh;
+    overflow: visible;
   }
 
   .conversation {
@@ -1570,11 +1571,14 @@ p code {
 .task-item.failed .task-state {
   color: var(--color-danger);
 }
+
 .settings-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-5) 0;
+  max-inline-size: var(--layout-composer-max);
+  margin-inline: auto;
+  padding-block: var(--space-3) 0;
 }
 
 .settings-tabs [aria-selected="true"] {

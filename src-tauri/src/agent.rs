@@ -4,7 +4,9 @@ use bh_provider::{Provider, ProviderRequest};
 use bh_types::{
     ContentBlock, JsonText, Message, Role, StopReason, TextBlock, ToolCallId, ToolResultBlock,
     ToolResultPart, ToolSpec, ToolUseBlock,
-    ipc::{CloseReason, StreamFrame, ToolDecision, ToolPreview, ToolStream, UiEvent},
+    ipc::{
+        CloseReason, CompletedBlock, StreamFrame, ToolDecision, ToolPreview, ToolStream, UiEvent,
+    },
 };
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
@@ -120,7 +122,7 @@ pub async fn run(
         )
         .await;
         let mut outcome = outcome;
-        apply_text_tools(agent, &mut outcome);
+        apply_text_tools(agent, &mut outcome, sink);
         let uses = tool_calls(&outcome.blocks);
         let assistant = Message {
             role: Role::Assistant,
@@ -462,11 +464,28 @@ fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     })
 }
 
-fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun) {
-    if !agent.text_tools {
+fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl FrameSink) {
+    if !agent.text_tools
+        || !matches!(
+            outcome.close,
+            CloseReason::Completed {
+                stop_reason: StopReason::EndTurn
+            }
+        )
+    {
         return;
     }
-    let calls = take_text_calls(&mut outcome.blocks, &mut outcome.malformed);
+    let mut rewritten = Vec::new();
+    let calls = take_text_calls(&mut outcome.blocks, &mut outcome.malformed, &mut rewritten);
+    for (index, text) in rewritten {
+        let _ = emit(
+            sink,
+            UiEvent::BlockDone {
+                index,
+                block: CompletedBlock::Text { text },
+            },
+        );
+    }
     if calls.is_empty() {
         return;
     }
@@ -505,14 +524,18 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
 fn take_text_calls(
     blocks: &mut [ContentBlock],
     malformed: &mut Vec<ToolCallId>,
+    rewritten: &mut Vec<(u32, String)>,
 ) -> Vec<ToolUseBlock> {
     let mut calls = Vec::new();
     let mut next = 0_u8;
-    for block in blocks.iter_mut() {
+    for (index, block) in blocks.iter_mut().enumerate() {
         let ContentBlock::Text(text) = block else {
             continue;
         };
         let parsed = crate::tool_text::parse(&text.text);
+        if parsed.text != text.text {
+            rewritten.push((u32::try_from(index).unwrap_or(0), parsed.text.clone()));
+        }
         text.text = parsed.text;
         for call in parsed.calls {
             next = next.saturating_add(1);
@@ -738,7 +761,7 @@ mod tests {
     };
     use bh_types::{
         ContentBlock, Effort, ProviderKind, SystemPrompt, TextBlock, ToolCallId, ToolUseBlock,
-        ipc::CloseReason,
+        ipc::{CloseReason, CompletedBlock, StreamFrame, UiEvent},
     };
     use futures_util::{StreamExt, future::BoxFuture};
     use tokio_util::sync::CancellationToken;
@@ -792,6 +815,51 @@ mod tests {
 
     impl FrameSink for Silent {
         fn send(&self, _frame: bh_types::ipc::StreamFrame) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct Recording {
+        frames: std::sync::Mutex<Vec<StreamFrame>>,
+    }
+
+    impl Recording {
+        fn new() -> Self {
+            Self {
+                frames: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn texts(&self) -> Vec<String> {
+            let frames = self
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut texts = Vec::new();
+            for frame in frames.iter() {
+                let StreamFrame::Batch { events } = frame else {
+                    continue;
+                };
+                for event in events {
+                    if let UiEvent::BlockDone {
+                        block: CompletedBlock::Text { text },
+                        ..
+                    } = event
+                    {
+                        texts.push(text.clone());
+                    }
+                }
+            }
+            texts
+        }
+    }
+
+    impl FrameSink for Recording {
+        fn send(&self, frame: StreamFrame) -> Result<(), String> {
+            self.frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(frame);
             Ok(())
         }
     }
@@ -1019,7 +1087,8 @@ mod tests {
             todos: None,
             text_tools: true,
         };
-        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        let frames = Recording::new();
+        let run = run(&provider, request(), &agent, &frames, &renew()).await;
         assert!(matches!(
             run.close,
             CloseReason::Completed {
@@ -1030,11 +1099,73 @@ mod tests {
         assert_eq!(seen.len(), 2, "the loop asks again after the text call");
         let first_turn = text_of(&seen[0]);
         assert!(!first_turn.contains("```tool"), "{first_turn}");
+        assert!(
+            frames
+                .texts()
+                .iter()
+                .any(|text| text.trim() == "Reading the file."),
+            "the answer frame carries the block without the fence: {:?}",
+            frames.texts()
+        );
         let second = text_of(&seen[1]);
         assert!(second.contains("```tool_result"), "{second}");
         assert!(second.contains("\"ok\": true"), "{second}");
         assert!(second.contains("one"), "{second}");
         assert!(!second.contains("```tool\n"), "{second}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_text_tool_call_in_a_failed_reply_does_not_run() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let fence = "```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n```\n";
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |_| {
+                vec![
+                    Ok(text_event(0, fence)),
+                    Err(ProviderError::Stream {
+                        kind: "test".to_owned(),
+                        message: "the connection dropped".to_owned(),
+                    }),
+                ]
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            text_tools: true,
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        let text = run.messages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("```tool"), "{text}");
+        assert!(
+            run.messages.iter().all(|message| message
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, ContentBlock::ToolUse(_)))),
+            "a fenced call from an incomplete reply must not become a tool call"
+        );
         std::fs::remove_dir_all(root).ok();
     }
 
