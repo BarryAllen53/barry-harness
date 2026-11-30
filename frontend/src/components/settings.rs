@@ -19,6 +19,14 @@ const PROVIDERS: [(&str, &str); 4] = [
 
 const LOCAL_HUB_PROVIDER: &str = "antigravity";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Providers,
+    Instructions,
+    Appearance,
+    About,
+}
+
 const THEMES: [(&str, &str); 4] = [
     ("system", "System"),
     ("light", "Light"),
@@ -53,6 +61,7 @@ pub fn SettingsView(
     catalog: Catalog,
     on_close: Callback<()>,
 ) -> impl IntoView {
+    let tab = RwSignal::new(Tab::Providers);
     let message = RwSignal::new(None::<String>);
     let code_for = RwSignal::new(None::<String>);
     let sign_in_url = RwSignal::new(String::new());
@@ -91,19 +100,20 @@ pub fn SettingsView(
         });
     };
 
-    let save = move || {
-        let value = draft.get_untracked();
-        spawn_local(async move {
-            match ipc::settings_set(&value).await {
-                Ok(saved) => {
-                    apply_font_scale(saved.font_scale);
-                    settings.set(Some(saved));
-                    message.set(Some("Settings saved.".to_owned()));
+    let changes = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        let _ = draft.get();
+        changes.update_value(|count| *count += 1);
+        let expected = changes.get_value();
+        set_timeout(
+            move || {
+                if changes.get_value() == expected {
+                    persist(draft, settings, message);
                 }
-                Err(error) => message.set(Some(error.message)),
-            }
-        });
-    };
+            },
+            std::time::Duration::from_millis(600),
+        );
+    });
 
     let status_of = move |provider: &str| {
         statuses.with(|list| {
@@ -122,7 +132,46 @@ pub fn SettingsView(
                     <span>"Back to chat"</span>
                 </button>
             </div>
+            <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
+                    aria-selected=move || (tab.get() == Tab::Providers).to_string()
+                    on:click=move |_| tab.set(Tab::Providers)
+                >
+                    "Providers and accounts"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
+                    aria-selected=move || (tab.get() == Tab::Instructions).to_string()
+                    on:click=move |_| tab.set(Tab::Instructions)
+                >
+                    "Instructions"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
+                    aria-selected=move || (tab.get() == Tab::Appearance).to_string()
+                    on:click=move |_| tab.set(Tab::Appearance)
+                >
+                    "Appearance"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
+                    aria-selected=move || (tab.get() == Tab::About).to_string()
+                    on:click=move |_| tab.set(Tab::About)
+                >
+                    "Data and about"
+                </button>
+            </div>
             <div class="settings-body">
+            <Show when=move || tab.get() == Tab::Instructions>
                 <fieldset class="settings-group">
                     <legend>"Instructions"</legend>
                     <label class="field">
@@ -137,7 +186,9 @@ pub fn SettingsView(
                         ></textarea>
                     </label>
                 </fieldset>
+            </Show>
 
+            <Show when=move || tab.get() == Tab::Providers>
                 <fieldset class="settings-group">
                     <legend>"Accounts"</legend>
                     {PROVIDERS
@@ -616,7 +667,9 @@ pub fn SettingsView(
                         </div>
                     </details>
                 </fieldset>
+            </Show>
 
+            <Show when=move || tab.get() == Tab::Appearance>
                 <fieldset class="settings-group">
                     <legend>"Appearance"</legend>
                     <label class="field">
@@ -653,12 +706,27 @@ pub fn SettingsView(
                         </select>
                     </label>
                 </fieldset>
+            </Show>
+
+            <Show when=move || tab.get() == Tab::About>
+                <section class="settings-group" aria-label="Data and about">
+                    <h2 class="screen-title">"Data and about"</h2>
+                    <p class="settings-note">"Settings, sessions, the task list and the task records live in %APPDATA%\\BarryHarness. Model lists are cached there for seven days."</p>
+                    <p class="settings-note">"Barry Harness 0.1.0, MIT license."</p>
+                </section>
+            </Show>
 
                 <div class="settings-actions">
-                    <button type="button" class="button button-primary" on:click=move |_| save()>
-                        "Save settings"
-                    </button>
-                    {move || message.get().map(|text| view! { <p class="settings-message" role="status">{text}</p> })}
+                    {move || {
+                        message
+                            .get()
+                            .map(|text| {
+                                view! { <p class="settings-message" role="status">{text}</p> }
+                            })
+                    }}
+                    <p class="settings-note">
+                        "Every change is saved a moment after you stop typing."
+                    </p>
                 </div>
             </div>
         </section>
@@ -670,4 +738,22 @@ pub fn apply_font_scale(scale: f32) {
         let percent = (scale.clamp(0.8, 1.6) * 100.0).round();
         let _ = root.set_attribute("style", &format!("font-size: {percent}%"));
     }
+}
+
+fn persist(
+    draft: RwSignal<ipc::Settings>,
+    settings: RwSignal<Option<ipc::Settings>>,
+    message: RwSignal<Option<String>>,
+) {
+    let value = draft.get_untracked();
+    spawn_local(async move {
+        match ipc::settings_set(&value).await {
+            Ok(saved) => {
+                apply_font_scale(saved.font_scale);
+                settings.set(Some(saved));
+                message.set(Some("Settings saved.".to_owned()));
+            }
+            Err(error) => message.set(Some(error.message)),
+        }
+    });
 }

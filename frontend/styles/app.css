@@ -1559,3 +1559,14 @@ p code {
 .task-item.failed .task-state {
   color: var(--color-danger);
 }
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) 0;
+}
+
+.settings-tabs [aria-selected="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
