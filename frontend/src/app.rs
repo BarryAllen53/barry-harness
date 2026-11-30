@@ -253,6 +253,7 @@ pub fn App() -> impl IntoView {
     let sessions = RwSignal::new(Vec::<ipc::SessionSummary>::new());
     let active = RwSignal::new(None::<String>);
     let session_project = RwSignal::new(None::<String>);
+    let missing = RwSignal::new(None::<String>);
     spawn_local(async move {
         match ipc::settings_get().await {
             Ok(loaded) => {
@@ -308,6 +309,7 @@ pub fn App() -> impl IntoView {
                 }
                 chat.leave();
                 session_project.set(None);
+                missing.set(None);
                 loads.update_value(|load| *load += 1);
                 let load = loads.get_value();
                 spawn_local(async move {
@@ -318,6 +320,7 @@ pub fn App() -> impl IntoView {
                     chat.loading.set(false);
                     match loaded {
                         Ok(view) => {
+                            missing.set(None);
                             session_project.set(view.project.clone());
                             hydrate(chat, &view.messages);
                         }
@@ -326,11 +329,7 @@ pub fn App() -> impl IntoView {
                                 "conversation could not be loaded: {}",
                                 error.message
                             );
-                            if let Ok(view) = ipc::session_new(None).await {
-                                router::redirect(route, Route::Conversation(view.id));
-                            } else {
-                                router::redirect(route, Route::Root);
-                            }
+                            missing.set(Some(id.clone()));
                         }
                     }
                 });
@@ -468,50 +467,79 @@ pub fn App() -> impl IntoView {
                         />
                     }
                     .into_any(),
-                    _ => view! {
+                    _ => {
+                        let start_new = Callback::new(move |()| {
+                            spawn_local(async move {
+                                if let Ok(view) = ipc::session_new(None).await {
+                                    router::redirect(route, Route::Conversation(view.id));
+                                } else {
+                                    router::redirect(route, Route::Root);
+                                }
+                            });
+                        });
+                        view! {
                         <main id="main" class="chat">
                             <h1 class="chat-title" tabindex="-1">
                                 {session_title}
                             </h1>
-                            <ProjectBar
-                                settings=settings
-                                projects=projects
-                                session=active
-                                project=session_project
-                                route=route
-                            />
-                            <ConversationView entries=chat.entries session=active />
-                            <ComposerToolbar
-                                settings=settings
-                                catalog=catalog
-                                on_open_settings=Callback::new(move |()| open_settings())
-                            />
-                            <Composer
-                                generating=chat.generating.into()
-                                loading=chat.loading.into()
-                                input=input
-                                on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
-                                    let accepted = chat.send(active.get_untracked(), text, attachments);
-                                    if accepted {
-                                        focus_input();
-                                    } else {
+                            <Show
+                                when=move || missing.get().is_none()
+                                fallback=move || view! {
+                                    <section class="empty-state" role="status">
+                                        <Icon name=IconName::LogoMark />
+                                        <p class="empty-state-title">"This conversation is not here"</p>
+                                        <p>"It was deleted, or the file that held it cannot be read. Start a new conversation or open another one from the list."</p>
+                                        <button
+                                            type="button"
+                                            class="button"
+                                            on:click=move |_| start_new.run(())
+                                        >
+                                            "Start a new conversation"
+                                        </button>
+                                    </section>
+                                }
+                            >
+                                <ProjectBar
+                                    settings=settings
+                                    projects=projects
+                                    session=active
+                                    project=session_project
+                                    route=route
+                                />
+                                <ConversationView entries=chat.entries session=active />
+                                <ComposerToolbar
+                                    settings=settings
+                                    catalog=catalog
+                                    on_open_settings=Callback::new(move |()| open_settings())
+                                />
+                                <Composer
+                                    generating=chat.generating.into()
+                                    loading=chat.loading.into()
+                                    input=input
+                                    on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        let accepted = chat.send(active.get_untracked(), text, attachments);
+                                        if accepted {
+                                            focus_input();
+                                        } else {
+                                            chat.announcements.say(
+                                                "Open a conversation first, or wait for the current response.",
+                                                Urgency::Terminal,
+                                            );
+                                        }
+                                        accepted
+                                    })
+                                    on_stop=Callback::new(move |()| stop())
+                                    on_blocked=Callback::new(move |()| {
                                         chat.announcements.say(
-                                            "Open a conversation first, or wait for the current response.",
+                                            "Still generating. Press Control+Period to stop.",
                                             Urgency::Terminal,
                                         );
-                                    }
-                                    accepted
-                                })
-                                on_stop=Callback::new(move |()| stop())
-                                on_blocked=Callback::new(move |()| {
-                                    chat.announcements.say(
-                                        "Still generating. Press Control+Period to stop.",
-                                        Urgency::Terminal,
-                                    );
-                                    focus_input();
-                                })
-                            />
+                                        focus_input();
+                                    })
+                                />
+                            </Show>
                         </main>
+                        }
                     }
                     .into_any(),
                 }}

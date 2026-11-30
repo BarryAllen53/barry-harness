@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A link to a conversation that is no longer in the store shows a panel that says so, with a button to start a new one, instead of quietly creating a session and changing the address under the reader.
 - The path guard rejects a `\\?\Volume{...}` root whose GUID is malformed, before anything touches the filesystem.
 - A project is now bound to the open session when it is added, and a session without a project adopts the active project when it loads or when its next message is sent. The folder reaches the model in the system prompt instead of the model answering that it sees no project.
 - The system prompt names the session's project on every turn, including providers that report no tool support (OpenAI, Gemini, the compatible gateways and Antigravity) and the "No tools" permission mode. Without tools only the project name is sent; the folder, which can contain the Windows account name, is sent only when tools are on. The name is clipped to 120 characters and the folder to 400. Before, the project line was only sent next to the tool guidance, so on those providers a new session could not say which project it was in. A session without a project says "No project is open for this session" and points to the Project bar; a project whose folder is gone is named as unreadable. Git branch and remote are not included: the branch changes as the model works and would break the prompt cache, and a remote URL can carry a token.
