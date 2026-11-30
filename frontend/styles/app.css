@@ -1471,3 +1471,27 @@ textarea {
   color: var(--color-text-muted);
   text-decoration: line-through;
 }
+.markdown-list {
+  margin-block: var(--space-2);
+  padding-inline-start: var(--space-4);
+}
+
+.markdown-code {
+  margin-block: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+  overflow: auto;
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+  white-space: pre;
+}
+
+.markdown-list code,
+p code {
+  padding: 0 0.2em;
+  border-radius: 4px;
+  background: var(--color-sunken);
+  font-family: var(--font-code);
+  font-size: 0.95em;
+}

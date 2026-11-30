@@ -266,7 +266,7 @@ fn render_step(
             let text = state
                 .with(|current| current.view.text_at(index))
                 .unwrap_or_default();
-            view! { <p>{text}</p> }.into_any()
+            crate::logic::markdown::view(&text)
         }
         Step::Tool(key) => match state.with(|current| current.view.tool_at(&key)) {
             Some(line) => {
