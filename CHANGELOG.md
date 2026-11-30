@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A model the catalog marks as unable to call tools now says so under the controls and leaves the Permissions control switched off, instead of offering a setting that would do nothing.
 - The chat screen leads with the message box: Send and Stop share the spot beside it, and the controls follow underneath in this order: attachment, model, Effort, Permissions, and a More disclosure holding Shell and Auto deps. The header gains a Sessions button that hides or shows the rail, and the context meter sits under the controls.
 - OpenAI and OpenAI-compatible providers report `tools: true` for the model families known to take tool calls (gpt-4, gpt-5, gpt-3.5, chatgpt-4, o3, o4) and `false` for everything else, so the chat and responses routes now run the tool loop. Gemini and Cloud Code already carried the full arc.
 - Antigravity goes through the same catalog registry as every other provider, so its models are saved to `catalog-cache.json` under one stable key, shown as stale after a restart, and `provider_status` carries its state: `ok` with the hub's models, or `error` with a sentence asking to start the hub.

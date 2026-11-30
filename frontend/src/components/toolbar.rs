@@ -65,6 +65,15 @@ pub fn ComposerToolbar(
 ) -> impl IntoView {
     let models = catalog.models;
     let notice = RwSignal::new(None::<String>);
+    let tool_less = move || {
+        let current = settings.get_untracked()?;
+        let tools = models.with(|list| {
+            list.iter()
+                .find(|model| model.provider == current.provider && model.id == current.model)
+                .and_then(|model| model.tools)
+        });
+        (tools == Some(false)).then(|| current.model.clone())
+    };
     let effort = move || {
         settings.with(|current| {
             current
@@ -144,6 +153,7 @@ pub fn ComposerToolbar(
                 <span>"Permissions"</span>
                 <select
                     prop:value=permission
+                    prop:disabled=move || tool_less().is_some()
                     on:change=move |event| {
                         let value = event_target_value(&event);
                         persist(settings, notice, move |current| current.permission_mode = value);
@@ -184,6 +194,16 @@ pub fn ComposerToolbar(
                     <span>"Auto deps"</span>
                 </label>
             </details>
+            {move || {
+                tool_less()
+                    .map(|_| {
+                        view! {
+                            <p class="toolbar-note" role="note">
+                                "This model cannot call tools, so Permissions stays off. Pick a model the catalog marks for tools to read or change the project's files."
+                            </p>
+                        }
+                    })
+            }}
             <p class="toolbar-notice" role="status">
                 {move || notice.get().unwrap_or_default()}
             </p>
