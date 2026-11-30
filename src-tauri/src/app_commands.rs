@@ -40,6 +40,25 @@ mod tests {
     use super::APP_COMMANDS;
 
     #[test]
+    fn every_command_is_registered_in_the_generate_handler() {
+        let source = include_str!("main.rs");
+        let start = source
+            .find("generate_handler![")
+            .expect("main.rs registers the handler list");
+        let end = source[start..]
+            .find("])")
+            .map(|offset| start + offset)
+            .expect("the handler list closes");
+        let block = &source[start..end];
+        for command in APP_COMMANDS {
+            assert!(
+                block.contains(command),
+                "{command} is not in generate_handler! in main.rs"
+            );
+        }
+    }
+
+    #[test]
     fn every_command_has_a_permission_in_the_main_capability() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/main.json");
         let text = std::fs::read_to_string(path).expect("the capability file is readable");
