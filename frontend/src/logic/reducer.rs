@@ -5,7 +5,7 @@ use bh_types::ipc::{
     ToolPreview, ToolStream, UiEvent,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockKind {
     Text,
     Reasoning,
@@ -28,7 +28,7 @@ pub enum ToolState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    Text(u32),
+    Text(u64),
     Tool(String),
 }
 
@@ -42,6 +42,7 @@ fn step_rank(step: &Step) -> u8 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolLine {
     pub index: u32,
+    pub seq: u64,
     pub call_id: String,
     pub name: String,
     pub preview: ToolPreview,
@@ -72,10 +73,6 @@ fn append_bounded(target: &mut String, text: &str) {
     target.drain(..cut);
 }
 
-fn tool_key(index: u32, call_id: &str) -> String {
-    format!("{index}:{call_id}")
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalCard {
     pub call_id: String,
@@ -85,9 +82,11 @@ pub struct ApprovalCard {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnView {
-    blocks: BTreeMap<u32, BlockBuffer>,
+    blocks: BTreeMap<u64, BlockBuffer>,
     tools: BTreeMap<String, ToolLine>,
     order: Vec<String>,
+    next_seq: u64,
+    open: BTreeMap<(BlockKind, u32), u64>,
     approvals: Vec<ApprovalCard>,
     outcome: Option<CloseReason>,
     usage: Option<RequestUsage>,
@@ -184,15 +183,15 @@ impl TurnView {
     }
 
     pub fn steps(&self) -> Vec<Step> {
-        let mut steps: Vec<(u32, Step)> = Vec::new();
-        for (index, block) in &self.blocks {
+        let mut steps: Vec<(u64, Step)> = Vec::new();
+        for (seq, block) in &self.blocks {
             if block.kind == BlockKind::Text && !block.text.trim().is_empty() {
-                steps.push((*index, Step::Text(*index)));
+                steps.push((*seq, Step::Text(*seq)));
             }
         }
         for key in &self.order {
             if let Some(line) = self.tools.get(key) {
-                steps.push((line.index, Step::Tool(key.clone())));
+                steps.push((line.seq, Step::Tool(key.clone())));
             }
         }
         steps.sort_by(|left, right| {
@@ -203,7 +202,7 @@ impl TurnView {
         steps.into_iter().map(|(_, step)| step).collect()
     }
 
-    pub fn text_at(&self, index: u32) -> Option<String> {
+    pub fn text_at(&self, index: u64) -> Option<String> {
         self.blocks
             .get(&index)
             .filter(|block| block.kind == BlockKind::Text)
@@ -223,16 +222,37 @@ impl TurnView {
             .join("\n\n")
     }
 
+    fn take_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_seq
+    }
+
+    fn running_line(&self, index: u32, call_id: &str) -> Option<String> {
+        self.order
+            .iter()
+            .rev()
+            .find(|key| {
+                self.tools.get(*key).is_some_and(|line| {
+                    line.index == index
+                        && line.call_id == call_id
+                        && line.state == ToolState::Running
+                })
+            })
+            .cloned()
+    }
+
     fn note_tool_start(&mut self, index: u32, call_id: &str, name: &str) {
-        let key = tool_key(index, call_id);
-        if self.tools.contains_key(&key) {
+        if self.running_line(index, call_id).is_some() {
             return;
         }
+        let seq = self.take_seq();
+        let key = seq.to_string();
         self.order.push(key.clone());
         self.tools.insert(
             key,
             ToolLine {
                 index,
+                seq,
                 call_id: call_id.to_owned(),
                 name: name.to_owned(),
                 preview: ToolPreview::default(),
@@ -245,7 +265,10 @@ impl TurnView {
     }
 
     fn set_tool_preview(&mut self, index: u32, call_id: &str, preview: &ToolPreview) {
-        let Some(line) = self.tools.get_mut(&tool_key(index, call_id)) else {
+        let Some(key) = self.running_line(index, call_id) else {
+            return;
+        };
+        let Some(line) = self.tools.get_mut(&key) else {
             return;
         };
         if *preview != ToolPreview::default() {
@@ -260,29 +283,47 @@ impl TurnView {
         preview: &ToolPreview,
         state: ToolState,
     ) {
-        let mut matched = false;
-        for line in self.tools.values_mut() {
-            if line.call_id != call_id {
-                continue;
+        let running = self
+            .order
+            .iter()
+            .rev()
+            .find(|key| {
+                self.tools
+                    .get(*key)
+                    .is_some_and(|line| line.call_id == call_id && line.state == ToolState::Running)
+            })
+            .cloned();
+        let any = running.or_else(|| {
+            self.order
+                .iter()
+                .rev()
+                .find(|key| {
+                    self.tools
+                        .get(*key)
+                        .is_some_and(|line| line.call_id == call_id)
+                })
+                .cloned()
+        });
+        if let Some(key) = any {
+            if let Some(line) = self.tools.get_mut(&key) {
+                if !name.is_empty() {
+                    name.clone_into(&mut line.name);
+                }
+                line.state = state;
+                if *preview != ToolPreview::default() {
+                    line.preview = preview.clone();
+                }
             }
-            matched = true;
-            if !name.is_empty() {
-                name.clone_into(&mut line.name);
-            }
-            line.state = state;
-            if *preview != ToolPreview::default() {
-                line.preview = preview.clone();
-            }
-        }
-        if matched {
             return;
         }
-        let key = tool_key(0, call_id);
+        let seq = self.take_seq();
+        let key = seq.to_string();
         self.order.push(key.clone());
         self.tools.insert(
             key,
             ToolLine {
                 index: 0,
+                seq,
                 call_id: call_id.to_owned(),
                 name: name.to_owned(),
                 preview: preview.clone(),
@@ -293,7 +334,6 @@ impl TurnView {
             },
         );
     }
-
     fn apply_event(&mut self, event: UiEvent, applied: &mut Applied) {
         match event {
             UiEvent::TextDelta { index, text } => self.append(index, BlockKind::Text, &text),
@@ -376,8 +416,12 @@ impl TurnView {
     }
 
     fn insert_block(&mut self, index: u32, kind: BlockKind, text: String) {
+        let seq = self
+            .open
+            .remove(&(kind, index))
+            .unwrap_or_else(|| self.take_seq());
         self.blocks.insert(
-            index,
+            seq,
             BlockBuffer {
                 kind,
                 text,
@@ -387,7 +431,14 @@ impl TurnView {
     }
 
     fn append(&mut self, index: u32, kind: BlockKind, text: &str) {
-        let block = self.blocks.entry(index).or_insert_with(|| BlockBuffer {
+        let seq = if let Some(seq) = self.open.get(&(kind, index)).copied() {
+            seq
+        } else {
+            let seq = self.take_seq();
+            self.open.insert((kind, index), seq);
+            seq
+        };
+        let block = self.blocks.entry(seq).or_insert_with(|| BlockBuffer {
             kind,
             text: String::new(),
             done: false,
@@ -480,9 +531,9 @@ mod tests {
             view.steps(),
             vec![
                 super::Step::Text(1),
-                super::Step::Tool("2:a".to_owned()),
+                super::Step::Tool("2".to_owned()),
                 super::Step::Text(3),
-                super::Step::Tool("4:b".to_owned()),
+                super::Step::Tool("4".to_owned()),
             ]
         );
     }
@@ -519,6 +570,61 @@ mod tests {
         assert_eq!(lines[1].index, 3);
         assert_eq!(lines[1].name, "list_dir");
         assert_eq!(lines[1].state, ToolState::Running);
+    }
+
+    #[test]
+    fn a_second_iteration_keeps_its_text_below_the_first_ones_tools() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::BlockDone {
+                    index: 0,
+                    block: super::CompletedBlock::Text {
+                        text: "I will edit the file.".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "c1".to_owned(),
+                    name: "edit_file".to_owned(),
+                    preview: preview("Edit a.txt"),
+                },
+                UiEvent::ToolResult {
+                    call_id: "c1".to_owned(),
+                    name: "edit_file".to_owned(),
+                    ok: false,
+                    preview: preview("Edit a.txt"),
+                },
+            ],
+        });
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::BlockDone {
+                    index: 0,
+                    block: super::CompletedBlock::Text {
+                        text: "The file is edited.".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    preview: preview("Read a.txt"),
+                },
+            ],
+        });
+        let steps = view.steps();
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        assert_eq!(steps[0], super::Step::Text(1));
+        assert_eq!(steps[1], super::Step::Tool("2".to_owned()));
+        assert_eq!(steps[2], super::Step::Text(3));
+        assert_eq!(steps[3], super::Step::Tool("4".to_owned()));
+        assert_eq!(
+            view.text_at(1).as_deref(),
+            Some("I will edit the file."),
+            "the first iteration text survives"
+        );
+        assert_eq!(view.text_at(3).as_deref(), Some("The file is edited."));
     }
 
     #[test]

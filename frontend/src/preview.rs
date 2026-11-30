@@ -61,6 +61,25 @@ pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) 
 
 fn frames(prompt: &str) -> Vec<StreamFrame> {
     let text = format!("Read `a.txt` for \"{prompt}\".\n\n- **done** in three lines");
+    let mut frames = first_pass(&text);
+    frames.extend(second_pass());
+    frames.push(StreamFrame::Usage(RequestUsage {
+        usage: Some(bh_types::Usage {
+            input_tokens: 12_400,
+            output_tokens: 320,
+            ..bh_types::Usage::default()
+        }),
+        context_window: Some(200_000),
+    }));
+    frames.push(StreamFrame::Closed {
+        reason: CloseReason::Completed {
+            stop_reason: bh_types::StopReason::EndTurn,
+        },
+    });
+    frames
+}
+
+fn first_pass(text: &str) -> Vec<StreamFrame> {
     let write = ToolPreview {
         title: "Write b.txt".to_owned(),
         path: Some("b.txt".to_owned()),
@@ -70,13 +89,15 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
         StreamFrame::Batch {
             events: vec![UiEvent::TextDelta {
                 index: 1,
-                text: text.clone(),
+                text: text.to_owned(),
             }],
         },
         StreamFrame::Batch {
             events: vec![UiEvent::BlockDone {
                 index: 1,
-                block: CompletedBlock::Text { text },
+                block: CompletedBlock::Text {
+                    text: text.to_owned(),
+                },
             }],
         },
         StreamFrame::Batch {
@@ -123,18 +144,40 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
             name: "write_file".to_owned(),
             preview: write,
         },
-        StreamFrame::Usage(RequestUsage {
-            usage: Some(bh_types::Usage {
-                input_tokens: 12_400,
-                output_tokens: 320,
-                ..bh_types::Usage::default()
-            }),
-            context_window: Some(200_000),
-        }),
-        StreamFrame::Closed {
-            reason: CloseReason::Completed {
-                stop_reason: bh_types::StopReason::EndTurn,
-            },
+    ]
+}
+
+fn second_pass() -> Vec<StreamFrame> {
+    vec![
+        StreamFrame::Batch {
+            events: vec![UiEvent::TextDelta {
+                index: 0,
+                text: "Second pass: writing the summary.".to_owned(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::BlockDone {
+                index: 0,
+                block: CompletedBlock::Text {
+                    text: "Second pass: writing the summary.".to_owned(),
+                },
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 1,
+                call_id: "text-3".to_owned(),
+                name: "read_file".to_owned(),
+                preview: preview_file(),
+            }],
+        },
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "text-3".to_owned(),
+                name: "read_file".to_owned(),
+                ok: true,
+                preview: preview_file(),
+            }],
         },
     ]
 }

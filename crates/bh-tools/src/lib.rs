@@ -407,8 +407,10 @@ pub(crate) fn flag_arg(args: &Value, key: &str) -> bool {
 }
 
 pub(crate) fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).map_or_else(
-        |_| path.display().to_string(),
+    let path = crate::guard::plain(path);
+    let root = crate::guard::plain(root);
+    path.strip_prefix(&root).map_or_else(
+        |_| path.display().to_string().replace('\\', "/"),
         |relative| relative.to_string_lossy().replace('\\', "/"),
     )
 }
@@ -469,6 +471,33 @@ mod tests {
         let error = resolve(&root, "missing/../../escape.txt").unwrap_err();
         assert_ne!(error.code, ErrorCode::ToolInvalidInput);
         assert!(error.code == ErrorCode::PolicyDenied || error.code == ErrorCode::InvalidRequest);
+        clean(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_absolute_path_without_the_verbatim_prefix_resolves_inside_the_project() {
+        let root = scratch();
+        let folder = root.join("a folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("file.txt"), "one").unwrap();
+        let plain_root = crate::guard::plain(&root);
+        let absolute = plain_root.join("a folder").join("file.txt");
+        let resolved = resolve(&root, &absolute.display().to_string()).unwrap();
+        assert!(resolved.ends_with("file.txt"), "{resolved:?}");
+        assert!(!resolved.to_string_lossy().contains("\\\\?\\"));
+        assert!(resolve(&root, "../file.txt").is_err());
+        clean(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_relative_shown_path_drops_the_verbatim_prefix() {
+        let root = scratch();
+        let folder = root.join("a folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let shown = super::relative(&root, &folder.join("file.txt"));
+        assert_eq!(shown, "a folder/file.txt");
         clean(&root);
     }
 
@@ -547,7 +576,7 @@ mod tests {
             "{}/notes.md",
             root.display().to_string().to_uppercase().replace('\\', "/")
         );
-        let expected = root.canonicalize().unwrap().join("notes.md");
+        let expected = crate::guard::plain(&root.canonicalize().unwrap()).join("notes.md");
         let resolved = resolve(&root, &spelled).unwrap();
         assert!(
             resolved
@@ -561,7 +590,9 @@ mod tests {
     fn a_path_inside_the_root_resolves() {
         let root = scratch();
         std::fs::create_dir_all(root.join("notes")).unwrap();
-        let expected = root.canonicalize().unwrap().join("notes").join("today.md");
+        let expected = crate::guard::plain(&root.canonicalize().unwrap())
+            .join("notes")
+            .join("today.md");
         assert_eq!(resolve(&root, "notes/today.md").unwrap(), expected);
         clean(&root);
     }

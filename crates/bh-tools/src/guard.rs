@@ -61,14 +61,40 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ToolError> {
             format!("{raw} goes through a link that points outside this computer"),
         ));
     }
-    let resolved = resolve_allow_missing(&joined)?;
-    if !resolved.starts_with(&root) {
+    let resolved = plain(&resolve_allow_missing(&joined)?);
+    if !resolved.starts_with(plain(&root)) {
         return Err(ToolError::new(
             ErrorCode::PolicyDenied,
             format!("{raw} points outside the project folder"),
         ));
     }
     Ok(resolved)
+}
+
+pub(crate) fn plain(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_path_buf();
+    };
+    match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => {
+            let mut plain = PathBuf::from(format!("{}:\\", drive as char));
+            plain.extend(components);
+            plain
+        }
+        Prefix::VerbatimUNC(server, share) => {
+            let mut plain = PathBuf::from(format!(
+                "\\\\{}\\{}",
+                server.to_string_lossy(),
+                share.to_string_lossy()
+            ));
+            plain.extend(components);
+            plain
+        }
+        _ => path.to_path_buf(),
+    }
 }
 
 fn names_another_volume(root: &Path, candidate: &Path) -> bool {
