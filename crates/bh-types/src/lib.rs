@@ -2,6 +2,7 @@ mod error;
 mod ids;
 pub mod ipc;
 mod json_text;
+mod mcp;
 mod message;
 mod model;
 mod prompt;
@@ -12,6 +13,10 @@ mod usage;
 pub use error::{ErrorCode, UserAction};
 pub use ids::ToolCallId;
 pub use json_text::{InvalidJson, JsonText};
+pub use mcp::{
+    DEFAULT_TIMEOUT_MS, MAX_MCP_SERVERS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, McpServerSpec,
+    McpTransport, McpVar, is_server_id, sanitized_mcp_servers,
+};
 pub use message::{
     ContentBlock, ImageBlock, Message, ReasoningBlock, Role, TextBlock, ToolResultBlock,
     ToolResultPart, ToolUseBlock,

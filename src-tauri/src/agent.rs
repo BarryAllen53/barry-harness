@@ -80,6 +80,7 @@ pub struct Agent<'a> {
     pub store: Option<&'a AgentStore>,
     pub tasks: Option<std::sync::Arc<crate::tasks::Registry>>,
     pub todos: Option<&'a crate::todos::Todos>,
+    pub extensions: Option<&'a bh_ext::Extensions>,
     pub text_tools: bool,
 }
 
@@ -220,6 +221,9 @@ async fn execute_call(
     }
     if call.name == "todo_write" {
         return todo_call(agent, index, call, sink);
+    }
+    if let Some(kind) = extension_kind(agent, &call.name).await {
+        return extension_call(agent, kind, index, call, sink).await;
     }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
@@ -377,7 +381,11 @@ async fn decide(
     if agent.permission == PermissionMode::Deny {
         return Some(ToolDecision::Deny);
     }
-    if bh_tools::is_read_only(&call.name) {
+    if bh_tools::is_read_only(&call.name)
+        || agent
+            .extensions
+            .is_some_and(|extensions| extensions.is_read_only(&call.name))
+    {
         return Some(ToolDecision::Allow);
     }
     if agent.permission == PermissionMode::Allow {
@@ -621,6 +629,156 @@ fn record(agent: &Agent<'_>, message: &Message) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtensionKind {
+    Skill,
+    Mcp,
+}
+
+async fn extension_kind(agent: &Agent<'_>, name: &str) -> Option<ExtensionKind> {
+    let extensions = agent.extensions?;
+    if bh_ext::Extensions::is_skill_tool(name) {
+        return Some(ExtensionKind::Skill);
+    }
+    if !name.starts_with(bh_ext::mcp::TOOL_PREFIX) {
+        return None;
+    }
+    extensions
+        .mcp()
+        .knows(name)
+        .await
+        .then_some(ExtensionKind::Mcp)
+}
+
+async fn extension_call(
+    agent: &Agent<'_>,
+    kind: ExtensionKind,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let Some(extensions) = agent.extensions else {
+        return CallOutcome::Result(result(
+            call,
+            "extensions are not available in this window",
+            true,
+        ));
+    };
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let Some(preview) = extension_preview(extensions, kind, call, &args).await else {
+        return CallOutcome::Result(result(
+            call,
+            "that server tool is no longer available. Sync the servers in Settings and try again.",
+            true,
+        ));
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if decision == ToolDecision::AllowSession {
+        agent.approvals.allow(agent.session, &call.name);
+    }
+    let started = std::time::Instant::now();
+    let (content, is_error) = if decision == ToolDecision::Deny {
+        ("the operator denied this tool call".to_owned(), true)
+    } else {
+        run_extension(agent, extensions, kind, call, &args).await
+    };
+    tracing::info!(
+        tool = %call.name,
+        ok = !is_error,
+        elapsed_ms = started.elapsed().as_millis(),
+        "extension tool finished"
+    );
+    let mut preview = preview;
+    if preview.note.is_none() && !content.trim().is_empty() {
+        preview.note = Some(excerpt(&content, 1200));
+    }
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result(call, &content, is_error))
+}
+
+async fn extension_preview(
+    extensions: &bh_ext::Extensions,
+    kind: ExtensionKind,
+    call: &ToolUseBlock,
+    args: &serde_json::Value,
+) -> Option<ToolPreview> {
+    match kind {
+        ExtensionKind::Skill => {
+            let name = args
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            Some(ToolPreview {
+                title: format!("Read the {name} skill"),
+                ..ToolPreview::default()
+            })
+        }
+        ExtensionKind::Mcp => {
+            extensions
+                .mcp()
+                .preview(&call.name, call.arguments.as_str())
+                .await
+        }
+    }
+}
+
+async fn run_extension(
+    agent: &Agent<'_>,
+    extensions: &bh_ext::Extensions,
+    kind: ExtensionKind,
+    call: &ToolUseBlock,
+    args: &serde_json::Value,
+) -> (String, bool) {
+    match kind {
+        ExtensionKind::Skill => {
+            let name = args
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if name.is_empty() {
+                return ("the skill tool needs a name".to_owned(), true);
+            }
+            match extensions.read_skill(agent.project, &name) {
+                Ok(text) => (text, false),
+                Err(message) => (message, true),
+            }
+        }
+        ExtensionKind::Mcp => match extensions.mcp().call(&call.name, args, &agent.cancel).await {
+            Some(Ok(outcome)) => outcome,
+            Some(Err(error)) => (
+                format!("{}: {error}", bh_types::ErrorCode::McpUnavailable.as_str()),
+                true,
+            ),
+            None => ("that server tool is no longer available".to_owned(), true),
+        },
+    }
+}
+
 fn role_name(role: Role) -> &'static str {
     match role {
         Role::User => "user",
@@ -786,7 +944,9 @@ mod tests {
     use futures_util::{StreamExt, future::BoxFuture};
     use tokio_util::sync::CancellationToken;
 
-    use super::{Agent, AgentRun, PermissionMode, Renew, run};
+    use super::{
+        Agent, AgentRun, CallOutcome, ExtensionKind, PermissionMode, Renew, extension_call, run,
+    };
     use crate::approvals::Approvals;
     use crate::turn::FrameSink;
 
@@ -1002,6 +1162,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: false,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
@@ -1137,6 +1298,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: true,
         };
         let frames = Recording::new();
@@ -1196,6 +1358,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: true,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
@@ -1247,6 +1410,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: false,
         };
         let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
@@ -1322,6 +1486,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: false,
         };
         let frames = Recording::new();
@@ -1373,6 +1538,7 @@ mod tests {
             store: None,
             tasks: None,
             todos: None,
+            extensions: None,
             text_tools: false,
         };
         let frames = Recording::new();
@@ -1479,5 +1645,61 @@ mod tests {
         assert_eq!(calls, 1);
         assert!(matches!(run.close, CloseReason::Failed { .. }));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn the_skill_tool_reads_the_body_without_asking() {
+        let directory = std::env::temp_dir().join(format!("bh-app-skill-{}", std::process::id()));
+        std::fs::remove_dir_all(&directory).ok();
+        std::fs::create_dir_all(directory.join(".barry").join("skills").join("demo")).unwrap();
+        std::fs::write(
+            directory
+                .join(".barry")
+                .join("skills")
+                .join("demo")
+                .join("SKILL.md"),
+            "---\nname: demo\ndescription: does a thing\n---\nFollow these steps.\n",
+        )
+        .unwrap();
+        let extensions = bh_ext::Extensions::new(directory.join("config"));
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&directory),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: Some(&extensions),
+            text_tools: false,
+        };
+        let call = ToolUseBlock {
+            call_id: ToolCallId::new("c1"),
+            name: "skill".to_owned(),
+            arguments: bh_types::JsonText::new(r#"{"name":"demo"}"#.to_owned()).unwrap(),
+            provider_item_id: None,
+        };
+        let frames = Recording::new();
+        let outcome = extension_call(&agent, ExtensionKind::Skill, 0, &call, &frames).await;
+        let CallOutcome::Result(ContentBlock::ToolResult(block)) = outcome else {
+            panic!("the skill tool did not return a tool result");
+        };
+        assert!(!block.is_error);
+        let text: String = block
+            .content
+            .iter()
+            .map(|part| {
+                let bh_types::ToolResultPart::Text { text } = part;
+                text.as_str()
+            })
+            .collect();
+        assert!(text.contains("Follow these steps."));
+        assert!(!text.contains("description:"));
+        assert_eq!(frames.approvals(), 0);
+        std::fs::remove_dir_all(directory).ok();
     }
 }

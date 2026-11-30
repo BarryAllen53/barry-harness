@@ -1,0 +1,79 @@
+# Extensions: MCP, skills, plugins and AGENTS.md
+
+`crates/bh-ext` adds four surfaces to a turn without compiling new tools in: MCP servers, skills, plugin packages and project instruction files. `src-tauri` holds one `Extensions` value in `AppState`, merges what it finds into the tool list and the system prompt of every turn, and exposes two commands for the Settings screen.
+
+## Where things are read from
+
+Discovery runs on every turn, so a changed file is visible on the next message. A project switch changes the project roots and leaves nothing behind from the previous one.
+
+| Surface | Global | Project | Notes |
+| --- | --- | --- | --- |
+| AGENTS.md | `%APPDATA%\BarryHarness\AGENTS.md` | `<project>\AGENTS.md` and subfolders | Depth 6, `.git`, `node_modules`, `target`, `dist`, `build` and `.barry` are skipped. |
+| Skills | `%APPDATA%\BarryHarness\skills` | `<project>\.barry\skills`, `<project>\skills` | A folder with `SKILL.md`, or a single `.md` file. |
+| Plugins | `%APPDATA%\BarryHarness\plugins` | `<project>\.barry\plugins` | A folder with `plugin.json`. |
+| MCP servers | `settings.json` and plugin manifests | same | A plugin server whose id repeats one from settings is skipped. |
+
+A project skill or plugin replaces a global one with the same name. MCP servers are the exception: settings win, and a plugin server keeps a non-repeating id.
+
+Caps: 32 AGENTS.md files of 32 KiB each and 96 KiB in total, 200 skills with a 500 character description and a 200 KiB body, 32 plugins, 32 MCP servers with at most 500 tools each.
+
+## AGENTS.md and the system prompt
+
+Each file becomes a `SystemSegment` with `Stability::Project`. The segment text starts with the path and its scope, so a nested file says which folder it applies to. A file over the limit is cut at the last newline that fits and the segment says it was cut.
+
+Skills add one more project segment: a list of `- name: description` entries with an instruction to read the body through the `skill` tool. The body stays out of the prompt until the model asks for it.
+
+Segment order is static settings, the tool guidance, the extension guidance, the project segment, then the extension project segments. `bh-anthropic::plan_cache` puts the cache breakpoint after the last `Project` segment, so a changed project file invalidates that suffix and nothing before it.
+
+## The `skill` tool
+
+`skill` takes `{ "name": "<skill name>" }`. It is read only, so it runs without an approval card. An unknown name comes back as a tool error that lists the installed names.
+
+## MCP client
+
+Two transports share one request path:
+
+```text
+Manager::sync(specs, cwd)
+  start changed or new servers, stop removed ones
+  initialize -> notifications/initialized -> tools/list (cursor pages)
+  keep ToolSpec per remote tool, alias map exposed -> (server, tool)
+
+Manager::call(exposed, arguments, cancel)
+  look up the alias, clone the connection handle, release the lock
+  tools/call with the spec timeout
+  render content blocks into one text result
+```
+
+- stdio: the client spawns the command in the project folder, writes newline-delimited JSON to stdin, and reads stdout on a task that resolves request ids. The child is killed when the connection is dropped. stderr is logged and the last 2 KiB is kept for the error message.
+- Streamable HTTP: one POST per message, `application/json` or `text/event-stream` in the answer, `mcp-session-id` remembered from the response headers. Redirects are not followed. A body over 8 MiB is refused.
+- The client speaks the legacy `initialize` handshake. When a server rejects it with an unsupported-version error, the connection switches to per-request `_meta` and skips the handshake.
+- `tools/list` follows `nextCursor` up to 20 pages. `tools/call` renders text blocks, marks images and audio as omitted, prints resource URIs, and caps the result at 100 KiB. A server `isError` result becomes a tool error with the text intact.
+- Cancellation sends `notifications/cancelled` with the request id and returns an error result; the turn keeps its own cancel handling.
+- A server that cannot start is recorded with its message and retried after 30 seconds. Starting is bounded by a 10 second budget for the whole sync, so a slow server cannot hold up a turn indefinitely. Servers start one after another inside that budget.
+
+Tool names are `mcp__<server>__<tool>`, with every character outside `[A-Za-z0-9_]` replaced by `_`, cut to 64 characters, and a numeric suffix when two names collide. The alias map means dispatch never parses a name, and a name that is not in the map is treated as an unknown tool.
+
+## Approval and trust
+
+Tool definitions, arguments and results from a server are untrusted text. They never reach a shell or a path. An MCP call goes through the same approval card as a shell command and shows the server, the tool and the arguments. The skill tool is the only extension tool treated as read only. In `allow` mode every tool runs without asking; in `deny` mode no tool runs.
+
+Plugins do not carry executable code. A manifest names skill folders, instruction files and MCP server definitions, and every path is canonicalized and checked against the plugin folder before it is read. A manifest that fails validation is kept in the list with its reason and contributes nothing.
+
+## Settings and commands
+
+`settings.json` gains `mcp_servers`, validated on load and save with the same rules the UI applies: lowercase ids, http or https urls, header and environment names that are valid tokens, no control characters, a timeout between 1 and 600 seconds. Header and environment values may contain `${NAME}`; the client reads the variable at connect time and refuses the server when it is unset, so a token can stay out of the file.
+
+Two commands back the Extensions tab:
+
+| Command | Purpose |
+| --- | --- |
+| `extensions_get` | Lists instruction files, skills, plugins and servers with live status. Starts nothing. |
+| `mcp_sync` | Starts and stops servers to match settings plus plugin manifests, then returns the same view. |
+
+## Known gaps
+
+- The 2026-07-28 metadata branch is covered by unit tests only; no real server speaks it here yet.
+- MCP resources, prompts, sampling and server-initiated requests are not implemented. A server request gets a method-not-found answer.
+- Servers start one at a time within the sync budget, so the first slow server delays the rest.
+- The Sync button resolves the project from the active project in settings; a turn always uses the project bound to its session.

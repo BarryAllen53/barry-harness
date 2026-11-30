@@ -237,6 +237,7 @@ dependencies = [
  "bh-auth",
  "bh-compat",
  "bh-config",
+ "bh-ext",
  "bh-gemini",
  "bh-openai",
  "bh-provider",
@@ -309,6 +310,21 @@ dependencies = [
  "bh-types",
  "serde",
  "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "bh-ext"
+version = "0.1.1"
+dependencies = [
+ "bh-provider",
+ "bh-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bh_types::ProviderSpec;
+use bh_types::{McpServerSpec, ProviderSpec, sanitized_mcp_servers};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 pub const VERSION: u32 = 1;
@@ -57,6 +57,12 @@ pub struct Settings {
     pub enabled_providers: Vec<String>,
     #[serde(default, deserialize_with = "lenient_list")]
     pub disabled_providers: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mcp_servers: Vec<McpServerSpec>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -79,6 +85,7 @@ impl Default for Settings {
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
+            mcp_servers: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -98,6 +105,11 @@ impl Settings {
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
+        let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
+        for (index, reason) in refused {
+            tracing::warn!(index, %reason, "dropping an mcp server entry");
+        }
+        self.mcp_servers = servers;
         if !self.defines_provider(&self.provider) {
             tracing::warn!("the selected provider is not defined, falling back to the default");
             DEFAULT_PROVIDER.clone_into(&mut self.provider);
@@ -338,6 +350,8 @@ fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
+    use bh_types::{McpServerSpec, McpTransport};
+
     use super::{Config, ProjectEntry, Refused, Settings};
 
     fn scratch(name: &str) -> PathBuf {
@@ -528,6 +542,54 @@ mod tests {
             Config::open_at(path).settings().enabled_providers,
             vec!["opencode".to_owned()]
         );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_broken_mcp_server_entry_is_dropped_and_the_rest_stay() {
+        let directory = scratch("mcp-broken");
+        let path = directory.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"provider":"anthropic","model":"m","effort":"high","system_prompt":"",
+                "font_scale":1.0,"theme":"system","permission_mode":"ask",
+                "mcp_servers":[
+                {"id":"docs","command":"node","args":["server.js"]},
+                {"id":"Bad Id","command":"node"},
+                {"id":"remote","transport":"http","url":"https://example.test/mcp"},
+                {"id":"docs","command":"node"}
+            ]}"#,
+        )
+        .unwrap();
+        let servers = Config::open_at(path).settings().mcp_servers.clone();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].id, "docs");
+        assert_eq!(servers[1].id, "remote");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn the_mcp_servers_survive_a_save_and_a_reload() {
+        let directory = scratch("mcp-round-trip");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let mut settings = Settings::default();
+        settings.mcp_servers.push(McpServerSpec {
+            id: "docs".to_owned(),
+            name: "Docs".to_owned(),
+            transport: McpTransport::Stdio,
+            command: "node".to_owned(),
+            args: vec!["server.js".to_owned()],
+            env: Vec::new(),
+            url: String::new(),
+            headers: Vec::new(),
+            enabled: true,
+            timeout_ms: 30_000,
+        });
+        config.replace(settings).unwrap();
+        let reopened = Config::open_at(path).settings().mcp_servers.clone();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].args, vec!["server.js".to_owned()]);
         std::fs::remove_dir_all(directory).ok();
     }
 }

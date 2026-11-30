@@ -12,6 +12,7 @@ mod commands;
 #[cfg(test)]
 mod conformance_tests;
 mod errors;
+mod extensions;
 mod guard;
 mod logging;
 mod maintenance;
@@ -66,6 +67,8 @@ fn main() -> ExitCode {
             commands::send_prompt,
             commands::cancel_turn,
             commands::tool_decide,
+            extensions::extensions_get,
+            extensions::mcp_sync,
             tasks::tasks_list,
             tasks::task_output,
             tasks::task_stop,

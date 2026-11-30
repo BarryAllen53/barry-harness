@@ -1,0 +1,298 @@
+use std::{
+    collections::HashMap,
+    path::Path,
+    process::Stdio as ProcessStdio,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use bh_types::McpServerSpec;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::{Mutex as AsyncMutex, oneshot},
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::ExtError;
+
+use super::wire;
+
+const MAX_STDERR_TAIL: usize = 2_000;
+const CANCEL_NOTICE_TIMEOUT: Duration = Duration::from_secs(1);
+
+type PendingInner = HashMap<u64, oneshot::Sender<Result<Value, ExtError>>>;
+type Pending = Arc<Mutex<PendingInner>>;
+
+pub struct Stdio {
+    child: Child,
+    stdin: Arc<AsyncMutex<ChildStdin>>,
+    pending: Pending,
+    next: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    stderr: Arc<Mutex<String>>,
+}
+
+impl Stdio {
+    pub fn spawn(spec: &McpServerSpec, cwd: Option<&Path>) -> Result<Self, ExtError> {
+        let mut command = Command::new(&spec.command);
+        command
+            .args(&spec.args)
+            .stdin(ProcessStdio::piped())
+            .stdout(ProcessStdio::piped())
+            .stderr(ProcessStdio::piped())
+            .kill_on_drop(true);
+        for variable in &spec.env {
+            command.env(&variable.name, crate::expand(&variable.value)?);
+        }
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            ExtError::Unavailable(format!("{} could not start: {error}", spec.command))
+        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ExtError::Transport("the server has no stdin".to_owned()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ExtError::Transport("the server has no stdout".to_owned()))?;
+        let stderr = child.stderr.take();
+        let stdin = Arc::new(AsyncMutex::new(stdin));
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+
+        let reader_stdin = Arc::clone(&stdin);
+        let reader_pending = Arc::clone(&pending);
+        let reader_alive = Arc::clone(&alive);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        match serde_json::from_str::<Value>(&line) {
+                            Ok(message) => {
+                                handle(&message, &reader_pending, &reader_stdin).await;
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "an mcp server wrote a line that is not json");
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%error, "an mcp server stream ended with an error");
+                        break;
+                    }
+                }
+            }
+            reader_alive.store(false, Ordering::SeqCst);
+            let waiting: Vec<oneshot::Sender<Result<Value, ExtError>>> = {
+                let mut waiting = reader_pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                waiting.drain().map(|(_, sender)| sender).collect()
+            };
+            for sender in waiting {
+                let _ = sender.send(Err(ExtError::Unavailable(
+                    "the server closed the connection".to_owned(),
+                )));
+            }
+        });
+
+        if let Some(stderr) = stderr {
+            let tail = Arc::clone(&stderr_tail);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::debug!(line = %line, "an mcp server wrote to stderr");
+                    let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                    tail.push_str(&line);
+                    tail.push('\n');
+                    if tail.len() > MAX_STDERR_TAIL {
+                        let mut start = tail.len() - MAX_STDERR_TAIL;
+                        while !tail.is_char_boundary(start) {
+                            start += 1;
+                        }
+                        tail.drain(..start);
+                    }
+                }
+            });
+        }
+
+        Ok(Self {
+            child,
+            stdin,
+            pending,
+            next: Arc::new(AtomicU64::new(1)),
+            alive,
+            stderr: stderr_tail,
+        })
+    }
+
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ExtError> {
+        self.request_or_cancel(method, params, timeout, None).await
+    }
+
+    pub async fn request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExtError> {
+        self.request_or_cancel(method, params, timeout, Some(cancel))
+            .await
+    }
+
+    async fn request_or_cancel(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Value, ExtError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(self.closed());
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, sender);
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let stdin = Arc::clone(&self.stdin);
+        let attempt = async {
+            write_line(&stdin, &message).await?;
+            match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(self.closed()),
+            }
+        };
+        let bounded = async {
+            match tokio::time::timeout(timeout, attempt).await {
+                Ok(result) => result,
+                Err(_) => Err(ExtError::Timeout(format!(
+                    "{method} took longer than {} seconds",
+                    timeout.as_secs()
+                ))),
+            }
+        };
+        let outcome = match cancel {
+            Some(cancel) => tokio::select! {
+                outcome = bounded => outcome,
+                () = cancel.cancelled() => Err(ExtError::Cancelled),
+            },
+            None => bounded.await,
+        };
+        if outcome.is_err() {
+            self.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+        }
+        if matches!(outcome, Err(ExtError::Cancelled)) {
+            let notice = wire::cancelled(id);
+            let sent = write_line(&self.stdin, &notice);
+            let _ = tokio::time::timeout(CANCEL_NOTICE_TIMEOUT, sent).await;
+        }
+        outcome
+    }
+
+    pub async fn notify(&self, message: Value) -> Result<(), ExtError> {
+        write_line(&self.stdin, &message).await
+    }
+
+    fn closed(&self) -> ExtError {
+        let tail = self
+            .stderr
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .trim()
+            .to_owned();
+        if tail.is_empty() {
+            ExtError::Unavailable("the server is no longer running".to_owned())
+        } else {
+            ExtError::Unavailable(format!("the server is no longer running: {tail}"))
+        }
+    }
+}
+
+impl Drop for Stdio {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let _ = self.child.start_kill();
+    }
+}
+
+async fn write_line(stdin: &AsyncMutex<ChildStdin>, message: &Value) -> Result<(), ExtError> {
+    let mut text = serde_json::to_string(message)
+        .map_err(|error| ExtError::Protocol(format!("the request cannot be encoded: {error}")))?;
+    text.push('\n');
+    let mut stdin = stdin.lock().await;
+    stdin.write_all(text.as_bytes()).await.map_err(|error| {
+        ExtError::Transport(format!("the server cannot be written to: {error}"))
+    })?;
+    stdin
+        .flush()
+        .await
+        .map_err(|error| ExtError::Transport(format!("the server cannot be written to: {error}")))
+}
+
+async fn handle(message: &Value, pending: &Mutex<PendingInner>, stdin: &AsyncMutex<ChildStdin>) {
+    let Some(id) = message.get("id").and_then(Value::as_u64) else {
+        if message.get("method").is_some() {
+            tracing::debug!("an mcp server sent a notification");
+        }
+        return;
+    };
+    if message.get("method").is_some() {
+        let response = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": "this client only answers tool calls"
+            }
+        });
+        let _ = write_line(stdin, &response).await;
+        return;
+    }
+    let result = if let Some((code, message, data)) = wire::error_of(message) {
+        Err(ExtError::Rpc {
+            code,
+            message,
+            data,
+        })
+    } else {
+        Ok(message.get("result").cloned().unwrap_or(Value::Null))
+    };
+    let sender = pending
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&id);
+    if let Some(sender) = sender {
+        let _ = sender.send(result);
+    }
+}

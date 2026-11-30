@@ -304,6 +304,8 @@ pub struct Settings {
     pub enabled_providers: Vec<String>,
     #[serde(default)]
     pub disabled_providers: Vec<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -425,6 +427,7 @@ impl Default for Settings {
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -460,6 +463,90 @@ impl SignInOutcome {
 
 pub async fn settings_get() -> Result<Settings, ErrorEnvelope> {
     invoke_value("settings_get", &()).await
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionView {
+    pub label: String,
+    pub chars: usize,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillView {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginView {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub source: String,
+    pub skills: usize,
+    pub instructions: usize,
+    pub servers: usize,
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub tools: usize,
+    pub error: Option<String>,
+}
+
+impl ServerView {
+    pub fn label(&self) -> String {
+        if self.name == self.id {
+            self.id.clone()
+        } else {
+            format!("{} ({})", self.name, self.id)
+        }
+    }
+
+    pub fn state(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.clone();
+        }
+        if !self.enabled {
+            return "Turned off".to_owned();
+        }
+        if self.running {
+            let tools = if self.tools == 1 { "tool" } else { "tools" };
+            return format!("Running, {} {tools}", self.tools);
+        }
+        "Not started yet".to_owned()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionsView {
+    pub global: String,
+    pub instructions: Vec<InstructionView>,
+    pub skills: Vec<SkillView>,
+    pub plugins: Vec<PluginView>,
+    pub servers: Vec<ServerView>,
+}
+
+pub async fn extensions_get(project: Option<&str>) -> Result<ExtensionsView, ErrorEnvelope> {
+    invoke_value("extensions_get", &serde_json::json!({ "project": project })).await
+}
+
+pub async fn mcp_sync() -> Result<ExtensionsView, ErrorEnvelope> {
+    invoke_value("mcp_sync", &()).await
 }
 
 pub async fn settings_set(

@@ -1,0 +1,451 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use bh_types::{McpServerSpec, McpTransport, ToolOrigin, ToolSpec, ipc::ToolPreview};
+use serde_json::{Value, json, value::RawValue};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::ExtError;
+
+use super::{http::Http, stdio::Stdio, wire};
+
+const MAX_NAME: usize = 64;
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+const PREVIEW_CHARS: usize = 400;
+pub const TOOL_PREFIX: &str = "mcp__";
+
+pub struct Manager {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    running: HashMap<String, Running>,
+    failed: HashMap<String, (String, Instant)>,
+    aliases: HashMap<String, (String, String)>,
+}
+
+struct Running {
+    spec: McpServerSpec,
+    client: Arc<Connection>,
+    tools: Vec<ToolSpec>,
+}
+
+struct Connection {
+    kind: Kind,
+    modern: AtomicBool,
+}
+
+enum Kind {
+    Stdio(Stdio),
+    Http(Http),
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerStatus {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub tools: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SyncReport {
+    pub started: usize,
+    pub stopped: usize,
+    pub failed: usize,
+}
+
+impl Connection {
+    fn stdio(stdio: Stdio) -> Self {
+        Self {
+            kind: Kind::Stdio(stdio),
+            modern: AtomicBool::new(false),
+        }
+    }
+
+    fn http(http: Http) -> Self {
+        Self {
+            kind: Kind::Http(http),
+            modern: AtomicBool::new(false),
+        }
+    }
+
+    fn make_modern(&self) {
+        self.modern.store(true, Ordering::SeqCst);
+    }
+
+    fn modern(&self) -> bool {
+        self.modern.load(Ordering::SeqCst)
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ExtError> {
+        let params = if self.modern() {
+            wire::with_meta(params)
+        } else {
+            params
+        };
+        match &self.kind {
+            Kind::Stdio(stdio) => stdio.request(method, params, timeout).await,
+            Kind::Http(http) => http.request(method, params).await,
+        }
+    }
+
+    async fn request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExtError> {
+        let params = if self.modern() {
+            wire::with_meta(params)
+        } else {
+            params
+        };
+        match &self.kind {
+            Kind::Stdio(stdio) => {
+                stdio
+                    .request_cancellable(method, params, timeout, cancel)
+                    .await
+            }
+            Kind::Http(http) => http.request_cancellable(method, params, cancel).await,
+        }
+    }
+
+    async fn notify(&self, message: Value) -> Result<(), ExtError> {
+        match &self.kind {
+            Kind::Stdio(stdio) => stdio.notify(message).await,
+            Kind::Http(http) => http.notify(&message).await,
+        }
+    }
+}
+
+impl Manager {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    pub async fn sync(&self, specs: &[McpServerSpec], cwd: Option<&Path>) -> SyncReport {
+        let wanted: Vec<McpServerSpec> =
+            specs.iter().filter(|spec| spec.enabled).cloned().collect();
+        let mut report = SyncReport::default();
+        let mut starting: Vec<McpServerSpec> = Vec::new();
+        {
+            let mut inner = self.inner.lock().await;
+            let stale: Vec<String> = inner
+                .running
+                .iter()
+                .filter(|(id, running)| {
+                    !wanted
+                        .iter()
+                        .any(|spec| spec.id == **id && spec == &running.spec)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in stale {
+                if inner.running.remove(&id).is_some() {
+                    report.stopped += 1;
+                }
+                inner.aliases.retain(|_, (server, _)| server != &id);
+                inner.failed.remove(&id);
+            }
+            for spec in &wanted {
+                if inner.running.contains_key(&spec.id) {
+                    inner.failed.remove(&spec.id);
+                    continue;
+                }
+                if inner
+                    .failed
+                    .get(&spec.id)
+                    .is_some_and(|(_, at)| at.elapsed() < RETRY_AFTER)
+                {
+                    continue;
+                }
+                starting.push(spec.clone());
+            }
+        }
+        for spec in &starting {
+            let connected = connect(spec, cwd).await;
+            let mut inner = self.inner.lock().await;
+            if inner.running.contains_key(&spec.id) {
+                continue;
+            }
+            match connected {
+                Ok((connection, tools)) => {
+                    let mut taken: HashSet<String> = inner.aliases.keys().cloned().collect();
+                    let mut specs_for_server = Vec::new();
+                    for tool in tools.into_iter().take(wire::MAX_TOOLS) {
+                        let exposed = expose(&spec.id, &tool.name, &mut taken);
+                        let schema = RawValue::from_string(tool.schema.to_string())
+                            .expect("a json schema round trips through serde_json");
+                        specs_for_server.push(ToolSpec {
+                            name: exposed.clone(),
+                            description: if tool.description.is_empty() {
+                                format!("{} from the {} server", tool.name, spec.id)
+                            } else {
+                                tool.description
+                            },
+                            input_schema: schema,
+                            origin: ToolOrigin::Mcp {
+                                server: spec.id.clone(),
+                            },
+                        });
+                        inner.aliases.insert(exposed, (spec.id.clone(), tool.name));
+                    }
+                    inner.running.insert(
+                        spec.id.clone(),
+                        Running {
+                            spec: spec.clone(),
+                            client: Arc::new(connection),
+                            tools: specs_for_server,
+                        },
+                    );
+                    inner.failed.remove(&spec.id);
+                    report.started += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(server = %spec.id, %error, "an mcp server did not start");
+                    inner
+                        .failed
+                        .insert(spec.id.clone(), (error.to_string(), Instant::now()));
+                    report.failed += 1;
+                }
+            }
+        }
+        report
+    }
+
+    pub async fn knows(&self, exposed: &str) -> bool {
+        self.inner.lock().await.aliases.contains_key(exposed)
+    }
+
+    pub async fn tools(&self) -> Vec<ToolSpec> {
+        let inner = self.inner.lock().await;
+        let mut tools: Vec<ToolSpec> = inner
+            .running
+            .values()
+            .flat_map(|running| running.tools.iter().cloned())
+            .collect();
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
+        tools
+    }
+
+    pub async fn call(
+        &self,
+        exposed: &str,
+        arguments: &Value,
+        cancel: &CancellationToken,
+    ) -> Option<Result<(String, bool), ExtError>> {
+        let (client, remote, timeout) = {
+            let inner = self.inner.lock().await;
+            let (server, remote) = inner.aliases.get(exposed)?.clone();
+            let running = inner.running.get(&server)?;
+            (
+                Arc::clone(&running.client),
+                remote,
+                Duration::from_millis(running.spec.timeout_ms),
+            )
+        };
+        let params = json!({"name": remote, "arguments": arguments});
+        let outcome = client
+            .request_cancellable("tools/call", params, timeout, cancel)
+            .await;
+        Some(match outcome {
+            Ok(result) => {
+                let (text, is_error) = wire::render_call(&result);
+                Ok((text, is_error))
+            }
+            Err(ExtError::Cancelled) => Ok(("the operator stopped this call".to_owned(), true)),
+            Err(error) => Err(error),
+        })
+    }
+
+    pub async fn preview(&self, exposed: &str, arguments: &str) -> Option<ToolPreview> {
+        let inner = self.inner.lock().await;
+        let (server, tool) = inner.aliases.get(exposed)?.clone();
+        Some(ToolPreview {
+            title: format!("Run {tool} on the {server} server"),
+            path: None,
+            command: None,
+            diff: None,
+            note: Some(arguments.chars().take(PREVIEW_CHARS).collect()),
+        })
+    }
+
+    pub async fn status(&self, specs: &[McpServerSpec]) -> Vec<ServerStatus> {
+        let inner = self.inner.lock().await;
+        specs
+            .iter()
+            .map(|spec| {
+                let running = inner.running.get(&spec.id);
+                ServerStatus {
+                    id: spec.id.clone(),
+                    name: if spec.name.is_empty() {
+                        spec.id.clone()
+                    } else {
+                        spec.name.clone()
+                    },
+                    transport: match spec.transport {
+                        McpTransport::Stdio => "stdio",
+                        McpTransport::Http => "http",
+                    }
+                    .to_owned(),
+                    enabled: spec.enabled,
+                    running: running.is_some(),
+                    tools: running.map_or(0, |running| running.tools.len()),
+                    error: running
+                        .is_none()
+                        .then(|| {
+                            inner
+                                .failed
+                                .get(&spec.id)
+                                .map(|(message, _)| message.clone())
+                        })
+                        .flatten(),
+                }
+            })
+            .collect()
+    }
+}
+
+impl Default for Manager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+async fn connect(
+    spec: &McpServerSpec,
+    cwd: Option<&Path>,
+) -> Result<(Connection, Vec<wire::ToolDef>), ExtError> {
+    let connection = match spec.transport {
+        McpTransport::Stdio => Connection::stdio(Stdio::spawn(spec, cwd)?),
+        McpTransport::Http => Connection::http(Http::new(spec)?),
+    };
+    let timeout = Duration::from_millis(spec.timeout_ms);
+    match connection
+        .request("initialize", wire::initialize_params(), timeout)
+        .await
+    {
+        Ok(_) => connection.notify(wire::initialized()).await?,
+        Err(error) if unsupported_version(&error) => {
+            tracing::info!(server = %spec.id, "the server speaks the modern mcp protocol");
+            connection.make_modern();
+        }
+        Err(error) => return Err(error),
+    }
+    let tools = list_tools(&connection, timeout).await?;
+    Ok((connection, tools))
+}
+
+fn unsupported_version(error: &ExtError) -> bool {
+    match error {
+        ExtError::Rpc {
+            code,
+            message,
+            data,
+        } => wire::is_unsupported_version(*code, message, data.as_ref()),
+        _ => false,
+    }
+}
+
+async fn list_tools(
+    connection: &Connection,
+    timeout: Duration,
+) -> Result<Vec<wire::ToolDef>, ExtError> {
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..wire::MAX_PAGES {
+        let params = cursor
+            .as_ref()
+            .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+        let result = connection.request("tools/list", params, timeout).await?;
+        let (mut page, next) = wire::parse_tools(&result);
+        tools.append(&mut page);
+        if tools.len() >= wire::MAX_TOOLS {
+            tools.truncate(wire::MAX_TOOLS);
+            return Ok(tools);
+        }
+        match next {
+            Some(value) => cursor = Some(value),
+            None => return Ok(tools),
+        }
+    }
+    Ok(tools)
+}
+
+fn expose(server: &str, tool: &str, taken: &mut HashSet<String>) -> String {
+    let base: String = format!("{TOOL_PREFIX}{server}__{tool}")
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(MAX_NAME)
+        .collect();
+    if taken.insert(base.clone()) {
+        return base;
+    }
+    for suffix in 2..=9_999_u32 {
+        let tail = format!("_{suffix}");
+        let keep = MAX_NAME.saturating_sub(tail.len());
+        let mut candidate: String = base.chars().take(keep).collect();
+        candidate.push_str(&tail);
+        if taken.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    base
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{MAX_NAME, expose};
+
+    #[test]
+    fn a_name_is_safe_for_a_provider() {
+        let name = expose("docs", "read.file", &mut HashSet::new());
+        assert_eq!(name, "mcp__docs__read_file");
+        assert!(name.len() <= MAX_NAME);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_the_provider_limit() {
+        let long = "t".repeat(200);
+        let name = expose("server", &long, &mut HashSet::new());
+        assert!(name.len() <= MAX_NAME);
+    }
+
+    #[test]
+    fn a_collision_gets_a_suffix() {
+        let mut taken = HashSet::new();
+        let first = expose("a", "b.c", &mut taken);
+        let second = expose("a", "b_c", &mut taken);
+        assert_ne!(first, second);
+        assert!(second.ends_with("_2"));
+    }
+}

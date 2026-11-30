@@ -1,0 +1,93 @@
+use bh_ext::mcp::Manager;
+use bh_types::{McpServerSpec, McpTransport};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+fn fixture() -> McpServerSpec {
+    McpServerSpec {
+        id: "fixture".to_owned(),
+        name: "Fixture".to_owned(),
+        transport: McpTransport::Stdio,
+        command: env!("CARGO_BIN_EXE_mcp-fixture").to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        url: String::new(),
+        headers: Vec::new(),
+        enabled: true,
+        timeout_ms: 15_000,
+    }
+}
+
+#[tokio::test]
+async fn a_stdio_server_lists_and_runs_a_tool() {
+    let manager = Manager::new();
+    let report = manager.sync(&[fixture()], None).await;
+    assert_eq!(report.started, 1, "{report:?}");
+    assert_eq!(report.failed, 0, "{report:?}");
+    let tools = manager.tools().await;
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(names.contains(&"mcp__fixture__echo"), "{names:?}");
+    let outcome = manager
+        .call(
+            "mcp__fixture__echo",
+            &json!({"value": "hi"}),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("the tool is known")
+        .expect("the call works");
+    assert!(!outcome.1);
+    assert_eq!(outcome.0, "hi");
+}
+
+#[tokio::test]
+async fn a_tool_error_comes_back_as_an_error_result() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    let outcome = manager
+        .call("mcp__fixture__fail", &json!({}), &CancellationToken::new())
+        .await
+        .expect("the tool is known")
+        .expect("the call works");
+    assert!(outcome.1);
+    assert_eq!(outcome.0, "boom");
+}
+
+#[tokio::test]
+async fn an_unknown_tool_name_is_not_an_mcp_call() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    assert!(
+        manager
+            .call(
+                "mcp__fixture__missing",
+                &json!({}),
+                &CancellationToken::new()
+            )
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_start_is_reported_and_forgotten() {
+    let manager = Manager::new();
+    let mut spec = fixture();
+    spec.id = "broken".to_owned();
+    spec.command = "this-program-does-not-exist-bh".to_owned();
+    let report = manager.sync(&[spec.clone()], None).await;
+    assert_eq!(report.failed, 1);
+    let status = manager.status(&[spec]).await;
+    assert_eq!(status.len(), 1);
+    assert!(!status[0].running);
+    assert!(status[0].error.is_some());
+}
+
+#[tokio::test]
+async fn a_stopped_server_loses_its_tools() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    let report = manager.sync(&[], None).await;
+    assert_eq!(report.stopped, 1);
+    assert!(manager.tools().await.is_empty());
+}

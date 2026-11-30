@@ -1,0 +1,329 @@
+use std::path::{Path, PathBuf};
+
+use bh_types::{McpServerSpec, Stability, SystemSegment, ToolOrigin, ToolSpec};
+use serde_json::value::RawValue;
+
+pub mod agents;
+pub mod mcp;
+pub mod plugins;
+pub mod skills;
+
+pub use plugins::Plugin;
+pub use skills::Skill;
+
+pub const SKILL_TOOL: &str = "skill";
+
+const SKILL_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string","description":"The skill name from the system prompt list."}},"required":["name"],"additionalProperties":false}"#;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionFile {
+    pub label: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Workspace {
+    pub instructions: Vec<InstructionFile>,
+    pub skills: Vec<Skill>,
+    pub plugins: Vec<Plugin>,
+}
+
+impl Workspace {
+    pub fn skill(&self, name: &str) -> Option<&Skill> {
+        self.skills.iter().find(|skill| skill.name == name)
+    }
+
+    pub fn skill_names(&self) -> Vec<&str> {
+        self.skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect()
+    }
+}
+
+pub struct Extensions {
+    global: PathBuf,
+    mcp: mcp::Manager,
+}
+
+impl Extensions {
+    pub fn new(global: PathBuf) -> Self {
+        Self {
+            global,
+            mcp: mcp::Manager::new(),
+        }
+    }
+
+    pub fn from_environment() -> Self {
+        let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
+        Self::new(base.join("BarryHarness"))
+    }
+
+    pub fn global(&self) -> &Path {
+        &self.global
+    }
+
+    pub fn mcp(&self) -> &mcp::Manager {
+        &self.mcp
+    }
+
+    pub fn discover(&self, project: Option<&Path>) -> Workspace {
+        let plugins = plugins::discover(&self.global, project);
+        let mut instructions = agents::discover(&self.global, project);
+        for plugin in plugins.iter().filter(|plugin| plugin.problem.is_none()) {
+            for path in &plugin.instructions {
+                if let Some(file) = agents::read_instruction(
+                    path,
+                    &format!("the instructions of plugin {}", plugin.name),
+                ) {
+                    instructions.push(file);
+                }
+            }
+        }
+        let skills = skills::discover(&self.global, project, &plugins);
+        Workspace {
+            instructions,
+            skills,
+            plugins,
+        }
+    }
+
+    pub fn servers(
+        &self,
+        project: Option<&Path>,
+        configured: &[McpServerSpec],
+    ) -> Vec<McpServerSpec> {
+        let mut servers: Vec<McpServerSpec> = configured.to_vec();
+        let mut seen: Vec<String> = servers.iter().map(|server| server.id.clone()).collect();
+        for plugin in self
+            .discover(project)
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.problem.is_none())
+        {
+            for spec in &plugin.mcp_servers {
+                if seen.contains(&spec.id) {
+                    tracing::warn!(
+                        server = %spec.id,
+                        plugin = %plugin.name,
+                        "a plugin server repeats a server id and was skipped"
+                    );
+                    continue;
+                }
+                seen.push(spec.id.clone());
+                servers.push(spec.clone());
+            }
+        }
+        servers
+    }
+
+    pub fn system_segments(&self, project: Option<&Path>) -> Vec<SystemSegment> {
+        let workspace = self.discover(project);
+        let mut segments: Vec<SystemSegment> = workspace
+            .instructions
+            .iter()
+            .map(InstructionFile::segment)
+            .collect();
+        if !workspace.skills.is_empty() {
+            segments.push(SystemSegment {
+                text: skills::index(&workspace.skills),
+                stability: Stability::Project,
+            });
+        }
+        segments
+    }
+
+    pub fn skill_spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: SKILL_TOOL.to_owned(),
+            description: "Read one skill's full instructions. The skill names and descriptions are listed in the system prompt. Call this before following a skill.".to_owned(),
+            input_schema: RawValue::from_string(SKILL_SCHEMA.to_owned())
+                .expect("the skill schema is valid json"),
+            origin: ToolOrigin::Builtin,
+        }
+    }
+
+    pub fn is_skill_tool(name: &str) -> bool {
+        name == SKILL_TOOL
+    }
+
+    pub fn is_read_only(&self, name: &str) -> bool {
+        Self::is_skill_tool(name)
+    }
+
+    pub fn read_skill(&self, project: Option<&Path>, name: &str) -> Result<String, String> {
+        let workspace = self.discover(project);
+        let Some(skill) = workspace.skill(name) else {
+            let names = workspace.skill_names();
+            return Err(if names.is_empty() {
+                format!("there is no skill named {name}; no skills are installed")
+            } else {
+                format!(
+                    "there is no skill named {name}; installed skills are {}",
+                    names.join(", ")
+                )
+            });
+        };
+        if let Ok(metadata) = std::fs::metadata(&skill.path)
+            && metadata.len() > skills::MAX_BODY_BYTES
+        {
+            return Err(format!(
+                "{} is larger than {} bytes, so it was not read",
+                skill.path.display(),
+                skills::MAX_BODY_BYTES
+            ));
+        }
+        let text = std::fs::read_to_string(&skill.path)
+            .map_err(|error| format!("{} cannot be read: {error}", skill.path.display()))?;
+        let body = skills::split_front_matter(&text).1;
+        if body.trim().is_empty() {
+            return Err(format!(
+                "the skill {name} has no instructions in {}",
+                skill.path.display()
+            ));
+        }
+        Ok(body.to_owned())
+    }
+
+    pub async fn mcp_sync(&self, servers: &[McpServerSpec], project: Option<&Path>) {
+        let start = self.mcp.sync(servers, project);
+        if tokio::time::timeout(mcp::SYNC_BUDGET, start).await.is_err() {
+            tracing::warn!(
+                seconds = mcp::SYNC_BUDGET.as_secs(),
+                "the mcp servers did not finish starting within the budget"
+            );
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExtError {
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Transport(String),
+    #[error("{0}")]
+    Protocol(String),
+    #[error("{0}")]
+    Timeout(String),
+    #[error("{message}")]
+    Rpc {
+        code: i64,
+        message: String,
+        data: Option<serde_json::Value>,
+    },
+    #[error("the call was cancelled")]
+    Cancelled,
+}
+
+impl ExtError {
+    pub fn rpc_code(&self) -> Option<i64> {
+        match self {
+            Self::Rpc { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    pub fn rpc_message(&self) -> Option<&str> {
+        match self {
+            Self::Rpc { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
+    pub fn rpc_data(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Rpc { data, .. } => data.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn expand(value: &str) -> Result<String, ExtError> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('}') else {
+            return Err(ExtError::Unavailable(format!(
+                "\"{value}\" has a variable that is never closed"
+            )));
+        };
+        let name = &rest[start + 2..start + end];
+        let Some(found) = std::env::var_os(name) else {
+            return Err(ExtError::Unavailable(format!(
+                "the environment variable {name} is not set"
+            )));
+        };
+        out.push_str(&found.to_string_lossy());
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_types::Stability;
+
+    use super::{Extensions, expand};
+
+    #[test]
+    fn a_variable_is_read_from_the_environment() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(expand("prefix ${PATH}").unwrap(), format!("prefix {path}"));
+    }
+
+    #[test]
+    fn a_missing_variable_is_refused() {
+        assert!(expand("${BH_EXT_MISSING_VARIABLE}").is_err());
+    }
+
+    #[test]
+    fn a_plugin_server_joins_the_configured_ones() {
+        use bh_types::McpServerSpec;
+
+        let directory = std::env::temp_dir().join(format!("bh-ext-servers-{}", std::process::id()));
+        std::fs::remove_dir_all(&directory).ok();
+        let project = directory.join("project");
+        let plugin = project.join(".barry").join("plugins").join("demo");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"demo","mcpServers":[{"id":"from-plugin","command":"node"},{"id":"same","command":"node"}]}"#,
+        )
+        .unwrap();
+        let extensions = Extensions::new(directory.join("config"));
+        let configured: Vec<McpServerSpec> =
+            serde_json::from_str(r#"[{"id":"same","command":"node"}]"#).unwrap();
+        let servers = extensions.servers(Some(&project), &configured);
+        assert_eq!(servers.len(), 2);
+        assert!(servers.iter().any(|server| server.id == "from-plugin"));
+        assert_eq!(
+            servers.iter().filter(|server| server.id == "same").count(),
+            1
+        );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn the_skill_index_is_a_project_segment() {
+        let directory = std::env::temp_dir().join(format!("bh-ext-lib-{}", std::process::id()));
+        std::fs::create_dir_all(directory.join("skills/demo")).unwrap();
+        std::fs::write(
+            directory.join("skills/demo/SKILL.md"),
+            "---\nname: demo\ndescription: does a thing\n---\nbody\n",
+        )
+        .unwrap();
+        let extensions = Extensions::new(directory.join("config"));
+        let segments = extensions.system_segments(Some(&directory));
+        assert!(
+            segments
+                .iter()
+                .all(|segment| segment.stability == Stability::Project)
+        );
+        assert!(segments.iter().any(|segment| segment.text.contains("demo")));
+        std::fs::remove_dir_all(directory).ok();
+    }
+}

@@ -15,6 +15,7 @@ The desktop app is built with [Tauri 2](https://tauri.app) and a [Leptos](https:
 - **Streaming with reasoning.** Text and thinking stream as they arrive. Reasoning blocks are replayed to the provider byte for byte on follow-up turns, and blocks from another provider are left out.
 - **Prompt caching.** Anthropic cache breakpoints are planned from the request structure so the cached prefix stays byte-stable across turns; cache reads, writes and the hit ratio are reported.
 - **Resilient transport.** rustls TLS, HTTP/2, bounded retries with exponential backoff and jitter, `Retry-After` support, connect, first-event and idle timeouts, and cancellation that aborts the request.
+- **Extensions.** MCP servers add their tools to a turn, skills are read on demand through a `skill` tool, plugins package skills, instruction files and servers, and `AGENTS.md` files reach the system prompt.
 - **Desktop app.** Model picker, effort and system prompt settings, projects, chat history, light, dark and high-contrast themes, font scaling, screen reader announcements and keyboard navigation.
 - **Locked-down shell.** The frontend has no network access. Its content security policy allows only the app's own assets and the IPC endpoint, and its capability file grants only the app's own commands.
 - **Command line.** `bh chat` streams one reply from the Anthropic API to stdout, with usage and cache statistics on stderr.
@@ -115,11 +116,52 @@ A gateway that reports `reasoning_content` next to the answer gets `reasoning_co
 
 To add your own provider, fill in the id, the display name, the base URL, the protocol, the header that carries the key, and either the path that lists models or a comma separated list of model ids. The typed ids are the whole list of a provider without a list path; with a list path they are not saved, since only the live list counts. Ids are lowercase letters, digits and hyphens. Base URLs must be https unless the host is loopback, a keyless provider must be in the local group, and a custom auth header must not be named `Authorization`: use the bearer style for that. Saving a key for a provider also switches it on. The provider definition lives in `settings.json`; the key does not.
 
+### Extensions
+
+Settings has an **Extensions** tab. Anything an extension contributes is read from disk each time a project opens, so editing a file is enough; no restart.
+
+**MCP servers.** A server is a command that speaks the Model Context Protocol over stdio, or a URL that speaks it over Streamable HTTP. Add the id, pick the transport, and enter the command line or the URL. Its tools appear in a turn as `mcp__<server>__<tool>`. A server starts when you send a message or press **Sync servers**; a server that fails to start is listed with its error and does not stop the turn. Every MCP call goes through the approval card unless the permission mode is `Allow`.
+
+Environment variables and header values can read a token from the environment with `${NAME}` instead of storing it in `settings.json`. An unset variable refuses that server rather than sending an empty secret.
+
+**Skills.** A skill is a folder with a `SKILL.md` file, or a single `.md` file. The optional frontmatter at the top holds the name and a one-line description:
+
+```markdown
+---
+name: code-review
+description: Review a diff for bugs and risky input handling
+---
+
+Read the diff, then ...
+```
+
+Skills are searched in `<project>\.barry\skills`, `<project>\skills`, `%APPDATA%\BarryHarness\skills`, then each plugin's skill folders; a project skill wins over a global one with the same name. The system prompt lists each skill's name and description. The model reads the body by calling the `skill` tool, so a large skill set costs nothing until one is used.
+
+**AGENTS.md.** Project rules are read from `%APPDATA%\BarryHarness\AGENTS.md`, `<project>\AGENTS.md`, and `AGENTS.md` files in project subfolders up to six levels deep, skipping `.git`, `node_modules`, `target`, `dist`, `build` and `.barry`. Each file becomes a project segment of the system prompt; a nested file says which folder it applies to. Limits: 32 files, 32 KiB per file, 96 KiB in total, and a file over the limit is cut at a line boundary with a note.
+
+**Plugins.** A plugin is a folder with a `plugin.json` file that packages the three surfaces above:
+
+```json
+{
+  "name": "example",
+  "version": "1.0.0",
+  "description": "One line",
+  "skills": ["skills"],
+  "instructions": ["AGENTS.md"],
+  "mcpServers": []
+}
+```
+
+Put plugins in `%APPDATA%\BarryHarness\plugins\<folder>` or `<project>\.barry\plugins\<folder>`; a project plugin replaces a global one with the same name. Every path in the manifest must stay inside the plugin folder. A plugin does not carry executable code: it bundles skills, instructions and MCP server definitions, and the server entries from a plugin follow the same approval rules as the ones you add yourself. A manifest that fails to load is shown in the tab with the reason instead of being silently ignored.
+
 ### Files
 
 | Path | Content |
 | --- | --- |
-| `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale, projects, the provider definitions you added and the ones you switched on. Never a key. |
+| `%APPDATA%\BarryHarness\settings.json` | Provider, model, effort, system prompt, theme, font scale, projects, MCP server definitions, the provider definitions you added and the ones you switched on. Never a key, unless you put one in a server header yourself. |
+| `%APPDATA%\BarryHarness\AGENTS.md` | Global project instructions for every conversation. |
+| `%APPDATA%\BarryHarness\skills\` | Global skills, one folder with a `SKILL.md` per skill. |
+| `%APPDATA%\BarryHarness\plugins\` | Global plugin packages, one folder with a `plugin.json` each. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
 | `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each Claude, ChatGPT, OpenAI or Gemini account, read with a sign-in or an API key, and of each gateway, local server or own provider: model ids, names, families and limits under a hashed account or key fingerprint. Never a key or token. |
 | `%APPDATA%\BarryHarness\catalog-salt.bin` | 32 random bytes that salt the account fingerprints of the model list cache, made on first use. Not a credential. |
@@ -148,6 +190,7 @@ Get-Content prompt.txt | bh chat --show-thinking
 | `crates/bh-compat` | Turns a provider definition into one of the adapters, lists its models and binds a stored key to the host it was entered for. |
 | `crates/bh-auth` | OAuth with PKCE, loopback redirect listener, token refresh and credential storage. |
 | `crates/bh-config` | Versioned settings file. |
+| `crates/bh-ext` | AGENTS.md, skill and plugin discovery, and the MCP client for stdio and Streamable HTTP servers. |
 | `crates/bh-store` | Chat history store. |
 | `crates/bh-cli` | The `bh` command line. |
 | `frontend` | Leptos frontend built by Trunk. |

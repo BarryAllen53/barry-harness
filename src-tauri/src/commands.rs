@@ -28,6 +28,8 @@ const PROJECT_PATH_MAX: usize = 400;
 
 const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
 
+const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
+
 pub struct AppState {
     settings: Mutex<bh_config::Config>,
     store: CredentialStore,
@@ -37,6 +39,7 @@ pub struct AppState {
     approvals: Approvals,
     tasks: std::sync::Arc<crate::tasks::Registry>,
     todos: crate::todos::Todos,
+    extensions: std::sync::Arc<bh_ext::Extensions>,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
 }
@@ -52,9 +55,14 @@ impl AppState {
             approvals: Approvals::default(),
             tasks: std::sync::Arc::new(crate::tasks::Registry::from_environment()),
             todos: crate::todos::Todos::from_environment(),
+            extensions: std::sync::Arc::new(bh_ext::Extensions::from_environment()),
             pending: tokio::sync::Mutex::new(None),
             history: open_store(),
         }
+    }
+
+    pub fn extensions(&self) -> &bh_ext::Extensions {
+        &self.extensions
     }
 
     pub fn history(&self) -> Option<&Arc<bh_store::Store>> {
@@ -211,11 +219,19 @@ fn turn_system_for(
     context: &ProjectContext,
     tools: bool,
     text_tools: bool,
+    tool_list: &[bh_types::ToolSpec],
+    extra: Vec<SystemSegment>,
 ) -> SystemPrompt {
     let mut system = turn_system(settings, context, tools || text_tools);
+    let at = system
+        .segments
+        .iter()
+        .position(|segment| segment.stability != Stability::Static)
+        .unwrap_or(system.segments.len());
+    system.segments.splice(at..at, extra);
     if text_tools {
         system.segments.push(SystemSegment {
-            text: crate::tool_text::instructions(&bh_tools::builtins()),
+            text: crate::tool_text::instructions(tool_list),
             stability: Stability::Static,
         });
     }
@@ -262,6 +278,58 @@ fn project_context(state: &AppState, session: &str) -> ProjectContext {
     })
 }
 
+async fn turn_tools(
+    state: &AppState,
+    settings: &Settings,
+    context: &ProjectContext,
+    project: Option<&std::path::Path>,
+    permission: PermissionMode,
+    native: bool,
+) -> (Vec<bh_types::ToolSpec>, bool, SystemPrompt) {
+    let extensions = state.extensions();
+    let servers = extensions.servers(project, &settings.mcp_servers);
+    if permission != PermissionMode::Deny {
+        extensions.mcp_sync(&servers, project).await;
+    }
+    let mut tool_list = if permission == PermissionMode::Deny {
+        Vec::new()
+    } else {
+        let mut tools = agent::tools_for(true);
+        tools.push(extensions.skill_spec());
+        tools.extend(extensions.mcp().tools().await);
+        tools
+    };
+    let tools = if permission == PermissionMode::Deny || !native {
+        Vec::new()
+    } else {
+        std::mem::take(&mut tool_list)
+    };
+    let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
+    let mut extra = extensions.system_segments(project);
+    if !extra.is_empty()
+        || tool_list
+            .iter()
+            .any(|tool| tool.name.starts_with(bh_ext::mcp::TOOL_PREFIX))
+    {
+        extra.insert(
+            0,
+            SystemSegment {
+                text: EXTENSION_GUIDANCE.to_owned(),
+                stability: Stability::Static,
+            },
+        );
+    }
+    let system = turn_system_for(
+        settings,
+        context,
+        !tools.is_empty(),
+        text_tools,
+        &tool_list,
+        extra,
+    );
+    (tools, text_tools, system)
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     window: Window,
@@ -281,13 +349,15 @@ pub async fn send_prompt(
     let shell = bh_tools::Shell::parse(&settings.shell);
     let context = project_context(&state, &session);
     let project = context.root();
-    let tools = if permission == PermissionMode::Deny || !capabilities.tools {
-        Vec::new()
-    } else {
-        agent::tools_for(true)
-    };
-    let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
-    let system = turn_system_for(&settings, &context, !tools.is_empty(), text_tools);
+    let (tools, text_tools, system) = turn_tools(
+        &state,
+        &settings,
+        &context,
+        project.as_deref(),
+        permission,
+        capabilities.tools,
+    )
+    .await;
     tracing::info!(
         session = %session,
         project = ?project,
@@ -358,6 +428,7 @@ pub async fn send_prompt(
             store: store.as_ref(),
             tasks: Some(managed.tasks()),
             todos: Some(managed.todos()),
+            extensions: Some(managed.extensions()),
             text_tools,
         };
         let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
@@ -443,9 +514,9 @@ fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {
 #[cfg(test)]
 mod tests {
     use bh_config::{ProjectEntry, Settings};
-    use bh_types::Stability;
+    use bh_types::{Stability, SystemSegment};
 
-    use super::{PROJECT_NAME_MAX, TOOL_GUIDANCE, turn_system};
+    use super::{PROJECT_NAME_MAX, TOOL_GUIDANCE, turn_system, turn_system_for};
     use crate::sessions::ProjectContext;
 
     fn open() -> ProjectContext {
@@ -545,5 +616,39 @@ mod tests {
             turn_system(&settings, &open(), true),
             turn_system(&settings, &open(), true)
         );
+    }
+
+    #[test]
+    fn the_extension_guidance_lands_before_the_project_segment() {
+        let settings = Settings {
+            system_prompt: "Be brief.".to_owned(),
+            ..Settings::default()
+        };
+        let extra = vec![
+            SystemSegment {
+                text: "extension guidance".to_owned(),
+                stability: Stability::Static,
+            },
+            SystemSegment {
+                text: "AGENTS.md rules".to_owned(),
+                stability: Stability::Project,
+            },
+        ];
+        let prompt = turn_system_for(&settings, &open(), true, false, &[], extra);
+        let texts: Vec<&str> = prompt
+            .segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        let guidance = texts
+            .iter()
+            .position(|text| *text == "extension guidance")
+            .expect("the guidance is in the prompt");
+        let project = texts
+            .iter()
+            .position(|text| text.contains("This session works in the project"))
+            .expect("the project segment is in the prompt");
+        assert!(guidance < project);
+        assert!(texts.contains(&"AGENTS.md rules"));
     }
 }

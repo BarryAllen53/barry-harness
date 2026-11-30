@@ -1,0 +1,225 @@
+use std::{fs, path::Path};
+
+use bh_types::{Stability, SystemSegment};
+
+use crate::InstructionFile;
+
+pub const MAX_FILES: usize = 32;
+pub const MAX_FILE_CHARS: usize = 32 * 1024;
+pub const MAX_TOTAL_CHARS: usize = 96 * 1024;
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_DEPTH: usize = 6;
+const SKIPPED: [&str; 6] = [".git", "node_modules", "target", "dist", "build", ".barry"];
+
+impl InstructionFile {
+    pub fn segment(&self) -> SystemSegment {
+        let cut = if self.truncated {
+            "\n\nThe file was longer than the limit and was cut."
+        } else {
+            ""
+        };
+        SystemSegment {
+            text: format!("Instructions from {}:\n\n{}{cut}", self.label, self.text),
+            stability: Stability::Project,
+        }
+    }
+}
+
+pub fn discover(global: &Path, project: Option<&Path>) -> Vec<InstructionFile> {
+    let mut files = Vec::new();
+    let mut budget = MAX_TOTAL_CHARS;
+    read_into(
+        &global.join("AGENTS.md"),
+        "AGENTS.md in the global config folder",
+        &mut files,
+        &mut budget,
+    );
+    let Some(project) = project else {
+        return files;
+    };
+    read_into(
+        &project.join("AGENTS.md"),
+        "AGENTS.md in the project root",
+        &mut files,
+        &mut budget,
+    );
+    walk(project, project, 0, &mut files, &mut budget);
+    files
+}
+
+pub fn read_instruction(path: &Path, label: &str) -> Option<InstructionFile> {
+    let mut files = Vec::new();
+    let mut budget = MAX_TOTAL_CHARS;
+    read_into(path, label, &mut files, &mut budget);
+    files.pop()
+}
+
+fn walk(
+    root: &Path,
+    directory: &Path,
+    depth: usize,
+    files: &mut Vec<InstructionFile>,
+    budget: &mut usize,
+) {
+    if depth >= MAX_DEPTH || files.len() >= MAX_FILES || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut children: Vec<_> = entries.filter_map(Result::ok).collect();
+    children.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in children {
+        if files.len() >= MAX_FILES || *budget == 0 {
+            return;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if file_type.is_dir() {
+            if SKIPPED.contains(&name.as_ref()) || name.starts_with('.') {
+                continue;
+            }
+            walk(root, &entry.path(), depth + 1, files, budget);
+        } else if file_type.is_file() && name == "AGENTS.md" && directory != root {
+            read_into(
+                &entry.path(),
+                &format!("AGENTS.md under {}", relative(root, directory)),
+                files,
+                budget,
+            );
+        }
+    }
+}
+
+fn read_into(path: &Path, label: &str, files: &mut Vec<InstructionFile>, budget: &mut usize) {
+    if files.len() >= MAX_FILES || *budget == 0 {
+        return;
+    }
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if !metadata.is_file() {
+        return;
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        tracing::warn!(path = %path.display(), "an instructions file is too large and was skipped");
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        tracing::warn!(path = %path.display(), "an instructions file is not utf-8 and was skipped");
+        return;
+    };
+    let limit = MAX_FILE_CHARS.min(*budget);
+    let (text, truncated) = clip(text, limit);
+    *budget = (*budget).saturating_sub(text.chars().count());
+    files.push(InstructionFile {
+        label: label.to_owned(),
+        text,
+        truncated,
+    });
+}
+
+fn clip(text: String, limit: usize) -> (String, bool) {
+    if text.chars().count() <= limit {
+        return (text, false);
+    }
+    let kept: String = text.chars().take(limit).collect();
+    let cut = kept.rfind('\n').unwrap_or(kept.len());
+    let mut kept = kept;
+    kept.truncate(cut);
+    (kept, true)
+}
+
+fn relative(root: &Path, directory: &Path) -> String {
+    directory.strip_prefix(root).map_or_else(
+        |_| directory.display().to_string(),
+        |relative| {
+            let text = relative.to_string_lossy().replace('\\', "/");
+            if text.is_empty() {
+                ".".to_owned()
+            } else {
+                text
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("bh-ext-agents-{}-{name}", std::process::id()));
+        std::fs::remove_dir_all(&path).ok();
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_global_file_comes_before_the_project_ones() {
+        let root = scratch("order");
+        let global = root.join("config");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(global.join("AGENTS.md"), "global rules").unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("AGENTS.md"), "project rules").unwrap();
+        std::fs::write(project.join("src/AGENTS.md"), "module rules").unwrap();
+        let files = super::discover(&global, Some(&project));
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].text, "global rules");
+        assert_eq!(files[1].text, "project rules");
+        assert_eq!(files[2].text, "module rules");
+        assert!(files[2].label.contains("src"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_skipped_folder_is_not_scanned() {
+        let root = scratch("skipped");
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("node_modules/thing")).unwrap();
+        std::fs::write(project.join("node_modules/thing/AGENTS.md"), "hidden").unwrap();
+        let files = super::discover(&root.join("config"), Some(&project));
+        assert_eq!(files.len(), 0);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_long_file_is_cut_at_a_line() {
+        use std::fmt::Write as _;
+
+        let root = scratch("cut");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut text = String::new();
+        for index in 0..4_000 {
+            let _ = writeln!(text, "line {index}");
+        }
+        std::fs::write(project.join("AGENTS.md"), text).unwrap();
+        let files = super::discover(&root.join("config"), Some(&project));
+        assert_eq!(files.len(), 1);
+        assert!(files[0].truncated);
+        assert!(files[0].text.chars().count() <= super::MAX_FILE_CHARS);
+        assert!(!files[0].text.ends_with("line 4000"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_file_cap_holds() {
+        let root = scratch("cap");
+        let project = root.join("project");
+        for index in 0..40 {
+            let directory = project.join(format!("d{index}"));
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("AGENTS.md"), format!("rules {index}")).unwrap();
+        }
+        let files = super::discover(&root.join("config"), Some(&project));
+        assert_eq!(files.len(), super::MAX_FILES);
+        std::fs::remove_dir_all(root).ok();
+    }
+}

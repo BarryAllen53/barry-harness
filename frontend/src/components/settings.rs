@@ -23,6 +23,7 @@ const LOCAL_HUB_PROVIDER: &str = "antigravity";
 enum Tab {
     Providers,
     Instructions,
+    Extensions,
     Appearance,
     About,
 }
@@ -67,10 +68,12 @@ pub fn SettingsView(
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
     ];
     let order = [
         Tab::Providers,
         Tab::Instructions,
+        Tab::Extensions,
         Tab::Appearance,
         Tab::About,
     ];
@@ -90,6 +93,37 @@ pub fn SettingsView(
     let new_header = RwSignal::new(String::new());
     let new_models_path = RwSignal::new("/models".to_owned());
     let new_model_ids = RwSignal::new(String::new());
+    let extensions = RwSignal::new(None::<ipc::ExtensionsView>);
+    let extension_error = RwSignal::new(None::<String>);
+    let new_server_id = RwSignal::new(String::new());
+    let new_server_command = RwSignal::new(String::new());
+    let new_server_args = RwSignal::new(String::new());
+    let new_server_url = RwSignal::new(String::new());
+    let new_server_http = RwSignal::new(false);
+
+    let project_path = move || {
+        let current = draft.get_untracked();
+        let id = current.active_project?;
+        current
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .map(|project| project.path.clone())
+    };
+    let refresh_extensions = move || {
+        let project = project_path();
+        spawn_local(async move {
+            match ipc::extensions_get(project.as_deref()).await {
+                Ok(view) => extensions.set(Some(view)),
+                Err(error) => extension_error.set(Some(error.message)),
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if tab.get() == Tab::Extensions {
+            refresh_extensions();
+        }
+    });
 
     let refresh_providers = move || {
         spawn_local(async move {
@@ -222,11 +256,24 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-extensions"
+                    aria-controls="settings-panel-extensions"
+                    aria-selected=move || (tab.get() == Tab::Extensions).to_string()
+                    tabindex=move || if tab.get() == Tab::Extensions { "0" } else { "-1" }
+                    node_ref=tab_buttons[2]
+                    on:click=move |_| tab.set(Tab::Extensions)
+                >
+                    "Extensions"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
                     id="settings-tab-appearance"
                     aria-controls="settings-panel-appearance"
                     aria-selected=move || (tab.get() == Tab::Appearance).to_string()
                     tabindex=move || if tab.get() == Tab::Appearance { "0" } else { "-1" }
-                    node_ref=tab_buttons[2]
+                    node_ref=tab_buttons[3]
                     on:click=move |_| tab.set(Tab::Appearance)
                 >
                     "Appearance"
@@ -239,7 +286,7 @@ pub fn SettingsView(
                     aria-controls="settings-panel-about"
                     aria-selected=move || (tab.get() == Tab::About).to_string()
                     tabindex=move || if tab.get() == Tab::About { "0" } else { "-1" }
-                    node_ref=tab_buttons[3]
+                    node_ref=tab_buttons[4]
                     on:click=move |_| tab.set(Tab::About)
                 >
                     "Data and about"
@@ -741,6 +788,384 @@ pub fn SettingsView(
                             </button>
                         </div>
                     </details>
+                </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-extensions" aria-labelledby="settings-tab-extensions" hidden=move || tab.get() != Tab::Extensions>
+                <fieldset class="settings-group">
+                    <legend>"MCP servers"</legend>
+                    <p class="settings-note">
+                        "A server's tools reach the model as tools named mcp__<server>__<tool>. Nothing starts until a turn runs or you press Sync servers. Values may use ${VARIABLE} to read a token from the environment instead of this file."
+                    </p>
+                    {move || {
+                        let view = extensions.get();
+                        let rows = draft.get().mcp_servers;
+                        if rows.is_empty() {
+                            return view! { <p class="settings-note">"No MCP servers are added here. A plugin can still bring its own, listed below."</p> }.into_any();
+                        }
+                        rows.iter()
+                            .enumerate()
+                            .map(|(index, server)| {
+                                let id = server
+                                    .get("id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("server")
+                                    .to_owned();
+                                let transport = server
+                                    .get("transport")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("stdio")
+                                    .to_owned();
+                                let enabled = server
+                                    .get("enabled")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(true);
+                                let status = view
+                                    .as_ref()
+                                    .and_then(|view| view.servers.iter().find(|status| status.id == id).cloned());
+                                let state = status
+                                    .as_ref()
+                                    .map_or_else(|| "Not synced yet".to_owned(), ipc::ServerView::state);
+                                let label = status
+                                    .as_ref()
+                                    .map_or_else(|| format!("{id} ({transport})"), ipc::ServerView::label);
+                                view! {
+                                    <div class="extension-row">
+                                        <div>
+                                            <p class="account-name">{label}</p>
+                                            <p class="account-status" role="status">{state}</p>
+                                        </div>
+                                        <div class="account-row">
+                                            <button
+                                                type="button"
+                                                class="button"
+                                                on:click=move |_| {
+                                                    draft
+                                                        .update(|current| {
+                                                            if let Some(server) = current.mcp_servers.get_mut(index) {
+                                                                let enabled = server
+                                                                    .get("enabled")
+                                                                    .and_then(serde_json::Value::as_bool)
+                                                                    .unwrap_or(true);
+                                                                server["enabled"] = serde_json::Value::Bool(!enabled);
+                                                            }
+                                                        });
+                                                }
+                                            >
+                                                {if enabled { "Turn off" } else { "Turn on" }}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="button"
+                                                on:click=move |_| {
+                                                    draft.update(|current| {
+                                                        current.mcp_servers.remove(index);
+                                                    });
+                                                    message.set(Some("Server removed.".to_owned()));
+                                                }
+                                            >
+                                                "Remove"
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }}
+                    {move || {
+                        let Some(view) = extensions.get() else {
+                            return ().into_any();
+                        };
+                        let configured: Vec<String> = draft
+                            .get()
+                            .mcp_servers
+                            .iter()
+                            .filter_map(|server| {
+                                server
+                                    .get("id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .collect();
+                        view.servers
+                            .iter()
+                            .filter(|server| !configured.contains(&server.id))
+                            .map(|server| {
+                                view! {
+                                    <div class="extension-row">
+                                        <div>
+                                            <p class="account-name">{format!("{} \u{b7} from a plugin", server.label())}</p>
+                                            <p class="account-status" role="status">{server.state()}</p>
+                                        </div>
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }}
+                    <div class="account-row">
+                        <label class="field">
+                            <span>"Server id"</span>
+                            <input
+                                type="text"
+                                autocomplete="off"
+                                placeholder="docs"
+                                prop:value=move || new_server_id.get()
+                                on:input=move |event| new_server_id.set(event_target_value(&event))
+                            />
+                        </label>                        <label class="field">
+                            <span>"Transport"</span>
+                            <select on:change=move |event| new_server_http.set(event_target_value(&event) == "http")>
+                                <option value="stdio" selected=move || !new_server_http.get()>"Command (stdio)"</option>
+                                <option value="http" selected=move || new_server_http.get()>"URL (HTTP)"</option>
+                            </select>
+                        </label>
+                    </div>
+                    {move || {
+                        if new_server_http.get() {
+                            view! {
+                                <label class="field">
+                                    <span>"Server URL"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        placeholder="https://example.test/mcp"
+                                        prop:value=move || new_server_url.get()
+                                        on:input=move |event| new_server_url.set(event_target_value(&event))
+                                    />
+                                </label>
+                            }
+                                .into_any()
+                        } else {
+                            view! {
+                                <div class="account-row">
+                                    <label class="field">
+                                        <span>"Command"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            placeholder="npx"
+                                            prop:value=move || new_server_command.get()
+                                            on:input=move |event| new_server_command.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                    <label class="field">
+                                        <span>"Arguments"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            placeholder="-y @example/server"
+                                            prop:value=move || new_server_args.get()
+                                            on:input=move |event| new_server_args.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                </div>
+                            }
+                                .into_any()
+                        }
+                    }}
+                    <div class="account-row">
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                let id = new_server_id.get_untracked().trim().to_ascii_lowercase();
+                                if id.is_empty() {
+                                    extension_error.set(Some("Give the server an id first.".to_owned()));
+                                    return;
+                                }
+                                if !id
+                                    .chars()
+                                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
+                                    || id.len() > 40
+                                    || !id
+                                        .chars()
+                                        .next()
+                                        .is_some_and(|first| {
+                                            first.is_ascii_lowercase() || first.is_ascii_digit()
+                                        })
+                                {
+                                    extension_error.set(Some(
+                                        "The id is 1 to 40 lowercase letters, digits or dashes, starting with a letter or digit."
+                                            .to_owned(),
+                                    ));
+                                    return;
+                                }
+                                let http = new_server_http.get_untracked();
+                                if http {
+                                    if new_server_url.get_untracked().trim().is_empty() {
+                                        extension_error.set(Some("Give the server a URL first.".to_owned()));
+                                        return;
+                                    }
+                                } else if new_server_command.get_untracked().trim().is_empty() {
+                                    extension_error.set(Some("Give the server a command first.".to_owned()));
+                                    return;
+                                }
+                                let mut server = serde_json::json!({
+                                    "id": id,
+                                    "enabled": true,
+                                    "transport": if http { "http" } else { "stdio" },
+                                    "timeout_ms": 30_000
+                                });
+                                if http {
+                                    server["url"] = serde_json::Value::String(
+                                        new_server_url.get_untracked().trim().to_owned(),
+                                    );
+                                } else {
+                                    server["command"] = serde_json::Value::String(
+                                        new_server_command.get_untracked().trim().to_owned(),
+                                    );
+                                    server["args"] = serde_json::Value::Array(
+                                        new_server_args
+                                            .get_untracked()
+                                            .split_whitespace()
+                                            .map(|part| serde_json::Value::String(part.to_owned()))
+                                            .collect(),
+                                    );
+                                }
+                                draft.update(|current| current.mcp_servers.push(server));
+                                new_server_id.set(String::new());
+                                new_server_command.set(String::new());
+                                new_server_args.set(String::new());
+                                new_server_url.set(String::new());
+                                extension_error.set(None);
+                                message.set(Some(
+                                    "Server added. Wait for the settings note, then press Sync servers.".to_owned(),
+                                ));
+                            }
+                        >
+                            "Add server"
+                        </button>
+                        <button
+                            type="button"
+                            class="button button-primary"
+                            on:click=move |_| {
+                                spawn_local(async move {
+                                    match ipc::mcp_sync().await {
+                                        Ok(view) => {
+                                            extensions.set(Some(view));
+                                            extension_error.set(None);
+                                            message.set(Some("Servers synced.".to_owned()));
+                                        }
+                                        Err(error) => extension_error.set(Some(error.message)),
+                                    }
+                                });
+                            }
+                        >
+                            "Sync servers"
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| refresh_extensions()
+                        >
+                            "Refresh list"
+                        </button>
+                    </div>
+                    {move || {
+                        extension_error
+                            .get()
+                            .map(|text| view! { <p class="settings-message" role="status">{text}</p> })
+                    }}
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Instruction files"</legend>
+                    <p class="settings-note">
+                        "AGENTS.md is read from the global config folder, the project root and the project's subfolders. The text is added to the system prompt for that project."
+                    </p>
+                    {move || {
+                        let Some(view) = extensions.get() else {
+                            return view! { <p class="settings-note">"Open this tab again after a project is open."</p> }.into_any();
+                        };
+                        if view.instructions.is_empty() {
+                            return view! { <p class="settings-note">"No AGENTS.md files found."</p> }.into_any();
+                        }
+                        view.instructions
+                            .iter()
+                            .map(|file| {
+                                let meta = if file.truncated {
+                                    format!("{} characters, cut at the limit", file.chars)
+                                } else {
+                                    format!("{} characters", file.chars)
+                                };
+                                view! {
+                                    <div class="extension-row">
+                                        <p class="account-name">{file.label.clone()}</p>
+                                        <p class="account-status">{meta}</p>
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }}
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Skills"</legend>
+                    <p class="settings-note">
+                        "A skill is a folder with a SKILL.md file. The model sees its name and description, then reads the body through the skill tool."
+                    </p>
+                    {move || {
+                        let Some(view) = extensions.get() else {
+                            return view! { <p class="settings-note">"No skill list yet."</p> }.into_any();
+                        };
+                        if view.skills.is_empty() {
+                            return view! { <p class="settings-note">"No skills are installed. Add a skills folder to the project or the global config folder."</p> }.into_any();
+                        }
+                        view.skills
+                            .iter()
+                            .map(|skill| {
+                                view! {
+                                    <div class="extension-row">
+                                        <p class="account-name">{skill.name.clone()}</p>
+                                        <p class="account-status">{format!("{} \u{b7} {}", skill.description, skill.source)}</p>
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }}
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Plugins"</legend>
+                    <p class="settings-note">
+                        "A plugin is a folder with a plugin.json file. Its skills, instruction files and MCP servers load with the project; a project plugin replaces a global one with the same name."
+                    </p>
+                    {move || {
+                        let Some(view) = extensions.get() else {
+                            return view! { <p class="settings-note">"No plugin list yet."</p> }.into_any();
+                        };
+                        if view.plugins.is_empty() {
+                            return view! { <p class="settings-note">"No plugins are installed."</p> }.into_any();
+                        }
+                        view.plugins
+                            .iter()
+                            .map(|plugin| {
+                                let version = if plugin.version.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" {}", plugin.version)
+                                };
+                                let counts = format!(
+                                    "{} skills, {} instruction files, {} servers",
+                                    plugin.skills, plugin.instructions, plugin.servers
+                                );
+                                view! {
+                                    <div class="extension-row">
+                                        <p class="account-name">{format!("{}{version} \u{b7} {}", plugin.name, plugin.source)}</p>
+                                        <p class="account-status">{counts}</p>
+                                        {plugin
+                                            .problem
+                                            .clone()
+                                            .map(|problem| {
+                                                view! { <p class="settings-message" role="status">{format!("Not loaded: {problem}")}</p> }
+                                            })}
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }}
                 </fieldset>
             </div>
 

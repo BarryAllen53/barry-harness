@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MCP servers: a server configured in Settings speaks the Model Context Protocol over stdio or Streamable HTTP, its tools join the turn as `mcp__<server>__<tool>`, and every call goes through the approval card. The client handles the legacy `initialize` handshake and falls back to per-request metadata when a server rejects it, follows `tools/list` pagination, renders text, image and resource results, and sends `notifications/cancelled` when a turn is stopped. A server that fails to start is listed with its error and does not stop the turn.
+- Skills: a folder with a `SKILL.md` file, or a single `.md` file, searched in the project and in the global config folder. Its name and description reach the system prompt and the model reads the body through a new `skill` tool.
+- Plugin packages: a folder with a `plugin.json` that bundles skills, instruction files and MCP server definitions. Paths are checked against the plugin folder before any read, and a project plugin replaces a global one with the same name.
+- Project instructions: `AGENTS.md` is read from the global config folder, the project root and project subfolders up to six levels deep, and each file becomes a project segment of the system prompt. The caps are 32 files, 32 KiB per file and 96 KiB in total.
+- The Settings screen has an Extensions tab that lists instruction files, skills, plugins and MCP servers, with add, remove, enable and Sync servers. Two commands back it: `extensions_get` and `mcp_sync`.
+
 ## [0.1.1] - 2026-11-30
 
 ### Added

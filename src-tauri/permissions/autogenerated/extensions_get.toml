@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-extensions-get"
+description = "Enables the extensions_get command without any pre-configured scope."
+commands.allow = ["extensions_get"]
+
+[[permission]]
+identifier = "deny-extensions-get"
+description = "Denies the extensions_get command without any pre-configured scope."
+commands.deny = ["extensions_get"]

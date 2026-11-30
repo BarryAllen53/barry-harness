@@ -27,6 +27,7 @@ bh-antigravity.workspace = true
 bh-auth.workspace = true
 bh-compat.workspace = true
 bh-config.workspace = true
+bh-ext.workspace = true
 bh-gemini.workspace = true
 bh-openai.workspace = true
 bh-provider.workspace = true

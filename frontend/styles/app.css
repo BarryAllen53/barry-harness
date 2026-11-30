@@ -526,6 +526,16 @@ textarea {
   align-items: end;
 }
 
+.extension-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding-block: var(--space-3);
+  border-block-end: var(--border-width) solid var(--color-border-subtle);
+}
+
 .settings-actions {
   display: flex;
   flex-wrap: wrap;

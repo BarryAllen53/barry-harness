@@ -1,0 +1,71 @@
+use std::io::{BufRead, Write};
+
+use serde_json::{Value, json};
+
+fn main() -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = message.get("id").cloned() else {
+            continue;
+        };
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let answer = match method.as_str() {
+            "initialize" => Some(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fixture", "version": "1.0.0"}
+            })),
+            "tools/list" => Some(json!({"tools": [
+                {
+                    "name": "echo",
+                    "description": "Echo the value back",
+                    "inputSchema": {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+                },
+                {
+                    "name": "fail",
+                    "description": "Always fails",
+                    "inputSchema": {"type": "object", "properties": {}}
+                }
+            ]})),
+            "tools/call" => Some(call(&message)),
+            _ => None,
+        };
+        let response = answer.map_or_else(
+            || json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}}),
+            |result| json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        );
+        writeln!(stdout, "{response}")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn call(message: &Value) -> Value {
+    let name = message
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match name {
+        "echo" => {
+            let value = message
+                .pointer("/params/arguments/value")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!({"content": [{"type": "text", "text": value}]})
+        }
+        "fail" => json!({"content": [{"type": "text", "text": "boom"}], "isError": true}),
+        _ => json!({"content": [{"type": "text", "text": "no such tool"}], "isError": true}),
+    }
+}
