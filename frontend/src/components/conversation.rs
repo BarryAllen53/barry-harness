@@ -5,7 +5,7 @@ use crate::{
     components::icon::{Icon, IconName},
     ipc,
     logic::{
-        reducer::{ToolLine, ToolState, TurnView},
+        reducer::{Step, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -206,12 +206,64 @@ fn assistant_article(
                     {move || state.with(|current| current.view.answer_text())}
                 </div>
             </Show>
-            {move || tool_section(state)}
+            <Show when=move || busy()>
+                {move || tool_section(state)}
+            </Show>
+            {move || steps_section(state)}
             {move || approval_section(state, session)}
-            {move || state.with(final_answer)}
+            {move || state.with(final_ending)}
         </article>
     }
     .into_any()
+}
+
+fn steps_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
+    let closed = state.with(|current| current.final_message.is_some());
+    if !closed {
+        return None;
+    }
+    let steps = state.with(|current| current.view.steps());
+    if steps.is_empty() {
+        return None;
+    }
+    let tools = steps
+        .iter()
+        .filter(|step| matches!(step, Step::Tool(_)))
+        .count();
+    Some(
+        view! {
+            <div class="message-body">
+                {(tools > 1)
+                    .then(|| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })}
+                <For each=move || state.with(|current| current.view.steps()) key=step_key let:step>
+                    {render_step(state, step)}
+                </For>
+            </div>
+        }
+        .into_any(),
+    )
+}
+
+fn step_key(step: &Step) -> String {
+    match step {
+        Step::Text(index) => format!("text-{index}"),
+        Step::Tool(key) => format!("tool-{key}"),
+    }
+}
+
+fn render_step(state: RwSignal<AssistantState>, step: Step) -> AnyView {
+    match step {
+        Step::Text(index) => {
+            let text = state
+                .with(|current| current.view.text_at(index))
+                .unwrap_or_default();
+            view! { <p>{text}</p> }.into_any()
+        }
+        Step::Tool(key) => match state.with(|current| current.view.tool_at(&key)) {
+            Some(line) => tool_line(&line),
+            None => view! { <span></span> }.into_any(),
+        },
+    }
 }
 
 fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
@@ -407,9 +459,9 @@ fn final_reasoning(state: &AssistantState) -> Option<AnyView> {
     )
 }
 
-fn final_answer(state: &AssistantState) -> Option<AnyView> {
+fn final_ending(state: &AssistantState) -> Option<AnyView> {
     let message = state.final_message.as_ref()?;
-    let ending = match &message.ending {
+    match &message.ending {
         Ending::Failed(error) => Some(
             view! {
                 <div class="message-error">
@@ -431,18 +483,5 @@ fn final_answer(state: &AssistantState) -> Option<AnyView> {
             }
             .into_any()
         }),
-    };
-    Some(
-        view! {
-            <div class="message-body">
-                {message
-                    .paragraphs
-                    .iter()
-                    .map(|paragraph| view! { <p>{paragraph.clone()}</p> })
-                    .collect_view()}
-            </div>
-            {ending}
-        }
-        .into_any(),
-    )
+    }
 }

@@ -138,7 +138,7 @@ pub async fn run(
         }
         let mut results = Vec::with_capacity(uses.len());
         let mut close = None;
-        for call in &uses {
+        for (index, call) in &uses {
             calls += 1;
             if calls > MAX_CALLS {
                 close = Some(failed(
@@ -151,7 +151,7 @@ pub async fn run(
                 results.push(result(call, MALFORMED_ARGUMENTS, true));
                 continue;
             }
-            match execute_call(agent, call, sink).await {
+            match execute_call(agent, *index, call, sink).await {
                 CallOutcome::Result(block) => results.push(block),
                 CallOutcome::Stopped => {
                     close = Some(CloseReason::Cancelled);
@@ -159,7 +159,7 @@ pub async fn run(
                 }
             }
         }
-        for call in &uses[results.len()..] {
+        for (_, call) in &uses[results.len()..] {
             results.push(result(call, UNANSWERED_CALL, true));
         }
         let results = Message {
@@ -199,6 +199,7 @@ fn stopped(agent: &Agent<'_>, messages: Vec<Message>, message: &str) -> AgentRun
 
 async fn execute_call(
     agent: &Agent<'_>,
+    index: u32,
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
@@ -213,7 +214,7 @@ async fn execute_call(
     if !emit(
         sink,
         UiEvent::ToolCall {
-            index: 0,
+            index,
             call_id: call.call_id.as_str().to_owned(),
             name: call.name.clone(),
             preview: preview.clone(),
@@ -313,11 +314,14 @@ fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     })
 }
 
-fn tool_calls(blocks: &[ContentBlock]) -> Vec<ToolUseBlock> {
+fn tool_calls(blocks: &[ContentBlock]) -> Vec<(u32, ToolUseBlock)> {
     blocks
         .iter()
-        .filter_map(|block| match block {
-            ContentBlock::ToolUse(call) => Some(call.clone()),
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            ContentBlock::ToolUse(call) => {
+                u32::try_from(index).ok().map(|index| (index, call.clone()))
+            }
             _ => None,
         })
         .collect()

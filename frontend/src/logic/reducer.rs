@@ -27,11 +27,29 @@ pub enum ToolState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Text(u32),
+    Tool(String),
+}
+
+fn step_rank(step: &Step) -> u8 {
+    match step {
+        Step::Text(_) => 0,
+        Step::Tool(_) => 1,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolLine {
+    pub index: u32,
     pub call_id: String,
     pub name: String,
     pub preview: ToolPreview,
     pub state: ToolState,
+}
+
+fn tool_key(index: u32, call_id: &str) -> String {
+    format!("{index}:{call_id}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,12 +148,46 @@ impl TurnView {
 
     pub fn resolve(&mut self, call_id: &str, decision: ToolDecision) {
         self.approvals.retain(|card| card.call_id != call_id);
-        if let Some(line) = self.tools.get_mut(call_id) {
-            line.state = match decision {
-                ToolDecision::Deny => ToolState::Denied,
-                ToolDecision::Allow | ToolDecision::AllowSession => ToolState::Running,
-            };
+        let state = match decision {
+            ToolDecision::Deny => ToolState::Denied,
+            ToolDecision::Allow | ToolDecision::AllowSession => ToolState::Running,
+        };
+        for line in self.tools.values_mut() {
+            if line.call_id == call_id {
+                line.state = state;
+            }
         }
+    }
+
+    pub fn steps(&self) -> Vec<Step> {
+        let mut steps: Vec<(u32, Step)> = Vec::new();
+        for (index, block) in &self.blocks {
+            if block.kind == BlockKind::Text && !block.text.trim().is_empty() {
+                steps.push((*index, Step::Text(*index)));
+            }
+        }
+        for key in &self.order {
+            if let Some(line) = self.tools.get(key) {
+                steps.push((line.index, Step::Tool(key.clone())));
+            }
+        }
+        steps.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| step_rank(&left.1).cmp(&step_rank(&right.1)))
+        });
+        steps.into_iter().map(|(_, step)| step).collect()
+    }
+
+    pub fn text_at(&self, index: u32) -> Option<String> {
+        self.blocks
+            .get(&index)
+            .filter(|block| block.kind == BlockKind::Text)
+            .map(|block| block.text.trim().to_owned())
+    }
+
+    pub fn tool_at(&self, key: &str) -> Option<ToolLine> {
+        self.tools.get(key).cloned()
     }
 
     fn joined(&self, kind: BlockKind) -> String {
@@ -147,27 +199,69 @@ impl TurnView {
             .join("\n\n")
     }
 
-    fn note_tool(&mut self, call_id: &str, name: &str, preview: ToolPreview, state: ToolState) {
-        if !self.tools.contains_key(call_id) {
-            self.order.push(call_id.to_owned());
-            self.tools.insert(
-                call_id.to_owned(),
-                ToolLine {
-                    call_id: call_id.to_owned(),
-                    name: name.to_owned(),
-                    preview,
-                    state,
-                },
-            );
-        } else if let Some(line) = self.tools.get_mut(call_id) {
+    fn note_tool_start(&mut self, index: u32, call_id: &str, name: &str) {
+        let key = tool_key(index, call_id);
+        if self.tools.contains_key(&key) {
+            return;
+        }
+        self.order.push(key.clone());
+        self.tools.insert(
+            key,
+            ToolLine {
+                index,
+                call_id: call_id.to_owned(),
+                name: name.to_owned(),
+                preview: ToolPreview::default(),
+                state: ToolState::Running,
+            },
+        );
+    }
+
+    fn set_tool_preview(&mut self, index: u32, call_id: &str, preview: &ToolPreview) {
+        let Some(line) = self.tools.get_mut(&tool_key(index, call_id)) else {
+            return;
+        };
+        if *preview != ToolPreview::default() {
+            line.preview = preview.clone();
+        }
+    }
+
+    fn note_tool_result(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        preview: &ToolPreview,
+        state: ToolState,
+    ) {
+        let mut matched = false;
+        for line in self.tools.values_mut() {
+            if line.call_id != call_id {
+                continue;
+            }
+            matched = true;
             if !name.is_empty() {
                 name.clone_into(&mut line.name);
             }
             line.state = state;
-            if preview != ToolPreview::default() {
-                line.preview = preview;
+            if *preview != ToolPreview::default() {
+                line.preview = preview.clone();
             }
         }
+        if matched {
+            return;
+        }
+        let key = tool_key(0, call_id);
+        self.order.push(key.clone());
+        self.tools.insert(
+            key,
+            ToolLine {
+                index: 0,
+                call_id: call_id.to_owned(),
+                name: name.to_owned(),
+                preview: preview.clone(),
+                state,
+            },
+        );
     }
 
     fn apply_event(&mut self, event: UiEvent, applied: &mut Applied) {
@@ -186,7 +280,7 @@ impl TurnView {
                     self.insert_block(index, BlockKind::Reasoning, summary);
                 }
                 CompletedBlock::ToolUse { call_id, name, .. } => {
-                    self.note_tool(&call_id, &name, ToolPreview::default(), ToolState::Running);
+                    self.note_tool_start(index, &call_id, &name);
                 }
                 CompletedBlock::ToolResult {
                     call_id,
@@ -195,15 +289,18 @@ impl TurnView {
                     preview,
                 } => {
                     let state = if ok { ToolState::Ok } else { ToolState::Failed };
-                    self.note_tool(&call_id, &name, preview, state);
+                    self.note_tool_result(&call_id, &name, &preview, state);
                 }
             },
             UiEvent::ToolCall {
+                index,
                 call_id,
                 name,
                 preview,
-                ..
-            } => self.note_tool(&call_id, &name, preview, ToolState::Running),
+            } => {
+                self.note_tool_start(index, &call_id, &name);
+                self.set_tool_preview(index, &call_id, &preview);
+            }
             UiEvent::ToolResult {
                 call_id,
                 name,
@@ -211,7 +308,7 @@ impl TurnView {
                 preview,
             } => {
                 let state = if ok { ToolState::Ok } else { ToolState::Failed };
-                self.note_tool(&call_id, &name, preview, state);
+                self.note_tool_result(&call_id, &name, &preview, state);
             }
         }
     }
@@ -287,16 +384,100 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_result_marks_the_line_done() {
+    fn text_and_tool_steps_follow_their_block_order() {
         let mut view = TurnView::default();
         view.apply(StreamFrame::Batch {
-            events: vec![UiEvent::ToolResult {
-                call_id: "c1".to_owned(),
-                name: "read_file".to_owned(),
-                ok: true,
-                preview: preview("Read a.txt"),
-            }],
+            events: vec![
+                UiEvent::BlockDone {
+                    index: 1,
+                    block: super::CompletedBlock::Text {
+                        text: "Reading the file.".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 2,
+                    call_id: "a".to_owned(),
+                    name: "read_file".to_owned(),
+                    preview: preview("Read a.txt"),
+                },
+                UiEvent::BlockDone {
+                    index: 3,
+                    block: super::CompletedBlock::Text {
+                        text: "Here it is.".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 4,
+                    call_id: "b".to_owned(),
+                    name: "list_dir".to_owned(),
+                    preview: preview("List the folder"),
+                },
+            ],
         });
-        assert_eq!(view.tools()[0].state, ToolState::Ok);
+        assert_eq!(
+            view.steps(),
+            vec![
+                super::Step::Text(1),
+                super::Step::Tool("2:a".to_owned()),
+                super::Step::Text(3),
+                super::Step::Tool("4:b".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_id_reused_in_a_later_step_keeps_both_lines() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    preview: preview("Read a.txt"),
+                },
+                UiEvent::ToolResult {
+                    call_id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    ok: true,
+                    preview: preview("Read a.txt"),
+                },
+                UiEvent::ToolCall {
+                    index: 3,
+                    call_id: "c1".to_owned(),
+                    name: "list_dir".to_owned(),
+                    preview: preview("List the folder"),
+                },
+            ],
+        });
+        let lines = view.tools();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].index, 1);
+        assert_eq!(lines[0].state, ToolState::Ok);
+        assert_eq!(lines[1].index, 3);
+        assert_eq!(lines[1].name, "list_dir");
+        assert_eq!(lines[1].state, ToolState::Running);
+    }
+
+    #[test]
+    fn a_failed_result_shows_the_line_as_failed() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::ToolCall {
+                    index: 2,
+                    call_id: "c9".to_owned(),
+                    name: "run_shell".to_owned(),
+                    preview: preview("Run a command"),
+                },
+                UiEvent::ToolResult {
+                    call_id: "c9".to_owned(),
+                    name: "run_shell".to_owned(),
+                    ok: false,
+                    preview: preview("Run a command"),
+                },
+            ],
+        });
+        assert_eq!(view.tools()[0].state, ToolState::Failed);
     }
 }
