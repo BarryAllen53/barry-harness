@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The "Allow without asking" permission still asked for every shell command; the shell was exempted on purpose, which made the mode look broken. Allow now covers every tool. A permission change that lands while the settings are still loading shows a message instead of doing nothing.
 - A read-only tool card showed only its title, never what it found: a file read or a folder listing had no visible content. The result text, or the error text of a failed call, now travels with the tool result and the card shows it, capped at 1200 characters.
 - A glob or read on the project root produced titles like "Find **/*.txt under " with a dangling word. An empty path is treated as absent now.
 - Tool steps and text were ordered by the block index inside one reply, so a second round of tool calls could put its text above the first round's cards, and text from the earlier round could be replaced. Steps now carry a sequence number assigned when they arrive, text blocks are keyed by it, and a repeated call id starts a new card once the previous one has a result.

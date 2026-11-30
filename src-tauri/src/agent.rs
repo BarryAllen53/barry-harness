@@ -380,7 +380,7 @@ async fn decide(
     if bh_tools::is_read_only(&call.name) {
         return Some(ToolDecision::Allow);
     }
-    if agent.permission == PermissionMode::Allow && call.name != "run_shell" {
+    if agent.permission == PermissionMode::Allow {
         return Some(ToolDecision::Allow);
     }
     if agent.approvals.is_allowed(agent.session, &call.name) {
@@ -850,6 +850,17 @@ mod tests {
             }
         }
 
+        fn approvals(&self) -> usize {
+            let frames = self
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            frames
+                .iter()
+                .filter(|frame| matches!(frame, StreamFrame::Approval { .. }))
+                .count()
+        }
+
         fn notes(&self) -> Vec<String> {
             let frames = self
                 .frames
@@ -1276,6 +1287,56 @@ mod tests {
         let results = &run.messages[1].blocks;
         assert!(
             matches!(&results[0], bh_types::ContentBlock::ToolResult(result) if !result.is_error && result.content.iter().any(|part| matches!(part, bh_types::ToolResultPart::Text { text } if text.contains("one"))))
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn allow_mode_runs_a_shell_command_without_a_prompt() {
+        let root = scratch();
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                if index == 0 {
+                    vec![
+                        Ok(tool_event(0, "run_shell", r#"{"command":"echo hi"}"#)),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ]
+                } else {
+                    vec![
+                        Ok(text_event(0, "done")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ]
+                }
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            text_tools: false,
+        };
+        let frames = Recording::new();
+        let run = run(&provider, request(), &agent, &frames, &renew()).await;
+        assert_eq!(frames.approvals(), 0, "allow mode must not ask");
+        assert!(matches!(
+            run.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn
+            }
+        ));
+        let results = &run.messages[1].blocks;
+        assert!(
+            matches!(&results[0], bh_types::ContentBlock::ToolResult(result) if !result.is_error),
+            "{results:?}"
         );
         std::fs::remove_dir_all(root).ok();
     }

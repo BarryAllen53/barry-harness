@@ -35,6 +35,9 @@ fn persist(
     apply: impl FnOnce(&mut ipc::Settings),
 ) {
     let Some(previous) = settings.get_untracked() else {
+        notice.set(Some(
+            "The settings are still loading. Try again in a moment.".to_owned(),
+        ));
         return;
     };
     let mut current = previous.clone();
