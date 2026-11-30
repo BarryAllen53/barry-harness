@@ -51,7 +51,7 @@ impl AppState {
             conversations: Conversations::default(),
             approvals: Approvals::default(),
             tasks: crate::tasks::Registry::default(),
-            todos: crate::todos::Todos::default(),
+            todos: crate::todos::Todos::from_environment(),
             pending: tokio::sync::Mutex::new(None),
             history: open_store(),
         }

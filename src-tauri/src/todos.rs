@@ -2,11 +2,12 @@
 
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Mutex, PoisonError},
 };
 
 use bh_types::ipc::{TodoItem, TodoStatus};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::AppState;
@@ -16,7 +17,14 @@ pub const MAX_TEXT: usize = 500;
 
 #[derive(Default)]
 pub struct Todos {
+    path: Option<PathBuf>,
     lists: Mutex<BTreeMap<String, Vec<TodoItem>>>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Stored {
+    #[serde(default)]
+    lists: BTreeMap<String, Vec<TodoItem>>,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +36,48 @@ struct Incoming {
 struct IncomingItem {
     text: String,
     status: TodoStatus,
+}
+
+impl Todos {
+    pub fn new(path: PathBuf) -> Self {
+        let lists = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .map_or_else(BTreeMap::new, |stored| stored.lists);
+        Self {
+            path: Some(path),
+            lists: Mutex::new(lists),
+        }
+    }
+
+    pub fn from_environment() -> Self {
+        let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
+        Self::new(base.join("BarryHarness").join("todos.json"))
+    }
+
+    fn save(&self, lists: &BTreeMap<String, Vec<TodoItem>>) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let stored = Stored {
+            lists: lists.clone(),
+        };
+        let Ok(text) = serde_json::to_string(&stored) else {
+            return;
+        };
+        if let Some(directory) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(directory)
+        {
+            tracing::warn!(%error, "the task list directory could not be created");
+            return;
+        }
+        let temporary = path.with_extension("json.tmp");
+        if let Err(error) =
+            std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))
+        {
+            tracing::warn!(%error, "the task list could not be saved");
+        }
+    }
 }
 
 impl Todos {
@@ -54,10 +104,12 @@ impl Todos {
                 status: item.status,
             });
         }
-        self.lists
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(session.to_owned(), items.clone());
+        let lists = {
+            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+            lists.insert(session.to_owned(), items.clone());
+            lists.clone()
+        };
+        self.save(&lists);
         Ok(items)
     }
 
@@ -71,10 +123,12 @@ impl Todos {
     }
 
     pub fn forget(&self, session: &str) {
-        self.lists
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session);
+        let lists = {
+            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+            lists.remove(session);
+            lists.clone()
+        };
+        self.save(&lists);
     }
 }
 
@@ -148,6 +202,21 @@ mod tests {
         let list = format!(r#"{{"items":[{}]}}"#, item("  Read the file  ", "pending"));
         todos.replace("s-1", &list).unwrap();
         assert_eq!(todos.list("s-1")[0].text, "Read the file");
+    }
+
+    #[test]
+    fn the_list_survives_a_restart() {
+        let path = std::env::temp_dir().join(format!("bh-todos-test-{}.json", std::process::id()));
+        let first = Todos::new(path.clone());
+        let list = format!(r#"{{"items":[{}]}}"#, item("One", "in_progress"));
+        first.replace("s-1", &list).unwrap();
+        let second = Todos::new(path.clone());
+        assert_eq!(second.list("s-1").len(), 1);
+        assert_eq!(second.list("s-1")[0].status, TodoStatus::InProgress);
+        second.forget("s-1");
+        let third = Todos::new(path.clone());
+        assert_eq!(third.list("s-1").len(), 0);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
