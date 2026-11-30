@@ -476,6 +476,14 @@ impl Provider for OpenAiProvider {
             OpenAiProtocol::Responses => capabilities_for(model),
             OpenAiProtocol::Chat => chat_capabilities(model, &self.reasoning),
         };
+        let modelled = if self.kind == ProviderKind::Compatible {
+            ProviderCapabilities {
+                tools: true,
+                ..modelled
+            }
+        } else {
+            modelled
+        };
         match &self.capabilities_override {
             Some(capabilities) => ProviderCapabilities {
                 tools: modelled.tools,

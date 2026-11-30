@@ -86,6 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Compatible providers reported 	ools: false, so a gateway model such as glm, qwen or deepseek ran with no tools at all: it could not read a file, list a folder or write anything. A compatible endpoint now reports tools for any chat model, because both wire routes carry declarations and results; a native OpenAI model outside the known families still reports false, and Antigravity keeps its no-tools state because its hub refuses tool calls.
 - A Gemini stream that carries an `error` object ends with that status and message, with secrets redacted, instead of a truncated-stream error that hides what the provider said.
 - Starting a new chat no longer adds another empty session: an empty session for the same folder is opened instead, and a new id is made only once that session has a message.
 - A link to a conversation that is no longer in the store shows a panel that says so, with a button to start a new one, instead of quietly creating a session and changing the address under the reader.

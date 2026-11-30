@@ -31,6 +31,7 @@ pub(crate) fn compatible_capabilities(
 ) -> ProviderCapabilities {
     let mut capabilities = configured.cloned().unwrap_or_else(compatible_default);
     capabilities.cache = without_cache();
+    capabilities.tools = true;
     capabilities
 }
 
@@ -101,5 +102,15 @@ fn without_cache() -> CacheCapabilities {
         min_prefix_tokens: 0,
         ttls: Vec::new(),
         lookback_blocks: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compatible_capabilities;
+
+    #[test]
+    fn a_compatible_anthropic_endpoint_reports_tools() {
+        assert!(compatible_capabilities(None).tools);
     }
 }

@@ -18,6 +18,23 @@ use crate::{
 use bh_types::ReasoningStyle;
 
 #[test]
+fn a_compatible_provider_reports_tools_for_any_chat_model() {
+    use bh_provider::Provider;
+
+    let compatible = provider();
+    assert!(compatible.capabilities("glm-5.3").tools);
+    assert!(compatible.capabilities("qwen3-coder").tools);
+
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.base_url = "http://127.0.0.1:1/v1".to_owned();
+    config.kind = ProviderKind::OpenAi;
+    config.origin = Some("http://127.0.0.1:1".to_owned());
+    let native = OpenAiProvider::new(&config).unwrap();
+    assert!(!native.capabilities("glm-5.3").tools);
+}
+
+#[test]
 fn the_chat_route_reports_tools_only_for_a_known_tool_capable_model() {
     assert!(chat_capabilities("gpt-4o", &ReasoningStyle::None).tools);
     assert!(chat_capabilities("gpt-5-codex", &ReasoningStyle::None).tools);
@@ -39,7 +56,8 @@ fn a_provider_override_keeps_the_tool_rule_of_the_model() {
     config.capabilities_override = Some(base);
     let provider = OpenAiProvider::new(&config).unwrap();
     assert!(provider.capabilities("gpt-4o").tools);
-    assert!(!provider.capabilities("glm-5.3").tools);
+    assert!(provider.capabilities("glm-5.3").tools);
+    assert_eq!(provider.capabilities("gpt-4o").context_window, 200_000);
 }
 
 fn bh_openai_test_capabilities() -> bh_provider::ProviderCapabilities {
