@@ -30,6 +30,8 @@ const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the pr
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
+const GRAPH_GUIDANCE: &str = "This project has a code graph at graphify-out/graph.json, kept up to date automatically. Prefer it over reading files one by one: run `graphify query \"<question>\"`, `graphify explain \"<name>\"`, `graphify path \"A\" \"B\"` or `graphify god-nodes` in the project folder through run_shell. `graphify update .` refreshes it after a large edit.";
+
 pub struct AppState {
     settings: Mutex<bh_config::Config>,
     store: CredentialStore,
@@ -306,6 +308,14 @@ async fn turn_tools(
     };
     let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
     let mut extra = extensions.system_segments(project);
+    if let Some(project) = project
+        && project.join("graphify-out").join("graph.json").is_file()
+    {
+        extra.push(SystemSegment {
+            text: GRAPH_GUIDANCE.to_owned(),
+            stability: Stability::Project,
+        });
+    }
     for (server, text) in extensions.mcp().instructions().await {
         extra.push(SystemSegment {
             text: format!("Instructions from the {server} MCP server:\n\n{text}"),
@@ -440,6 +450,7 @@ pub async fn send_prompt(
         let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
         drop(agent);
         guard.settle(run);
+        crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
     });
     Ok(())
 }

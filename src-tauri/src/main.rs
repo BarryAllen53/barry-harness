@@ -13,6 +13,7 @@ mod commands;
 mod conformance_tests;
 mod errors;
 mod extensions;
+mod graphify;
 mod guard;
 mod logging;
 mod maintenance;

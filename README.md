@@ -160,6 +160,8 @@ Installing a catalog entry clones the upstream repository shallowly and copies e
 
 browse is built in: when `%USERPROFILE%\.local\bin\browse.exe` is installed the server runs from it, otherwise the app starts `npx -y @opencode/browse mcp`. It therefore shows up under MCP servers and Plugins without an entry in `settings.json`. Pairing the browser extension and the browser being open still decide whether its tools can act.
 
+**Automation.** With `graphify_auto` on (Settings, Extensions, Automation), a project's code graph stays current: after a turn, when `graphify-out/graph.json` is missing or older than a code file, Barry runs `graphify update <project>` in the background. A rebuild that finds nothing relevant leaves `graph.json` untouched, so a covered file does not start another run. Runs are per project, never two at once, at most one a minute, capped at five minutes, and only when the `graphify` command exists. The update extracts code only, so it costs no model tokens and leaves documents alone. When a graph exists, the turn's prompt tells the model to use `graphify query`, `graphify explain`, `graphify path` and `graphify god-nodes` through `run_shell` before reading files one by one. MCP servers, skills and plugins need no separate hook: they are discovered and synced on every turn.
+
 ### Files
 
 | Path | Content |

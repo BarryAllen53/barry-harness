@@ -1167,6 +1167,23 @@ pub fn SettingsView(
                             .into_any()
                     }}
                 </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Automation"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().graphify_auto
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.graphify_auto = value);
+                            }
+                        />
+                        <span>"Keep the project graph up to date after a turn"</span>
+                    </label>
+                    <p class="settings-note">
+                        "When a project has a code graph at graphify-out/graph.json, or does not have one yet, Barry runs graphify update after a turn once code files changed. Documents are not re-extracted, so no model tokens are spent."
+                    </p>
+                </fieldset>
             </div>
 
             <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden=move || tab.get() != Tab::Appearance>

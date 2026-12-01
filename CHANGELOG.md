@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Three screens in the header, Skills, Plugins and MCP servers, each with Official and recommended, All available and Yours tabs. Yours hides what the recommended list installed.
 - A compiled-in catalog with superpowers, ponytail, GSD and graphify. Install clones the upstream repository shallowly, copies every folder with a `SKILL.md` into the global skills folder, records the folder names in `%APPDATA%\BarryHarness\.bh-catalog`, and graphify also runs `uv tool install graphifyy`. Remove deletes exactly the recorded folders. Errors from git or uv are shown on the entry.
 - browse is a built-in plugin: its MCP server starts from `%USERPROFILE%\.local\bin\browse.exe` when that exists and from `npx -y @opencode/browse mcp` otherwise, so it appears without a settings entry. `catalog_list`, `catalog_install` and `catalog_remove` back the screens.
+- `graphify_auto`, on by default: after a turn, a project whose code is newer than `graphify-out/graph.json`, or that has no graph yet, gets `graphify update` in the background. One run a minute per project, five minute cap, code files only, so no model tokens are spent.
+- When a project graph exists, the system prompt names `graphify query`, `graphify explain`, `graphify path` and `graphify god-nodes` for `run_shell`, so the model reads the graph before grepping files.
 
 ## [0.1.1] - 2026-11-30
 

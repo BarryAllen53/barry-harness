@@ -39,6 +39,8 @@ pub struct Settings {
     pub shell: String,
     #[serde(default)]
     pub auto_update: bool,
+    #[serde(default = "graphify_auto_by_default")]
+    pub graphify_auto: bool,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
@@ -80,6 +82,7 @@ impl Default for Settings {
             permission_mode: "ask".to_owned(),
             shell: default_shell(),
             auto_update: false,
+            graphify_auto: true,
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),
@@ -126,6 +129,10 @@ impl Settings {
 
 fn default_shell() -> String {
     "auto".to_owned()
+}
+
+fn graphify_auto_by_default() -> bool {
+    true
 }
 
 pub fn is_provider_id(id: &str) -> bool {

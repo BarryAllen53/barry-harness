@@ -75,6 +75,18 @@ Commands: `catalog_list`, `catalog_install`, `catalog_remove`. None of them run 
 
 The catalog needs network access. A machine without git cannot install a skill set, and graphify needs uv; the screen shows that error next to the entry instead of failing the app.
 
+## Automation
+
+`graphify_auto` (Settings, Extensions, Automation; on by default) keeps a project's code graph current without model tokens.
+
+- After every turn, `graphify::schedule` looks at the session's project. With no `graphify-out/graph.json` it runs `graphify update <project>` when a code file exists; with a graph it runs the same command only when a code file is newer than the graph and than the code a completed run already covered, because a successful rebuild of unchanged content can leave `graph.json` untouched. A scan caps at 20 000 directory entries and skips `.git`, `node_modules`, `target`, `dist`, `build` and `graphify-out`.
+- Runs are per project, never two at once, at most one a minute, detached from the turn, capped at 300 seconds, with stdout and stderr logged. A missing `graphify` command is logged and skipped. The update is AST only; documents are not re-extracted, which is why it spends no tokens.
+- The command is resolved from `%USERPROFILE%\.local\bin\graphify.exe` when present, else from `PATH`.
+
+When `<project>/graphify-out/graph.json` exists, the turn's system prompt gains one project segment naming `graphify query`, `graphify explain`, `graphify path` and `graphify god-nodes` through `run_shell`, so the model reads the graph before grepping files.
+
+MCP servers, skills and plugins need no extra hook: discovery and server sync already run on every turn, and the browse server is built in. The installed graphify 0.9.124 has no MCP server mode, so graphify stays a command line tool here.
+
 ## Settings and commands
 
 `settings.json` gains `mcp_servers`, validated on load and save with the same rules the UI applies: lowercase ids, http or https urls, header and environment names that are valid tokens, no control characters, a timeout between 1 and 600 seconds. Header and environment values may contain `${NAME}`; the client reads the variable at connect time and refuses the server when it is unset, so a token can stay out of the file.
