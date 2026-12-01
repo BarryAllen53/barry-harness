@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use bh_types::McpServerSpec;
+use bh_types::{McpServerSpec, McpTransport};
 use serde::Deserialize;
 
 pub const MAX_PLUGINS: usize = 32;
@@ -14,6 +14,7 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub enum Source {
     Global,
     Project,
+    Builtin,
 }
 
 #[derive(Clone, Debug)]
@@ -47,7 +48,7 @@ struct Manifest {
 }
 
 pub fn discover(global: &Path, project: Option<&Path>) -> Vec<Plugin> {
-    let mut plugins: Vec<Plugin> = Vec::new();
+    let mut plugins: Vec<Plugin> = builtin();
     let mut roots = vec![(global.join("plugins"), Source::Global)];
     if let Some(project) = project {
         roots.push((project.join(".barry").join("plugins"), Source::Project));
@@ -82,6 +83,52 @@ pub fn discover(global: &Path, project: Option<&Path>) -> Vec<Plugin> {
     }
     plugins.sort_by(|left, right| left.name.cmp(&right.name));
     plugins
+}
+
+pub fn builtin() -> Vec<Plugin> {
+    vec![Plugin {
+        name: "browse".to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        description: "Built-in: drive the real browser through the browse MCP server.".to_owned(),
+        directory: PathBuf::new(),
+        source: Source::Builtin,
+        skills: Vec::new(),
+        instructions: Vec::new(),
+        mcp_servers: vec![browse_spec()],
+        problem: None,
+    }]
+}
+
+fn browse_spec() -> McpServerSpec {
+    let installed = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|home| home.join(".local").join("bin").join("browse.exe"))
+        .filter(|path| path.is_file());
+    let (command, args) = installed.map_or_else(
+        || {
+            (
+                "npx".to_owned(),
+                vec![
+                    "-y".to_owned(),
+                    "@opencode/browse".to_owned(),
+                    "mcp".to_owned(),
+                ],
+            )
+        },
+        |path| (path.display().to_string(), vec!["mcp".to_owned()]),
+    );
+    McpServerSpec {
+        id: "browse".to_owned(),
+        name: "browse".to_owned(),
+        transport: McpTransport::Stdio,
+        command,
+        args,
+        env: Vec::new(),
+        url: String::new(),
+        headers: Vec::new(),
+        enabled: true,
+        timeout_ms: 60_000,
+    }
 }
 
 fn read_manifest(directory: &Path, source: Source) -> Option<Plugin> {
@@ -230,12 +277,14 @@ mod tests {
         std::fs::create_dir_all(directory.join("skills")).unwrap();
         std::fs::write(directory.join("AGENTS.md"), "rules").unwrap();
         let plugins = discover(&root, None);
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].name, "demo");
-        assert_eq!(plugins[0].version, "1.2.0");
-        assert!(plugins[0].problem.is_none());
-        assert_eq!(plugins[0].skills.len(), 1);
-        assert_eq!(plugins[0].instructions.len(), 1);
+        let demo = plugins
+            .iter()
+            .find(|plugin| plugin.name == "demo")
+            .expect("the demo plugin is listed");
+        assert_eq!(demo.version, "1.2.0");
+        assert!(demo.problem.is_none());
+        assert_eq!(demo.skills.len(), 1);
+        assert_eq!(demo.instructions.len(), 1);
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -248,9 +297,12 @@ mod tests {
             r#"{"name":"demo","skills":["../elsewhere"]}"#,
         );
         let plugins = discover(&root, None);
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].skills.len(), 0);
-        assert!(plugins[0].problem.is_some());
+        let demo = plugins
+            .iter()
+            .find(|plugin| plugin.name == "demo")
+            .expect("the demo plugin is listed");
+        assert_eq!(demo.skills.len(), 0);
+        assert!(demo.problem.is_some());
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -266,9 +318,12 @@ mod tests {
             r#"{"name":"demo","version":"2"}"#,
         );
         let plugins = discover(&global, Some(&project));
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].version, "2");
-        assert_eq!(plugins[0].source, Source::Project);
+        let demo = plugins
+            .iter()
+            .find(|plugin| plugin.name == "demo")
+            .expect("the demo plugin is listed");
+        assert_eq!(demo.version, "2");
+        assert_eq!(demo.source, Source::Project);
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -277,8 +332,11 @@ mod tests {
         let root = scratch("broken");
         plugin(&root, "demo", "{");
         let plugins = discover(&root, None);
-        assert_eq!(plugins.len(), 1);
-        assert!(plugins[0].problem.is_some());
+        let demo = plugins
+            .iter()
+            .find(|plugin| plugin.name == "demo")
+            .expect("the broken plugin is still listed");
+        assert!(demo.problem.is_some());
         std::fs::remove_dir_all(root).ok();
     }
 }

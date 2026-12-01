@@ -1,3 +1,5 @@
+#![allow(clippy::needless_pass_by_value)]
+
 use std::path::{Path, PathBuf};
 
 use bh_config::Settings;
@@ -21,6 +23,7 @@ pub struct SkillView {
     pub name: String,
     pub description: String,
     pub source: String,
+    pub official: bool,
     pub path: String,
 }
 
@@ -47,6 +50,19 @@ pub struct ServerView {
     pub running: bool,
     pub tools: usize,
     pub error: Option<String>,
+    pub builtin: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogView {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub installed: bool,
+    pub installed_skills: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +92,16 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
         .mcp()
         .status(&extensions.servers(project, &settings.mcp_servers))
         .await;
+    let official: Vec<String> = bh_ext::catalog::entries()
+        .iter()
+        .flat_map(|entry| bh_ext::catalog::status(entry, extensions.global()).installed_skills)
+        .collect();
+    let builtin_servers = builtin_server_ids();
+    let configured_servers: Vec<String> = settings
+        .mcp_servers
+        .iter()
+        .map(|server| server.id.clone())
+        .collect();
     ExtensionsView {
         global: extensions.global().display().to_string(),
         instructions: workspace
@@ -98,6 +124,8 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
                     bh_ext::skills::Source::Project => "project".to_owned(),
                     bh_ext::skills::Source::Plugin(name) => format!("plugin {name}"),
                 },
+                official: official.contains(&skill.name)
+                    && matches!(skill.source, bh_ext::skills::Source::Global),
                 path: skill.path.display().to_string(),
             })
             .collect(),
@@ -111,6 +139,7 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
                 source: match plugin.source {
                     bh_ext::plugins::Source::Global => "global".to_owned(),
                     bh_ext::plugins::Source::Project => "project".to_owned(),
+                    bh_ext::plugins::Source::Builtin => "builtin".to_owned(),
                 },
                 skills: plugin.skills.len(),
                 instructions: plugin.instructions.len(),
@@ -120,17 +149,29 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
             .collect(),
         servers: servers
             .into_iter()
-            .map(|server| ServerView {
-                id: server.id,
-                name: server.name,
-                transport: server.transport,
-                enabled: server.enabled,
-                running: server.running,
-                tools: server.tools,
-                error: server.error,
+            .map(|server| {
+                let builtin = builtin_servers.contains(&server.id)
+                    && !configured_servers.contains(&server.id);
+                ServerView {
+                    id: server.id,
+                    name: server.name,
+                    transport: server.transport,
+                    enabled: server.enabled,
+                    running: server.running,
+                    tools: server.tools,
+                    error: server.error,
+                    builtin,
+                }
             })
             .collect(),
     }
+}
+
+fn builtin_server_ids() -> Vec<String> {
+    bh_ext::plugins::builtin()
+        .iter()
+        .flat_map(|plugin| plugin.mcp_servers.iter().map(|server| server.id.clone()))
+        .collect()
 }
 
 #[tauri::command]
@@ -150,4 +191,79 @@ pub async fn mcp_sync(state: State<'_, AppState>) -> Result<ExtensionsView, Erro
     let servers = extensions.servers(project.as_deref(), &settings.mcp_servers);
     extensions.mcp_sync(&servers, project.as_deref()).await;
     Ok(view(&state, project.as_deref()).await)
+}
+
+fn kind_name(kind: bh_ext::catalog::CatalogKind) -> &'static str {
+    match kind {
+        bh_ext::catalog::CatalogKind::Skill => "skill",
+        bh_ext::catalog::CatalogKind::Plugin => "plugin",
+    }
+}
+
+fn catalog_entry(entry: &bh_ext::catalog::CatalogEntry, global: &Path) -> CatalogView {
+    let status = bh_ext::catalog::status(entry, global);
+    CatalogView {
+        id: status.id,
+        kind: kind_name(status.kind).to_owned(),
+        name: status.name,
+        description: status.description,
+        source: status.source,
+        installed: status.installed,
+        installed_skills: status.installed_skills,
+    }
+}
+
+fn catalog_failure(message: String) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: bh_types::ErrorCode::Internal,
+        message,
+        retryable: true,
+        user_action: None,
+        request_id: None,
+        correlation_id: "catalog".to_owned(),
+    }
+}
+
+fn catalog_unknown(id: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: bh_types::ErrorCode::InvalidRequest,
+        message: format!("no extension named {id} is in the catalog"),
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "catalog".to_owned(),
+    }
+}
+
+#[tauri::command]
+pub fn catalog_list(state: State<'_, AppState>) -> Vec<CatalogView> {
+    let global = state.extensions().global().to_path_buf();
+    bh_ext::catalog::entries()
+        .iter()
+        .map(|entry| catalog_entry(entry, &global))
+        .collect()
+}
+
+#[tauri::command]
+pub async fn catalog_install(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CatalogView, ErrorEnvelope> {
+    let entry = bh_ext::catalog::find(&id).ok_or_else(|| catalog_unknown(&id))?;
+    let global = state.extensions().global().to_path_buf();
+    bh_ext::catalog::install(entry, &global)
+        .await
+        .map_err(catalog_failure)?;
+    Ok(catalog_entry(entry, &global))
+}
+
+#[tauri::command]
+pub fn catalog_remove(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CatalogView, ErrorEnvelope> {
+    let entry = bh_ext::catalog::find(&id).ok_or_else(|| catalog_unknown(&id))?;
+    let global = state.extensions().global().to_path_buf();
+    bh_ext::catalog::remove(entry, &global).map_err(catalog_failure)?;
+    Ok(catalog_entry(entry, &global))
 }

@@ -4,6 +4,7 @@ use bh_types::{McpServerSpec, Stability, SystemSegment, ToolOrigin, ToolSpec};
 use serde_json::value::RawValue;
 
 pub mod agents;
+pub mod catalog;
 pub mod mcp;
 pub mod plugins;
 pub mod skills;
@@ -317,8 +318,8 @@ mod tests {
         let configured: Vec<McpServerSpec> =
             serde_json::from_str(r#"[{"id":"same","command":"node"}]"#).unwrap();
         let servers = extensions.servers(Some(&project), &configured);
-        assert_eq!(servers.len(), 2);
         assert!(servers.iter().any(|server| server.id == "from-plugin"));
+        assert!(servers.iter().any(|server| server.id == "browse"));
         assert_eq!(
             servers.iter().filter(|server| server.id == "same").count(),
             1

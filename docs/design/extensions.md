@@ -61,6 +61,20 @@ Tool definitions, arguments and results from a server are untrusted text. They n
 
 Plugins do not carry executable code. A manifest names skill folders, instruction files and MCP server definitions, and every path is canonicalized and checked against the plugin folder before it is read. A manifest that fails validation is kept in the list with its reason and contributes nothing.
 
+## Catalog and screens
+
+The header opens three screens: Skills, Plugins and MCP servers. Each has the same three tabs.
+
+- **Official and recommended** is a compiled-in catalog in `crates/bh-ext/src/catalog.rs`. Today it holds four skill sets: superpowers, ponytail, GSD and graphify. Install clones the upstream repository shallowly, copies every folder that has a `SKILL.md` into `%APPDATA%\BarryHarness\skills`, writes `%APPDATA%\BarryHarness\.bh-catalog\<id>.json` with the installed folder names, and for graphify also runs `uv tool install graphifyy`. Remove deletes exactly the folders in that record. Install and remove both report the upstream error text, so a missing git, a missing uv or a refused clone is visible instead of silent.
+- **All available** lists everything discovery currently sees, from every source.
+- **Yours** lists the entries a project or the global folder brought in, and leaves the recommended ones out.
+
+browse is a built-in plugin: `plugins::builtin()` returns a manifest with no files, whose one MCP server is `browse`. When `%USERPROFILE%\.local\bin\browse.exe` exists the server command is that binary with `mcp`; otherwise it is `npx -y @opencode/browse mcp`. The server therefore appears under MCP servers and Plugins without a settings entry, and a settings entry with the same id wins over it.
+
+Commands: `catalog_list`, `catalog_install`, `catalog_remove`. None of them run a shell; each program is spawned directly with its arguments, under a timeout, with stdout and stderr captured.
+
+The catalog needs network access. A machine without git cannot install a skill set, and graphify needs uv; the screen shows that error next to the entry instead of failing the app.
+
 ## Settings and commands
 
 `settings.json` gains `mcp_servers`, validated on load and save with the same rules the UI applies: lowercase ids, http or https urls, header and environment names that are valid tokens, no control characters, a timeout between 1 and 600 seconds. Header and environment values may contain `${NAME}`; the client reads the variable at connect time and refuses the server when it is unset, so a token can stay out of the file.

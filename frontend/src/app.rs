@@ -13,6 +13,7 @@ use crate::{
         composer::Composer,
         conversation::{AssistantState, Conversation as ConversationView, Entry, Stamp},
         icon::{Icon, IconName},
+        marketplace::{CatalogScreen, Kind as MarketplaceKind},
         projects::ProjectsView,
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
@@ -483,7 +484,7 @@ pub fn App() -> impl IntoView {
                 });
             }
         }
-        Route::Projects | Route::Settings => {}
+        Route::Projects | Route::Skills | Route::Plugins | Route::Mcps | Route::Settings => {}
     });
     Effect::new(move || {
         chat.generating.track();
@@ -559,7 +560,12 @@ pub fn App() -> impl IntoView {
             }
             return;
         }
-        if event.key() == "Escape" && matches!(route.get_untracked(), Route::Settings) {
+        if event.key() == "Escape"
+            && matches!(
+                route.get_untracked(),
+                Route::Settings | Route::Skills | Route::Plugins | Route::Mcps
+            )
+        {
             event.prevent_default();
             close_settings.run(());
         }
@@ -593,6 +599,27 @@ pub fn App() -> impl IntoView {
                         <button
                             type="button"
                             class="button"
+                            on:click=move |_| navigate(route, Route::Skills)
+                        >
+                            <span>"Skills"</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| navigate(route, Route::Plugins)
+                        >
+                            <span>"Plugins"</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| navigate(route, Route::Mcps)
+                        >
+                            <span>"MCPs"</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
                             aria-keyshortcuts="Control+Comma"
                             on:click=move |_| open_settings()
                         >
@@ -612,6 +639,24 @@ pub fn App() -> impl IntoView {
                                 session_project=session_project
                                 route=route
                             />
+                        </main>
+                    }
+                    .into_any(),
+                    Route::Skills => view! {
+                        <main id="main" class="screen">
+                            <CatalogScreen kind=MarketplaceKind::Skills settings=settings />
+                        </main>
+                    }
+                    .into_any(),
+                    Route::Plugins => view! {
+                        <main id="main" class="screen">
+                            <CatalogScreen kind=MarketplaceKind::Plugins settings=settings />
+                        </main>
+                    }
+                    .into_any(),
+                    Route::Mcps => view! {
+                        <main id="main" class="screen">
+                            <CatalogScreen kind=MarketplaceKind::Mcps settings=settings />
                         </main>
                     }
                     .into_any(),

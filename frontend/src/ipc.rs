@@ -479,6 +479,8 @@ pub struct SkillView {
     pub name: String,
     pub description: String,
     pub source: String,
+    #[serde(default)]
+    pub official: bool,
     pub path: String,
 }
 
@@ -505,6 +507,8 @@ pub struct ServerView {
     pub running: bool,
     pub tools: usize,
     pub error: Option<String>,
+    #[serde(default)]
+    pub builtin: bool,
 }
 
 impl ServerView {
@@ -547,6 +551,30 @@ pub async fn extensions_get(project: Option<&str>) -> Result<ExtensionsView, Err
 
 pub async fn mcp_sync() -> Result<ExtensionsView, ErrorEnvelope> {
     invoke_value("mcp_sync", &()).await
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogView {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub installed: bool,
+    pub installed_skills: Vec<String>,
+}
+
+pub async fn catalog_list() -> Result<Vec<CatalogView>, ErrorEnvelope> {
+    invoke_value("catalog_list", &()).await
+}
+
+pub async fn catalog_install(id: &str) -> Result<CatalogView, ErrorEnvelope> {
+    invoke_value("catalog_install", &serde_json::json!({ "id": id })).await
+}
+
+pub async fn catalog_remove(id: &str) -> Result<CatalogView, ErrorEnvelope> {
+    invoke_value("catalog_remove", &serde_json::json!({ "id": id })).await
 }
 
 pub async fn settings_set(

@@ -7,6 +7,9 @@ pub enum Route {
     Root,
     Conversation(String),
     Projects,
+    Skills,
+    Plugins,
+    Mcps,
     Settings,
 }
 
@@ -24,6 +27,9 @@ pub fn parse(path: &str) -> Route {
     }
     match path {
         "/projects" => Route::Projects,
+        "/skills" => Route::Skills,
+        "/plugins" => Route::Plugins,
+        "/mcps" => Route::Mcps,
         "/settings" => Route::Settings,
         _ => Route::Root,
     }
@@ -34,6 +40,9 @@ pub fn path_of(route: &Route) -> String {
         Route::Root => "/".to_owned(),
         Route::Conversation(id) => format!("/conversation/{id}"),
         Route::Projects => "/projects".to_owned(),
+        Route::Skills => "/skills".to_owned(),
+        Route::Plugins => "/plugins".to_owned(),
+        Route::Mcps => "/mcps".to_owned(),
         Route::Settings => "/settings".to_owned(),
     }
 }
@@ -95,6 +104,9 @@ mod tests {
     fn the_known_screens_parse() {
         assert_eq!(parse("/projects"), Route::Projects);
         assert_eq!(parse("/projects/"), Route::Projects);
+        assert_eq!(parse("/skills"), Route::Skills);
+        assert_eq!(parse("/plugins"), Route::Plugins);
+        assert_eq!(parse("/mcps"), Route::Mcps);
         assert_eq!(parse("/settings"), Route::Settings);
         assert_eq!(parse("/"), Route::Root);
         assert_eq!(parse(""), Route::Root);
@@ -107,6 +119,9 @@ mod tests {
             Route::Root,
             Route::Conversation("s-1".to_owned()),
             Route::Projects,
+            Route::Skills,
+            Route::Plugins,
+            Route::Mcps,
             Route::Settings,
         ] {
             assert_eq!(parse(&path_of(&route)), route);

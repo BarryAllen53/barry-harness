@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first MCP sync gets 30 seconds instead of 10, so a cold `npx` download still lists its tools on the first message.
 - An MCP server's own `instructions` from the handshake now reach the system prompt as a project segment, capped at 8 KiB, so a server that documents its tools (browse does) is usable from the first turn.
 - An image an MCP server returns (a browser screenshot, for example) is kept as an image part of the tool result and sent to Anthropic as a tool_result image block. Up to four png, jpeg, webp or gif images of 5 MiB each; the OpenAI and Gemini routes get a text note because their tool results carry text only.
+- Three screens in the header, Skills, Plugins and MCP servers, each with Official and recommended, All available and Yours tabs. Yours hides what the recommended list installed.
+- A compiled-in catalog with superpowers, ponytail, GSD and graphify. Install clones the upstream repository shallowly, copies every folder with a `SKILL.md` into the global skills folder, records the folder names in `%APPDATA%\BarryHarness\.bh-catalog`, and graphify also runs `uv tool install graphifyy`. Remove deletes exactly the recorded folders. Errors from git or uv are shown on the entry.
+- browse is a built-in plugin: its MCP server starts from `%USERPROFILE%\.local\bin\browse.exe` when that exists and from `npx -y @opencode/browse mcp` otherwise, so it appears without a settings entry. `catalog_list`, `catalog_install` and `catalog_remove` back the screens.
 
 ## [0.1.1] - 2026-11-30
 

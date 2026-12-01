@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod composer;
 pub mod conversation;
 pub mod icon;
+pub mod marketplace;
 pub mod model_picker;
 pub mod projects;
 pub mod session_list;

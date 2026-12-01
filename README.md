@@ -154,6 +154,12 @@ Skills are searched in `<project>\.barry\skills`, `<project>\skills`, `%APPDATA%
 
 Put plugins in `%APPDATA%\BarryHarness\plugins\<folder>` or `<project>\.barry\plugins\<folder>`; a project plugin replaces a global one with the same name. Every path in the manifest must stay inside the plugin folder. A plugin does not carry executable code: it bundles skills, instructions and MCP server definitions, and the server entries from a plugin follow the same approval rules as the ones you add yourself. A manifest that fails to load is shown in the tab with the reason instead of being silently ignored.
 
+**Screens.** The header opens Skills, Plugins and MCP servers. Each screen has the same three tabs. Official and recommended is a catalog that ships with the app: superpowers, ponytail, GSD and graphify for skills, and browse as the built-in plugin behind the browser server. All available lists everything discovery sees. Yours lists what your project and global folders brought in and hides the recommended entries.
+
+Installing a catalog entry clones the upstream repository shallowly and copies every folder with a `SKILL.md` into `%APPDATA%\BarryHarness\skills`; graphify also runs `uv tool install graphifyy`. The installed folder names are recorded in `%APPDATA%\BarryHarness\.bh-catalog`, and Remove deletes exactly those folders. Install needs network access and git, and graphify needs uv; when one is missing the screen shows the command's own error on that entry.
+
+browse is built in: when `%USERPROFILE%\.local\bin\browse.exe` is installed the server runs from it, otherwise the app starts `npx -y @opencode/browse mcp`. It therefore shows up under MCP servers and Plugins without an entry in `settings.json`. Pairing the browser extension and the browser being open still decide whether its tools can act.
+
 ### Files
 
 | Path | Content |
@@ -162,6 +168,7 @@ Put plugins in `%APPDATA%\BarryHarness\plugins\<folder>` or `<project>\.barry\pl
 | `%APPDATA%\BarryHarness\AGENTS.md` | Global project instructions for every conversation. |
 | `%APPDATA%\BarryHarness\skills\` | Global skills, one folder with a `SKILL.md` per skill. |
 | `%APPDATA%\BarryHarness\plugins\` | Global plugin packages, one folder with a `plugin.json` each. |
+| `%APPDATA%\BarryHarness\.bh-catalog\` | One JSON record per catalog entry that was installed, listing the skill folders Remove should delete. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
 | `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each Claude, ChatGPT, OpenAI or Gemini account, read with a sign-in or an API key, and of each gateway, local server or own provider: model ids, names, families and limits under a hashed account or key fingerprint. Never a key or token. |
 | `%APPDATA%\BarryHarness\catalog-salt.bin` | 32 random bytes that salt the account fingerprints of the model list cache, made on first use. Not a credential. |

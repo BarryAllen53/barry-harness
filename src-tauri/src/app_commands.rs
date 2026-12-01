@@ -1,9 +1,12 @@
-pub const APP_COMMANDS: [&str; 36] = [
+pub const APP_COMMANDS: [&str; 39] = [
     "send_prompt",
     "cancel_turn",
     "tool_decide",
     "extensions_get",
     "mcp_sync",
+    "catalog_list",
+    "catalog_install",
+    "catalog_remove",
     "tasks_list",
     "task_output",
     "task_stop",
