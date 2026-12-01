@@ -1168,6 +1168,90 @@ pub fn SettingsView(
                     }}
                 </fieldset>
                 <fieldset class="settings-group">
+                    <legend>"Trio"</legend>
+                    <p class="settings-note">
+                        "Trio selects installed skills for coding requests. It uses superpowers for task steps and GSD for project phases. Ponytail applies when writing code."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.enabled = value);
+                            }
+                        />
+                        <span>"Route each message through the pipeline"</span>
+                    </label>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.collections.superpowers
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.collections.superpowers = value);
+                            }
+                        />
+                        <span>"superpowers"</span>
+                    </label>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.collections.gsd
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.collections.gsd = value);
+                            }
+                        />
+                        <span>"GSD"</span>
+                    </label>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.collections.ponytail
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.collections.ponytail = value);
+                            }
+                        />
+                        <span>"ponytail"</span>
+                    </label>
+                    <label class="field">
+                        <span>"Automation level"</span>
+                        <select
+                            prop:value=move || draft.get().trio.automation_level
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.trio.automation_level = value);
+                            }
+                        >
+                            <option value="suggest" selected=move || draft.get().trio.automation_level == "suggest">"Name the pipeline in the reply"</option>
+                            <option value="auto" selected=move || draft.get().trio.automation_level == "auto">"Run it without the line"</option>
+                        </select>
+                    </label>
+                    <p class="settings-note">
+                        "Suggest names the pipeline before starting. Auto skips that line. To approve a phase, send approve phase or fazı onayla after checking its evidence. Neither mode grants permission to publish."
+                    </p>
+                    <p class="settings-note" role="status">
+                        {move || {
+                            if !draft.get().trio.enabled {
+                                return "Trio is off.".to_owned();
+                            }
+                            if project_path().is_none() {
+                                return "Open a project to track its phase.".to_owned();
+                            }
+                            extensions.get().and_then(|view| view.trio_phase).map_or_else(
+                                || "No saved phase for this project.".to_owned(),
+                                |phase| format!("Current phase: {phase}"),
+                            )
+                        }}
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
                     <legend>"Automation"</legend>
                     <label class="field field-inline">
                         <input

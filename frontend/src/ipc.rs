@@ -291,6 +291,8 @@ pub struct Settings {
     pub theme: String,
     pub permission_mode: String,
     #[serde(default)]
+    pub trio: TrioSettings,
+    #[serde(default)]
     pub shell: String,
     #[serde(default)]
     pub auto_update: bool,
@@ -308,6 +310,42 @@ pub struct Settings {
     pub disabled_providers: Vec<String>,
     #[serde(default)]
     pub mcp_servers: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioSettings {
+    pub enabled: bool,
+    pub collections: TrioCollections,
+    pub automation_level: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioCollections {
+    pub superpowers: bool,
+    pub gsd: bool,
+    pub ponytail: bool,
+}
+
+impl Default for TrioSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            collections: TrioCollections::default(),
+            automation_level: "suggest".to_owned(),
+        }
+    }
+}
+
+impl Default for TrioCollections {
+    fn default() -> Self {
+        Self {
+            superpowers: true,
+            gsd: true,
+            ponytail: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -426,6 +464,7 @@ impl Default for Settings {
             font_scale: 1.0,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
+            trio: TrioSettings::default(),
             shell: "auto".to_owned(),
             auto_update: false,
             graphify_auto: true,
@@ -545,6 +584,8 @@ impl ServerView {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionsView {
+    #[serde(default)]
+    pub trio_phase: Option<String>,
     pub global: String,
     pub instructions: Vec<InstructionView>,
     pub skills: Vec<SkillView>,

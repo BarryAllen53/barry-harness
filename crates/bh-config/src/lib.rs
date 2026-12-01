@@ -35,6 +35,8 @@ pub struct Settings {
     pub font_scale: f32,
     pub theme: String,
     pub permission_mode: String,
+    #[serde(default)]
+    pub trio: TrioSettings,
     #[serde(default = "default_shell")]
     pub shell: String,
     #[serde(default)]
@@ -69,6 +71,44 @@ pub struct Settings {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioSettings {
+    pub enabled: bool,
+    pub collections: TrioCollections,
+    pub automation_level: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioCollections {
+    pub superpowers: bool,
+    pub gsd: bool,
+    pub ponytail: bool,
+}
+
+impl Default for TrioCollections {
+    fn default() -> Self {
+        Self {
+            superpowers: true,
+            gsd: true,
+            ponytail: true,
+        }
+    }
+}
+
+impl Default for TrioSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            collections: TrioCollections::default(),
+            automation_level: "suggest".to_owned(),
+        }
+    }
+}
+
+const TRIO_LEVELS: [&str; 2] = ["suggest", "auto"];
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -80,6 +120,7 @@ impl Default for Settings {
             font_scale: 1.0,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
+            trio: TrioSettings::default(),
             shell: default_shell(),
             auto_update: false,
             graphify_auto: true,
@@ -104,6 +145,10 @@ impl Settings {
         self.font_scale = self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
         if !SHELLS.contains(&self.shell.as_str()) {
             self.shell = default_shell();
+        }
+        if !TRIO_LEVELS.contains(&self.trio.automation_level.as_str()) {
+            tracing::warn!("the trio automation level is unknown, falling back to suggest");
+            "suggest".clone_into(&mut self.trio.automation_level);
         }
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
@@ -359,7 +404,7 @@ mod tests {
 
     use bh_types::{McpServerSpec, McpTransport};
 
-    use super::{Config, ProjectEntry, Refused, Settings};
+    use super::{Config, ProjectEntry, Refused, Settings, TrioSettings};
 
     fn scratch(name: &str) -> PathBuf {
         let directory =
@@ -597,6 +642,69 @@ mod tests {
         let reopened = Config::open_at(path).settings().mcp_servers.clone();
         assert_eq!(reopened.len(), 1);
         assert_eq!(reopened[0].args, vec!["server.js".to_owned()]);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    const OLD_SETTINGS: &str = r#"{"version":1,"provider":"anthropic","model":"m","effort":"high","system_prompt":"","font_scale":1.0,"theme":"system","permission_mode":"ask"}"#;
+
+    #[test]
+    fn a_settings_file_without_a_trio_key_gains_the_defaults() {
+        let directory = scratch("trio-upgrade");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, OLD_SETTINGS).unwrap();
+        let settings = Config::open_at(path).settings().clone();
+        assert_eq!(settings.trio, TrioSettings::default());
+        assert!(settings.trio.enabled);
+        assert!(settings.trio.collections.gsd);
+        assert_eq!(settings.trio.automation_level, "suggest");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_trio_object_without_collections_keeps_them_all_on() {
+        let directory = scratch("trio-partial");
+        let path = directory.join("settings.json");
+        let text = format!(
+            "{}, \"trio\": {{\"enabled\": false}}}}",
+            OLD_SETTINGS.trim_end_matches('}')
+        );
+        std::fs::write(&path, text).unwrap();
+        let settings = Config::open_at(path).settings().clone();
+        assert!(!settings.trio.enabled);
+        assert!(settings.trio.collections.superpowers);
+        assert!(settings.trio.collections.gsd);
+        assert!(settings.trio.collections.ponytail);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_trio_toggle_survives_a_save_and_a_reload() {
+        let directory = scratch("trio-round-trip");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let mut settings = Settings::default();
+        settings.trio.collections.ponytail = false;
+        settings.trio.automation_level = "auto".to_owned();
+        config.replace(settings).unwrap();
+        let reopened = Config::open_at(path).settings().clone();
+        assert!(!reopened.trio.collections.ponytail);
+        assert!(reopened.trio.collections.superpowers);
+        assert_eq!(reopened.trio.automation_level, "auto");
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn an_unknown_trio_level_falls_back_to_suggest() {
+        let directory = scratch("trio-level");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let mut settings = Settings::default();
+        settings.trio.automation_level = "silent".to_owned();
+        config.replace(settings).unwrap();
+        assert_eq!(
+            Config::open_at(path).settings().trio.automation_level,
+            "suggest"
+        );
         std::fs::remove_dir_all(directory).ok();
     }
 }

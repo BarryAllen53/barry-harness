@@ -31,6 +31,7 @@ bh-ext.workspace = true
 bh-gemini.workspace = true
 bh-openai.workspace = true
 bh-provider.workspace = true
+bh-router.workspace = true
 bh-store.workspace = true
 bh-tools.workspace = true
 bh-types.workspace = true

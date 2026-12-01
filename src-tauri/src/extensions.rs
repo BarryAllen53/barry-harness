@@ -68,6 +68,7 @@ pub struct CatalogView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionsView {
+    pub trio_phase: Option<String>,
     pub global: String,
     pub instructions: Vec<InstructionView>,
     pub skills: Vec<SkillView>,
@@ -103,6 +104,9 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
         .map(|server| server.id.clone())
         .collect();
     ExtensionsView {
+        trio_phase: project
+            .and_then(bh_router::load_state)
+            .map(|state| state.phase.name().to_owned()),
         global: extensions.global().display().to_string(),
         instructions: workspace
             .instructions

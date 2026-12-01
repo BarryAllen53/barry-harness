@@ -493,6 +493,18 @@ textarea {
   min-inline-size: 0;
 }
 
+.field.field-inline {
+  flex-direction: row;
+  align-items: center;
+  min-block-size: var(--target-comfortable);
+}
+
+.field.field-inline input[type="checkbox"] {
+  flex: 0 0 auto;
+  inline-size: auto;
+  margin: 0;
+}
+
 .field input,
 .field select,
 .field textarea {

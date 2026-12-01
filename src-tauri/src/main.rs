@@ -25,6 +25,7 @@ mod sessions;
 mod tasks;
 mod todos;
 mod tool_text;
+mod trio;
 mod turn;
 
 use std::process::ExitCode;
@@ -80,6 +81,8 @@ fn main() -> ExitCode {
             account::settings_get,
             account::settings_revision,
             account::settings_set,
+            trio::trio_get,
+            trio::trio_set,
             account::credential_state,
             account::credential_set,
             account::credential_delete,

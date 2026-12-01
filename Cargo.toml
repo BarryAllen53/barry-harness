@@ -7,6 +7,7 @@ members = [
     "crates/bh-cli",
     "crates/bh-compat",
     "crates/bh-config",
+    "crates/bh-router",
     "crates/bh-ext",
     "crates/bh-gemini",
     "crates/bh-openai",
@@ -55,6 +56,7 @@ bh-ext = { path = "crates/bh-ext" }
 bh-gemini = { path = "crates/bh-gemini" }
 bh-openai = { path = "crates/bh-openai" }
 bh-provider = { path = "crates/bh-provider" }
+bh-router = { path = "crates/bh-router" }
 bh-store = { path = "crates/bh-store" }
 bh-tools = { path = "crates/bh-tools" }
 bh-types = { path = "crates/bh-types" }

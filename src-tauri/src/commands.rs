@@ -287,6 +287,7 @@ async fn turn_tools(
     project: Option<&std::path::Path>,
     permission: PermissionMode,
     native: bool,
+    message: &str,
 ) -> (Vec<bh_types::ToolSpec>, bool, SystemPrompt) {
     let extensions = state.extensions();
     let servers = extensions.servers(project, &settings.mcp_servers);
@@ -321,6 +322,13 @@ async fn turn_tools(
             text: format!("Instructions from the {server} MCP server:\n\n{text}"),
             stability: Stability::Project,
         });
+    }
+    if permission != PermissionMode::Deny
+        && settings.trio.enabled
+        && let Some(project) = project
+        && let Some(segment) = crate::trio::turn_segment(state, settings, project, message)
+    {
+        extra.push(segment);
     }
     if !extra.is_empty()
         || tool_list
@@ -372,14 +380,10 @@ pub async fn send_prompt(
         project.as_deref(),
         permission,
         capabilities.tools,
+        &user_text,
     )
     .await;
-    tracing::info!(
-        session = %session,
-        project = ?project,
-        tools = tools.len(),
-        "turn started"
-    );
+    tracing::info!(session = %session, project = ?project, tools = tools.len(), "turn started");
     let ticket = state
         .conversations
         .lock()
@@ -449,6 +453,7 @@ pub async fn send_prompt(
         };
         let run = agent::run(provider.as_ref(), request, &agent, guard.sink(), &renew).await;
         drop(agent);
+        crate::trio::record_turn(&managed.settings(), project.as_deref(), &run.messages);
         guard.settle(run);
         crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
     });
@@ -667,5 +672,81 @@ mod tests {
             .expect("the project segment is in the prompt");
         assert!(guidance < project);
         assert!(texts.contains(&"AGENTS.md rules"));
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!("bh-turn-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn installed_skills() -> Vec<String> {
+        [
+            "ponytail",
+            "brainstorming",
+            "writing-plans",
+            "test-driven-development",
+            "requesting-code-review",
+        ]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+    }
+
+    #[test]
+    fn a_trio_turn_carries_the_routed_skills_into_the_prompt() {
+        let project = scratch("trio-on");
+        let settings = Settings {
+            system_prompt: "Be brief.".to_owned(),
+            ..Settings::default()
+        };
+        let segment = crate::trio::segment(
+            &settings,
+            &project,
+            "add a --verbose flag to build",
+            &installed_skills(),
+        )
+        .expect("the turn is routed");
+        let prompt = turn_system_for(&settings, &open(), true, false, &[], vec![segment]);
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains("brainstorming"))
+        );
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains("writing-plans"))
+        );
+        std::fs::remove_dir_all(project).ok();
+    }
+
+    #[test]
+    fn a_turn_with_trio_off_matches_the_prompt_without_the_router() {
+        let project = scratch("trio-off");
+        let settings = Settings {
+            system_prompt: "Be brief.".to_owned(),
+            trio: bh_config::TrioSettings {
+                enabled: false,
+                ..bh_config::TrioSettings::default()
+            },
+            ..Settings::default()
+        };
+        assert_eq!(
+            crate::trio::segment(
+                &settings,
+                &project,
+                "add a --verbose flag to build",
+                &installed_skills()
+            ),
+            None
+        );
+        assert_eq!(
+            turn_system_for(&settings, &open(), true, false, &[], Vec::new()),
+            turn_system(&settings, &open(), true)
+        );
+        std::fs::remove_dir_all(project).ok();
     }
 }

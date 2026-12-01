@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trio-set"
+description = "Enables the trio_set command without any pre-configured scope."
+commands.allow = ["trio_set"]
+
+[[permission]]
+identifier = "deny-trio-set"
+description = "Denies the trio_set command without any pre-configured scope."
+commands.deny = ["trio_set"]

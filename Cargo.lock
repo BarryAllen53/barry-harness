@@ -241,6 +241,7 @@ dependencies = [
  "bh-gemini",
  "bh-openai",
  "bh-provider",
+ "bh-router",
  "bh-store",
  "bh-tools",
  "bh-types",
@@ -380,6 +381,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "bh-router"
+version = "0.1.1"
+dependencies = [
+ "bh-config",
+ "bh-types",
  "tracing",
 ]
 
