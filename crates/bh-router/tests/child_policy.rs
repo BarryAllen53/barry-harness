@@ -1,0 +1,62 @@
+use bh_router::AgentRole;
+
+#[test]
+fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
+    for role in [
+        AgentRole::Researcher,
+        AgentRole::Architect,
+        AgentRole::Reviewer,
+    ] {
+        for name in ["read_file", "list_dir", "glob", "grep", "skill", "git_diff"] {
+            assert!(role.permits_tool(name), "{} must allow {name}", role.name());
+        }
+        for name in [
+            "write_file",
+            "edit_file",
+            "run_shell",
+            "task_background",
+            "task_output",
+            "task_stop",
+            "delegate",
+            "mcp__server__tool",
+            "gh_issue_create",
+            "unknown_tool",
+        ] {
+            assert!(
+                !role.permits_tool(name),
+                "{} must reject {name}",
+                role.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn code_roles_have_no_implicit_task_mcp_or_child_privileges() {
+    for role in [AgentRole::Implementer, AgentRole::Tester] {
+        for name in ["read_file", "write_file", "edit_file", "run_shell", "skill"] {
+            assert!(role.permits_tool(name));
+        }
+        for name in [
+            "delegate",
+            "task_output",
+            "task_stop",
+            "task_background",
+            "mcp__server__tool",
+            "record_learning",
+            "git_push",
+            "unknown_tool",
+        ] {
+            assert!(!role.permits_tool(name));
+        }
+    }
+}
+
+#[test]
+fn only_supported_child_roles_are_accepted() {
+    assert_eq!(AgentRole::parse("tester"), Some(AgentRole::Tester));
+    assert_eq!(AgentRole::parse("reviewer"), Some(AgentRole::Reviewer));
+    assert_eq!(AgentRole::parse("orchestrator"), None);
+    assert_eq!(AgentRole::parse("Reviewer"), None);
+    assert_eq!(AgentRole::parse("../implementer"), None);
+}

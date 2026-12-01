@@ -77,6 +77,58 @@ pub struct TrioSettings {
     pub enabled: bool,
     pub collections: TrioCollections,
     pub automation_level: String,
+    pub agents: TrioAgentSettings,
+    pub learning_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioAgentSettings {
+    pub enabled: bool,
+    pub models: std::collections::BTreeMap<String, RoleModel>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoleModel {
+    pub provider: String,
+    pub model: String,
+}
+
+impl Default for TrioAgentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            models: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl TrioAgentSettings {
+    pub fn target(&self, role: &str) -> Result<Option<&RoleModel>, &'static str> {
+        if !matches!(
+            role,
+            "researcher" | "architect" | "implementer" | "reviewer" | "tester"
+        ) {
+            return Err("This agent role is not supported.");
+        }
+        let Some(target) = self.models.get(role) else {
+            return Ok(None);
+        };
+        if target.provider.is_empty() || target.model.is_empty() {
+            return Err("Choose a provider and model for this role.");
+        }
+        if target.provider.len() > 128
+            || target.model.len() > 256
+            || target.provider.trim() != target.provider
+            || target.model.trim() != target.model
+            || target.provider.chars().any(char::is_control)
+            || target.model.chars().any(char::is_control)
+        {
+            return Err("The role provider or model is not valid.");
+        }
+        Ok(Some(target))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +155,8 @@ impl Default for TrioSettings {
             enabled: true,
             collections: TrioCollections::default(),
             automation_level: "suggest".to_owned(),
+            agents: TrioAgentSettings::default(),
+            learning_enabled: true,
         }
     }
 }

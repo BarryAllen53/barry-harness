@@ -7,6 +7,7 @@ pub enum AgentRole {
     Architect,
     Implementer,
     Reviewer,
+    Tester,
 }
 
 impl AgentRole {
@@ -17,7 +18,37 @@ impl AgentRole {
             AgentRole::Architect => "architect",
             AgentRole::Implementer => "implementer",
             AgentRole::Reviewer => "reviewer",
+            AgentRole::Tester => "tester",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "researcher" => Some(Self::Researcher),
+            "architect" => Some(Self::Architect),
+            "implementer" => Some(Self::Implementer),
+            "reviewer" => Some(Self::Reviewer),
+            "tester" => Some(Self::Tester),
+            _ => None,
+        }
+    }
+
+    pub fn permits_tool(self, name: &str) -> bool {
+        let read_only = matches!(
+            name,
+            "read_file"
+                | "list_dir"
+                | "glob"
+                | "grep"
+                | "skill"
+                | "git_status"
+                | "git_diff"
+                | "git_log"
+                | "git_show"
+        );
+        read_only
+            || (matches!(self, Self::Implementer | Self::Tester)
+                && matches!(name, "write_file" | "edit_file" | "run_shell"))
     }
 }
 
