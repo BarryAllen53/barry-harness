@@ -141,6 +141,13 @@
 - Review finding L8 is accepted, not mitigated: a cloned repository can ship records already marked accepted in `.barry/trio/learning.json`. They are injected only as quoted project data, the same trust level as other project files.
 - Child activity is not persisted across a session reload; only the live turn shows the nested child panels.
 
+### Commits
+
+- `ed0815f` feat(trio): configure role models and child policy (checked to build on its own)
+- `56608f9` feat(trio): run context, nested activity and child agents (does not build on its own; it references the learning module added by the next commit)
+- `e6c4add` feat(trio): project feedback and learning review
+- `8c9c6b5` docs(trio): record the agents and learning plan, spec and review outcome
+
 ### Verification
 
 - `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets --jobs 1 -- -D warnings`, `cargo test --workspace --jobs 1 --config profile.test.package.bh-app.debug=0` (bh-app 229 tests), `git diff --check`, `trunk build --release` and `graphify update .` passed on the final tree. `catalog::compatible::tests::a_local_server_that_is_not_running_says_so_and_lists_nothing` is a known port-timing flake outside this change.
