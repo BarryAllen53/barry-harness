@@ -55,6 +55,84 @@ fn list_note(status: ipc::ProviderStatus) -> Option<String> {
     }
 }
 
+const ROLES: [&str; 5] = [
+    "researcher",
+    "architect",
+    "implementer",
+    "reviewer",
+    "tester",
+];
+
+fn role_name(role: &str) -> &'static str {
+    match role {
+        "researcher" => "Researcher",
+        "architect" => "Architect",
+        "implementer" => "Implementer",
+        "reviewer" => "Reviewer",
+        _ => "Tester",
+    }
+}
+
+fn role_provider(settings: &ipc::Settings, role: &str) -> String {
+    settings
+        .trio
+        .agents
+        .models
+        .get(role)
+        .map_or_default(|target| target.provider.clone())
+}
+
+fn role_model(settings: &ipc::Settings, role: &str) -> String {
+    settings
+        .trio
+        .agents
+        .models
+        .get(role)
+        .map_or_default(|target| target.model.clone())
+}
+
+fn set_role_provider(settings: &mut ipc::Settings, role: &str, provider: String) {
+    if provider.is_empty() {
+        settings.trio.agents.models.remove(role);
+    } else {
+        settings.trio.agents.models.insert(
+            role.to_owned(),
+            ipc::RoleModel {
+                provider,
+                model: String::new(),
+            },
+        );
+    }
+}
+
+fn set_role_model(settings: &mut ipc::Settings, role: &str, model: String) {
+    if let Some(target) = settings.trio.agents.models.get_mut(role) {
+        target.model = model;
+    }
+}
+
+fn incomplete_roles(settings: &ipc::Settings) -> String {
+    if !settings.trio.enabled || !settings.trio.agents.enabled {
+        return String::new();
+    }
+    let missing: Vec<&str> = ROLES
+        .iter()
+        .copied()
+        .filter(|role| {
+            !role_provider(settings, role).is_empty() && role_model(settings, role).is_empty()
+        })
+        .map(role_name)
+        .collect();
+    if missing.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Choose a model for {} before a turn uses it.",
+            missing.join(", ")
+        )
+    }
+}
+
 #[component]
 pub fn SettingsView(
     settings: RwSignal<Option<ipc::Settings>>,
@@ -95,6 +173,8 @@ pub fn SettingsView(
     let new_model_ids = RwSignal::new(String::new());
     let extensions = RwSignal::new(None::<ipc::ExtensionsView>);
     let extension_error = RwSignal::new(None::<String>);
+    let learnings = RwSignal::new(Vec::<ipc::LearningView>::new());
+    let learning_error = RwSignal::new(None::<String>);
     let new_server_id = RwSignal::new(String::new());
     let new_server_command = RwSignal::new(String::new());
     let new_server_args = RwSignal::new(String::new());
@@ -119,11 +199,36 @@ pub fn SettingsView(
             }
         });
     };
+    let refresh_learnings = move || {
+        let Some(project) = project_path() else {
+            learnings.set(Vec::new());
+            return;
+        };
+        spawn_local(async move {
+            match ipc::learning_list(&project).await {
+                Ok(list) => learnings.set(list),
+                Err(error) => learning_error.set(Some(error.message)),
+            }
+        });
+    };
     Effect::new(move |_| {
         if tab.get() == Tab::Extensions {
             refresh_extensions();
+            refresh_learnings();
         }
     });
+    let decide_learning = move |id: &str, status: &'static str| {
+        let Some(project) = project_path() else {
+            return;
+        };
+        let id = id.to_owned();
+        spawn_local(async move {
+            match ipc::learning_decide(&project, &id, status).await {
+                Ok(_) => refresh_learnings(),
+                Err(error) => learning_error.set(Some(error.message)),
+            }
+        });
+    };
 
     let refresh_providers = move || {
         spawn_local(async move {
@@ -1250,6 +1355,183 @@ pub fn SettingsView(
                             )
                         }}
                     </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.agents.enabled
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.agents.enabled = value);
+                            }
+                        />
+                        <span>"Let a turn start role agents"</span>
+                    </label>
+                    <p class="settings-note">
+                        "A child agent runs in its own context with the model chosen for its role. A role without an assignment inherits the chat model. Children cannot start another agent, change permissions or reach task and MCP tools, and they stay read-only unless the role writes code."
+                    </p>
+                    <div class="role-models">
+                        <For each=move || ROLES key=|role| *role let:role>
+                            <div class="field role-model">
+                                <span>{role_name(role)}</span>
+                                <select
+                                    aria-label=format!("{} provider", role_name(role))
+                                    prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
+                                    prop:value=move || role_provider(&draft.get(), role)
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        draft.update(|current| set_role_provider(current, role, value));
+                                    }
+                                >
+                                    <option value="" selected=move || role_provider(&draft.get(), role).is_empty()>
+                                        "Inherit the chat model"
+                                    </option>
+                                    <For each=move || providers.get() key=|provider| provider.id.clone() let:provider>
+                                        <option
+                                            value=provider.id.clone()
+                                            selected=move || role_provider(&draft.get(), role) == provider.id
+                                        >
+                                            {provider.name.clone()}
+                                        </option>
+                                    </For>
+                                </select>
+                                <select
+                                    aria-label=format!("{} model", role_name(role))
+                                    prop:disabled=move || {
+                                        !draft.get().trio.enabled
+                                            || !draft.get().trio.agents.enabled
+                                            || role_provider(&draft.get(), role).is_empty()
+                                    }
+                                    prop:value=move || role_model(&draft.get(), role)
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        draft.update(|current| set_role_model(current, role, value));
+                                    }
+                                >
+                                    <option value="" selected=move || role_model(&draft.get(), role).is_empty()>
+                                        "Choose a model"
+                                    </option>
+                                    <For
+                                        each=move || {
+                                            let provider = role_provider(&draft.get(), role);
+                                            catalog
+                                                .models
+                                                .get()
+                                                .into_iter()
+                                                .filter(|model| model.provider == provider)
+                                                .collect::<Vec<_>>()
+                                        }
+                                        key=|model| model.id.clone()
+                                        let:model
+                                    >
+                                        <option
+                                            value=model.id.clone()
+                                            selected=move || role_model(&draft.get(), role) == model.id
+                                        >
+                                            {model.label.clone()}
+                                        </option>
+                                    </For>
+                                </select>
+                            </div>
+                        </For>
+                    </div>
+                    <p class="settings-note" role="status">
+                        {move || incomplete_roles(&draft.get())}
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().trio.learning_enabled
+                            prop:disabled=move || !draft.get().trio.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.trio.learning_enabled = value);
+                            }
+                        />
+                        <span>"Collect project learnings and run metrics"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Notes and measurements stay in the open project's .barry/trio folder. A suggestion stays pending until you accept it here, and only accepted notes are quoted in a later main turn. Turning this off keeps the saved notes."
+                    </p>
+                    <div class="learnings">
+                        <p class="settings-note" role="status">
+                            {move || {
+                                if !draft.get().trio.enabled || !draft.get().trio.learning_enabled {
+                                    return "Learning is off.".to_owned();
+                                }
+                                if project_path().is_none() {
+                                    return "Open a project to review its learnings.".to_owned();
+                                }
+                                if let Some(error) = learning_error.get() {
+                                    return error;
+                                }
+                                let pending = learnings.get().iter().filter(|record| record.status == "pending").count();
+                                format!("{pending} pending")
+                            }}
+                        </p>
+                        <For
+                            each=move || learnings.get()
+                            key=|record| format!("{}-{}", record.id, record.status)
+                            let:record
+                        >
+                            {
+                                let actions = (record.status == "pending")
+                                    .then(|| {
+                                        let accept = record.id.clone();
+                                        let reject = record.id.clone();
+                                        view! {
+                                            <div class="learning-actions">
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| decide_learning(&accept, "accepted")
+                                                >
+                                                    "Accept"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="button button-quiet"
+                                                    on:click=move |_| decide_learning(&reject, "rejected")
+                                                >
+                                                    "Reject"
+                                                </button>
+                                            </div>
+                                        }
+                                    });
+                                view! {
+                                    <div class="learning">
+                                        <p class="learning-text">{record.text.clone()}</p>
+                                        {(!record.steps.is_empty())
+                                            .then(|| {
+                                                view! {
+                                                    <ol class="learning-steps">
+                                                        {record
+                                                            .steps
+                                                            .iter()
+                                                            .map(|step| view! { <li>{step.clone()}</li> })
+                                                            .collect_view()}
+                                                    </ol>
+                                                }
+                                            })}
+                                        <p class="learning-meta">
+                                            {format!(
+                                                "{} · {} · {}{}",
+                                                record.kind,
+                                                record.task_kind,
+                                                record.status,
+                                                record
+                                                    .phase
+                                                    .clone()
+                                                    .map_or_else(String::new, |phase| format!(" · {phase}")),
+                                            )}
+                                        </p>
+                                        <p class="learning-note">{record.evidence.clone()}</p>
+                                        {actions}
+                                    </div>
+                                }
+                            }
+                        </For>
+                    </div>
                 </fieldset>
                 <fieldset class="settings-group">
                     <legend>"Automation"</legend>

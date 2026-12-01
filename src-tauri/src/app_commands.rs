@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 41] = [
+pub const APP_COMMANDS: [&str; 43] = [
     "send_prompt",
     "cancel_turn",
     "tool_decide",
@@ -22,6 +22,8 @@ pub const APP_COMMANDS: [&str; 41] = [
     "settings_set",
     "trio_get",
     "trio_set",
+    "learning_list",
+    "learning_decide",
     "credential_state",
     "credential_set",
     "credential_delete",

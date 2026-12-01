@@ -101,6 +101,11 @@ pub fn current_phase(project: &Path) -> Option<Phase> {
     load_state(project).map(|state| state.phase)
 }
 
+pub fn verified(project: &Path) -> bool {
+    fs::read_to_string(project.join(".barry/trio/TEST_RESULT"))
+        .is_ok_and(|reference| !reference.trim().is_empty())
+}
+
 pub fn approve_phase(project: &Path) -> std::io::Result<Option<Phase>> {
     let Some(state) = load_state(project) else {
         return Ok(None);
