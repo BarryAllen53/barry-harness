@@ -74,6 +74,12 @@ pub enum Attachment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
+    Subagent {
+        run_id: String,
+        parent_call_id: String,
+        role: String,
+        frame: Box<StreamFrame>,
+    },
     TextDelta {
         index: u32,
         text: String,

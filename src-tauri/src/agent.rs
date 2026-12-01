@@ -82,6 +82,14 @@ pub struct Agent<'a> {
     pub todos: Option<&'a crate::todos::Todos>,
     pub extensions: Option<&'a bh_ext::Extensions>,
     pub text_tools: bool,
+    pub run: Option<&'a crate::run_context::RunContext>,
+}
+
+impl Agent<'_> {
+    fn allowance_scope(&self) -> &str {
+        self.run
+            .map_or(self.session, |run| run.allowance_scope(self.session))
+    }
 }
 
 pub struct AgentRun {
@@ -89,7 +97,7 @@ pub struct AgentRun {
     pub close: CloseReason,
 }
 
-enum CallOutcome {
+pub(crate) enum CallOutcome {
     Result(ContentBlock),
     Stopped,
 }
@@ -101,9 +109,17 @@ pub async fn run(
     sink: &impl FrameSink,
     renew: &Renew,
 ) -> AgentRun {
+    let mut request = request;
+    if let Some(role) = agent.run.and_then(|run| run.role) {
+        request.tools.retain(|tool| role.permits_tool(&tool.name));
+        request.max_output_tokens = request.max_output_tokens.min(8192);
+    }
     let mut messages: Vec<Message> = Vec::new();
     let mut calls = 0_usize;
     for _ in 0..MAX_ITERATIONS {
+        if agent.run.is_some_and(|run| !run.charge_iteration()) {
+            return stopped(agent, messages, "This agent reached its model-call limit.");
+        }
         let iteration = ProviderRequest {
             messages: request
                 .messages
@@ -148,7 +164,7 @@ pub async fn run(
         let mut close = None;
         for (index, call) in &uses {
             calls += 1;
-            if calls > MAX_CALLS {
+            if calls > MAX_CALLS || agent.run.is_some_and(|run| !run.charge_tool()) {
                 close = Some(failed(
                     agent,
                     "This turn reached the tool call limit. Send a shorter request.",
@@ -216,11 +232,39 @@ async fn execute_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
+    if agent
+        .run
+        .and_then(|run| run.role)
+        .is_some_and(|role| !role.permits_tool(&call.name))
+    {
+        let message = "This tool is not available to this agent role.";
+        if !emit(
+            sink,
+            UiEvent::ToolResult {
+                call_id: call.call_id.as_str().to_owned(),
+                name: call.name.clone(),
+                ok: false,
+                preview: ToolPreview {
+                    title: message.to_owned(),
+                    ..ToolPreview::default()
+                },
+            },
+        ) {
+            return CallOutcome::Stopped;
+        }
+        return CallOutcome::Result(result(call, message, true));
+    }
+    if call.name == "delegate" {
+        return crate::subagents::execute(agent, index, call, sink).await;
+    }
     if call.name == "task_output" || call.name == "task_stop" {
         return task_call(agent, index, call, sink);
     }
     if call.name == "todo_write" {
         return todo_call(agent, index, call, sink);
+    }
+    if call.name == "record_learning" {
+        return learning_call(agent, index, call, sink);
     }
     if let Some(kind) = extension_kind(agent, &call.name).await {
         return extension_call(agent, kind, index, call, sink).await;
@@ -254,7 +298,7 @@ async fn execute_call(
             is_error: true,
         },
         ToolDecision::AllowSession => {
-            agent.approvals.allow(agent.session, &call.name);
+            agent.approvals.allow(agent.allowance_scope(), &call.name);
             run_tool(agent, call, root, sink).await
         }
         ToolDecision::Allow => run_tool(agent, call, root, sink).await,
@@ -372,7 +416,7 @@ async fn run_tool(
     outcome
 }
 
-async fn decide(
+pub(crate) async fn decide(
     agent: &Agent<'_>,
     call: &ToolUseBlock,
     preview: &ToolPreview,
@@ -391,12 +435,18 @@ async fn decide(
     if agent.permission == PermissionMode::Allow {
         return Some(ToolDecision::Allow);
     }
-    if agent.approvals.is_allowed(agent.session, &call.name) {
+    if agent
+        .approvals
+        .is_allowed(agent.allowance_scope(), &call.name)
+    {
         return Some(ToolDecision::Allow);
     }
-    let receiver = agent
-        .approvals
-        .request(agent.session, call.call_id.as_str());
+    let approval_id = agent.run.map_or_else(
+        || call.call_id.as_str().to_owned(),
+        |run| run.approval_id(call.call_id.as_str()),
+    );
+    let _approval_wait = agent.run.map(|run| run.clock.pause());
+    let receiver = agent.approvals.request(agent.session, &approval_id);
     if sink
         .send(StreamFrame::Approval {
             call_id: call.call_id.as_str().to_owned(),
@@ -443,9 +493,10 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             is_error: true,
         };
     };
-    let Some((id, cancel)) = tasks.begin(agent.session, "task_background") else {
+    let Some((id, cancel)) = tasks.begin_background(agent.session) else {
         return bh_tools::ToolOutcome {
-            content: "the task list is full; stop a task first".to_owned(),
+            content: "the task list is full of running tasks; stop one or wait for one to finish"
+                .to_owned(),
             is_error: true,
         };
     };
@@ -473,7 +524,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     }
 }
 
-fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
+pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
         content: vec![bh_types::ToolResultPart::Text {
@@ -700,7 +751,7 @@ async fn extension_call(
         return CallOutcome::Stopped;
     };
     if decision == ToolDecision::AllowSession {
-        agent.approvals.allow(agent.session, &call.name);
+        agent.approvals.allow(agent.allowance_scope(), &call.name);
     }
     let started = std::time::Instant::now();
     let (parts, is_error) = if decision == ToolDecision::Deny {
@@ -878,15 +929,22 @@ fn task_call(
             Some(tasks) if !task.is_empty() => {
                 if call.name == "task_output" {
                     match tasks.read(agent.session, task, tail) {
-                        Some(text) if !text.is_empty() => bh_tools::ToolOutcome {
+                        Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
                             content: text,
                             is_error: false,
                         },
-                        Some(_) => bh_tools::ToolOutcome {
+                        Ok(_) => bh_tools::ToolOutcome {
                             content: "that task has no output yet".to_owned(),
                             is_error: false,
                         },
-                        None => bh_tools::ToolOutcome {
+                        Err(crate::tasks::ReadMiss::Cleared) => bh_tools::ToolOutcome {
+                            content: format!(
+                                "the output of task {task} was discarded to make room for newer \
+                                 tasks; rerun it if you still need it"
+                            ),
+                            is_error: true,
+                        },
+                        Err(crate::tasks::ReadMiss::Unknown) => bh_tools::ToolOutcome {
                             content: "no task with that id belongs to this session".to_owned(),
                             is_error: true,
                         },
@@ -973,6 +1031,76 @@ fn todo_call(
             return CallOutcome::Stopped;
         }
         CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+    }
+}
+
+fn learning_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let preview = ToolPreview {
+        title: "Offer a project learning".to_owned(),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let outcome = match agent.run.and_then(|run| run.learning.as_ref()) {
+        Some(learning) => match crate::learning::draft(call.arguments.as_str())
+            .and_then(|draft| learning.record(draft))
+        {
+            Ok(record) => bh_tools::ToolOutcome {
+                content: recorded_learning(&record),
+                is_error: false,
+            },
+            Err(message) => bh_tools::ToolOutcome {
+                content: message,
+                is_error: true,
+            },
+        },
+        None => bh_tools::ToolOutcome {
+            content: "Project learnings are turned off for this turn.".to_owned(),
+            is_error: true,
+        },
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !outcome.is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+}
+
+fn recorded_learning(record: &bh_router::LearningRecord) -> String {
+    match record.status {
+        bh_router::RecordStatus::Pending => format!(
+            "{} is saved as a pending project note. It is not used until the user accepts it in the Trio settings.",
+            record.id
+        ),
+        bh_router::RecordStatus::Accepted => format!(
+            "{} is already accepted as a project note, so nothing new was saved.",
+            record.id
+        ),
+        bh_router::RecordStatus::Rejected => format!(
+            "{} was already rejected by the user, so it was not saved again.",
+            record.id
+        ),
     }
 }
 
@@ -1211,10 +1339,161 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: false,
+            run: None,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
         (run, calls, root)
+    }
+
+    #[tokio::test]
+    async fn a_read_only_child_cannot_execute_an_unadvertised_write() {
+        let root = scratch();
+        let parent = crate::run_context::RunContext::root("root".to_owned());
+        let child = parent
+            .claim_start(bh_router::AgentRole::Reviewer)
+            .unwrap()
+            .child("review-1".to_owned(), "delegate-1".to_owned());
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "child-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&child),
+        };
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                if index == 0 {
+                    vec![
+                        Ok(tool_event(
+                            0,
+                            "write_file",
+                            r#"{"path":"forbidden.txt","content":"changed"}"#,
+                        )),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ]
+                } else {
+                    vec![
+                        Ok(text_event(0, "done")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ]
+                }
+            }),
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        assert!(!root.join("forbidden.txt").exists());
+        assert!(
+            run.messages
+                .iter()
+                .flat_map(|message| &message.blocks)
+                .any(|block| matches!(block, ContentBlock::ToolResult(result) if result.is_error))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_learning_record_is_written_only_when_the_main_agent_has_learning_on() {
+        let root = scratch();
+        let learning = std::sync::Arc::new(crate::learning::Recorder::new(
+            &root,
+            "feature".to_owned(),
+            None,
+        ));
+        let mut context = crate::run_context::RunContext::root("root".to_owned());
+        context.learning = Some(std::sync::Arc::clone(&learning));
+        let approvals = Approvals::default();
+        let script = || Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                if index == 0 {
+                    vec![
+                        Ok(tool_event(
+                            0,
+                            "record_learning",
+                            r#"{"kind":"rule","text":"Run the focused test suite first.","taskKind":"feature","evidence":"cargo test -p bh-router"}"#,
+                        )),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ]
+                } else {
+                    vec![
+                        Ok(text_event(0, "done")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ]
+                }
+            }),
+        };
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "learning-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let first = run(&script(), request(), &agent, &Silent, &renew()).await;
+        let records = bh_router::FeedbackStore::open(&root)
+            .unwrap()
+            .records()
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, bh_router::RecordStatus::Pending);
+        assert!(
+            !first
+                .messages
+                .iter()
+                .flat_map(|message| &message.blocks)
+                .any(|block| matches!(block, ContentBlock::ToolResult(result) if result.is_error))
+        );
+        let plain = crate::run_context::RunContext::root("root-2".to_owned());
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "learning-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&plain),
+        };
+        let refused = run(&script(), request(), &agent, &Silent, &renew()).await;
+        assert_eq!(
+            bh_router::FeedbackStore::open(&root)
+                .unwrap()
+                .records()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            refused
+                .messages
+                .iter()
+                .flat_map(|message| &message.blocks)
+                .any(|block| matches!(block, ContentBlock::ToolResult(result) if result.is_error))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct Cancelling(CancellationToken);
@@ -1347,6 +1626,7 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: true,
+            run: None,
         };
         let frames = Recording::new();
         let run = run(&provider, request(), &agent, &frames, &renew()).await;
@@ -1407,6 +1687,7 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: true,
+            run: None,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -1459,6 +1740,7 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: false,
+            run: None,
         };
         let run = run(&provider, request(), &agent, &Cancelling(cancel), &renew()).await;
         assert!(matches!(run.close, CloseReason::Cancelled));
@@ -1535,6 +1817,7 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: false,
+            run: None,
         };
         let frames = Recording::new();
         let run = run(&provider, request(), &agent, &frames, &renew()).await;
@@ -1587,6 +1870,7 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: false,
+            run: None,
         };
         let frames = Recording::new();
         let _ = run(&provider, request(), &agent, &frames, &renew()).await;
@@ -1598,6 +1882,44 @@ mod tests {
             "{notes:?}"
         );
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_task_list_full_of_running_work_says_what_frees_space() {
+        let tasks = std::sync::Arc::new(crate::tasks::Registry::default());
+        for _ in 0..crate::tasks::MAX_TASKS {
+            tasks.begin_background("full").unwrap();
+        }
+        let approvals = Approvals::default();
+        let root = std::env::temp_dir();
+        let agent = Agent {
+            session: "full",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "full",
+            store: None,
+            tasks: Some(std::sync::Arc::clone(&tasks)),
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let call = ToolUseBlock {
+            call_id: ToolCallId::new("call-full"),
+            name: "task_background".to_owned(),
+            arguments: bh_types::JsonText::new(r#"{"command":"echo hi"}"#.to_owned()).unwrap(),
+            provider_item_id: None,
+        };
+        let outcome = super::start_background(&agent, &call, &root);
+        assert!(outcome.is_error);
+        assert_eq!(
+            outcome.content,
+            "the task list is full of running tasks; stop one or wait for one to finish"
+        );
+        assert_eq!(tasks.list("full").len(), crate::tasks::MAX_TASKS);
     }
 
     #[tokio::test]
@@ -1723,6 +2045,7 @@ mod tests {
             todos: None,
             extensions: Some(&extensions),
             text_tools: false,
+            run: None,
         };
         let call = ToolUseBlock {
             call_id: ToolCallId::new("c1"),

@@ -80,6 +80,20 @@ pub struct ApprovalCard {
     pub preview: ToolPreview,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentView {
+    pub run_id: String,
+    pub parent_call_id: String,
+    pub role: String,
+    pub view: Box<TurnView>,
+}
+
+impl SubagentView {
+    pub fn running(&self) -> bool {
+        self.view.outcome().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnView {
     blocks: BTreeMap<u64, BlockBuffer>,
@@ -90,6 +104,7 @@ pub struct TurnView {
     approvals: Vec<ApprovalCard>,
     outcome: Option<CloseReason>,
     usage: Option<RequestUsage>,
+    subagents: BTreeMap<String, SubagentView>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -169,7 +184,22 @@ impl TurnView {
         self.approvals.clone()
     }
 
+    pub fn subagents(&self, parent_call_id: &str) -> Vec<SubagentView> {
+        self.subagents
+            .values()
+            .filter(|child| child.parent_call_id == parent_call_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn subagent(&self, run_id: &str) -> Option<SubagentView> {
+        self.subagents.get(run_id).cloned()
+    }
+
     pub fn resolve(&mut self, call_id: &str, decision: ToolDecision) {
+        for child in self.subagents.values_mut() {
+            child.view.resolve(call_id, decision);
+        }
         self.approvals.retain(|card| card.call_id != call_id);
         let state = match decision {
             ToolDecision::Deny => ToolState::Denied,
@@ -334,8 +364,42 @@ impl TurnView {
             },
         );
     }
+    #[allow(clippy::too_many_lines)]
     fn apply_event(&mut self, event: UiEvent, applied: &mut Applied) {
         match event {
+            UiEvent::Subagent {
+                run_id,
+                parent_call_id,
+                role,
+                frame,
+            } => {
+                if run_id.len() > 128
+                    || parent_call_id.len() > 256
+                    || !matches!(
+                        role.as_str(),
+                        "researcher" | "architect" | "implementer" | "reviewer" | "tester"
+                    )
+                    || (!self.subagents.contains_key(&run_id) && self.subagents.len() >= 6)
+                    || matches!(frame.as_ref(), StreamFrame::Batch { events } if events.iter().any(|event| matches!(event, UiEvent::Subagent { .. })))
+                {
+                    return;
+                }
+                let child = self
+                    .subagents
+                    .entry(run_id.clone())
+                    .or_insert_with(|| SubagentView {
+                        run_id,
+                        parent_call_id: parent_call_id.clone(),
+                        role: role.clone(),
+                        view: Box::default(),
+                    });
+                if child.parent_call_id == parent_call_id
+                    && child.role == role
+                    && child.view.apply(*frame).closed
+                {
+                    child.view.approvals.clear();
+                }
+            }
             UiEvent::TextDelta { index, text } => self.append(index, BlockKind::Text, &text),
             UiEvent::ReasoningDelta { index, text } => {
                 applied.reasoning_progressed = true;
@@ -453,7 +517,187 @@ impl TurnView {
 mod tests {
     use bh_types::ipc::{StreamFrame, ToolDecision, ToolPreview, UiEvent};
 
-    use super::{ToolState, TurnView};
+    use super::{ApprovalCard, SubagentView, ToolLine, ToolState, TurnView};
+
+    fn child_frame(frame: StreamFrame) -> StreamFrame {
+        StreamFrame::Batch {
+            events: vec![UiEvent::Subagent {
+                run_id: "child-1".to_owned(),
+                parent_call_id: "delegate-1".to_owned(),
+                role: "implementer".to_owned(),
+                frame: Box::new(frame),
+            }],
+        }
+    }
+
+    #[test]
+    fn child_events_do_not_update_parent_tools_or_context_usage() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            usage: Some(bh_types::Usage {
+                input_tokens: 10,
+                ..bh_types::Usage::default()
+            }),
+            context_window: Some(1000),
+        }));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 0,
+                call_id: "call-1".to_owned(),
+                name: "read_file".to_owned(),
+                preview: preview("Parent read"),
+            }],
+        });
+        view.apply(child_frame(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 0,
+                call_id: "call-1".to_owned(),
+                name: "write_file".to_owned(),
+                preview: preview("Child write"),
+            }],
+        }));
+        view.apply(child_frame(StreamFrame::Usage(
+            bh_types::ipc::RequestUsage {
+                usage: Some(bh_types::Usage {
+                    input_tokens: 500,
+                    ..bh_types::Usage::default()
+                }),
+                context_window: Some(2000),
+            },
+        )));
+        assert_eq!(view.tools()[0].name, "read_file");
+        assert_eq!(view.usage().unwrap().usage.unwrap().input_tokens, 10);
+        let children = view.subagents("delegate-1");
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].view.tools()[0].name, "write_file");
+        assert_eq!(
+            children[0]
+                .view
+                .usage()
+                .unwrap()
+                .usage
+                .unwrap()
+                .input_tokens,
+            500
+        );
+    }
+
+    #[test]
+    fn namespaced_child_approval_resolves_inside_its_activity() {
+        let mut view = TurnView::default();
+        view.apply(child_frame(StreamFrame::Approval {
+            call_id: "child-1:call-1".to_owned(),
+            name: "write_file".to_owned(),
+            preview: preview("Child write"),
+        }));
+        assert_eq!(view.approvals(), Vec::<ApprovalCard>::new());
+        assert_eq!(view.subagents("delegate-1")[0].view.approvals().len(), 1);
+        view.resolve("child-1:call-1", ToolDecision::Deny);
+        assert_eq!(
+            view.subagents("delegate-1")[0].view.approvals(),
+            Vec::<ApprovalCard>::new()
+        );
+    }
+
+    #[test]
+    fn a_closed_child_drops_its_pending_approvals() {
+        let mut view = TurnView::default();
+        view.apply(child_frame(StreamFrame::Approval {
+            call_id: "child-1:call-1".to_owned(),
+            name: "write_file".to_owned(),
+            preview: preview("Child write"),
+        }));
+        assert_eq!(view.subagent("child-1").unwrap().view.approvals().len(), 1);
+        view.apply(child_frame(StreamFrame::Closed {
+            reason: bh_types::ipc::CloseReason::Cancelled,
+        }));
+        assert_eq!(
+            view.subagent("child-1").unwrap().view.approvals(),
+            Vec::<ApprovalCard>::new()
+        );
+        assert!(!view.subagent("child-1").unwrap().running());
+    }
+
+    #[test]
+    fn child_progress_and_failure_stay_inside_the_child_view() {
+        let mut view = TurnView::default();
+        view.apply(child_frame(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 0,
+                call_id: "child-1:call-1".to_owned(),
+                name: "run_shell".to_owned(),
+                preview: preview("cargo test"),
+            }],
+        }));
+        assert_eq!(
+            view.subagent("child-1").unwrap().view.tools()[0].state,
+            ToolState::Running
+        );
+        view.apply(child_frame(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "child-1:call-1".to_owned(),
+                name: "run_shell".to_owned(),
+                ok: true,
+                preview: preview("cargo test"),
+            }],
+        }));
+        assert_eq!(
+            view.subagent("child-1").unwrap().view.tools()[0].state,
+            ToolState::Ok
+        );
+        assert_eq!(view.tools(), Vec::<ToolLine>::new());
+        assert_eq!(view.outcome(), None);
+        assert!(view.subagent("child-1").unwrap().running());
+        view.apply(child_frame(StreamFrame::Closed {
+            reason: bh_types::ipc::CloseReason::Failed {
+                error: bh_types::ipc::ErrorEnvelope {
+                    code: bh_types::ErrorCode::NetworkUnreachable,
+                    message: "the child could not reach its provider".to_owned(),
+                    retryable: true,
+                    user_action: None,
+                    request_id: None,
+                    correlation_id: "child-1".to_owned(),
+                },
+            },
+        }));
+        assert!(matches!(
+            view.subagent("child-1").unwrap().view.outcome(),
+            Some(bh_types::ipc::CloseReason::Failed { .. })
+        ));
+        assert!(!view.subagent("child-1").unwrap().running());
+        assert_eq!(view.outcome(), None);
+    }
+
+    #[test]
+    fn an_unknown_role_or_a_nested_child_is_ignored() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::Subagent {
+                run_id: "child-1".to_owned(),
+                parent_call_id: "delegate-1".to_owned(),
+                role: "orchestrator".to_owned(),
+                frame: Box::new(StreamFrame::Batch { events: Vec::new() }),
+            }],
+        });
+        assert_eq!(view.subagents("delegate-1").len(), 0);
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::Subagent {
+                run_id: "child-1".to_owned(),
+                parent_call_id: "delegate-1".to_owned(),
+                role: "reviewer".to_owned(),
+                frame: Box::new(child_frame(StreamFrame::Batch { events: Vec::new() })),
+            }],
+        });
+        assert!(view.subagent("child-1").is_none());
+    }
+
+    #[test]
+    fn a_frame_without_child_activity_still_reaches_the_parent_view() {
+        let mut view = TurnView::default();
+        view.apply(serde_json::from_str::<StreamFrame>(r#"{"type":"batch","events":[{"type":"text_delta","index":0,"text":"older record"}]}"#).unwrap());
+        assert!(view.answer_text().contains("older record"));
+        assert_eq!(view.subagents("delegate-1"), Vec::<SubagentView>::new());
+    }
 
     fn preview(title: &str) -> ToolPreview {
         ToolPreview {

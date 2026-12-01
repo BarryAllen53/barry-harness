@@ -1,11 +1,11 @@
-use bh_types::ipc::ToolDecision;
+use bh_types::ipc::{CloseReason, ToolDecision};
 use leptos::{html::Div, prelude::*, task::spawn_local};
 
 use crate::{
     components::icon::{Icon, IconName},
     ipc,
     logic::{
-        reducer::{Step, ToolExit, ToolLine, ToolState, TurnView},
+        reducer::{Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -331,7 +331,8 @@ fn render_step(
         }
         Step::Tool(key) => {
             let line_key = key.clone();
-            let card_key = key;
+            let card_key = key.clone();
+            let child_key = key;
             view! {
                 {move || {
                     state
@@ -350,10 +351,127 @@ fn render_step(
                         })
                         .map(|card| approval_card(state, session, &card))
                 }}
+                {move || {
+                    state
+                        .with(|current| current.view.tool_at(&child_key))
+                        .map(|line| subagent_activity(state, session, line.call_id))
+                }}
             }
             .into_any()
         }
     }
+}
+
+fn subagent_activity(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    parent_call_id: String,
+) -> AnyView {
+    let parent = StoredValue::new(parent_call_id);
+    view! {
+        <div class="subagents">
+            <For
+                each=move || state.with(|current| current.view.subagents(&parent.get_value()))
+                key=|child| child.run_id.clone()
+                let:child
+            >
+                {child_panel(state, session, &child)}
+            </For>
+        </div>
+    }
+    .into_any()
+}
+
+fn child_panel(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    child: &SubagentView,
+) -> AnyView {
+    let run_id = child.run_id.clone();
+    let label = format!("{} agent · {}", child.role, child.run_id);
+    let stop_label = format!("Stop {} agent {}", child.role, child.run_id);
+    let tools_run = run_id.clone();
+    let cards_run = run_id.clone();
+    let running_run = run_id.clone();
+    let stop_run = StoredValue::new(run_id.clone());
+    let ending_run = run_id;
+    let stopping = RwSignal::new(false);
+    let running = move || {
+        state.with(|current| {
+            current
+                .view
+                .subagent(&running_run)
+                .is_some_and(|child| child.running())
+        })
+    };
+    let stop = move |_| {
+        stopping.set(true);
+        let id = stop_run.get_value();
+        let session_id = session.get_untracked();
+        spawn_local(async move {
+            let stopped = match session_id {
+                Some(session_id) => ipc::task_stop(&session_id, &id).await.unwrap_or(false),
+                None => false,
+            };
+            if !stopped {
+                stopping.set(false);
+            }
+        });
+    };
+    view! {
+        <details class="subagent" open=true>
+            <summary class="subagent-head">{label}</summary>
+            <p class="subagent-state" role="status">
+                {move || {
+                    state
+                        .with(|current| current.view.subagent(&ending_run))
+                        .map_or_else(
+                            || "working".to_owned(),
+                            |child| match child.view.outcome() {
+                                None => "working".to_owned(),
+                                Some(CloseReason::Completed { .. }) => "finished".to_owned(),
+                                Some(CloseReason::Cancelled) => "stopped".to_owned(),
+                                Some(CloseReason::Failed { error }) => format!("failed: {}", error.message),
+                            },
+                        )
+                }}
+            </p>
+            <Show when=running>
+                <button
+                    type="button"
+                    class="button button-quiet subagent-stop"
+                    aria-label=stop_label.clone()
+                    prop:disabled=move || stopping.get()
+                    on:click=stop
+                >
+                    {move || if stopping.get() { "Stopping" } else { "Stop" }}
+                </button>
+            </Show>
+            <For
+                each=move || {
+                    state
+                        .with(|current| current.view.subagent(&tools_run))
+                        .map_or_default(|child| child.view.tools())
+                }
+                key=|line| line.call_id.clone()
+                let:line
+            >
+                {tool_line(&line)}
+            </For>
+            <For
+                each=move || {
+                    state
+                        .with(|current| current.view.subagent(&cards_run))
+                        .map_or_default(|child| child.view.approvals())
+                }
+                key=|card| card.call_id.clone()
+                let:card
+            >
+                {approval_card(state, session, &card)}
+            </For>
+        </details>
+    }
+    .into_any()
 }
 
 fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {

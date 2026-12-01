@@ -15,13 +15,16 @@ mod errors;
 mod extensions;
 mod graphify;
 mod guard;
+mod learning;
 mod logging;
 mod maintenance;
 mod menu;
 mod navigation;
 mod providers;
+mod run_context;
 mod session;
 mod sessions;
+mod subagents;
 mod tasks;
 mod todos;
 mod tool_text;
@@ -83,6 +86,8 @@ fn main() -> ExitCode {
             account::settings_set,
             trio::trio_get,
             trio::trio_set,
+            learning::learning_list,
+            learning::learning_decide,
             account::credential_state,
             account::credential_set,
             account::credential_delete,

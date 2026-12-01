@@ -62,6 +62,7 @@ pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) 
 fn frames(prompt: &str) -> Vec<StreamFrame> {
     let text = format!("Read `a.txt` for \"{prompt}\".\n\n- **done** in three lines");
     let mut frames = first_pass(&text);
+    frames.extend(child_pass());
     frames.extend(second_pass());
     frames.push(StreamFrame::Usage(RequestUsage {
         usage: Some(bh_types::Usage {
@@ -144,6 +145,74 @@ fn first_pass(text: &str) -> Vec<StreamFrame> {
             name: "write_file".to_owned(),
             preview: write,
         },
+    ]
+}
+
+fn child_pass() -> Vec<StreamFrame> {
+    let delegate = ToolPreview {
+        title: "implementer using anthropic / claude-sonnet-4".to_owned(),
+        ..ToolPreview::default()
+    };
+    let read = ToolPreview {
+        title: "Read src/lib.rs".to_owned(),
+        path: Some("src/lib.rs".to_owned()),
+        ..ToolPreview::default()
+    };
+    let write = ToolPreview {
+        title: "Write src/app.rs".to_owned(),
+        path: Some("src/app.rs".to_owned()),
+        ..ToolPreview::default()
+    };
+    let child = |frame: StreamFrame| StreamFrame::Batch {
+        events: vec![UiEvent::Subagent {
+            run_id: "task-9".to_owned(),
+            parent_call_id: "text-3".to_owned(),
+            role: "implementer".to_owned(),
+            frame: Box::new(frame),
+        }],
+    };
+    vec![
+        StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 4,
+                call_id: "text-3".to_owned(),
+                name: "delegate".to_owned(),
+                preview: delegate,
+            }],
+        },
+        child(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 0,
+                call_id: "task-9:call-1".to_owned(),
+                name: "read_file".to_owned(),
+                preview: read.clone(),
+            }],
+        }),
+        child(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "task-9:call-1".to_owned(),
+                name: "read_file".to_owned(),
+                ok: true,
+                preview: read,
+            }],
+        }),
+        child(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 1,
+                call_id: "task-9:call-2".to_owned(),
+                name: "write_file".to_owned(),
+                preview: write.clone(),
+            }],
+        }),
+        child(StreamFrame::Approval {
+            call_id: "task-9:call-2".to_owned(),
+            name: "write_file".to_owned(),
+            preview: write,
+        }),
+        child(StreamFrame::Usage(RequestUsage {
+            usage: None,
+            context_window: Some(200_000),
+        })),
     ]
 }
 

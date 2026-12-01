@@ -318,6 +318,31 @@ pub struct TrioSettings {
     pub enabled: bool,
     pub collections: TrioCollections,
     pub automation_level: String,
+    pub agents: TrioAgentSettings,
+    pub learning_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrioAgentSettings {
+    pub enabled: bool,
+    pub models: std::collections::BTreeMap<String, RoleModel>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoleModel {
+    pub provider: String,
+    pub model: String,
+}
+
+impl Default for TrioAgentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            models: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -334,6 +359,8 @@ impl Default for TrioSettings {
             enabled: true,
             collections: TrioCollections::default(),
             automation_level: "suggest".to_owned(),
+            agents: TrioAgentSettings::default(),
+            learning_enabled: true,
         }
     }
 }
@@ -638,6 +665,35 @@ pub async fn settings_set(
 
 pub async fn settings_revision() -> Result<u64, ErrorEnvelope> {
     invoke_value("settings_revision", &()).await
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LearningView {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub steps: Vec<String>,
+    pub task_kind: String,
+    pub phase: Option<String>,
+    pub evidence: String,
+    pub status: String,
+}
+
+pub async fn learning_list(project: &str) -> Result<Vec<LearningView>, ErrorEnvelope> {
+    invoke_value("learning_list", &serde_json::json!({ "project": project })).await
+}
+
+pub async fn learning_decide(
+    project: &str,
+    id: &str,
+    status: &str,
+) -> Result<LearningView, ErrorEnvelope> {
+    invoke_value(
+        "learning_decide",
+        &serde_json::json!({ "project": project, "id": id, "status": status }),
+    )
+    .await
 }
 
 pub async fn credential_state() -> Result<Vec<SignInStatus>, ErrorEnvelope> {

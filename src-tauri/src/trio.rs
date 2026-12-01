@@ -34,13 +34,17 @@ pub fn turn_segment(
     project: &Path,
     message: &str,
 ) -> Option<SystemSegment> {
+    let installed = installed_skills(state, project);
+    segment(settings, project, message, &installed)
+}
+
+pub fn installed_skills(state: &AppState, project: &Path) -> Vec<String> {
     let workspace = state.extensions().discover(Some(project));
-    let installed: Vec<String> = workspace
+    workspace
         .skills
         .iter()
         .map(|skill| skill.name.clone())
-        .collect();
-    segment(settings, project, message, &installed)
+        .collect()
 }
 
 pub fn record_turn(settings: &Settings, project: Option<&Path>, messages: &[bh_types::Message]) {

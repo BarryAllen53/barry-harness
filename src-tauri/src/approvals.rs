@@ -67,6 +67,18 @@ impl Approvals {
             .is_some_and(|names| names.contains(name))
     }
 
+    pub fn forget_run(&self, session: &str, run: &str) {
+        let prefix = format!("{run}:");
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, call), _| owner != session || !call.starts_with(&prefix));
+        self.allowed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
+    }
+
     pub fn forget(&self, session: &str) {
         self.pending
             .lock()
@@ -87,5 +99,35 @@ fn envelope(code: ErrorCode, message: &str) -> ErrorEnvelope {
         user_action: code.user_action(),
         request_id: None,
         correlation_id: "approval".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Approvals;
+    use bh_types::ipc::ToolDecision;
+
+    #[tokio::test]
+    async fn finishing_a_child_only_forgets_its_pending_cards_and_allowances() {
+        let approvals = Approvals::default();
+        let parent = approvals.request("session", "call-1");
+        let child = approvals.request("session", "child-1:call-1");
+        let sibling = approvals.request("session", "child-2:call-1");
+        approvals.allow("session", "write_file");
+        approvals.allow("child-1", "write_file");
+        approvals.allow("child-2", "write_file");
+        approvals.forget_run("session", "child-1");
+        assert!(child.await.is_err());
+        assert!(!approvals.is_allowed("child-1", "write_file"));
+        assert!(approvals.is_allowed("session", "write_file"));
+        assert!(approvals.is_allowed("child-2", "write_file"));
+        approvals
+            .decide("session", "call-1", ToolDecision::Allow)
+            .unwrap();
+        approvals
+            .decide("session", "child-2:call-1", ToolDecision::Deny)
+            .unwrap();
+        assert_eq!(parent.await.unwrap(), ToolDecision::Allow);
+        assert_eq!(sibling.await.unwrap(), ToolDecision::Deny);
     }
 }

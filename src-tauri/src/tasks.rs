@@ -1,7 +1,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::AppState;
 
 pub const MAX_TASKS: usize = 8;
+const MAX_UNREAD_PER_SESSION: usize = MAX_TASKS / 2;
+const MAX_CLEARED_PER_SESSION: usize = 32;
 const OUTPUT_CAP: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,17 +34,87 @@ pub struct TaskView {
     pub bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retention {
+    Disposable,
+    UntilRead,
+}
+
 struct Task {
     name: String,
     state: TaskState,
     output: String,
     cancel: CancellationToken,
+    retention: Retention,
+}
+
+impl Task {
+    fn finished(&self) -> bool {
+        self.state != TaskState::Running
+    }
+
+    fn unread(&self) -> bool {
+        self.finished() && self.retention == Retention::UntilRead
+    }
+}
+
+fn sequence(id: &str) -> u64 {
+    id.strip_prefix("task-")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(u64::MAX)
+}
+
+type Records = BTreeMap<String, (String, Task)>;
+
+fn recyclable(tasks: &Records, session: &str) -> Option<String> {
+    tasks
+        .iter()
+        .filter(|(_, (_, task))| task.finished())
+        .min_by_key(|(id, (owner, task))| {
+            (
+                task.retention == Retention::UntilRead,
+                owner != session,
+                sequence(id),
+            )
+        })
+        .map(|(id, _)| id.clone())
+}
+
+fn release_unread_over_cap(tasks: &mut Records, cleared: &mut Cleared, session: &str) {
+    let mut unread: Vec<String> = tasks
+        .iter()
+        .filter(|(_, (owner, task))| owner == session && task.unread())
+        .map(|(id, _)| id.clone())
+        .collect();
+    unread.sort_by_key(|id| sequence(id));
+    let excess = (unread.len() + 1).saturating_sub(MAX_UNREAD_PER_SESSION);
+    for id in unread.into_iter().take(excess) {
+        tasks.remove(&id);
+        remember_cleared(cleared, session, id);
+    }
+}
+
+type Cleared = BTreeMap<String, VecDeque<String>>;
+
+fn remember_cleared(cleared: &mut Cleared, session: &str, id: String) {
+    let ids = cleared.entry(session.to_owned()).or_default();
+    if ids.len() >= MAX_CLEARED_PER_SESSION {
+        ids.pop_front();
+    }
+    ids.push_back(id);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadMiss {
+    Unknown,
+    Cleared,
 }
 
 #[derive(Default)]
 pub struct Registry {
     path: Option<PathBuf>,
-    tasks: Mutex<BTreeMap<String, (String, Task)>>,
+    tasks: Mutex<Records>,
+    cleared: Mutex<Cleared>,
     next: Mutex<u64>,
 }
 
@@ -78,6 +150,7 @@ impl Registry {
                             state: TaskState::Stopped,
                             output: String::new(),
                             cancel: CancellationToken::new(),
+                            retention: Retention::Disposable,
                         },
                     ),
                 );
@@ -86,6 +159,7 @@ impl Registry {
         Self {
             path: Some(path),
             tasks: Mutex::new(tasks),
+            cleared: Mutex::new(BTreeMap::new()),
             next: Mutex::new(highest),
         }
     }
@@ -128,11 +202,37 @@ impl Registry {
 }
 
 impl Registry {
+    pub fn has_room(&self, session: &str) -> bool {
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.len() < MAX_TASKS || recyclable(&tasks, session).is_some()
+    }
+
     pub fn begin(&self, session: &str, name: &str) -> Option<(String, CancellationToken)> {
+        self.start(session, name, Retention::Disposable)
+    }
+
+    pub fn begin_background(&self, session: &str) -> Option<(String, CancellationToken)> {
+        self.start(session, "task_background", Retention::UntilRead)
+    }
+
+    fn start(
+        &self,
+        session: &str,
+        name: &str,
+        retention: Retention,
+    ) -> Option<(String, CancellationToken)> {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if tasks.len() >= MAX_TASKS {
-            return None;
+        let mut cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if retention == Retention::UntilRead {
+            release_unread_over_cap(&mut tasks, &mut cleared, session);
         }
+        if tasks.len() >= MAX_TASKS {
+            let reusable = recyclable(&tasks, session)?;
+            if let Some((owner, _)) = tasks.remove(&reusable) {
+                remember_cleared(&mut cleared, &owner, reusable);
+            }
+        }
+        drop(cleared);
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next += 1;
         let id = format!("task-{next}");
@@ -146,6 +246,7 @@ impl Registry {
                     state: TaskState::Running,
                     output: String::new(),
                     cancel: cancel.clone(),
+                    retention,
                 },
             ),
         );
@@ -209,25 +310,46 @@ impl Registry {
             .collect()
     }
 
-    pub fn read(&self, session: &str, id: &str, tail: usize) -> Option<String> {
-        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        let (owner, task) = tasks.get(id)?;
+    pub fn read(&self, session: &str, id: &str, tail: usize) -> Result<String, ReadMiss> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((owner, task)) = tasks.get_mut(id) else {
+            return Err(self.miss(session, id));
+        };
         if owner != session {
-            return None;
+            return Err(ReadMiss::Unknown);
+        }
+        if task.state != TaskState::Running {
+            task.retention = Retention::Disposable;
         }
         if tail == 0 || task.output.len() <= tail {
-            return Some(task.output.clone());
+            return Ok(task.output.clone());
         }
         let mut cut = task.output.len() - tail;
         while cut < task.output.len() && !task.output.is_char_boundary(cut) {
             cut += 1;
         }
-        Some(task.output[cut..].to_owned())
+        Ok(task.output[cut..].to_owned())
+    }
+
+    fn miss(&self, session: &str, id: &str) -> ReadMiss {
+        let cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if cleared
+            .get(session)
+            .is_some_and(|ids| ids.iter().any(|cleared_id| cleared_id == id))
+        {
+            ReadMiss::Cleared
+        } else {
+            ReadMiss::Unknown
+        }
     }
 
     pub fn forget_session(&self, session: &str) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks.retain(|_, (owner, _)| owner != session);
+        self.cleared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
         drop(tasks);
         self.persist();
     }
@@ -245,7 +367,7 @@ pub fn task_output(
     id: String,
     tail: usize,
 ) -> Option<String> {
-    state.tasks().read(&session, &id, tail)
+    state.tasks().read(&session, &id, tail).ok()
 }
 
 #[tauri::command]
@@ -255,7 +377,10 @@ pub fn task_stop(state: State<'_, AppState>, session: String, id: String) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_TASKS, Registry, TaskState};
+    use super::{
+        MAX_CLEARED_PER_SESSION, MAX_TASKS, MAX_UNREAD_PER_SESSION, ReadMiss, Registry, TaskState,
+        sequence,
+    };
 
     #[test]
     fn a_session_starts_at_most_eight_tasks() {
@@ -268,13 +393,164 @@ mod tests {
     }
 
     #[test]
+    fn a_full_registry_recycles_the_callers_own_finished_record_first() {
+        let registry = Registry::default();
+        let (other, _) = registry.begin("s-2", "older elsewhere").unwrap();
+        registry.exit(&other, Some(0));
+        let mut ids = Vec::new();
+        for index in 1..MAX_TASKS {
+            ids.push(registry.begin("s-1", &format!("task {index}")).unwrap().0);
+        }
+        registry.exit(&ids[0], Some(0));
+        let next = registry.begin("s-1", "Agent: reviewer").unwrap().0;
+        assert!(registry.read("s-2", &other, 0).is_ok());
+        assert_ne!(next, ids[0]);
+        assert!(registry.read("s-1", &ids[0], 0).is_err());
+        assert_eq!(registry.list("s-1").len(), MAX_TASKS - 1);
+        for id in &ids[1..] {
+            assert!(registry.read("s-1", id, 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_full_registry_recycles_a_finished_record_of_another_session() {
+        let registry = Registry::default();
+        for index in 0..MAX_TASKS {
+            let (id, _) = registry.begin("s-other", &format!("task {index}")).unwrap();
+            registry.exit(&id, Some(0));
+        }
+        let (id, _) = registry.begin("s-1", "Agent: reviewer").unwrap();
+        assert_eq!(registry.list("s-1")[0].id, id);
+        assert_eq!(registry.list("s-other").len(), MAX_TASKS - 1);
+    }
+
+    #[test]
+    fn a_finished_background_record_survives_until_its_output_is_read() {
+        let registry = Registry::default();
+        let (background, _) = registry.begin_background("s-1").unwrap();
+        registry.output(&background, "build finished");
+        registry.exit(&background, Some(0));
+        for _ in 0..MAX_TASKS {
+            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+            registry.exit(&id, Some(0));
+        }
+        assert_eq!(
+            registry.read("s-1", &background, 0).as_deref(),
+            Ok("build finished")
+        );
+        for _ in 0..MAX_TASKS {
+            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+            registry.exit(&id, Some(0));
+        }
+        assert!(registry.read("s-1", &background, 0).is_err());
+    }
+
+    #[test]
+    fn reading_a_running_background_job_does_not_release_its_record() {
+        let registry = Registry::default();
+        let (background, _) = registry.begin_background("s-1").unwrap();
+        assert!(registry.read("s-1", &background, 0).is_ok());
+        registry.exit(&background, Some(0));
+        for _ in 0..MAX_TASKS {
+            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+            registry.exit(&id, Some(0));
+        }
+        assert!(registry.read("s-1", &background, 0).is_ok());
+    }
+
+    fn finished_background(registry: &Registry, session: &str, text: &str) -> String {
+        let (id, _) = registry.begin_background(session).unwrap();
+        registry.output(&id, text);
+        registry.exit(&id, Some(0));
+        id
+    }
+
+    #[test]
+    fn unread_background_records_of_one_session_do_not_block_another_session() {
+        let registry = Registry::default();
+        for index in 0..MAX_TASKS {
+            finished_background(&registry, "s-1", &format!("build {index}"));
+        }
+        assert!(registry.has_room("s-2"));
+        assert!(registry.begin("s-2", "read_file").is_some());
+        assert_eq!(registry.list("s-2").len(), 1);
+    }
+
+    #[test]
+    fn unread_records_pinned_by_every_session_still_leave_room_for_another() {
+        let registry = Registry::default();
+        let owner = |index: usize| {
+            if index.is_multiple_of(2) {
+                "s-1"
+            } else {
+                "s-2"
+            }
+        };
+        let pinned: Vec<String> = (0..MAX_TASKS)
+            .map(|index| finished_background(&registry, owner(index), "done"))
+            .collect();
+        assert_eq!(
+            registry.list("s-1").len() + registry.list("s-2").len(),
+            MAX_TASKS
+        );
+        assert!(registry.has_room("s-3"));
+        assert!(registry.begin("s-3", "read_file").is_some());
+        assert!(registry.read("s-1", &pinned[0], 0).is_err());
+        for (index, id) in pinned.iter().enumerate().skip(1) {
+            assert!(registry.read(owner(index), id, 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_session_keeps_its_unread_output_until_it_reaches_the_cap() {
+        let registry = Registry::default();
+        let kept: Vec<String> = (0..MAX_UNREAD_PER_SESSION)
+            .map(|index| finished_background(&registry, "s-1", &format!("build {index}")))
+            .collect();
+        for _ in 0..MAX_TASKS * 2 {
+            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+            registry.exit(&id, Some(0));
+        }
+        let (other, _) = registry.begin("s-2", "read_file").unwrap();
+        registry.exit(&other, Some(0));
+        for (index, id) in kept.iter().enumerate() {
+            assert_eq!(
+                registry
+                    .list("s-1")
+                    .iter()
+                    .find(|task| &task.id == id)
+                    .map(|task| task.bytes),
+                Some(format!("build {index}").len())
+            );
+        }
+        let newest = finished_background(&registry, "s-1", "newest");
+        assert!(registry.read("s-1", &kept[0], 0).is_err());
+        for (index, id) in kept.iter().enumerate().skip(1) {
+            assert_eq!(registry.read("s-1", id, 0), Ok(format!("build {index}")));
+        }
+        assert_eq!(registry.read("s-1", &newest, 0).as_deref(), Ok("newest"));
+    }
+
+    #[test]
+    fn running_work_is_never_recycled_and_leaves_no_room() {
+        let registry = Registry::default();
+        for _ in 0..MAX_TASKS {
+            registry.begin_background("s-1").unwrap();
+        }
+        assert!(!registry.has_room("s-2"));
+        assert!(registry.begin("s-2", "read_file").is_none());
+        assert!(registry.begin_background("s-1").is_none());
+        assert_eq!(registry.list("s-1").len(), MAX_TASKS);
+    }
+
+    #[test]
     fn a_task_is_owned_by_its_session() {
         let registry = Registry::default();
         let (id, _) = registry.begin("s-1", "cargo test").unwrap();
-        assert!(registry.read("s-2", &id, 0).is_none());
+        assert!(registry.read("s-2", &id, 0).is_err());
         assert!(!registry.stop("s-2", &id));
         assert_eq!(registry.list("s-2").len(), 0);
-        assert!(registry.read("s-1", &id, 0).is_some());
+        assert!(registry.read("s-1", &id, 0).is_ok());
     }
 
     #[test]
@@ -325,6 +601,53 @@ mod tests {
         let (next, _) = second.begin("s-1", "again").unwrap();
         assert_ne!(next, id);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_record_released_by_the_unread_cap_reads_as_cleared() {
+        let registry = Registry::default();
+        let kept: Vec<String> = (0..MAX_UNREAD_PER_SESSION)
+            .map(|index| finished_background(&registry, "s-1", &format!("build {index}")))
+            .collect();
+        finished_background(&registry, "s-1", "newest");
+        assert_eq!(registry.read("s-1", &kept[0], 0), Err(ReadMiss::Cleared));
+        assert_eq!(registry.read("s-2", &kept[0], 0), Err(ReadMiss::Unknown));
+        assert_eq!(registry.read("s-1", "task-999", 0), Err(ReadMiss::Unknown));
+    }
+
+    #[test]
+    fn a_record_recycled_for_another_session_reads_as_cleared_for_its_owner() {
+        let registry = Registry::default();
+        let owned: Vec<String> = (0..MAX_TASKS)
+            .map(|index| {
+                let (id, _) = registry.begin("s-other", &format!("task {index}")).unwrap();
+                registry.exit(&id, Some(0));
+                id
+            })
+            .collect();
+        registry.begin("s-1", "Agent: reviewer").unwrap();
+        assert_eq!(
+            registry.read("s-other", &owned[0], 0),
+            Err(ReadMiss::Cleared)
+        );
+        assert_eq!(registry.read("s-1", &owned[0], 0), Err(ReadMiss::Unknown));
+        registry.forget_session("s-other");
+        assert_eq!(
+            registry.read("s-other", &owned[0], 0),
+            Err(ReadMiss::Unknown)
+        );
+    }
+
+    #[test]
+    fn only_the_most_recently_cleared_ids_are_remembered() {
+        let registry = Registry::default();
+        let first = finished_background(&registry, "s-1", "first");
+        for _ in 0..MAX_CLEARED_PER_SESSION + MAX_UNREAD_PER_SESSION {
+            finished_background(&registry, "s-1", "later");
+        }
+        assert_eq!(registry.read("s-1", &first, 0), Err(ReadMiss::Unknown));
+        let second = format!("task-{}", sequence(&first) + 1);
+        assert_eq!(registry.read("s-1", &second, 0), Err(ReadMiss::Cleared));
     }
 
     #[test]

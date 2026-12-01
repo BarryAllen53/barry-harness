@@ -1,0 +1,501 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use bh_config::{RoleModel, Settings};
+use bh_provider::{
+    CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderEvent,
+    ProviderRequest, ProviderStream,
+};
+use bh_router::AgentRole;
+use bh_types::{
+    ContentBlock, JsonText, McpServerSpec, McpTransport, McpVar, ProviderKind, StopReason,
+    TextBlock, ToolCallId, ToolUseBlock, Usage,
+};
+use futures_util::{StreamExt, future::BoxFuture};
+use tokio_util::sync::CancellationToken;
+
+use super::{ResolvedChild, RoleResolver, Runtime, runtime::role_notes};
+use crate::{
+    agent::{Agent, CallOutcome, PermissionMode},
+    approvals::Approvals,
+    run_context::{ChildSlots, RunContext},
+    tasks::Registry,
+};
+
+#[derive(Clone)]
+pub(super) enum Mode {
+    Answer,
+    Pending(Arc<tokio::sync::Notify>),
+    Panic,
+    Fail,
+    Call {
+        name: &'static str,
+        arguments: &'static str,
+    },
+    CallThenHang {
+        name: &'static str,
+        arguments: &'static str,
+    },
+}
+
+pub(super) struct Answering {
+    pub(super) seen: Arc<Mutex<Vec<ProviderRequest>>>,
+    pub(super) mode: Mode,
+}
+
+impl Provider for Answering {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Anthropic
+    }
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            context_window: 200_000,
+            max_output_tokens: 16_000,
+            efforts: Vec::new(),
+            reasoning_display: Vec::new(),
+            tools: true,
+            parallel_tool_calls: false,
+            vision_input: false,
+            cache: CacheCapabilities {
+                mode: CacheMode::ExplicitBreakpoints,
+                max_breakpoints: 0,
+                min_prefix_tokens: 0,
+                ttls: Vec::new(),
+                lookback_blocks: 0,
+            },
+            streaming_tool_args: false,
+        }
+    }
+    fn stream(
+        &self,
+        request: ProviderRequest,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+        let iteration = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(request);
+            seen.len() - 1
+        };
+        match &self.mode {
+            Mode::Pending(ready) => {
+                ready.notify_one();
+                return Box::pin(async { Ok(futures_util::stream::pending().boxed()) });
+            }
+            Mode::Panic => panic!("a child provider panicked"),
+            Mode::Fail => {
+                return Box::pin(async {
+                    Err(ProviderError::Transport {
+                        message: "the role provider refused the connection".to_owned(),
+                    })
+                });
+            }
+            Mode::Call { name, arguments } | Mode::CallThenHang { name, arguments }
+                if iteration == 0 =>
+            {
+                let call = ToolUseBlock {
+                    call_id: ToolCallId::new("child-call"),
+                    name: (*name).to_owned(),
+                    arguments: JsonText::new((*arguments).to_owned()).unwrap(),
+                    provider_item_id: None,
+                };
+                return Box::pin(async move {
+                    Ok(futures_util::stream::iter(vec![
+                        Ok(ProviderEvent::BlockDone {
+                            index: 0,
+                            block: ContentBlock::ToolUse(call),
+                        }),
+                        Ok(ProviderEvent::MessageStop {
+                            stop_reason: StopReason::ToolUse,
+                            raw_stop: None,
+                            usage: Usage::default(),
+                        }),
+                    ])
+                    .boxed())
+                });
+            }
+            Mode::Answer | Mode::Call { .. } => {}
+            Mode::CallThenHang { .. } => {
+                return Box::pin(async { Ok(futures_util::stream::pending().boxed()) });
+            }
+        }
+        Box::pin(async {
+            Ok(futures_util::stream::iter(vec![
+                Ok(ProviderEvent::BlockDone {
+                    index: 0,
+                    block: ContentBlock::Text(TextBlock {
+                        text: "child report".to_owned(),
+                    }),
+                }),
+                Ok(ProviderEvent::MessageStop {
+                    stop_reason: StopReason::EndTurn,
+                    raw_stop: None,
+                    usage: Usage::default(),
+                }),
+            ])
+            .boxed())
+        })
+    }
+}
+
+pub(super) fn call(role: &str) -> ToolUseBlock {
+    ToolUseBlock {
+        call_id: ToolCallId::new(format!("delegate-{role}")),
+        name: "delegate".to_owned(),
+        arguments: JsonText::new(
+            serde_json::json!({"role":role,"task":"Inspect the task without changing files."})
+                .to_string(),
+        )
+        .unwrap(),
+        provider_item_id: None,
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
+    let root = std::env::temp_dir().join(format!("bh-child-models-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let resolved = Arc::new(Mutex::new(Vec::new()));
+    let resolve: RoleResolver = {
+        let seen = Arc::clone(&seen);
+        let resolved = Arc::clone(&resolved);
+        Arc::new(move |settings, _session| {
+            resolved
+                .lock()
+                .unwrap()
+                .push((settings.provider.clone(), settings.model.clone()));
+            let provider = Arc::new(Answering {
+                seen: Arc::clone(&seen),
+                mode: Mode::Answer,
+            });
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    renew: Box::new(|| Box::pin(async { None })),
+                    output_limit: 16_000,
+                })
+            })
+        })
+    };
+    let mut settings = Settings {
+        system_prompt: "PARENT_ONLY_PRIVATE_CONTEXT".to_owned(),
+        ..Settings::default()
+    };
+    settings.trio.agents.models.insert(
+        "researcher".to_owned(),
+        RoleModel {
+            provider: "openai".to_owned(),
+            model: "research-model".to_owned(),
+        },
+    );
+    settings.trio.agents.models.insert(
+        "reviewer".to_owned(),
+        RoleModel {
+            provider: "gemini".to_owned(),
+            model: "review-model".to_owned(),
+        },
+    );
+    let runtime = Arc::new(Runtime {
+        settings,
+        resolve,
+        slots: ChildSlots::default(),
+        learning: None,
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(runtime);
+    let approvals = Approvals::default();
+    let tasks = Arc::new(Registry::default());
+    let agent = Agent {
+        session: "session-models",
+        project: Some(&root),
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: Some(Arc::clone(&tasks)),
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let sink = super::tests::Recording::default();
+    for role in ["researcher", "reviewer"] {
+        let result = super::execute(&agent, 0, &call(role), &sink).await;
+        assert!(
+            matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error)
+        );
+    }
+    assert_eq!(
+        *resolved.lock().unwrap(),
+        vec![
+            ("openai".to_owned(), "research-model".to_owned()),
+            ("gemini".to_owned(), "review-model".to_owned())
+        ]
+    );
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert_eq!(request.messages.len(), 1);
+        assert!(
+            matches!(&request.messages[0].blocks[0], ContentBlock::Text(text) if text.text == "Inspect the task without changing files.")
+        );
+        assert!(
+            !request
+                .system
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains("PARENT_ONLY_PRIVATE_CONTEXT"))
+        );
+        assert!(
+            request
+                .tools
+                .iter()
+                .all(|tool| bh_router::AgentRole::Reviewer.permits_tool(&tool.name))
+        );
+        assert_eq!(request.max_output_tokens, 8192);
+    }
+    assert_eq!(tasks.list("session-models").len(), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+struct SkillProject {
+    root: PathBuf,
+    extensions: bh_ext::Extensions,
+}
+
+impl SkillProject {
+    fn new(name: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("bh-role-notes-{}-{name}", std::process::id()));
+        let skill = root.join("project").join("skills").join("demo");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: demo\ndescription: role notes\n---\nbody\n",
+        )
+        .unwrap();
+        let extensions = bh_ext::Extensions::new(root.join("config"));
+        Self { root, extensions }
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.join("project")
+    }
+
+    fn agents(&self) -> PathBuf {
+        self.project().join("skills").join("demo").join("agents")
+    }
+
+    fn notes(&self) -> Result<Option<String>, String> {
+        role_notes(&self.extensions, &self.project(), AgentRole::Reviewer)
+    }
+}
+
+impl Drop for SkillProject {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn link(target: &Path, alias: &Path) {
+    std::os::unix::fs::symlink(target, alias).unwrap();
+}
+
+#[cfg(windows)]
+fn link(target: &Path, alias: &Path) {
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(alias)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn a_missing_role_definition_adds_no_notes() {
+    let skill = SkillProject::new("missing");
+    assert_eq!(skill.notes(), Ok(None));
+    std::fs::create_dir_all(skill.agents()).unwrap();
+    std::fs::write(skill.agents().join("tester.md"), "tester notes").unwrap();
+    assert_eq!(skill.notes(), Ok(None));
+}
+
+#[test]
+fn a_role_definition_up_to_sixteen_kib_is_read_and_a_longer_one_is_refused() {
+    let skill = SkillProject::new("size");
+    std::fs::create_dir_all(skill.agents()).unwrap();
+    let path = skill.agents().join("reviewer.md");
+    std::fs::write(&path, "r".repeat(16 * 1024)).unwrap();
+    assert_eq!(skill.notes(), Ok(Some("r".repeat(16 * 1024))));
+    std::fs::write(&path, "r".repeat(16 * 1024 + 1)).unwrap();
+    let refusal = skill.notes().unwrap_err();
+    assert!(refusal.contains("16 KiB"), "{refusal}");
+}
+
+#[test]
+fn an_agents_link_that_escapes_the_skill_directory_is_refused() {
+    let skill = SkillProject::new("escape");
+    let outside = skill.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("reviewer.md"), "OUTSIDE_NOTES").unwrap();
+    link(&outside, &skill.agents());
+    let refusal = skill.notes().unwrap_err();
+    assert!(refusal.contains("escapes its skill directory"), "{refusal}");
+}
+
+#[tokio::test]
+async fn disabled_delegation_never_resolves_a_provider_even_when_called_directly() {
+    let mut settings = Settings::default();
+    settings.trio.agents.enabled = false;
+    let runtime = Arc::new(Runtime {
+        settings,
+        resolve: Arc::new(|_, _| panic!("disabled delegation resolved a provider")),
+        slots: ChildSlots::default(),
+        learning: None,
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(runtime);
+    let approvals = Approvals::default();
+    let agent = Agent {
+        session: "disabled",
+        project: None,
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: None,
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let result = super::execute(
+        &agent,
+        0,
+        &call("reviewer"),
+        &super::tests::Recording::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if result.is_error)
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_child_request_carries_no_parent_history_credentials_or_settings_secrets() {
+    let root = std::env::temp_dir().join(format!("bh-child-secrets-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let resolve: RoleResolver = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |_, _| {
+            let provider = Arc::new(Answering {
+                seen: Arc::clone(&seen),
+                mode: Mode::Answer,
+            });
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    renew: Box::new(|| Box::pin(async { None })),
+                    output_limit: 16_000,
+                })
+            })
+        })
+    };
+    let mut settings = Settings {
+        system_prompt: "PARENT_PROMPT_MARKER".to_owned(),
+        ..Settings::default()
+    };
+    settings.extra.insert(
+        "apiKey".to_owned(),
+        serde_json::json!("sk-SETTINGS_API_KEY_MARKER"),
+    );
+    settings.mcp_servers.push(McpServerSpec {
+        id: "vault".to_owned(),
+        name: "Vault".to_owned(),
+        transport: McpTransport::Http,
+        command: String::new(),
+        args: Vec::new(),
+        env: vec![McpVar {
+            name: "VAULT_TOKEN".to_owned(),
+            value: "MCP_ENV_TOKEN_MARKER".to_owned(),
+        }],
+        url: "https://vault.example.test/mcp".to_owned(),
+        headers: vec![McpVar {
+            name: "Authorization".to_owned(),
+            value: "Bearer MCP_HEADER_TOKEN_MARKER".to_owned(),
+        }],
+        enabled: true,
+        timeout_ms: 30_000,
+    });
+    let runtime = Arc::new(Runtime {
+        settings,
+        resolve,
+        slots: ChildSlots::default(),
+        learning: None,
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(runtime);
+    let approvals = Approvals::default();
+    let tasks = Arc::new(Registry::default());
+    let agent = Agent {
+        session: "PARENT_SESSION_HISTORY_MARKER",
+        project: Some(&root),
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: Some(tasks),
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let result = super::execute(
+        &agent,
+        0,
+        &call("reviewer"),
+        &super::tests::Recording::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error)
+    );
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.messages.len(), 1);
+    assert_eq!(request.system.segments.len(), 1);
+    let rendered = format!("{request:?}");
+    assert!(rendered.contains("Inspect the task without changing files."));
+    for marker in [
+        "PARENT_PROMPT_MARKER",
+        "PARENT_SESSION_HISTORY_MARKER",
+        "SETTINGS_API_KEY_MARKER",
+        "MCP_ENV_TOKEN_MARKER",
+        "MCP_HEADER_TOKEN_MARKER",
+        "vault.example.test",
+        "Authorization",
+    ] {
+        assert!(
+            !rendered.contains(marker),
+            "the child request leaked {marker}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

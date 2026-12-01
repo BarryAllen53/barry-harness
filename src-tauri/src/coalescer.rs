@@ -47,6 +47,11 @@ impl Coalescer {
 
 fn payload_len(event: &UiEvent) -> usize {
     match event {
+        UiEvent::Subagent { frame, .. } => match frame.as_ref() {
+            StreamFrame::Batch { events } => events.iter().map(payload_len).sum(),
+            StreamFrame::Approval { name, preview, .. } => name.len() + preview_len(preview),
+            StreamFrame::Usage(_) | StreamFrame::Closed { .. } => 0,
+        },
         UiEvent::TextDelta { text, .. }
         | UiEvent::ReasoningDelta { text, .. }
         | UiEvent::ToolOutput { text, .. } => text.len(),

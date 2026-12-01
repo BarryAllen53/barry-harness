@@ -1607,3 +1607,72 @@ p code {
   border-color: var(--color-accent);
   color: var(--color-accent);
 }
+.subagents {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+
+.subagent {
+  border-inline-start: 2px solid var(--color-border);
+  padding-inline-start: var(--space-3);
+}
+
+.subagent-head {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.subagent-state {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.subagent-stop {
+  margin-block: var(--space-1);
+}
+
+.subagent-stop:disabled {
+  border-style: dashed;
+  background: var(--color-disabled-bg);
+  color: var(--color-disabled-text);
+  cursor: not-allowed;
+}
+
+.role-models,
+.learnings {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.role-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.learning {
+  display: grid;
+  gap: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+}
+
+.learning-meta,
+.learning-note {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.learning-steps {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+
+.learning-actions {
+  display: flex;
+  gap: var(--space-2);
+}
