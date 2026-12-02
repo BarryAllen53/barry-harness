@@ -11,9 +11,8 @@ use crate::{
 };
 
 const FOCUSABLE: &str = "button:not([tabindex='-1']), input:not([hidden])";
-const STALE_FALLBACK: &str = "The list could not be refreshed. Showing the last one that loaded.";
-const SIGN_IN_FALLBACK: &str =
-    "Your sign-in needs to be renewed. Showing the last list that loaded.";
+const STALE_FALLBACK: &str = "Couldn't refresh. Showing your saved list.";
+const SIGN_IN_FALLBACK: &str = "Sign in again to refresh your saved list.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Notice {

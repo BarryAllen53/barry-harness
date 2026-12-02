@@ -594,23 +594,22 @@ pub struct ServerView {
 
 impl ServerView {
     pub fn label(&self) -> String {
-        if self.name == self.id {
+        if self.name.is_empty() {
             self.id.clone()
         } else {
-            format!("{} ({})", self.name, self.id)
+            self.name.clone()
         }
     }
 
     pub fn state(&self) -> String {
-        if let Some(error) = &self.error {
-            return error.clone();
+        if self.error.is_some() {
+            return "Couldn't connect. Check the service settings.".to_owned();
         }
         if !self.enabled {
             return "Turned off".to_owned();
         }
         if self.running {
-            let tools = if self.tools == 1 { "tool" } else { "tools" };
-            return format!("Running, {} {tools}", self.tools);
+            return "Connected".to_owned();
         }
         "Not started yet".to_owned()
     }
@@ -765,12 +764,10 @@ fn in_browser_only() -> bool {
         .map_or(true, |bridge| bridge.is_undefined() || bridge.is_null())
 }
 
-fn needs_desktop(command: &str) -> ErrorEnvelope {
+fn needs_desktop(_command: &str) -> ErrorEnvelope {
     ErrorEnvelope {
         code: ErrorCode::Internal,
-        message: format!(
-            "{command} needs the desktop app. Start barry.exe or run cargo tauri dev."
-        ),
+        message: "Open the Barry desktop app to use this feature.".to_owned(),
         retryable: false,
         user_action: None,
         request_id: None,

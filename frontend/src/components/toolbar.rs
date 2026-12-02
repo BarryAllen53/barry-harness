@@ -202,7 +202,7 @@ pub fn ComposerToolbar(
                     .map(|_| {
                         view! {
                             <p class="toolbar-note" role="note">
-                                "This model cannot call tools, so Permissions stays off. Pick a model the catalog marks for tools to read or change the project's files."
+                                "This model can't use tools. Choose another model to let Barry read or change files."
                             </p>
                         }
                     })

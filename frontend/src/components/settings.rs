@@ -38,7 +38,7 @@ const THEMES: [(&str, &str); 4] = [
 fn key_label(source: Option<ipc::KeySource>, enabled: bool) -> &'static str {
     match source {
         Some(ipc::KeySource::Stored) => "API key saved",
-        Some(ipc::KeySource::Environment) if enabled => "Using the key from the environment",
+        Some(ipc::KeySource::Environment) if enabled => "Key available",
         Some(ipc::KeySource::Environment) => "Not enabled",
         Some(ipc::KeySource::NotNeeded) => "No key needed",
         None => "No key",
@@ -67,7 +67,7 @@ fn role_name(role: &str) -> &'static str {
     match role {
         "researcher" => "Researcher",
         "architect" => "Architect",
-        "implementer" => "Implementer",
+        "implementer" => "Developer",
         "reviewer" => "Reviewer",
         _ => "Tester",
     }
@@ -126,10 +126,7 @@ fn incomplete_roles(settings: &ipc::Settings) -> String {
     if missing.is_empty() {
         String::new()
     } else {
-        format!(
-            "Choose a model for {} before a turn uses it.",
-            missing.join(", ")
-        )
+        format!("Choose a model for {} to continue.", missing.join(", "))
     }
 }
 
@@ -394,7 +391,7 @@ pub fn SettingsView(
                     node_ref=tab_buttons[4]
                     on:click=move |_| tab.set(Tab::About)
                 >
-                    "Data and about"
+                    "About"
                 </button>
             </div>
             <div class="settings-body">
@@ -402,7 +399,7 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Instructions"</legend>
                     <label class="field">
-                        <span>"System prompt"</span>
+                        <span>"Custom instructions"</span>
                         <textarea
                             rows="3"
                             prop:value=move || draft.get().system_prompt
@@ -634,7 +631,7 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Providers"</legend>
                     <p class="settings-note">
-                        "A gateway, a local server or one you define yourself. A key is kept for the exact host you entered it for, and it is never sent to another one."
+                        "Connect another service. Your key is only sent to the address you enter."
                     </p>
                     {move || {
                         providers
@@ -643,7 +640,6 @@ pub fn SettingsView(
                             .filter(|provider| !provider.built_in())
                             .map(|provider| {
                                 let name = provider.name.clone();
-                                let protocol = provider.protocol.clone();
                                 let base_url = provider.base_url.clone();
                                 let enabled = provider.enabled;
                                 let key_source = provider.key_source;
@@ -658,7 +654,7 @@ pub fn SettingsView(
                                     <div class="account">
                                         <h2 class="account-name">{name.clone()}</h2>
                                         <p class="account-status">
-                                            {format!("{protocol} - {base_url}")}
+                                            {base_url}
                                         </p>
                                         <div class="account-row">
                                             <label class="field">
@@ -778,7 +774,7 @@ pub fn SettingsView(
                         <div class="account">
                             <div class="account-row">
                                 <label class="field">
-                                    <span>"Id"</span>
+                                    <span>"Service ID"</span>
                                     <input
                                         type="text"
                                         autocomplete="off"
@@ -796,7 +792,7 @@ pub fn SettingsView(
                                 </label>
                             </div>
                             <label class="field">
-                                <span>"Base URL"</span>
+                                <span>"Service address"</span>
                                 <input
                                     type="text"
                                     autocomplete="off"
@@ -806,7 +802,7 @@ pub fn SettingsView(
                             </label>
                             <div class="account-row">
                                 <label class="field">
-                                    <span>"Protocol"</span>
+                                    <span>"Connection format"</span>
                                     <select
                                         prop:value=move || new_protocol.get()
                                         on:change=move |event| new_protocol.set(event_target_value(&event))
@@ -817,7 +813,7 @@ pub fn SettingsView(
                                     </select>
                                 </label>
                                 <label class="field">
-                                    <span>"Key header"</span>
+                                    <span>"Key type"</span>
                                     <select
                                         prop:value=move || new_auth.get()
                                         on:change=move |event| new_auth.set(event_target_value(&event))
@@ -842,7 +838,7 @@ pub fn SettingsView(
                             </Show>
                             <div class="account-row">
                                 <label class="field">
-                                    <span>"Model list path"</span>
+                                    <span>"Model list address"</span>
                                     <input
                                         type="text"
                                         autocomplete="off"
@@ -851,7 +847,7 @@ pub fn SettingsView(
                                     />
                                 </label>
                                 <label class="field">
-                                    <span>"Model ids, comma separated, when there is no list path"</span>
+                                    <span>"Model IDs (if there's no list address)"</span>
                                     <input
                                         type="text"
                                         autocomplete="off"
@@ -900,13 +896,13 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"MCP servers"</legend>
                     <p class="settings-note">
-                        "A server's tools reach the model as tools named mcp__<server>__<tool>. Nothing starts until a turn runs or you press Sync servers. Values may use ${VARIABLE} to read a token from the environment instead of this file."
+                        "Connect services that give Barry access to more tools."
                     </p>
                     {move || {
                         let view = extensions.get();
                         let rows = draft.get().mcp_servers;
                         if rows.is_empty() {
-                            return view! { <p class="settings-note">"No MCP servers are added here. A plugin can still bring its own, listed below."</p> }.into_any();
+                            return view! { <p class="settings-note">"No services added. Plugins may add their own."</p> }.into_any();
                         }
                         rows.iter()
                             .enumerate()
@@ -915,11 +911,6 @@ pub fn SettingsView(
                                     .get("id")
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or("server")
-                                    .to_owned();
-                                let transport = server
-                                    .get("transport")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("stdio")
                                     .to_owned();
                                 let enabled = server
                                     .get("enabled")
@@ -933,7 +924,7 @@ pub fn SettingsView(
                                     .map_or_else(|| "Not synced yet".to_owned(), ipc::ServerView::state);
                                 let label = status
                                     .as_ref()
-                                    .map_or_else(|| format!("{id} ({transport})"), ipc::ServerView::label);
+                                    .map_or_else(|| id.clone(), ipc::ServerView::label);
                                 view! {
                                     <div class="extension-row">
                                         <div>
@@ -1011,7 +1002,7 @@ pub fn SettingsView(
                     }}
                     <div class="account-row">
                         <label class="field">
-                            <span>"Server id"</span>
+                            <span>"Service name"</span>
                             <input
                                 type="text"
                                 autocomplete="off"
@@ -1020,10 +1011,10 @@ pub fn SettingsView(
                                 on:input=move |event| new_server_id.set(event_target_value(&event))
                             />
                         </label>                        <label class="field">
-                            <span>"Transport"</span>
+                            <span>"Connection type"</span>
                             <select on:change=move |event| new_server_http.set(event_target_value(&event) == "http")>
-                                <option value="stdio" selected=move || !new_server_http.get()>"Command (stdio)"</option>
-                                <option value="http" selected=move || new_server_http.get()>"URL (HTTP)"</option>
+                                <option value="stdio" selected=move || !new_server_http.get()>"Run a command"</option>
+                                <option value="http" selected=move || new_server_http.get()>"Web address"</option>
                             </select>
                         </label>
                     </div>
@@ -1077,7 +1068,7 @@ pub fn SettingsView(
                             on:click=move |_| {
                                 let id = new_server_id.get_untracked().trim().to_ascii_lowercase();
                                 if id.is_empty() {
-                                    extension_error.set(Some("Give the server an id first.".to_owned()));
+                                    extension_error.set(Some("Enter a service name.".to_owned()));
                                     return;
                                 }
                                 if !id
@@ -1092,7 +1083,7 @@ pub fn SettingsView(
                                         })
                                 {
                                     extension_error.set(Some(
-                                        "The id is 1 to 40 lowercase letters, digits or dashes, starting with a letter or digit."
+                                        "Use 1–40 lowercase letters, numbers or dashes. Start with a letter or number."
                                             .to_owned(),
                                     ));
                                     return;
@@ -1136,7 +1127,7 @@ pub fn SettingsView(
                                 new_server_url.set(String::new());
                                 extension_error.set(None);
                                 message.set(Some(
-                                    "Server added. Wait for the settings note, then press Sync servers.".to_owned(),
+                                    "Service added. Once your settings are saved, select Sync servers.".to_owned(),
                                 ));
                             }
                         >
@@ -1177,27 +1168,22 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Instruction files"</legend>
                     <p class="settings-note">
-                        "AGENTS.md is read from the global config folder, the project root and the project's subfolders. The text is added to the system prompt for that project."
+                        "Barry follows instructions found in your project and shared settings."
                     </p>
                     {move || {
                         let Some(view) = extensions.get() else {
                             return view! { <p class="settings-note">"Open this tab again after a project is open."</p> }.into_any();
                         };
                         if view.instructions.is_empty() {
-                            return view! { <p class="settings-note">"No AGENTS.md files found."</p> }.into_any();
+                            return view! { <p class="settings-note">"No instruction files found."</p> }.into_any();
                         }
                         view.instructions
                             .iter()
                             .map(|file| {
-                                let meta = if file.truncated {
-                                    format!("{} characters, cut at the limit", file.chars)
-                                } else {
-                                    format!("{} characters", file.chars)
-                                };
                                 view! {
                                     <div class="extension-row">
                                         <p class="account-name">{file.label.clone()}</p>
-                                        <p class="account-status">{meta}</p>
+                                        {file.truncated.then(|| view! { <p class="account-status">"Only part of this file could be read."</p> })}
                                     </div>
                                 }
                             })
@@ -1208,14 +1194,14 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Skills"</legend>
                     <p class="settings-note">
-                        "A skill is a folder with a SKILL.md file. The model sees its name and description, then reads the body through the skill tool."
+                        "Skills help Barry handle specific kinds of work."
                     </p>
                     {move || {
                         let Some(view) = extensions.get() else {
                             return view! { <p class="settings-note">"No skill list yet."</p> }.into_any();
                         };
                         if view.skills.is_empty() {
-                            return view! { <p class="settings-note">"No skills are installed. Add a skills folder to the project or the global config folder."</p> }.into_any();
+                            return view! { <p class="settings-note">"No skills installed."</p> }.into_any();
                         }
                         view.skills
                             .iter()
@@ -1223,7 +1209,7 @@ pub fn SettingsView(
                                 view! {
                                     <div class="extension-row">
                                         <p class="account-name">{skill.name.clone()}</p>
-                                        <p class="account-status">{format!("{} \u{b7} {}", skill.description, skill.source)}</p>
+                                        <p class="account-status">{skill.description.clone()}</p>
                                     </div>
                                 }
                             })
@@ -1234,7 +1220,7 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Plugins"</legend>
                     <p class="settings-note">
-                        "A plugin is a folder with a plugin.json file. Its skills, instruction files and MCP servers load with the project; a project plugin replaces a global one with the same name."
+                        "Plugins add features and connections to Barry."
                     </p>
                     {move || {
                         let Some(view) = extensions.get() else {
@@ -1251,19 +1237,15 @@ pub fn SettingsView(
                                 } else {
                                     format!(" {}", plugin.version)
                                 };
-                                let counts = format!(
-                                    "{} skills, {} instruction files, {} servers",
-                                    plugin.skills, plugin.instructions, plugin.servers
-                                );
                                 view! {
                                     <div class="extension-row">
-                                        <p class="account-name">{format!("{}{version} \u{b7} {}", plugin.name, plugin.source)}</p>
-                                        <p class="account-status">{counts}</p>
+                                        <p class="account-name">{format!("{}{version}", plugin.name)}</p>
                                         {plugin
                                             .problem
                                             .clone()
                                             .map(|problem| {
-                                                view! { <p class="settings-message" role="status">{format!("Not loaded: {problem}")}</p> }
+                                                let _ = problem;
+                                                view! { <p class="settings-message" role="status">"Couldn't load this plugin."</p> }
                                             })}
                                     </div>
                                 }
@@ -1275,7 +1257,7 @@ pub fn SettingsView(
                 <fieldset class="settings-group">
                     <legend>"Trio"</legend>
                     <p class="settings-note">
-                        "Trio selects installed skills for coding requests. It uses superpowers for task steps and GSD for project phases. Ponytail applies when writing code."
+                        "Trio helps organize complex work into steps."
                     </p>
                     <label class="field field-inline">
                         <input
@@ -1286,7 +1268,7 @@ pub fn SettingsView(
                                 draft.update(|current| current.trio.enabled = value);
                             }
                         />
-                        <span>"Route each message through the pipeline"</span>
+                        <span>"Use Trio"</span>
                     </label>
                     <label class="field field-inline">
                         <input
@@ -1334,12 +1316,12 @@ pub fn SettingsView(
                                 draft.update(|current| current.trio.automation_level = value);
                             }
                         >
-                            <option value="suggest" selected=move || draft.get().trio.automation_level == "suggest">"Name the pipeline in the reply"</option>
-                            <option value="auto" selected=move || draft.get().trio.automation_level == "auto">"Run it without the line"</option>
+                            <option value="suggest" selected=move || draft.get().trio.automation_level == "suggest">"Show the selected approach"</option>
+                            <option value="auto" selected=move || draft.get().trio.automation_level == "auto">"Start without showing the approach"</option>
                         </select>
                     </label>
                     <p class="settings-note">
-                        "Suggest names the pipeline before starting. Auto skips that line. To approve a phase, send approve phase or fazı onayla after checking its evidence. Neither mode grants permission to publish."
+                        "To approve a completed phase, send ‘approve phase’ or ‘fazı onayla’. These settings don't change your permission choices."
                     </p>
                     <p class="settings-note" role="status">
                         {move || {
@@ -1365,10 +1347,10 @@ pub fn SettingsView(
                                 draft.update(|current| current.trio.agents.enabled = value);
                             }
                         />
-                        <span>"Let a turn start role agents"</span>
+                        <span>"Use assistants for different roles"</span>
                     </label>
                     <p class="settings-note">
-                        "A child agent runs in its own context with the model chosen for its role. A role without an assignment inherits the chat model. Children cannot start another agent, change permissions or reach task and MCP tools, and they stay read-only unless the role writes code."
+                        "Assistants use the chat model unless you choose another one. Only assistants assigned to make changes can edit files."
                     </p>
                     <div class="role-models">
                         <For each=move || ROLES key=|role| *role let:role>
@@ -1448,10 +1430,10 @@ pub fn SettingsView(
                                 draft.update(|current| current.trio.learning_enabled = value);
                             }
                         />
-                        <span>"Collect project learnings and run metrics"</span>
+                        <span>"Suggest notes for this project"</span>
                     </label>
                     <p class="settings-note">
-                        "Notes and measurements stay in the open project's .barry/trio folder. A suggestion stays pending until you accept it here, and only accepted notes are quoted in a later main turn. Turning this off keeps the saved notes."
+                        "Review suggestions before Barry uses them in future conversations. Turning this off keeps your saved notes."
                     </p>
                     <div class="learnings">
                         <p class="settings-note" role="status">
@@ -1513,18 +1495,11 @@ pub fn SettingsView(
                                                     </ol>
                                                 }
                                             })}
-                                        <p class="learning-meta">
-                                            {format!(
-                                                "{} · {} · {}{}",
-                                                record.kind,
-                                                record.task_kind,
-                                                record.status,
-                                                record
-                                                    .phase
-                                                    .clone()
-                                                    .map_or_else(String::new, |phase| format!(" · {phase}")),
-                                            )}
-                                        </p>
+                                        <p class="learning-meta">{match record.status.as_str() {
+                                            "accepted" => "Accepted",
+                                            "rejected" => "Rejected",
+                                            _ => "Waiting for review",
+                                        }}</p>
                                         <p class="learning-note">{record.evidence.clone()}</p>
                                         {actions}
                                     </div>
@@ -1544,10 +1519,10 @@ pub fn SettingsView(
                                 draft.update(|current| current.graphify_auto = value);
                             }
                         />
-                        <span>"Keep the project graph up to date after a turn"</span>
+                        <span>"Keep the project map up to date"</span>
                     </label>
                     <p class="settings-note">
-                        "When a project has a code graph at graphify-out/graph.json, or does not have one yet, Barry runs graphify update after a turn once code files changed. Documents are not re-extracted, so no model tokens are spent."
+                        "Update the project map after files change, so Barry can find its way around."
                     </p>
                 </fieldset>
             </div>
@@ -1593,9 +1568,9 @@ pub fn SettingsView(
 
             <div role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden=move || tab.get() != Tab::About>
                 <section class="settings-group" aria-label="Data and about">
-                    <h2 class="screen-title">"Data and about"</h2>
-                    <p class="settings-note">"Settings, sessions, the task list and the task records live in %APPDATA%\\BarryHarness. Model lists are cached there for seven days."</p>
-                    <p class="settings-note">"Barry Harness 0.1.0, MIT license."</p>
+                    <h2 class="screen-title">"About Barry"</h2>
+                    <p class="settings-note">"Your settings and conversations are saved on this computer."</p>
+                    <p class="settings-note">{concat!("Barry Harness ", env!("CARGO_PKG_VERSION"))}</p>
                 </section>
             </div>
 
@@ -1608,7 +1583,7 @@ pub fn SettingsView(
                             })
                     }}
                     <p class="settings-note">
-                        "Every change is saved a moment after you stop typing."
+                        "Changes are saved automatically."
                     </p>
                 </div>
             </div>

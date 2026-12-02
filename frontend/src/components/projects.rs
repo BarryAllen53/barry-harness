@@ -165,7 +165,7 @@ pub fn ProjectsView(
                 </button>
             </header>
             <p class="screen-note">
-                "A session works in one folder. Removing it from this list does not delete any file."
+                "Choose a folder for each conversation. Removing a project won't delete its files."
             </p>
             <button type="button" class="button" on:click=add>
                 "Add project"

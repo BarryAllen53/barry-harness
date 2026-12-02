@@ -217,11 +217,11 @@ fn OfficialPanel(
             <fieldset class="settings-group">
                 <legend>{move || format!("Recommended {}", kind.title().to_lowercase())}</legend>
                 <p class="settings-note">
-                    "Installing runs the project's own installer: git for the skill folders, uv for the graphify command line. A network connection is needed."
+                    "Installation needs an internet connection and may run the selected project's installer."
                 </p>
                 {move || {
                     if kind != Kind::Skills {
-                        return view! { <p class="settings-note">"The built-in entries for this screen are listed under All available, marked built-in."</p> }.into_any();
+                        return view! { <p class="settings-note">"Find included items under All available."</p> }.into_any();
                     }
                     entries()
                         .into_iter()
@@ -305,11 +305,9 @@ fn AvailablePanel(
                         Kind::Plugins => view! {
                             <div>
                                 {view.plugins.iter().map(|plugin| {
-                                    let note = format!("{} skills, {} servers, {}", plugin.skills, plugin.servers, plugin.source);
                                     view! {
                                         <div class="extension-row">
                                             <p class="account-name">{plugin.name.clone()}</p>
-                                            <p class="settings-note">{note}</p>
                                         </div>
                                     }
                                 }).collect_view()}
@@ -318,7 +316,7 @@ fn AvailablePanel(
                         Kind::Mcps => view! {
                             <div>
                                 {view.servers.iter().map(|server| {
-                                    let note = if server.builtin { "built-in".to_owned() } else { server.transport.clone() };
+                                    let note = if server.builtin { "Included with Barry" } else { "Added service" };
                                     view! {
                                         <div class="extension-row">
                                             <p class="account-name">{server.label()}</p>
@@ -346,7 +344,7 @@ fn UserPanel(
             <fieldset class="settings-group">
                 <legend>"Added by you"</legend>
                 <p class="settings-note">
-                    "These come from the project and the global config folder, not from the recommended list."
+                    "Available in this project or on this computer."
                 </p>
                 {move || {
                     let Some(view) = extensions.get() else {

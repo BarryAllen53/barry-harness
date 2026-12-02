@@ -29,7 +29,7 @@ pub fn from_provider(error: &ProviderError, correlation_id: &str) -> ErrorEnvelo
     ) {
         return ErrorEnvelope {
             code,
-            message: format!("The provider rejected the request: {error}"),
+            message: presentable_message(code).to_owned(),
             retryable: false,
             user_action: code.user_action(),
             request_id: None,
@@ -88,11 +88,9 @@ fn fixed(code: ErrorCode, message: &str, correlation_id: &str) -> ErrorEnvelope 
 
 fn presentable_message(code: ErrorCode) -> &'static str {
     match code {
-        ErrorCode::AuthMissing => {
-            "No Anthropic API key is set. Set the ANTHROPIC_API_KEY environment variable to your key, then restart Barry."
-        }
+        ErrorCode::AuthMissing => "Add an API key or sign in through Settings.",
         ErrorCode::AuthInvalid => {
-            "The Anthropic API key was rejected. Check the ANTHROPIC_API_KEY environment variable, then restart Barry."
+            "The service didn't accept your credentials. Check them in Settings."
         }
         ErrorCode::PermissionDenied => "This API key is not allowed to use the selected model.",
         ErrorCode::RateLimited => "Too many requests right now. Wait a moment, then send again.",
@@ -101,7 +99,7 @@ fn presentable_message(code: ErrorCode) -> &'static str {
         }
         ErrorCode::Overloaded => "The provider is overloaded. Wait a moment, then send again.",
         ErrorCode::ContextExceeded => {
-            "The conversation is too long for the model. Restart Barry to start a new conversation, or send a shorter message."
+            "This conversation is too long for the selected model. Start a new conversation or send a shorter message."
         }
         ErrorCode::ModelUnavailable => "The selected model is not available.",
         ErrorCode::NetworkUnreachable => {

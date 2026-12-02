@@ -280,9 +280,8 @@ pub fn find(id: &str) -> Option<ProviderSpec> {
 }
 
 pub fn free_model_note(provider: &str) -> Option<&'static str> {
-    (provider == "opencode").then_some(
-        "Free models answer inside OpenCode itself; through an API key they can return 429.",
-    )
+    (provider == "opencode")
+        .then_some("Free models may only be available in OpenCode, not through an API key.")
 }
 
 #[cfg(test)]
