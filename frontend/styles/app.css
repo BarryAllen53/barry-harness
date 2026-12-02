@@ -1932,3 +1932,118 @@ p code {
     max-block-size: 80dvh;
   }
 }
+
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-3) var(--space-5);
+  border-block-end: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-soft-text);
+}
+
+.update-banner:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.update-banner .button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+}
+
+.update-text {
+  flex: 1 1 14rem;
+  margin: 0;
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.update-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.update-meter {
+  display: flex;
+  flex: 1 1 14rem;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.update-percent {
+  min-inline-size: 3ch;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.update-progress {
+  position: relative;
+  flex: 1;
+  block-size: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-subtle);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  block-size: 100%;
+  inline-size: 0;
+  border-radius: inherit;
+  background: var(--color-accent);
+  transition: inline-size var(--duration-fast) var(--ease-standard);
+}
+
+.update-progress.is-indeterminate .update-progress-fill {
+  inline-size: 40%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .update-progress.is-indeterminate .update-progress-fill {
+    animation: update-slide 1.2s var(--ease-standard) infinite;
+  }
+}
+
+@keyframes update-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.update-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.update-panel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+}
+
+.update-panel .update-meter {
+  inline-size: min(100%, 28rem);
+  flex: none;
+}
+
+.update-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

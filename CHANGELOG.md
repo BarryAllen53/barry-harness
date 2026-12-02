@@ -6,6 +6,26 @@ The main changes in each version are listed below. For the latest download, visi
 
 Changes for the next release will be listed here.
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Barry can now update itself. A banner tells you when a new version is available and installs it from inside the app. In Settings > About, a Check for updates button and a switch for automatic checks let you control it. This works for the installed version, which is now offered as an installer next to the ZIP.
+- A subagent panel in the header shows every subagent with its role, model, prompt and the files it edited, and lets you stop it.
+- New keyboard shortcuts: Ctrl+K opens skills, Ctrl+B shows or hides the sidebar, and Ctrl+Shift+A opens subagents.
+- A panel shows the changes in the open project.
+- The recommended skills (Superpowers, Ponytail, GSD and Graphify) are installed automatically the first time Barry opens. Git is not needed.
+
+### Improved
+
+- Barry works faster on coding tasks. It builds a better map of your project from your request, skips files it has already read, reads several files at once and clears old results sooner.
+- There are no longer limits on how long Barry can keep working, how many agents it can use or how long a message can be.
+- Commands, connected services and Graphify no longer open console windows in the installed app.
+
+### Fixed
+
+- Conversation names now change in the sidebar right away instead of after a restart.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -101,7 +121,8 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
 [0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0
 [0.2.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.2.0
 [0.1.1]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.1.1

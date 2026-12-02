@@ -34,6 +34,7 @@ const GRAPH_GUIDANCE: &str = "A Graphify query result may be supplied automatica
 
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
+    installing: std::sync::atomic::AtomicBool,
     settings: Mutex<bh_config::Config>,
     store: CredentialStore,
     refresher: Refresher,
@@ -56,6 +57,7 @@ impl AppState {
         };
         Self {
             close_guard_ready: std::sync::atomic::AtomicBool::new(false),
+            installing: std::sync::atomic::AtomicBool::new(false),
             settings: Mutex::new(bh_config::Config::open()),
             store: CredentialStore::new(),
             refresher: Refresher::new(),
@@ -81,6 +83,22 @@ impl AppState {
 
     pub fn history_error(&self) -> Option<&str> {
         self.history_error.as_deref()
+    }
+
+    pub fn installing(&self) -> bool {
+        self.installing.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_installing(&self, installing: bool) {
+        self.installing
+            .store(installing, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn turn_running(&self) -> bool {
+        self.conversations
+            .lock()
+            .values()
+            .any(session::Conversation::is_running)
     }
 
     pub fn approvals(&self) -> &Approvals {
@@ -410,6 +428,12 @@ pub async fn send_prompt(
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
     let prompt = validate_prompt(prompt)?;
+    if state.installing() {
+        return Err(errors::invalid_request(
+            "Barry is installing an update and will restart in a moment. Send your message again afterwards.",
+            "updater",
+        ));
+    }
     if state.history().is_none() {
         return Err(errors::invalid_request(
             "The session store is unavailable. Restart the app and check the session file before continuing.",

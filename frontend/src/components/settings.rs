@@ -6,6 +6,8 @@ use crate::{
     components::{
         catalog::Catalog,
         icon::{Icon, IconName},
+        update_banner::Updates,
+        update_panel::UpdatePanel,
     },
     ipc,
 };
@@ -135,6 +137,7 @@ pub fn SettingsView(
     settings: RwSignal<Option<ipc::Settings>>,
     statuses: RwSignal<Vec<ipc::SignInStatus>>,
     catalog: Catalog,
+    updates: Updates,
     on_close: Callback<()>,
     close_requested: RwSignal<bool>,
 ) -> impl IntoView {
@@ -1588,7 +1591,24 @@ pub fn SettingsView(
                 <section class="settings-group" aria-label="Data and about">
                     <h2 class="screen-title">"About Barry"</h2>
                     <p class="settings-note">"Your settings and conversations are saved on this computer."</p>
-                    <p class="settings-note">{concat!("Barry Harness ", env!("CARGO_PKG_VERSION"))}</p>
+                </section>
+                <section class="settings-group" aria-label="Updates">
+                    <h2 class="screen-title">"Updates"</h2>
+                    <UpdatePanel updates=updates />
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().auto_check_updates
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.auto_check_updates = value);
+                            }
+                        />
+                        <span>"Check for updates automatically"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Barry looks for a new version a few seconds after it starts. Nothing is installed until you say so."
+                    </p>
                 </section>
             </div>
 

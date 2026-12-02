@@ -33,11 +33,26 @@ jobs:
         with:
           tool: trunk@0.22.2
 
-      - name: Build the frontend
-        run: trunk build --locked --release
+      - name: Install the Tauri command line
+        run: cargo install tauri-cli --version 2.12.6 --locked
 
-      - name: Build the desktop app
-        run: cargo build --release --locked --package bh-app --features tauri/custom-protocol
+      - name: Check the version
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart("v")
+          $configured = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $workspace = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\].*?^version = "([^"]+)"').Groups[1].Value
+          if ($configured -ne $version -or $workspace -ne $version) {
+            throw "The tag is $version but tauri.conf.json is $configured and Cargo.toml is $workspace"
+          }
+
+      - name: Build the desktop app and installer
+        env:
+          TRUNK_BUILD_LOCKED: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: cargo tauri build --bundles nsis -- --locked
 
       - name: Build the command line
         run: cargo build --release --locked --package bh-cli
@@ -60,7 +75,15 @@ jobs:
           Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $archive
           $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
           Set-Content -Path "$archive.sha256" -Value "$hash  $name.zip" -NoNewline
+          $bundle = Get-ChildItem target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $bundle) { throw "The installer was not built" }
+          $signature = "$($bundle.FullName).sig"
+          if (-not (Test-Path -LiteralPath $signature)) { throw "The installer was not signed" }
+          $installer = Join-Path $env:RUNNER_TEMP "$name-setup.exe"
+          Copy-Item -LiteralPath $bundle.FullName -Destination $installer
+          Copy-Item -LiteralPath $signature -Destination "$installer.sig"
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "installer=$installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Publish the GitHub release
         shell: pwsh
@@ -68,13 +91,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           ARCHIVE: ${{ steps.package.outputs.archive }}
+          INSTALLER: ${{ steps.package.outputs.installer }}
         run: |
           $version = $env:TAG.TrimStart("v")
           $escapedVersion = [regex]::Escape($version)
           $changelog = Get-Content CHANGELOG.md -Raw
           $match = [regex]::Match($changelog, "(?ms)^## \[$escapedVersion\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)")
           if (-not $match.Success) { throw "No changelog entry found for $($env:TAG)" }
+          $notes = $match.Groups[1].Value.Trim()
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          Set-Content -LiteralPath $notesFile -Value $match.Groups[1].Value.Trim() -Encoding utf8
-          gh release create $env:TAG $env:ARCHIVE "$($env:ARCHIVE).sha256" --repo $env:GITHUB_REPOSITORY --title $env:TAG --notes-file $notesFile --verify-tag
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8
+          $installerUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$($env:TAG)/$(Split-Path $env:INSTALLER -Leaf)"
+          $manifest = [ordered]@{
+            version = $version
+            notes = $notes
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = (Get-Content -LiteralPath "$($env:INSTALLER).sig" -Raw).Trim()
+                url = $installerUrl
+              }
+            }
+          }
+          $manifestFile = Join-Path $env:RUNNER_TEMP "latest.json"
+          Set-Content -LiteralPath $manifestFile -Value ($manifest | ConvertTo-Json -Depth 5) -Encoding utf8
+          $channel = if ($version.Contains("-")) { @("--prerelease", "--latest=false") } else { @("--latest") }
+          gh release create $env:TAG $env:ARCHIVE "$($env:ARCHIVE).sha256" $env:INSTALLER "$($env:INSTALLER).sig" $manifestFile --repo $env:GITHUB_REPOSITORY --title $env:TAG --notes-file $notesFile --verify-tag @channel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

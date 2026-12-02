@@ -395,7 +395,9 @@ pub struct Settings {
     pub shell: String,
     #[serde(default)]
     pub auto_update: bool,
-    #[serde(default = "graphify_auto_by_default")]
+    #[serde(default = "enabled_by_default")]
+    pub auto_check_updates: bool,
+    #[serde(default = "enabled_by_default")]
     pub graphify_auto: bool,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
@@ -575,7 +577,7 @@ pub struct CustomProviderDraft {
     pub model_ids: String,
 }
 
-fn graphify_auto_by_default() -> bool {
+fn enabled_by_default() -> bool {
     true
 }
 
@@ -593,6 +595,7 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: "auto".to_owned(),
             auto_update: false,
+            auto_check_updates: true,
             graphify_auto: true,
             projects: Vec::new(),
             active_project: None,
@@ -894,8 +897,60 @@ async fn invoke_raw(command: &str, args: &impl Serialize) -> Result<JsValue, Err
 }
 
 #[derive(Deserialize)]
-struct MenuEvent {
-    payload: String,
+struct EventEnvelope<T> {
+    payload: T,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        #[serde(default)]
+        notes: Option<String>,
+    },
+    Downloading {
+        version: String,
+        downloaded: u64,
+        #[serde(default)]
+        total: Option<u64>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpdateStatus {
+    pub current_version: String,
+    #[serde(flatten)]
+    pub phase: UpdatePhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpdateAvailable {
+    pub version: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct UpdateProgress {
+    pub downloaded: u64,
+    #[serde(default)]
+    pub total: Option<u64>,
+}
+
+pub async fn update_status() -> Result<UpdateStatus, ErrorEnvelope> {
+    invoke_value("update_status", &()).await
+}
+
+pub async fn update_check() -> Result<UpdateStatus, ErrorEnvelope> {
+    invoke_value("update_check", &()).await
+}
+
+pub async fn update_install() -> Result<(), ErrorEnvelope> {
+    invoke("update_install", &()).await
 }
 
 pub struct Listener {
@@ -974,13 +1029,28 @@ fn listen_event(event: &'static str, handler: impl Fn(JsValue) + 'static) -> Opt
     Some(listener)
 }
 
-pub fn listen_menu(handler: impl Fn(String) + 'static) -> Option<Listener> {
-    listen_event("menu", move |raw| {
-        match serde_wasm_bindgen::from_value::<MenuEvent>(raw) {
-            Ok(event) => handler(event.payload),
-            Err(error) => logging::error!("malformed menu event: {error}"),
+fn listen_payload<T: DeserializeOwned>(
+    event: &'static str,
+    handler: impl Fn(T) + 'static,
+) -> Option<Listener> {
+    listen_event(event, move |raw| {
+        match serde_wasm_bindgen::from_value::<EventEnvelope<T>>(raw) {
+            Ok(envelope) => handler(envelope.payload),
+            Err(error) => logging::error!("malformed {event} event: {error}"),
         }
     })
+}
+
+pub fn listen_menu(handler: impl Fn(String) + 'static) -> Option<Listener> {
+    listen_payload("menu", handler)
+}
+
+pub fn listen_update_available(handler: impl Fn(UpdateAvailable) + 'static) -> Option<Listener> {
+    listen_payload("update-available", handler)
+}
+
+pub fn listen_update_progress(handler: impl Fn(UpdateProgress) + 'static) -> Option<Listener> {
+    listen_payload("update-progress", handler)
 }
 
 pub fn listen_models_changed(handler: impl Fn() + 'static) -> Option<Listener> {
@@ -989,6 +1059,10 @@ pub fn listen_models_changed(handler: impl Fn() + 'static) -> Option<Listener> {
 
 pub fn listen_close_requested(handler: impl Fn() + 'static) -> Option<Listener> {
     listen_event("app-close-requested", move |_| handler())
+}
+
+pub fn listen_extensions_changed(handler: impl Fn() + 'static) -> Option<Listener> {
+    listen_event("extensions-changed", move |_| handler())
 }
 
 pub fn listen_sessions_changed(handler: impl Fn() + 'static) -> Option<Listener> {
@@ -1100,4 +1174,58 @@ pub async fn project_rename(id: &str, name: &str) -> Result<Vec<ProjectEntry>, E
 
 pub async fn project_remove(id: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
     invoke_value("project_remove", &serde_json::json!({ "id": id })).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, UpdatePhase, UpdateStatus};
+
+    fn status(json: &str) -> UpdateStatus {
+        serde_json::from_str(json).expect("the status should parse")
+    }
+
+    #[test]
+    fn update_status_reads_every_phase() {
+        assert_eq!(
+            status(r#"{"current_version":"0.3.0","phase":"idle"}"#).phase,
+            UpdatePhase::Idle
+        );
+        assert_eq!(
+            status(r#"{"current_version":"0.3.0","phase":"up_to_date"}"#).phase,
+            UpdatePhase::UpToDate
+        );
+        assert_eq!(
+            status(
+                r#"{"current_version":"0.3.0","phase":"available","version":"0.4.0","notes":null}"#
+            )
+            .phase,
+            UpdatePhase::Available {
+                version: "0.4.0".to_owned(),
+                notes: None
+            }
+        );
+        let downloading = status(
+            r#"{"current_version":"0.3.0","phase":"downloading","version":"0.4.0","downloaded":10,"total":null}"#,
+        );
+        assert_eq!(downloading.current_version, "0.3.0");
+        assert_eq!(
+            downloading.phase,
+            UpdatePhase::Downloading {
+                version: "0.4.0".to_owned(),
+                downloaded: 10,
+                total: None
+            }
+        );
+    }
+
+    #[test]
+    fn settings_without_the_update_check_key_default_to_on() {
+        let mut value = serde_json::to_value(Settings::default()).expect("settings serialize");
+        value
+            .as_object_mut()
+            .expect("settings are an object")
+            .remove("auto_check_updates");
+        let older: Settings = serde_json::from_value(value).expect("older settings load");
+        assert!(older.auto_check_updates);
+    }
 }

@@ -135,6 +135,7 @@ pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> i
         });
     };
     Effect::new(move |_| refresh());
+    StoredValue::new_local(ipc::listen_extensions_changed(refresh));
 
     let run = move |id: String, install: bool| {
         spawn_local(async move {

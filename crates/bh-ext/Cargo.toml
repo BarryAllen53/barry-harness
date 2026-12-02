@@ -24,6 +24,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

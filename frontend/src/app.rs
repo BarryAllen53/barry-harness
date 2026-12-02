@@ -20,6 +20,7 @@ use crate::{
         theme::ThemePicker,
         todo_panel::TodoPanel,
         toolbar::{ComposerToolbar, ProjectBar},
+        update_banner::{UpdateBanner, Updates},
         workspace::WorkspacePanel,
     },
     ipc,
@@ -192,6 +193,8 @@ pub fn App() -> impl IntoView {
         last: StoredValue::new(None),
         announcements: Announcements::default(),
     };
+    let updates = Updates::new(chat.generating.into(), chat.announcements);
+    updates.follow();
     let settings = RwSignal::new(None::<ipc::Settings>);
     let settings_error = RwSignal::new(None::<String>);
     let close_requested = RwSignal::new(false);
@@ -494,6 +497,7 @@ pub fn App() -> impl IntoView {
         <div class="app-shell" class:rail-hidden=move || !rail.get()>
             <SessionRail sessions=sessions route=route session_error=session_error />
             <div class="app-main">
+                <UpdateBanner updates=updates />
                 {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}
                 <header class="app-header">
                     <div class="brand">
@@ -591,6 +595,7 @@ pub fn App() -> impl IntoView {
                                 settings=settings
                                 statuses=statuses
                                 catalog=catalog
+                                updates=updates
                                 on_close=close_settings
                                 close_requested=close_requested
                             />

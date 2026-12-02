@@ -41,6 +41,8 @@ pub struct Settings {
     pub shell: String,
     #[serde(default)]
     pub auto_update: bool,
+    #[serde(default = "auto_check_updates_by_default")]
+    pub auto_check_updates: bool,
     #[serde(default = "graphify_auto_by_default")]
     pub graphify_auto: bool,
     #[serde(default)]
@@ -177,6 +179,7 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: default_shell(),
             auto_update: false,
+            auto_check_updates: true,
             graphify_auto: true,
             projects: Vec::new(),
             active_project: None,
@@ -231,6 +234,10 @@ fn default_shell() -> String {
 }
 
 fn graphify_auto_by_default() -> bool {
+    true
+}
+
+fn auto_check_updates_by_default() -> bool {
     true
 }
 
@@ -730,6 +737,34 @@ mod tests {
             Config::open_at(path).settings().trio.automation_level,
             "suggest"
         );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn update_checks_are_on_for_new_and_older_settings_files() {
+        assert!(Settings::default().auto_check_updates);
+        let text = serde_json::to_string(&Settings::default()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_check_updates")
+            .unwrap();
+        let older: Settings = serde_json::from_value(value).unwrap();
+        assert!(older.auto_check_updates);
+    }
+
+    #[test]
+    fn turning_update_checks_off_survives_a_save_and_a_reload() {
+        let directory = scratch("update-checks");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let settings = Settings {
+            auto_check_updates: false,
+            ..Settings::default()
+        };
+        config.replace(settings).unwrap();
+        assert!(!Config::open_at(path).settings().auto_check_updates);
         std::fs::remove_dir_all(directory).ok();
     }
 }

@@ -35,6 +35,7 @@ mod todos;
 mod tool_text;
 mod trio;
 mod turn;
+mod updater;
 mod workspace;
 
 use std::process::ExitCode;
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         .build();
     let result = tauri::Builder::default()
         .manage(AppState::from_environment())
+        .manage(updater::Updates::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main")
                 && let Err(error) = window.clear_all_browsing_data()
@@ -84,12 +86,15 @@ fn main() -> ExitCode {
                 tracing::warn!(%error, "the webview cache could not be cleared");
             }
             maintenance::spawn(app.handle().clone());
+            updater::spawn_startup_check(app.handle().clone());
+            extensions::spawn_first_run(app.handle().clone());
             Ok(())
         })
         .menu(menu::build)
         .on_window_event(close_requested)
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .plugin(webview_guard)
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
             commands::close_guard_ready,
@@ -139,7 +144,10 @@ fn main() -> ExitCode {
             sessions::session_rename,
             sessions::session_set_project,
             workspace::workspace_overview,
-            workspace::workspace_diff
+            workspace::workspace_diff,
+            updater::update_status,
+            updater::update_check,
+            updater::update_install
         ])
         .run(tauri::generate_context!());
     match result {

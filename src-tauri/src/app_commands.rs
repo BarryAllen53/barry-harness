@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 49] = [
+pub const APP_COMMANDS: [&str; 52] = [
     "send_prompt",
     "close_guard_ready",
     "finish_close",
@@ -48,6 +48,9 @@ pub const APP_COMMANDS: [&str; 49] = [
     "projects_list",
     "workspace_overview",
     "workspace_diff",
+    "update_status",
+    "update_check",
+    "update_install",
 ];
 
 #[cfg(test)]

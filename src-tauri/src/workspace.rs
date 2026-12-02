@@ -875,7 +875,10 @@ mod tests {
         assert_eq!(result.remotes[0].name, "origin");
         let remote_url = result.remotes[0].url.as_deref().unwrap();
         assert!(
-            remote_url.contains("github.com/owner/repo.git"),
+            matches!(
+                remote_url,
+                "https://github.com/owner/repo.git" | "github.com:owner/repo.git"
+            ),
             "{remote_url}"
         );
         assert!(!remote_url.contains('@'), "{remote_url}");

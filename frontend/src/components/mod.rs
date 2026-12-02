@@ -14,4 +14,6 @@ pub mod tasks_panel;
 pub mod theme;
 pub mod todo_panel;
 pub mod toolbar;
+pub mod update_banner;
+pub mod update_panel;
 pub mod workspace;

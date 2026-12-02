@@ -1,13 +1,21 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use bh_config::Settings;
 use bh_types::ipc::ErrorEnvelope;
 use serde::Serialize;
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 
 use crate::commands::AppState;
+
+const EXTENSIONS_CHANGED: &str = "extensions-changed";
+const FIRST_RUN_DELAY: Duration = Duration::from_secs(20);
+const FIRST_RUN_RETRY_DELAY: Duration = Duration::from_secs(600);
+const FIRST_RUN_ROUNDS: usize = 6;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -255,9 +263,8 @@ pub async fn catalog_install(
 ) -> Result<CatalogView, ErrorEnvelope> {
     let entry = bh_ext::catalog::find(&id).ok_or_else(|| catalog_unknown(&id))?;
     let global = state.extensions().global().to_path_buf();
-    bh_ext::catalog::install(entry, &global)
-        .await
-        .map_err(catalog_failure)?;
+    let outcome = bh_ext::catalog::install(entry, &global).await;
+    outcome.map_err(|error| catalog_failure(error.to_string()))?;
     Ok(catalog_entry(entry, &global))
 }
 
@@ -270,4 +277,32 @@ pub fn catalog_remove(
     let global = state.extensions().global().to_path_buf();
     bh_ext::catalog::remove(entry, &global).map_err(catalog_failure)?;
     Ok(catalog_entry(entry, &global))
+}
+
+pub fn spawn_first_run(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FIRST_RUN_DELAY).await;
+        let global = app.state::<AppState>().extensions().global().to_path_buf();
+        for round in 0..FIRST_RUN_ROUNDS {
+            let report = bh_ext::catalog::seed::run(&global, |entry| {
+                let global = global.clone();
+                async move { bh_ext::catalog::install_skills(entry, &global).await }
+            })
+            .await;
+            if !report.installed.is_empty()
+                && let Err(error) = app.emit(EXTENSIONS_CHANGED, &report.installed)
+            {
+                tracing::warn!(%error, "the extensions change could not be announced");
+            }
+            if report.offline.is_empty() {
+                return;
+            }
+            tracing::info!(
+                round,
+                pending = ?report.offline,
+                "recommended extensions are waiting for a network connection"
+            );
+            tokio::time::sleep(FIRST_RUN_RETRY_DELAY).await;
+        }
+    });
 }

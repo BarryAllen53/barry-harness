@@ -36,6 +36,12 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "tasks_list" => serde_json::to_value(tasks()),
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
+        "update_status" | "update_check" => Ok(serde_json::json!({
+            "current_version": env!("CARGO_PKG_VERSION"),
+            "phase": "available",
+            "version": "0.4.0",
+            "notes": "Barry can now update itself."
+        })),
         "workspace_overview" => Ok(serde_json::json!({
             "project": "barry-harness", "path": "C:\\dev\\barry-harness", "repository": true, "branch": "main",
             "upstream": "origin/main",

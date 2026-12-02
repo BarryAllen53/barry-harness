@@ -10,4 +10,5 @@ pub mod shortcuts;
 pub mod subagents;
 pub mod tool_text;
 pub mod transcript;
+pub mod updates;
 pub mod usage;
