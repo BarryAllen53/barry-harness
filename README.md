@@ -1,6 +1,7 @@
 # Barry Harness
 
 [![CI](https://github.com/BarryAllen53/barry-harness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BarryAllen53/barry-harness/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/BarryAllen53/barry-harness)](https://github.com/BarryAllen53/barry-harness/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Barry is a Windows app for chatting with AI models and working on projects. Connect a service you already use, choose a model, and keep your conversations in one place.
@@ -10,7 +11,7 @@ Barry can answer questions, work with files in a project folder, and use additio
 ## Download
 
 1. Open the [releases page](https://github.com/BarryAllen53/barry-harness/releases/latest).
-2. Download the Windows ZIP file, named `barry-harness-<version>-windows-x64.zip`.
+2. Download the Windows ZIP. For version 0.1.1, the file is [barry-harness-0.1.1-windows-x64.zip](https://github.com/BarryAllen53/barry-harness/releases/download/v0.1.1/barry-harness-0.1.1-windows-x64.zip).
 3. Extract the ZIP and open `barry.exe`.
 
 Barry runs on Windows 10 and 11 and needs the [Microsoft Edge WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/). WebView2 is usually already installed on Windows 11.
@@ -27,6 +28,10 @@ The latest release may not include every change described here. The latest devel
 Barry supports Claude, ChatGPT, Gemini and Antigravity, as well as services such as OpenRouter, OpenCode Go, DeepSeek, Groq, Ollama and LM Studio. You can also add a compatible service in Settings. Available models depend on the service and your account.
 
 A subscription or API key may be required, and service charges may apply. An app subscription and API access are not always interchangeable. For example, OpenCode and OpenCode Go have separate entries; free OpenCode models may only be available inside OpenCode.
+
+### Using Antigravity
+
+Start Antigravity and sign in there first. Then choose **Antigravity** as the provider in Barry and select one of the available models. Barry connects to Antigravity running on your computer; you don't need to enter a separate API key in Barry.
 
 ### About account sign-in
 
