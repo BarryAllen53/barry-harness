@@ -11,7 +11,7 @@ Barry can answer questions, work with files in a project folder, and use additio
 ## Download
 
 1. Open the [releases page](https://github.com/BarryAllen53/barry-harness/releases/latest).
-2. Download the Windows ZIP. For version 0.1.1, the file is [barry-harness-0.1.1-windows-x64.zip](https://github.com/BarryAllen53/barry-harness/releases/download/v0.1.1/barry-harness-0.1.1-windows-x64.zip).
+2. Download the Windows ZIP. For version 0.2.0, the file is [barry-harness-0.2.0-windows-x64.zip](https://github.com/BarryAllen53/barry-harness/releases/download/v0.2.0/barry-harness-0.2.0-windows-x64.zip).
 3. Extract the ZIP and open `barry.exe`.
 
 Barry runs on Windows 10 and 11 and needs the [Microsoft Edge WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/). WebView2 is usually already installed on Windows 11.
