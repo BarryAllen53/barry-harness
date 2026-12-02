@@ -482,7 +482,12 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request.messages.len(), 1);
-    assert_eq!(request.system.segments.len(), 1);
+    assert_eq!(request.system.segments.len(), 2);
+    assert!(
+        request.system.segments[1]
+            .text
+            .contains("results are unavailable")
+    );
     let rendered = format!("{request:?}");
     assert!(rendered.contains("Inspect the task without changing files."));
     for marker in [
