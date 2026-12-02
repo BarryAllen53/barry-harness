@@ -288,6 +288,19 @@ fn internal_error(detail: &str) -> ErrorEnvelope {
     }
 }
 
+fn unreadable_reply(detail: &str) -> ErrorEnvelope {
+    logging::error!("IPC reply could not be read: {detail}");
+    ErrorEnvelope {
+        code: ErrorCode::Internal,
+        message: "Barry could not open this. Try again, or restart the app if it keeps happening."
+            .to_owned(),
+        retryable: false,
+        user_action: None,
+        request_id: None,
+        correlation_id: "ipc".to_owned(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Settings {
     pub version: u32,
@@ -755,7 +768,7 @@ async fn invoke_value<T: DeserializeOwned>(
         return browser_value(command, args);
     }
     let raw = invoke_raw(command, args).await?;
-    serde_wasm_bindgen::from_value(raw).map_err(|error| internal_error(&error.to_string()))
+    serde_wasm_bindgen::from_value(raw).map_err(|error| unreadable_reply(&error.to_string()))
 }
 
 fn in_browser_only() -> bool {
@@ -782,7 +795,7 @@ fn browser_value<T: DeserializeOwned>(
 ) -> Result<T, ErrorEnvelope> {
     #[cfg(feature = "preview")]
     if let Some(value) = crate::preview::value(command, args) {
-        return serde_json::from_value(value).map_err(|error| internal_error(&error.to_string()));
+        return serde_json::from_value(value).map_err(|error| unreadable_reply(&error.to_string()));
     }
     Err(needs_desktop(command))
 }
@@ -898,6 +911,10 @@ pub fn listen_models_changed(handler: impl Fn() + 'static) -> Option<Listener> {
 
 pub fn listen_close_requested(handler: impl Fn() + 'static) -> Option<Listener> {
     listen_event("app-close-requested", move |_| handler())
+}
+
+pub fn listen_sessions_changed(handler: impl Fn() + 'static) -> Option<Listener> {
+    listen_event("sessions-changed", move |_| handler())
 }
 
 pub async fn finish_close() -> Result<(), ErrorEnvelope> {

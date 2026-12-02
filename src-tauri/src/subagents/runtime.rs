@@ -72,6 +72,7 @@ pub struct ResolvedChild {
     pub provider: Arc<dyn Provider>,
     pub renew: Renew,
     pub output_limit: u32,
+    pub efforts: Vec<Effort>,
 }
 
 pub struct Runtime {
@@ -359,11 +360,7 @@ impl Runtime {
             });
         }
         let requested_effort = crate::commands::parse_effort(&settings.effort);
-        let effort = if capabilities.efforts.contains(&requested_effort) {
-            requested_effort
-        } else {
-            Effort::None
-        };
+        let effort = requested_effort.clamp_to(&resolved.efforts);
         let request = ProviderRequest {
             model: settings.model,
             system,

@@ -26,6 +26,7 @@ mod session;
 mod sessions;
 mod subagents;
 mod tasks;
+mod titles;
 mod todos;
 mod tool_text;
 mod trio;

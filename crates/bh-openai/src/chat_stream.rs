@@ -332,13 +332,8 @@ impl Decode for ChatDecoder {
             return Vec::new();
         }
         if event.data.trim() == DONE_MARKER {
-            let items = if self.finish_reason.is_some() {
-                self.complete(false)
-            } else if self.calls.is_empty() {
-                Vec::new()
-            } else {
-                self.complete(true)
-            };
+            let inferred = self.finish_reason.is_none() && !self.calls.is_empty();
+            let items = self.complete(inferred);
             self.completed = true;
             return items;
         }

@@ -112,7 +112,7 @@ Two presentations of the same data:
 - Inline: a `<details>` inside the assistant message titled "Reasoning" with the elapsed time, closed by default once complete and open while streaming for sighted users (a visual state only, see section 8.1).
 - Inspector tab "Reasoning": a reading view of reasoning for the selected message, with the message heading as context. It is a static document updated on completion, a plain `<section>` with headings and paragraphs.
 - Reasoning is shown as plain text in a quieter style (`--color-text-muted`, smaller measure), with an icon `brain.svg` decorative. A setting "Show reasoning" has three values: Hidden, Collapsed (default), Expanded.
-- Screen reader users never hear reasoning while it streams. After completion the summary reads "Reasoning, 12 seconds, collapsed".
+- Screen reader users never hear reasoning while it streams. After completion the summary reads "Reasoned for 12 seconds, collapsed". While it streams the summary reads only "Reasoning".
 
 ### 3.5 Tool-call cards
 

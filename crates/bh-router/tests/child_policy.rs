@@ -13,6 +13,7 @@ fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
         for name in [
             "write_file",
             "edit_file",
+            "multi_edit",
             "run_shell",
             "task_background",
             "task_output",
@@ -34,7 +35,14 @@ fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
 #[test]
 fn code_roles_have_no_implicit_task_mcp_or_child_privileges() {
     for role in [AgentRole::Implementer, AgentRole::Tester] {
-        for name in ["read_file", "write_file", "edit_file", "run_shell", "skill"] {
+        for name in [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "multi_edit",
+            "run_shell",
+            "skill",
+        ] {
             assert!(role.permits_tool(name));
         }
         for name in [

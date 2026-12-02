@@ -6,3 +6,4 @@ src-tauri/gen/
 .env.*
 graphify-out/
 .superpowers/
+.barry/

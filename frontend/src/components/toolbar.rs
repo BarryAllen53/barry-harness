@@ -4,16 +4,9 @@ use wasm_bindgen::JsCast;
 use crate::{
     components::{catalog::Catalog, model_picker::ModelPicker},
     ipc,
+    logic::effort::{self, EffortChoice},
     router::{Route, navigate},
 };
-
-const ALL_EFFORTS: [(&str, &str); 5] = [
-    ("none", "Off"),
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("xhigh", "Extra high"),
-];
 
 const PERMISSIONS: [(&str, &str); 3] = [
     ("ask", "Ask first"),
@@ -77,13 +70,24 @@ pub fn ComposerToolbar(
         });
         (tools == Some(false)).then(|| current.model.clone())
     };
-    let effort = move || {
+    let advertised = Memo::new(move |_| {
         settings.with(|current| {
+            let current = current.as_ref()?;
+            models.with(|list| {
+                list.iter()
+                    .find(|model| model.provider == current.provider && model.id == current.model)
+                    .map(|model| model.efforts.clone())
+            })
+        })
+    });
+    let choice = Memo::new(move |_| {
+        let stored = settings.with(|current| {
             current
                 .as_ref()
                 .map_or_else(String::new, |settings| settings.effort.clone())
-        })
-    };
+        });
+        advertised.with(|list| effort::choose(&stored, list.as_deref()))
+    });
     let permission = move || {
         settings.with(|current| {
             current
@@ -121,33 +125,24 @@ pub fn ComposerToolbar(
             <label class="toolbar-field">
                 <span>"Effort"</span>
                 <select
-                    prop:value=effort
+                    prop:value=move || choice.get().selected
                     on:change=move |event| {
                         let value = event_target_value(&event);
                         persist(settings, notice, move |current| current.effort = value);
                     }
                 >
                     {move || {
-                        let allowed = models.with(|list| {
-                            let current = settings.get_untracked();
-                            current
-                                .and_then(|settings| {
-                                    list.iter()
-                                        .find(|model| {
-                                            model.provider == settings.provider
-                                                && model.id == settings.model
-                                        })
-                                        .map(|model| model.efforts.clone())
-                                })
-                                .filter(|efforts| !efforts.is_empty())
-                                .unwrap_or_else(|| {
-                                    ALL_EFFORTS.iter().map(|(value, _)| (*value).to_owned()).collect()
-                                })
-                        });
-                        ALL_EFFORTS
+                        let EffortChoice { options, selected } = choice.get();
+                        options
                             .into_iter()
-                            .filter(|(value, _)| allowed.iter().any(|item| item == value))
-                            .map(|(value, label)| view! { <option value=value>{label}</option> })
+                            .map(|(value, label)| {
+                                let chosen = value == selected;
+                                view! {
+                                    <option value=value selected=chosen>
+                                        {label}
+                                    </option>
+                                }
+                            })
                             .collect_view()
                     }}
                 </select>

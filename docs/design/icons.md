@@ -48,7 +48,7 @@ Each file ships with `aria-hidden="true"` and `focusable="false"`. The default a
 | `copy.svg` | Copy | Messages, code blocks | Icon-only: "Copy code" or "Copy response". Result announced through the status region: "Copied". |
 | `undo.svg` | Undo, revert change | Diff viewer, file changes | Button: "Revert change to {file}" with confirmation. |
 | `refresh.svg` | Retry, regenerate | Message actions, errors | Icon-only: "Regenerate response" or "Retry". |
-| `brain.svg` | Reasoning | Reasoning disclosure | Decorative. The disclosure summary text says "Reasoning, 12 seconds". |
+| `brain.svg` | Reasoning | Reasoning disclosure | Decorative. The disclosure summary text says "Reasoning" while streaming and "Reasoned for 12 seconds" after. |
 | `tool.svg` | Tool call | Tool-call card header | Decorative. Card heading carries the tool name. |
 | `plug.svg` | MCP server, connector | Settings, tool cards | Decorative beside "MCP server". Status of connection is text. |
 | `key.svg` | API key, credential | Settings, providers | Decorative beside "API key". Never reveal the key in an accessible name. |

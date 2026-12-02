@@ -21,7 +21,7 @@ use bh_auth::{
 use bh_compat::{KeyState, ListedModel, family_of, presets};
 use bh_config::{ProjectEntry, Settings};
 use bh_types::{
-    ErrorCode, ProviderGroup, ProviderSpec, ReasoningStyle, UserAction, ipc::ErrorEnvelope,
+    Effort, ErrorCode, ProviderGroup, ProviderSpec, ReasoningStyle, UserAction, ipc::ErrorEnvelope,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -86,6 +86,28 @@ impl Catalog {
 
     pub fn context_limit(&self, provider: &str, model: &str) -> Option<u32> {
         self.registry.context_limit(provider, model)
+    }
+
+    pub fn supported_efforts(
+        &self,
+        provider: &str,
+        model: &str,
+        fallback: &[Effort],
+    ) -> Vec<Effort> {
+        supported_efforts(self.registry.efforts(provider, model), fallback)
+    }
+}
+
+fn supported_efforts(listed: Option<Vec<String>>, fallback: &[Effort]) -> Vec<Effort> {
+    let listed: Vec<Effort> = listed
+        .iter()
+        .flatten()
+        .filter_map(|name| Effort::from_name(name))
+        .collect();
+    if listed.is_empty() {
+        fallback.to_vec()
+    } else {
+        listed
     }
 }
 
@@ -664,8 +686,34 @@ mod tests {
 
     use super::{
         ModelInfo, add_project, built_in_model, compatible_efforts, group_for, group_name,
-        listed_model_info,
+        listed_model_info, supported_efforts,
     };
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_requested_effort_is_clamped_to_the_catalog_list_when_the_model_is_known() {
+        use bh_types::Effort;
+        let fallback = [Effort::None, Effort::Low, Effort::Medium, Effort::High];
+        let known = supported_efforts(Some(names(&["none", "low", "medium", "high"])), &fallback);
+        assert_eq!(Effort::Xhigh.clamp_to(&known), Effort::High);
+        let wide = supported_efforts(Some(names(&["low", "high", "max"])), &fallback);
+        assert_eq!(Effort::Max.clamp_to(&wide), Effort::Max);
+    }
+
+    #[test]
+    fn a_model_missing_from_the_catalog_falls_back_to_the_provider_capabilities() {
+        use bh_types::Effort;
+        let fallback = [Effort::None, Effort::Low, Effort::Medium];
+        for listed in [None, Some(names(&[])), Some(names(&["turbo"]))] {
+            let supported = supported_efforts(listed, &fallback);
+            assert_eq!(supported, fallback);
+            assert_eq!(Effort::Xhigh.clamp_to(&supported), Effort::Medium);
+            assert_eq!(Effort::None.clamp_to(&supported), Effort::None);
+        }
+    }
 
     fn model(provider: &str, group: &str, id: &str) -> ModelInfo {
         ModelInfo {

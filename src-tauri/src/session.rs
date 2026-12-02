@@ -1,8 +1,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bh_store::StoredMessage;
-use bh_types::{ContentBlock, Message, ModelRef, Role, TextBlock};
+use bh_types::{
+    ContentBlock, Message, ModelRef, Role, TextBlock, ToolCallId, ToolResultBlock, ToolResultPart,
+};
 use tokio_util::sync::CancellationToken;
+
+const CLOSED_DURING_CALL: &str = "Barry was closed while this tool was running.";
+const TEXT_CALL_PREFIX: &str = "text-";
 
 static TURNS_STARTED: AtomicU64 = AtomicU64::new(0);
 
@@ -119,7 +124,7 @@ impl Conversation {
 }
 
 pub fn messages_from(stored: &[StoredMessage]) -> Vec<Message> {
-    stored
+    let messages = stored
         .iter()
         .map(|message| Message {
             role: if message.role == "assistant" {
@@ -134,11 +139,222 @@ pub fn messages_from(stored: &[StoredMessage]) -> Vec<Message> {
             }),
             origin: None,
         })
+        .collect();
+    close_unanswered_calls(messages)
+}
+
+fn close_unanswered_calls(messages: Vec<Message>) -> Vec<Message> {
+    let mut repaired = Vec::with_capacity(messages.len());
+    let mut remaining = messages.into_iter().peekable();
+    while let Some(message) = remaining.next() {
+        let missing = if message.role == Role::Assistant {
+            unanswered_calls(&message, remaining.peek())
+        } else {
+            Vec::new()
+        };
+        repaired.push(message);
+        if missing.is_empty() {
+            continue;
+        }
+        let results = missing.into_iter().map(closed_result);
+        match remaining.peek_mut() {
+            Some(next) if next.role == Role::User => {
+                let answered = next
+                    .blocks
+                    .iter()
+                    .take_while(|block| matches!(block, ContentBlock::ToolResult(_)))
+                    .count();
+                next.blocks.splice(answered..answered, results);
+            }
+            _ => repaired.push(Message {
+                role: Role::User,
+                blocks: results.collect(),
+                origin: None,
+            }),
+        }
+    }
+    repaired
+}
+
+fn unanswered_calls(message: &Message, next: Option<&Message>) -> Vec<ToolCallId> {
+    let answered: Vec<&str> = next
+        .filter(|next| next.role == Role::User)
+        .into_iter()
+        .flat_map(|next| &next.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    message
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse(call)
+                if !call.call_id.as_str().starts_with(TEXT_CALL_PREFIX)
+                    && !answered.contains(&call.call_id.as_str()) =>
+            {
+                Some(call.call_id.clone())
+            }
+            _ => None,
+        })
         .collect()
+}
+
+fn closed_result(call_id: ToolCallId) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock {
+        call_id,
+        content: vec![ToolResultPart::Text {
+            text: CLOSED_DURING_CALL.to_owned(),
+        }],
+        is_error: true,
+    })
 }
 
 fn has_visible_text(blocks: &[ContentBlock]) -> bool {
     blocks
         .iter()
         .any(|block| matches!(block, ContentBlock::Text(text) if !text.text.trim().is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_store::Store;
+    use bh_types::{ContentBlock, JsonText, Role, TextBlock, ToolCallId, ToolUseBlock};
+
+    use super::{CLOSED_DURING_CALL, messages_from};
+
+    fn call(id: &str) -> ContentBlock {
+        ContentBlock::ToolUse(ToolUseBlock {
+            call_id: ToolCallId::new(id),
+            name: "project_check".to_owned(),
+            arguments: JsonText::new(r#"{"kind":"test"}"#.to_owned()).unwrap(),
+            provider_item_id: None,
+        })
+    }
+
+    fn answer(id: &str, text: &str) -> ContentBlock {
+        ContentBlock::ToolResult(bh_types::ToolResultBlock {
+            call_id: ToolCallId::new(id),
+            content: vec![bh_types::ToolResultPart::Text {
+                text: text.to_owned(),
+            }],
+            is_error: false,
+        })
+    }
+
+    fn text(value: &str) -> ContentBlock {
+        ContentBlock::Text(TextBlock {
+            text: value.to_owned(),
+        })
+    }
+
+    fn persisted(turns: &[(&str, Vec<ContentBlock>)]) -> Vec<bh_types::Message> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "bh-session-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("store.json");
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "title", None).unwrap();
+        for (role, blocks) in turns {
+            store
+                .append_message("s-1", "title", role, "", Some(blocks.clone()))
+                .unwrap();
+        }
+        let loaded = messages_from(&store.messages("s-1").unwrap());
+        drop(store);
+        std::fs::remove_dir_all(directory).ok();
+        loaded
+    }
+
+    fn assert_paired(messages: &[bh_types::Message]) {
+        for (index, message) in messages.iter().enumerate() {
+            for block in &message.blocks {
+                let ContentBlock::ToolUse(call) = block else {
+                    continue;
+                };
+                let next = messages.get(index + 1).expect("a message follows the call");
+                assert_eq!(next.role, Role::User);
+                let leading = next
+                    .blocks
+                    .iter()
+                    .take_while(|block| matches!(block, ContentBlock::ToolResult(_)));
+                assert!(leading.into_iter().any(|block| matches!(
+                    block,
+                    ContentBlock::ToolResult(result) if result.call_id == call.call_id
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn a_trailing_call_without_a_result_gets_an_error_result() {
+        let messages = persisted(&[
+            ("user", vec![text("run the tests")]),
+            ("assistant", vec![text("Running."), call("call-1")]),
+        ]);
+        assert_eq!(messages.len(), 3);
+        assert_paired(&messages);
+        let ContentBlock::ToolResult(result) = &messages[2].blocks[0] else {
+            panic!("a result closes the call");
+        };
+        assert!(result.is_error);
+        assert!(matches!(
+            &result.content[0],
+            bh_types::ToolResultPart::Text { text } if text == CLOSED_DURING_CALL
+        ));
+    }
+
+    #[test]
+    fn a_call_followed_by_a_new_prompt_gets_its_result_before_the_prompt() {
+        let messages = persisted(&[
+            ("assistant", vec![call("call-1"), call("call-2")]),
+            ("user", vec![text("try again")]),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_paired(&messages);
+        assert_eq!(messages[1].blocks.len(), 3);
+        assert!(matches!(messages[1].blocks[2], ContentBlock::Text(_)));
+    }
+
+    #[test]
+    fn only_the_missing_results_are_added_after_the_existing_ones() {
+        let messages = persisted(&[
+            ("assistant", vec![call("call-1"), call("call-2")]),
+            ("user", vec![answer("call-2", "done")]),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_paired(&messages);
+        assert_eq!(messages[1].blocks.len(), 2);
+        assert!(matches!(
+            &messages[1].blocks[0],
+            ContentBlock::ToolResult(result) if result.call_id.as_str() == "call-2" && !result.is_error
+        ));
+    }
+
+    #[test]
+    fn a_fully_answered_history_is_left_unchanged() {
+        let messages = persisted(&[
+            ("assistant", vec![call("call-1")]),
+            ("user", vec![answer("call-1", "done")]),
+            ("assistant", vec![text("All clean.")]),
+        ]);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].blocks.len(), 1);
+        assert_paired(&messages);
+    }
+
+    #[test]
+    fn calls_written_as_text_are_not_repaired() {
+        let messages = persisted(&[
+            ("assistant", vec![call("text-1")]),
+            ("user", vec![text("result")]),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].blocks.len(), 1);
+    }
 }

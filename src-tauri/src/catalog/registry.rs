@@ -385,6 +385,18 @@ impl Registry {
             .context_window
     }
 
+    pub fn efforts(&self, provider: &str, model: &str) -> Option<Vec<String>> {
+        Some(
+            self.slots()
+                .get(provider)?
+                .models
+                .iter()
+                .find(|listed| listed.id == model)?
+                .efforts
+                .clone(),
+        )
+    }
+
     pub fn output_limit(&self, provider: &str, model: &str) -> Option<u32> {
         self.slots()
             .get(provider)?

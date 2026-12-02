@@ -137,8 +137,13 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "edit_file",
-            "Replace an exact string in a file inside the project. Read the file first.",
+            "Replace an exact string in a file inside the project. Read the file first. For several changes to the same file use multi_edit.",
             r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
+        ),
+        (
+            "multi_edit",
+            "Apply several exact string replacements to one file inside the project in order, all or nothing: if any edit fails nothing is written. Read the file first. Each edit sees the result of the earlier ones.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["old_string","new_string"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}"#,
         ),
         (
             "list_dir",
@@ -348,6 +353,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "grep" => search::grep(context, &args),
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
+        "multi_edit" => write::multi_edit(context, &args),
         "run_shell" => shell::run(context, &args).await,
         "project_check" => quality::check(context, &args).await,
         "deps_update" => quality::update(context).await,
@@ -611,7 +617,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), 40);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 
@@ -691,6 +697,216 @@ mod tests {
         .await;
         assert!(outcome.is_error);
         assert!(outcome.content.contains("2 times"));
+        clean(&root);
+    }
+
+    async fn read_then_multi_edit(root: &Path, file: &str, edits: &str) -> super::ToolOutcome {
+        let _ = execute(
+            "read_file",
+            &format!(r#"{{"path":"{file}"}}"#),
+            &context(root),
+        )
+        .await;
+        execute(
+            "multi_edit",
+            &format!(r#"{{"path":"{file}","edits":{edits}}}"#),
+            &context(root),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn multi_edit_applies_every_edit_in_order_with_one_write() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one two three two").unwrap();
+        let outcome = read_then_multi_edit(
+            &root,
+            "a.txt",
+            r#"[{"old_string":"one","new_string":"1"},{"old_string":"two","new_string":"2","replace_all":true},{"old_string":"1 2","new_string":"first"}]"#,
+        )
+        .await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "first three 2"
+        );
+        let again = execute(
+            "edit_file",
+            r#"{"path":"a.txt","old_string":"three","new_string":"3"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!again.is_error, "{}", again.content);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_with_a_missing_match_writes_nothing() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one two").unwrap();
+        let outcome = read_then_multi_edit(
+            &root,
+            "a.txt",
+            r#"[{"old_string":"one","new_string":"1"},{"old_string":"absent","new_string":"x"}]"#,
+        )
+        .await;
+        assert!(outcome.is_error);
+        assert!(
+            outcome.content.contains("edit 2 of 2"),
+            "{}",
+            outcome.content
+        );
+        assert!(outcome.content.contains("not found"), "{}", outcome.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "one two"
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_with_an_ambiguous_match_writes_nothing() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "x x one").unwrap();
+        let outcome = read_then_multi_edit(
+            &root,
+            "a.txt",
+            r#"[{"old_string":"one","new_string":"1"},{"old_string":"x","new_string":"y"}]"#,
+        )
+        .await;
+        assert!(outcome.is_error);
+        assert!(
+            outcome.content.contains("edit 2 of 2"),
+            "{}",
+            outcome.content
+        );
+        assert!(outcome.content.contains("2 times"), "{}", outcome.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "x x one"
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_refuses_empty_and_malformed_edit_lists() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        for edits in [
+            "[]",
+            r#"[{"old_string":"","new_string":"x"}]"#,
+            r#"[{"old_string":"one"}]"#,
+            r#""one""#,
+        ] {
+            let outcome = read_then_multi_edit(&root, "a.txt", edits).await;
+            assert!(outcome.is_error, "{edits}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_requires_a_fresh_read() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let unread = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"1"}]}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(unread.is_error);
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        std::fs::write(root.join("a.txt"), "two").unwrap();
+        let stale = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"two","new_string":"2"}]}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(stale.is_error);
+        assert!(stale.content.contains("read it again"), "{}", stale.content);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_refuses_a_path_outside_the_project() {
+        let root = scratch();
+        let outcome = execute(
+            "multi_edit",
+            r#"{"path":"../escape.txt","edits":[{"old_string":"a","new_string":"b"}]}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(outcome.is_error);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_that_breaks_brackets_is_refused() {
+        let root = scratch();
+        std::fs::write(root.join("a.rs"), "fn main() {}").unwrap();
+        let outcome =
+            read_then_multi_edit(&root, "a.rs", r#"[{"old_string":"{}","new_string":"{"}]"#).await;
+        assert!(outcome.is_error);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.rs")).unwrap(),
+            "fn main() {}"
+        );
+        clean(&root);
+    }
+
+    #[test]
+    fn multi_edit_is_declared_and_points_edit_file_at_it() {
+        let tools = builtins();
+        let multi = tools.iter().find(|tool| tool.name == "multi_edit").unwrap();
+        let schema: serde_json::Value = serde_json::from_str(multi.input_schema.get()).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["path", "edits"]));
+        assert_eq!(
+            schema["properties"]["edits"]["items"]["required"],
+            serde_json::json!(["old_string", "new_string"])
+        );
+        let single = tools.iter().find(|tool| tool.name == "edit_file").unwrap();
+        assert!(
+            single
+                .description
+                .contains("For several changes to the same file use multi_edit.")
+        );
+    }
+
+    #[test]
+    fn multi_edit_is_not_read_only_like_edit_file() {
+        assert!(!super::is_read_only("multi_edit"));
+        assert_eq!(
+            super::is_read_only("multi_edit"),
+            super::is_read_only("edit_file")
+        );
+    }
+
+    #[test]
+    fn multi_edit_preview_shows_the_combined_diff() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let preview = super::preview(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"1"},{"old_string":"three","new_string":"3"}]}"#,
+            &root,
+        );
+        let shown = preview.path.clone().unwrap();
+        assert!(shown.ends_with("a.txt"), "{shown}");
+        assert_eq!(preview.title, format!("Edit {shown}"));
+        let diff = preview.diff.unwrap();
+        assert!(diff.contains("-one") && diff.contains("+1"), "{diff}");
+        assert!(diff.contains("-three") && diff.contains("+3"), "{diff}");
+        assert!(preview.note.is_none());
+        let failing = super::preview(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"absent","new_string":"x"}]}"#,
+            &root,
+        );
+        assert!(failing.diff.is_none());
+        assert!(failing.note.unwrap().contains("not found"));
         clean(&root);
     }
 

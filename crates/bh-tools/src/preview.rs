@@ -18,6 +18,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
     match name {
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
+        "multi_edit" => multi_edit(&args, root),
         "run_shell" => shell(&args),
         "project_check" => check(&args, root),
         "deps_update" => update(root),
@@ -163,6 +164,37 @@ fn edit(args: &Value, root: &Path) -> ToolPreview {
         diff: Some(unified("edit", old, new)),
         note: replace_all.then(|| "Every occurrence is replaced.".to_owned()),
     }
+}
+
+fn multi_edit(args: &Value, root: &Path) -> ToolPreview {
+    let path = path_of(args, root);
+    let title = path
+        .as_ref()
+        .map_or_else(|| "Edit a file".to_owned(), |path| format!("Edit {path}"));
+    let outcome = path.as_ref().map_or_else(
+        || Err("The file is outside the project.".to_owned()),
+        |path| multi_edit_diff(args, root, path),
+    );
+    let (diff, note) = match outcome {
+        Ok(diff) => (Some(diff), None),
+        Err(note) => (None, Some(note)),
+    };
+    ToolPreview {
+        title,
+        path,
+        command: None,
+        diff,
+        note,
+    }
+}
+
+fn multi_edit_diff(args: &Value, root: &Path, path: &str) -> Result<String, String> {
+    let replacements = crate::write::parse_replacements(args).map_err(|error| error.message)?;
+    let original = std::fs::read_to_string(root.join(path))
+        .map_err(|error| format!("{path} cannot be read: {error}"))?;
+    let (edited, _) = crate::write::apply_replacements(&original, &replacements, path)
+        .map_err(|error| error.message)?;
+    Ok(unified(path, &original, &edited))
 }
 
 fn shell(args: &Value) -> ToolPreview {

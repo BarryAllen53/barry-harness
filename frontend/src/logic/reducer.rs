@@ -16,6 +16,15 @@ pub struct BlockBuffer {
     pub kind: BlockKind,
     pub text: String,
     pub done: bool,
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningBlock {
+    pub text: String,
+    pub elapsed_ms: Option<u64>,
+    pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,14 +37,16 @@ pub enum ToolState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    Reasoning(u64),
     Text(u64),
     Tool(String),
 }
 
 fn step_rank(step: &Step) -> u8 {
     match step {
-        Step::Text(_) => 0,
-        Step::Tool(_) => 1,
+        Step::Reasoning(_) => 0,
+        Step::Text(_) => 1,
+        Step::Tool(_) => 2,
     }
 }
 
@@ -109,13 +120,15 @@ pub struct TurnView {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
-    pub reasoning_progressed: bool,
-    pub reasoning_finished: bool,
     pub closed: bool,
 }
 
 impl TurnView {
     pub fn apply(&mut self, frame: StreamFrame) -> Applied {
+        self.apply_at(frame, None)
+    }
+
+    pub fn apply_at(&mut self, frame: StreamFrame, now_ms: Option<u64>) -> Applied {
         let mut applied = Applied::default();
         if self.outcome.is_some() {
             return applied;
@@ -123,7 +136,7 @@ impl TurnView {
         match frame {
             StreamFrame::Batch { events } => {
                 for event in events {
-                    self.apply_event(event, &mut applied);
+                    self.apply_event(event, now_ms);
                 }
             }
             StreamFrame::Usage(request) => self.usage = Some(request),
@@ -165,11 +178,12 @@ impl TurnView {
     }
 
     pub fn answer_text(&self) -> String {
-        self.joined(BlockKind::Text)
-    }
-
-    pub fn reasoning_text(&self) -> String {
-        self.joined(BlockKind::Reasoning)
+        self.blocks
+            .values()
+            .filter(|block| block.kind == BlockKind::Text && !block.text.trim().is_empty())
+            .map(|block| block.text.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     pub fn tools(&self) -> Vec<ToolLine> {
@@ -182,6 +196,14 @@ impl TurnView {
 
     pub fn approvals(&self) -> Vec<ApprovalCard> {
         self.approvals.clone()
+    }
+
+    pub fn unplaced_approvals(&self) -> Vec<ApprovalCard> {
+        self.approvals
+            .iter()
+            .filter(|card| !self.tools.values().any(|line| line.call_id == card.call_id))
+            .cloned()
+            .collect()
     }
 
     pub fn subagents(&self, parent_call_id: &str) -> Vec<SubagentView> {
@@ -215,8 +237,12 @@ impl TurnView {
     pub fn steps(&self) -> Vec<Step> {
         let mut steps: Vec<(u64, Step)> = Vec::new();
         for (seq, block) in &self.blocks {
-            if block.kind == BlockKind::Text && !block.text.trim().is_empty() {
-                steps.push((*seq, Step::Text(*seq)));
+            if block.text.trim().is_empty() {
+                continue;
+            }
+            match block.kind {
+                BlockKind::Text => steps.push((*seq, Step::Text(*seq))),
+                BlockKind::Reasoning => steps.push((*seq, Step::Reasoning(*seq))),
             }
         }
         for key in &self.order {
@@ -239,17 +265,22 @@ impl TurnView {
             .map(|block| block.text.trim().to_owned())
     }
 
-    pub fn tool_at(&self, key: &str) -> Option<ToolLine> {
-        self.tools.get(key).cloned()
+    pub fn reasoning_at(&self, index: u64) -> Option<ReasoningBlock> {
+        self.blocks
+            .get(&index)
+            .filter(|block| block.kind == BlockKind::Reasoning)
+            .map(|block| ReasoningBlock {
+                text: block.text.trim().to_owned(),
+                elapsed_ms: match (block.started_ms, block.ended_ms) {
+                    (Some(started), Some(ended)) => Some(ended.saturating_sub(started)),
+                    _ => None,
+                },
+                done: block.done,
+            })
     }
 
-    fn joined(&self, kind: BlockKind) -> String {
-        self.blocks
-            .values()
-            .filter(|block| block.kind == kind && !block.text.trim().is_empty())
-            .map(|block| block.text.trim_end())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+    pub fn tool_at(&self, key: &str) -> Option<ToolLine> {
+        self.tools.get(key).cloned()
     }
 
     fn take_seq(&mut self) -> u64 {
@@ -379,7 +410,7 @@ impl TurnView {
         );
     }
     #[allow(clippy::too_many_lines)]
-    fn apply_event(&mut self, event: UiEvent, applied: &mut Applied) {
+    fn apply_event(&mut self, event: UiEvent, now_ms: Option<u64>) {
         match event {
             UiEvent::Subagent {
                 run_id,
@@ -409,23 +440,23 @@ impl TurnView {
                     });
                 if child.parent_call_id == parent_call_id
                     && child.role == role
-                    && child.view.apply(*frame).closed
+                    && child.view.apply_at(*frame, now_ms).closed
                 {
                     child.view.approvals.clear();
                 }
             }
-            UiEvent::TextDelta { index, text } => self.append(index, BlockKind::Text, &text),
+            UiEvent::TextDelta { index, text } => {
+                self.append(index, BlockKind::Text, &text, now_ms);
+            }
             UiEvent::ReasoningDelta { index, text } => {
-                applied.reasoning_progressed = true;
-                self.append(index, BlockKind::Reasoning, &text);
+                self.append(index, BlockKind::Reasoning, &text, now_ms);
             }
             UiEvent::BlockDone { index, block } => match block {
                 CompletedBlock::Text { text } => {
-                    self.insert_block(index, BlockKind::Text, text);
+                    self.insert_block(index, BlockKind::Text, text, now_ms);
                 }
                 CompletedBlock::Reasoning { summary } => {
-                    applied.reasoning_finished = true;
-                    self.insert_block(index, BlockKind::Reasoning, summary);
+                    self.insert_block(index, BlockKind::Reasoning, summary, now_ms);
                 }
                 CompletedBlock::ToolUse {
                     call_id,
@@ -506,11 +537,15 @@ impl TurnView {
         }
     }
 
-    fn insert_block(&mut self, index: u32, kind: BlockKind, mut text: String) {
+    fn insert_block(&mut self, index: u32, kind: BlockKind, mut text: String, now_ms: Option<u64>) {
         let seq = self
             .open
             .remove(&(kind, index))
             .unwrap_or_else(|| self.take_seq());
+        let started_ms = self
+            .blocks
+            .get(&seq)
+            .and_then(|existing| existing.started_ms);
         if text.is_empty()
             && let Some(existing) = self.blocks.get(&seq)
         {
@@ -522,11 +557,13 @@ impl TurnView {
                 kind,
                 text,
                 done: true,
+                started_ms,
+                ended_ms: now_ms,
             },
         );
     }
 
-    fn append(&mut self, index: u32, kind: BlockKind, text: &str) {
+    fn append(&mut self, index: u32, kind: BlockKind, text: &str, now_ms: Option<u64>) {
         let seq = if let Some(seq) = self.open.get(&(kind, index)).copied() {
             seq
         } else {
@@ -538,6 +575,8 @@ impl TurnView {
             kind,
             text: String::new(),
             done: false,
+            started_ms: now_ms,
+            ended_ms: None,
         });
         if !block.done && block.kind == kind {
             block.text.push_str(text);
@@ -568,7 +607,10 @@ mod tests {
                 },
             ],
         });
-        assert_eq!(view.reasoning_text(), "thinking");
+        assert_eq!(
+            view.reasoning_at(1).expect("a reasoning block").text,
+            "thinking"
+        );
     }
 
     fn child_frame(frame: StreamFrame) -> StreamFrame {
@@ -949,5 +991,131 @@ mod tests {
             ],
         });
         assert_eq!(view.tools()[0].state, ToolState::Failed);
+    }
+
+    fn thought(index: u32, text: &str) -> UiEvent {
+        UiEvent::BlockDone {
+            index,
+            block: super::CompletedBlock::Reasoning {
+                summary: text.to_owned(),
+            },
+        }
+    }
+
+    fn reasoning_delta(index: u32, text: &str) -> UiEvent {
+        UiEvent::ReasoningDelta {
+            index,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn reasoning_steps_interleave_with_text_and_tools_in_block_order() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                thought(0, "Look at the file first."),
+                UiEvent::BlockDone {
+                    index: 1,
+                    block: super::CompletedBlock::Text {
+                        text: "Reading it.".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 2,
+                    call_id: "a".to_owned(),
+                    name: "read_file".to_owned(),
+                    preview: preview("Read a.txt"),
+                },
+                thought(0, "Now plan the edit."),
+                UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "b".to_owned(),
+                    name: "edit_file".to_owned(),
+                    preview: preview("Edit a.txt"),
+                },
+            ],
+        });
+        assert_eq!(
+            view.steps(),
+            vec![
+                super::Step::Reasoning(1),
+                super::Step::Text(2),
+                super::Step::Tool("3".to_owned()),
+                super::Step::Reasoning(4),
+                super::Step::Tool("5".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_reasoning_is_not_a_step() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![thought(0, "  \n")],
+        });
+        assert_eq!(view.steps(), Vec::new());
+    }
+
+    #[test]
+    fn each_reasoning_block_times_only_its_own_thinking() {
+        let mut view = TurnView::default();
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![reasoning_delta(0, "First "), reasoning_delta(0, "thought.")],
+            },
+            Some(1_000),
+        );
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![thought(0, "")],
+            },
+            Some(4_000),
+        );
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "a".to_owned(),
+                    name: "run_shell".to_owned(),
+                    preview: preview("Run the build"),
+                }],
+            },
+            Some(5_000),
+        );
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![reasoning_delta(0, "Second thought.")],
+            },
+            Some(125_000),
+        );
+        let streaming = view.reasoning_at(3).expect("the second block");
+        assert_eq!(streaming.elapsed_ms, None);
+        assert!(!streaming.done);
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![thought(0, "")],
+            },
+            Some(127_500),
+        );
+        let first = view.reasoning_at(1).expect("the first block");
+        let second = view.reasoning_at(3).expect("the second block");
+        assert_eq!(first.text, "First thought.");
+        assert_eq!(first.elapsed_ms, Some(3_000));
+        assert_eq!(second.text, "Second thought.");
+        assert_eq!(second.elapsed_ms, Some(2_500));
+        assert!(second.done);
+    }
+
+    #[test]
+    fn a_block_without_deltas_has_no_duration() {
+        let mut view = TurnView::default();
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![thought(0, "Done at once.")],
+            },
+            Some(9_000),
+        );
+        assert_eq!(view.reasoning_at(1).expect("a block").elapsed_ms, None);
     }
 }

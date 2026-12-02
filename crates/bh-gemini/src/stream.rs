@@ -3,9 +3,12 @@ use std::{collections::VecDeque, pin::Pin, time::Duration};
 use bh_provider::{
     ProviderError, ProviderEvent, ProviderStream, SseDecoder, TimeoutPhase, redact_secrets,
 };
-use bh_types::{ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage};
+use bh_types::{
+    ContentBlock, JsonText, ProviderKind, ReasoningBlock, StopReason, TextBlock, ToolCallId,
+    ToolUseBlock, Usage,
+};
 use futures_util::{Stream, StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -230,6 +233,19 @@ where
             }
         };
         let usage = data.get("usageMetadata").map_or(Usage::default(), usage_of);
+        self.flush_answer();
+        self.pending.push_back(Ok(ProviderEvent::MessageStop {
+            stop_reason,
+            raw_stop: Some(reason.to_owned()),
+            usage,
+        }));
+        self.finished = true;
+    }
+
+    fn flush_answer(&mut self) {
+        if !self.reasoning.is_empty() {
+            self.push_reasoning();
+        }
         if !self.text.is_empty() {
             self.pending.push_back(Ok(ProviderEvent::BlockDone {
                 index: TEXT_INDEX,
@@ -238,12 +254,24 @@ where
                 }),
             }));
         }
-        self.pending.push_back(Ok(ProviderEvent::MessageStop {
-            stop_reason,
-            raw_stop: Some(reason.to_owned()),
-            usage,
-        }));
-        self.finished = true;
+    }
+
+    fn push_reasoning(&mut self) {
+        let summary = std::mem::take(&mut self.reasoning);
+        match serde_json::value::to_raw_value(&json!({ "text": summary, "model": self.model })) {
+            Ok(raw) => self.pending.push_back(Ok(ProviderEvent::BlockDone {
+                index: REASONING_INDEX,
+                block: ContentBlock::Reasoning(ReasoningBlock {
+                    provider: ProviderKind::Gemini,
+                    origin: None,
+                    raw,
+                    summary: Some(summary),
+                }),
+            })),
+            Err(error) => self.pending.push_back(Err(ProviderError::Protocol {
+                message: format!("the reasoning text could not be stored: {error}"),
+            })),
+        }
     }
 
     fn push_call(&mut self, call: &Value, signature: Option<&str>) {
@@ -523,6 +551,27 @@ mod tests {
             "a thought is not answer text"
         );
         assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn a_thought_only_answer_keeps_its_reasoning_block() {
+        let items = events(vec![sse(&answer(
+            &json!([{"text": "Nothing to add.", "thought": true}]),
+            "STOP",
+        ))])
+        .await;
+        let kept = items.iter().find_map(|item| match item {
+            Ok(ProviderEvent::BlockDone {
+                index,
+                block: ContentBlock::Reasoning(block),
+            }) => Some((*index, block.summary.clone())),
+            _ => None,
+        });
+        assert_eq!(
+            kept,
+            Some((REASONING_INDEX, Some("Nothing to add.".to_owned())))
+        );
+        assert_eq!(stop_reason(&items), Some(StopReason::EndTurn));
     }
 
     #[tokio::test]

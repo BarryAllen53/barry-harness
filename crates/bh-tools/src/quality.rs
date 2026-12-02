@@ -7,6 +7,8 @@ use crate::{ToolContext, guard::ToolError, string_arg};
 
 const TIMEOUT: Duration = Duration::from_mins(15);
 const MAX_OUTPUT_CHARS: usize = 30_000;
+const HEAD_CHARS: usize = 10_000;
+const TAIL_CHARS: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -201,19 +203,48 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
+
 fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
+    let total = text.chars().count();
+    if total <= MAX_OUTPUT_CHARS {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(MAX_OUTPUT_CHARS).collect();
-    format!("{kept}\n[output truncated at {MAX_OUTPUT_CHARS} characters]")
+    let head: String = text.chars().take(HEAD_CHARS).collect();
+    let tail: String = text.chars().skip(total - TAIL_CHARS).collect();
+    let omitted = total - HEAD_CHARS - TAIL_CHARS;
+    format!("{head}\n[{omitted} characters omitted from the middle of the output]\n{tail}")
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{Kind, argv, update_argv};
+    use super::{Kind, argv, truncate, update_argv};
+
+    #[test]
+    fn long_output_keeps_its_start_and_its_end() {
+        let text = format!(
+            "first line\n{}\nerror: the build failed",
+            "x".repeat(45_000)
+        );
+        let kept = truncate(&text);
+        assert!(kept.starts_with("first line"));
+        assert!(kept.ends_with("error: the build failed"));
+        assert!(kept.contains("characters omitted from the middle of the output"));
+        assert!(kept.chars().count() < 30_100);
+    }
+
+    #[test]
+    fn short_output_is_kept_whole() {
+        assert_eq!(truncate("error: small"), "error: small");
+    }
+
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        let text = "ğ".repeat(40_000);
+        let kept = truncate(&text);
+        assert!(kept.starts_with('ğ') && kept.ends_with('ğ'));
+    }
 
     fn scratch() -> std::path::PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);

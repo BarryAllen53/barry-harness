@@ -176,6 +176,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
+                    efforts: Vec::new(),
                 })
             })
         })
@@ -411,6 +412,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
+                    efforts: Vec::new(),
                 })
             })
         })

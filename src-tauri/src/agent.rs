@@ -22,6 +22,7 @@ pub const MAX_CALLS: usize = 1000;
 const MALFORMED_ARGUMENTS: &str = "The arguments for this tool call were not a JSON object, so it was not run. Call the tool again with a JSON object.";
 const UNANSWERED_CALL: &str =
     "The turn stopped before this tool call ran, so it produced no result.";
+const EMPTY_RESPONSE: &str = "Barry did not send an answer. Press Try again.";
 
 pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
 
@@ -120,6 +121,7 @@ pub async fn run(
     }
     let mut messages: Vec<Message> = Vec::new();
     let mut calls = 0_usize;
+    let mut retried_empty = false;
     for _ in 0..MAX_ITERATIONS {
         if agent.run.is_some_and(|run| !run.charge_iteration()) {
             return stopped(agent, messages, "This agent reached its model-call limit.");
@@ -144,6 +146,29 @@ pub async fn run(
         .await;
         let mut outcome = outcome;
         apply_text_tools(agent, &mut outcome, sink);
+        match outcome.close {
+            CloseReason::Cancelled | CloseReason::Failed { .. } if is_blank(&outcome.blocks) => {
+                return AgentRun {
+                    messages,
+                    close: outcome.close,
+                };
+            }
+            CloseReason::Completed {
+                stop_reason: StopReason::EndTurn | StopReason::PauseTurn,
+            } if has_no_answer(&outcome.blocks) => {
+                if !messages.is_empty() && !retried_empty {
+                    retried_empty = true;
+                    tracing::warn!(
+                        correlation_id = agent.correlation,
+                        "the model sent no answer after tool use, retrying once"
+                    );
+                    continue;
+                }
+                return stopped(agent, messages, EMPTY_RESPONSE);
+            }
+            _ => {}
+        }
+        retried_empty = false;
         let uses = tool_calls(&outcome.blocks);
         let assistant = Message {
             role: Role::Assistant,
@@ -227,6 +252,20 @@ pub async fn run(
         messages,
         "This turn reached the tool iteration limit. Send a shorter request.",
     )
+}
+
+fn is_blank(blocks: &[ContentBlock]) -> bool {
+    blocks
+        .iter()
+        .all(|block| matches!(block, ContentBlock::Text(text) if text.text.trim().is_empty()))
+}
+
+fn has_no_answer(blocks: &[ContentBlock]) -> bool {
+    blocks.iter().all(|block| match block {
+        ContentBlock::Text(text) => text.text.trim().is_empty(),
+        ContentBlock::Reasoning(_) => true,
+        _ => false,
+    })
 }
 
 fn failed(agent: &Agent<'_>, message: &str) -> CloseReason {
@@ -1949,6 +1988,221 @@ mod tests {
             run_with(|_| vec![text_event(0, "hello"), stop(bh_types::StopReason::EndTurn)]).await;
         assert_eq!(calls, 1);
         assert!(matches!(run.close, CloseReason::Completed { .. }));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    fn assistant_messages_are_never_empty(run: &AgentRun) -> bool {
+        run.messages
+            .iter()
+            .filter(|message| message.role == bh_types::Role::Assistant)
+            .all(|message| !message.blocks.is_empty())
+    }
+
+    fn empty_turn_message(run: &AgentRun) -> Option<&str> {
+        match &run.close {
+            CloseReason::Failed { error } => Some(error.message.as_str()),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_end_turn_after_a_tool_result_is_retried_once_then_fails() {
+        let (run, calls, root) = run_with(|index| {
+            if index == 0 {
+                vec![
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    stop(bh_types::StopReason::ToolUse),
+                ]
+            } else {
+                vec![stop(bh_types::StopReason::EndTurn)]
+            }
+        })
+        .await;
+        assert_eq!(calls, 3);
+        assert_eq!(
+            empty_turn_message(&run),
+            Some("Barry did not send an answer. Press Try again.")
+        );
+        assert_eq!(run.messages.len(), 2);
+        assert!(assistant_messages_are_never_empty(&run));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn an_empty_end_turn_that_the_retry_answers_completes_normally() {
+        let (run, calls, root) = run_with(|index| match index {
+            0 => vec![
+                tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                stop(bh_types::StopReason::ToolUse),
+            ],
+            1 => vec![stop(bh_types::StopReason::EndTurn)],
+            _ => vec![text_event(0, "done"), stop(bh_types::StopReason::EndTurn)],
+        })
+        .await;
+        assert_eq!(calls, 3);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        assert_eq!(run.messages.len(), 3);
+        assert!(assistant_messages_are_never_empty(&run));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn an_empty_end_turn_without_any_tool_result_fails_at_once() {
+        let (run, calls, root) = run_with(|_| vec![stop(bh_types::StopReason::EndTurn)]).await;
+        assert_eq!(calls, 1);
+        assert!(run.messages.is_empty());
+        assert!(empty_turn_message(&run).is_some());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_whitespace_only_answer_counts_as_empty() {
+        let (run, calls, root) =
+            run_with(|_| vec![text_event(0, "  \n"), stop(bh_types::StopReason::EndTurn)]).await;
+        assert_eq!(calls, 1);
+        assert!(run.messages.is_empty());
+        assert!(empty_turn_message(&run).is_some());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_or_refused_turn_without_text_is_not_an_empty_response() {
+        for reason in [
+            bh_types::StopReason::MaxTokens,
+            bh_types::StopReason::Refusal,
+        ] {
+            let (run, calls, root) = run_with(move |_| vec![stop(reason)]).await;
+            assert_eq!(calls, 1);
+            assert!(matches!(
+                run.close,
+                CloseReason::Completed { stop_reason } if stop_reason == reason
+            ));
+            std::fs::remove_dir_all(root).ok();
+        }
+    }
+
+    fn reasoning_event(index: u32) -> ProviderEvent {
+        ProviderEvent::BlockDone {
+            index,
+            block: bh_types::ContentBlock::Reasoning(bh_types::ReasoningBlock {
+                provider: ProviderKind::Anthropic,
+                origin: None,
+                raw: serde_json::value::to_raw_value(&serde_json::json!({})).unwrap(),
+                summary: Some("thinking".to_owned()),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thought_only_turn_is_retried_and_not_recorded() {
+        let (run, calls, root) = run_with(|index| {
+            if index == 0 {
+                vec![
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    stop(bh_types::StopReason::ToolUse),
+                ]
+            } else {
+                vec![reasoning_event(0), stop(bh_types::StopReason::EndTurn)]
+            }
+        })
+        .await;
+        assert_eq!(calls, 3);
+        assert!(empty_turn_message(&run).is_some());
+        assert_eq!(run.messages.len(), 2);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_without_blocks_records_no_message() {
+        let (run, calls, root) = run_items(|_| vec![Err(ProviderError::TruncatedStream)]).await;
+        assert_eq!(calls, 1);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        assert!(run.messages.is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    struct CancelOnApproval {
+        cancel: CancellationToken,
+    }
+
+    impl FrameSink for CancelOnApproval {
+        fn send(&self, frame: StreamFrame) -> Result<(), String> {
+            if matches!(frame, StreamFrame::Approval { .. }) {
+                self.cancel.cancel();
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_during_a_tool_leaves_no_empty_assistant_message() {
+        let root = scratch();
+        let approvals = Approvals::default();
+        let cancel = CancellationToken::new();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: cancel.clone(),
+            correlation: "cancel-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|_| {
+                vec![
+                    Ok(tool_event(
+                        0,
+                        "write_file",
+                        r#"{"path":"out.txt","content":"x"}"#,
+                    )),
+                    Ok(stop(bh_types::StopReason::ToolUse)),
+                ]
+            }),
+        };
+        let sink = CancelOnApproval { cancel };
+        let run = run(&provider, request(), &agent, &sink, &renew()).await;
+        assert!(matches!(run.close, CloseReason::Cancelled));
+        assert!(assistant_messages_are_never_empty(&run));
+        assert!(!root.join("out.txt").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_any_output_records_nothing() {
+        let root = scratch();
+        let approvals = Approvals::default();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel,
+            correlation: "cancel-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|_| vec![Ok(stop(bh_types::StopReason::EndTurn))]),
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        assert!(matches!(run.close, CloseReason::Cancelled));
+        assert!(run.messages.is_empty());
         std::fs::remove_dir_all(root).ok();
     }
 

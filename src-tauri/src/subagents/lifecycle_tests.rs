@@ -49,6 +49,7 @@ impl Fixture {
                     Ok(ResolvedChild {
                         provider,
                         output_limit: 16_000,
+                        efforts: Vec::new(),
                         renew: Box::new(|| Box::pin(async { None })),
                     })
                 })

@@ -4,7 +4,30 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
-Changes for the next release will be listed here.
+### Added
+
+- Conversations are named automatically after the first reply. A name you type yourself is never replaced.
+- Barry can now make several changes to one file in a single step, so long edits take fewer steps.
+- Barry is asked to say what it is about to do before it runs tools.
+
+### Improved
+
+- Reasoning now appears at each point where it happened, with its own time, between messages and tool steps. Reopened conversations show the same layout.
+- The reasoning level can be set to any level the model offers, including Max. Barry keeps your choice when you switch models and only adjusts what it sends.
+- Long results from project checks keep the end of the output, so error messages are no longer cut off.
+- A conversation that was closed in the middle of a tool step can now be continued.
+
+### Fixed
+
+- The reasoning level no longer shows Low after you set it to High.
+- Subagents no longer turn reasoning off when the chosen level is not available.
+- Saved conversations open again after you restart Barry. Conversations that used tools or showed reasoning could fail to open, even though they were still saved.
+- When a conversation cannot be opened, the message now says so instead of blaming the connection.
+- Barry no longer leaves an empty reply after running commands. If an answer does not arrive, Barry tries once more, then shows a message with a Try again button.
+- Stopping a long-running command no longer leaves an empty reply in the conversation.
+- Replies from some connected services are no longer lost when the service skips its normal ending.
+- Gemini reasoning is now saved with the conversation, so it is still there when you reopen it.
+- Reasoning from a response that was stopped partway is kept.
 
 ## [0.2.0] - 2026-12-02
 

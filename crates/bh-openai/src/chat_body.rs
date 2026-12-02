@@ -187,12 +187,12 @@ fn apply_reasoning(body: &mut Map<String, Value>, style: &ReasoningStyle, effort
     match style {
         ReasoningStyle::None => {}
         ReasoningStyle::EffortField(field) => {
-            if let Some(level) = body::effort(effort) {
+            if let Some(level) = chat_effort(effort) {
                 body.insert(field.clone(), json!(level));
             }
         }
         ReasoningStyle::NestedEffort(path) => {
-            if let Some(level) = body::effort(effort) {
+            if let Some(level) = chat_effort(effort) {
                 insert_path(body, path, json!(level));
             }
         }
@@ -205,6 +205,10 @@ fn apply_reasoning(body: &mut Map<String, Value>, style: &ReasoningStyle, effort
             insert_path(body, path, json!({ "type": state }));
         }
     }
+}
+
+fn chat_effort(effort: Effort) -> Option<&'static str> {
+    (effort != Effort::None).then(|| effort.name())
 }
 
 fn insert_path(object: &mut Map<String, Value>, path: &str, value: Value) {

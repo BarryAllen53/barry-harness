@@ -686,6 +686,40 @@ fn a_done_marker_without_a_finish_reason_completes_whole_calls() {
 }
 
 #[test]
+fn a_done_marker_without_a_finish_reason_keeps_the_content_and_ends_the_turn() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &json!({ "reasoning_content": "think" }));
+    events.extend(delta(&mut decoder, &json!({ "content": "hello" })));
+    events.extend(done_marker(&mut decoder));
+    events.extend(decoder.end_of_stream());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ProviderEvent::BlockDone { block: ContentBlock::Text(text), .. }) if text.text == "hello"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ProviderEvent::BlockDone { block: ContentBlock::Reasoning(block), .. })
+            if block.summary.as_deref() == Some("think")
+    )));
+    assert_eq!(stop_of(&events), Some(StopReason::EndTurn));
+    assert!(events.iter().all(Result::is_ok));
+}
+
+#[test]
+fn an_empty_stop_stream_still_ends_the_turn() {
+    let mut decoder = decoder();
+    let events = finish_with(&mut decoder, "stop");
+    assert_eq!(stop_of(&events), Some(StopReason::EndTurn));
+    assert!(events.iter().all(Result::is_ok));
+}
+
+#[test]
+fn a_stream_that_ends_with_nothing_received_stays_silent() {
+    let mut decoder = decoder();
+    assert!(decoder.end_of_stream().is_empty());
+}
+
+#[test]
 fn a_repeated_finish_reports_the_message_once() {
     let mut decoder = decoder();
     let mut events = delta(&mut decoder, &tool_delta(0, "a", "{}"));
@@ -819,4 +853,47 @@ fn legacy_reasoning_bound_to_the_endpoint_origin_is_replayed() {
         let body = encoded(vec![assistant]);
         assert!(body["messages"][0].get("reasoning_content").is_none());
     }
+}
+
+fn encoded_with(style: &ReasoningStyle, effort: Effort) -> Value {
+    let mut request = request(Vec::new());
+    request.reasoning.effort = effort;
+    let bytes = crate::chat_body::encode(
+        &request,
+        style,
+        crate::TokenLimitField::MaxTokens,
+        ProviderKind::Compatible,
+        None,
+        &[],
+    )
+    .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn an_effort_field_carries_the_exact_level_the_model_advertises() {
+    let style = ReasoningStyle::EffortField("reasoning_effort".to_owned());
+    for (effort, name) in [
+        (Effort::Minimal, "minimal"),
+        (Effort::Low, "low"),
+        (Effort::High, "high"),
+        (Effort::Xhigh, "xhigh"),
+        (Effort::Max, "max"),
+    ] {
+        assert_eq!(encoded_with(&style, effort)["reasoning_effort"], name);
+    }
+}
+
+#[test]
+fn a_nested_effort_carries_max_and_no_effort_omits_the_field() {
+    let style = ReasoningStyle::NestedEffort("reasoning.effort".to_owned());
+    assert_eq!(
+        encoded_with(&style, Effort::Max)["reasoning"]["effort"],
+        "max"
+    );
+    assert!(
+        encoded_with(&style, Effort::None)
+            .get("reasoning")
+            .is_none()
+    );
 }

@@ -29,8 +29,6 @@ impl Stamp {
 #[derive(Clone, Debug, Default)]
 pub struct AssistantState {
     pub view: TurnView,
-    pub reasoning_started_at: Option<f64>,
-    pub reasoning_elapsed_ms: Option<u64>,
     pub final_message: Option<FinalMessage>,
 }
 
@@ -169,7 +167,7 @@ fn assistant_article(
     retry: Callback<()>,
 ) -> AnyView {
     let busy = move || state.with(|current| current.final_message.is_none());
-    let has_reasoning = move || state.with(|current| !current.view.reasoning_text().is_empty());
+    let has_steps = move || state.with(|current| !current.view.steps().is_empty());
     view! {
         <article
             class="message message-assistant"
@@ -191,34 +189,10 @@ fn assistant_article(
                     <span>"Generating"</span>
                 </p>
             </Show>
-            <Show when=has_reasoning>
-                <details class="reasoning">
-                    <summary>
-                        <Icon name=IconName::Brain />
-                        <span>
-                            {move || state.with(|current| reasoning_label(current.reasoning_elapsed_ms))}
-                        </span>
-                    </summary>
-                    <Show when=busy>
-                        <div class="reasoning-body streaming" aria-hidden="true">
-                            {move || state.with(|current| current.view.reasoning_text())}
-                        </div>
-                    </Show>
-                    {move || state.with(final_reasoning)}
-                </details>
-            </Show>
-            <Show when=busy>
-                <div class="message-body streaming" aria-hidden="true">
-                    {move || state.with(|current| current.view.answer_text())}
-                </div>
-            </Show>
-            <Show when=move || busy()>
-                {move || tool_section(state)}
-            </Show>
+            <Show when=has_steps>{steps_section(state, session)}</Show>
             <Show when=move || busy()>
                 {move || approval_section(state, session)}
             </Show>
-            {move || steps_section(state, session)}
             {move || state.with(final_ending)}
             {move || message_actions(state, retry)}
         </article>
@@ -233,7 +207,7 @@ fn message_actions(state: RwSignal<AssistantState>, retry: Callback<()>) -> Opti
                 .final_message
                 .as_ref()
                 .map(|message| &message.ending),
-            Some(Ending::Failed(_) | Ending::CutOff)
+            Some(Ending::Failed(_) | Ending::CutOff | Ending::NoAnswer)
         )
     });
     let text = state.with(|current| {
@@ -280,38 +254,28 @@ fn message_actions(state: RwSignal<AssistantState>, retry: Callback<()>) -> Opti
     )
 }
 
-fn steps_section(
-    state: RwSignal<AssistantState>,
-    session: RwSignal<Option<String>>,
-) -> Option<AnyView> {
-    let closed = state.with(|current| current.final_message.is_some());
-    if !closed {
-        return None;
+fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<String>>) -> AnyView {
+    view! {
+        <div class="message-body">
+            {move || {
+                state
+                    .with(|current| {
+                        let tools = current.view.tools().len();
+                        (current.final_message.is_some() && tools > 1).then_some(tools)
+                    })
+                    .map(|tools| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })
+            }}
+            <For each=move || state.with(|current| current.view.steps()) key=step_key let:step>
+                {render_step(state, session, step)}
+            </For>
+        </div>
     }
-    let steps = state.with(|current| current.view.steps());
-    if steps.is_empty() {
-        return None;
-    }
-    let tools = steps
-        .iter()
-        .filter(|step| matches!(step, Step::Tool(_)))
-        .count();
-    Some(
-        view! {
-            <div class="message-body">
-                {(tools > 1)
-                    .then(|| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })}
-                <For each=move || state.with(|current| current.view.steps()) key=step_key let:step>
-                    {render_step(state, session, step)}
-                </For>
-            </div>
-        }
-        .into_any(),
-    )
+    .into_any()
 }
 
 fn step_key(step: &Step) -> String {
     match step {
+        Step::Reasoning(index) => format!("reasoning-{index}"),
         Step::Text(index) => format!("text-{index}"),
         Step::Tool(key) => format!("tool-{key}"),
     }
@@ -323,11 +287,14 @@ fn render_step(
     step: Step,
 ) -> AnyView {
     match step {
+        Step::Reasoning(index) => reasoning_step(state, index),
         Step::Text(index) => {
-            let text = state
-                .with(|current| current.view.text_at(index))
-                .unwrap_or_default();
-            crate::logic::markdown::view(&text)
+            let text = Memo::new(move |_| {
+                state
+                    .with(|current| current.view.text_at(index))
+                    .unwrap_or_default()
+            });
+            (move || crate::logic::markdown::view(&text.get())).into_any()
         }
         Step::Tool(key) => {
             let line_key = key.clone();
@@ -360,6 +327,37 @@ fn render_step(
             .into_any()
         }
     }
+}
+
+fn reasoning_step(state: RwSignal<AssistantState>, index: u64) -> AnyView {
+    let block = Memo::new(move |_| state.with(|current| current.view.reasoning_at(index)));
+    let streaming = move || {
+        block.with(|block| block.as_ref().is_some_and(|block| !block.done))
+            && state.with(|current| current.final_message.is_none())
+    };
+    view! {
+        <details class="reasoning">
+            <summary>
+                <Icon name=IconName::Brain />
+                <span>
+                    {move || {
+                        reasoning_label(block.with(|block| block.as_ref().and_then(|block| block.elapsed_ms)))
+                    }}
+                </span>
+            </summary>
+            <div class="reasoning-body" aria-hidden=move || if streaming() { "true" } else { "false" }>
+                {move || {
+                    block
+                        .with(|block| block.as_ref().map(|block| paragraphs(&block.text)))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|paragraph| view! { <p>{paragraph}</p> })
+                        .collect_view()
+                }}
+            </div>
+        </details>
+    }
+    .into_any()
 }
 
 fn subagent_activity(
@@ -472,23 +470,6 @@ fn child_panel(
         </details>
     }
     .into_any()
-}
-
-fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
-    let lines = state.with(|current| current.view.tools());
-    if lines.is_empty() {
-        return None;
-    }
-    Some(
-        view! {
-            <div class="tool-lines">
-                <For each=move || state.with(|current| current.view.tools()) key=|line| line.seq let:line>
-                    {move || state.with(|current| current.view.tools().into_iter().find(|item| item.seq == line.seq)).map(|item| tool_line(&item))}
-                </For>
-            </div>
-        }
-        .into_any(),
-    )
 }
 
 fn copy_text(text: String) {
@@ -619,14 +600,14 @@ fn approval_section(
     state: RwSignal<AssistantState>,
     session: RwSignal<Option<String>>,
 ) -> Option<AnyView> {
-    let cards = state.with(|current| current.view.approvals());
+    let cards = state.with(|current| current.view.unplaced_approvals());
     if cards.is_empty() {
         return None;
     }
     Some(
         view! {
             <div class="approvals">
-                <For each=move || state.with(|current| current.view.approvals()) key=|card| card.call_id.clone() let:card>
+                <For each=move || state.with(|current| current.view.unplaced_approvals()) key=|card| card.call_id.clone() let:card>
                     {approval_card(state, session, &card)}
                 </For>
             </div>
@@ -730,22 +711,6 @@ fn approval_card(
         </div>
     }
     .into_any()
-}
-
-fn final_reasoning(state: &AssistantState) -> Option<AnyView> {
-    let message = state.final_message.as_ref()?;
-    Some(
-        view! {
-            <div class="reasoning-body">
-                {message
-                    .reasoning
-                    .iter()
-                    .map(|paragraph| view! { <p>{paragraph.clone()}</p> })
-                    .collect_view()}
-            </div>
-        }
-        .into_any(),
-    )
 }
 
 fn final_ending(state: &AssistantState) -> Option<AnyView> {

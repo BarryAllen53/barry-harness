@@ -20,13 +20,14 @@ use crate::{
     guard::{Conversations, TurnGuard},
     providers, session,
     sessions::{self, ProjectContext},
+    titles,
 };
 
 pub const PROMPT_MAX_CHARS: usize = 200_000;
 const PROJECT_NAME_MAX: usize = 120;
 const PROJECT_PATH_MAX: usize = 400;
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Before each group of tool calls, write one short sentence saying what you are about to do. Run independent calls together. When making several changes to one file, use multi_edit.";
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
@@ -212,15 +213,7 @@ fn open_store() -> Result<Arc<bh_store::Store>, String> {
 }
 
 pub fn parse_effort(value: &str) -> Effort {
-    match value {
-        "minimal" => Effort::Minimal,
-        "low" => Effort::Low,
-        "medium" => Effort::Medium,
-        "high" => Effort::High,
-        "xhigh" => Effort::Xhigh,
-        "max" => Effort::Max,
-        _ => Effort::None,
-    }
+    Effort::from_name(value).unwrap_or(Effort::None)
 }
 
 pub fn system_prompt(settings: &Settings) -> SystemPrompt {
@@ -427,6 +420,7 @@ pub async fn send_prompt(
     }
     let user_text = prompt.clone();
     let settings = state.settings();
+    let title_settings = settings.clone();
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
     let provider = resolved.provider;
     let capabilities = provider.capabilities(&settings.model);
@@ -478,6 +472,11 @@ pub async fn send_prompt(
     let history = with_attachments(ticket.history, attachment_blocks);
     let cache = bh_anthropic::plan_cache(&tools, &system, &history, &capabilities.cache);
     let delegation_settings = settings.clone();
+    let supported_efforts = state.catalog().supported_efforts(
+        &settings.provider,
+        &settings.model,
+        &capabilities.efforts,
+    );
     let request = ProviderRequest {
         model: settings.model,
         system,
@@ -485,7 +484,7 @@ pub async fn send_prompt(
         tools,
         max_output_tokens,
         reasoning: ReasoningConfig {
-            effort: parse_effort(&settings.effort),
+            effort: parse_effort(&settings.effort).clamp_to(&supported_efforts),
             display: ReasoningDisplay::Summarized,
         },
         cache,
@@ -495,6 +494,9 @@ pub async fn send_prompt(
         session: session.clone(),
         title: user_text.chars().take(60).collect(),
     });
+    let first_exchange = store
+        .as_ref()
+        .is_some_and(|store| titles::first_exchange(&store.store, &store.session));
     if let Some(store) = &store {
         store.record_user(&user_text).map_err(|error| {
             errors::invalid_request(
@@ -546,9 +548,15 @@ pub async fn send_prompt(
                                 .capabilities(&chosen.model)
                                 .max_output_tokens
                         });
+                    let efforts = state.catalog().supported_efforts(
+                        &chosen.provider,
+                        &chosen.model,
+                        &resolved.provider.capabilities(&chosen.model).efforts,
+                    );
                     Ok(crate::subagents::ResolvedChild {
                         provider: resolved.provider,
                         output_limit,
+                        efforts,
                         renew: renewal(app.clone(), resolved.signed_in),
                     })
                 })
@@ -604,7 +612,9 @@ pub async fn send_prompt(
                 ),
             }));
         }
+        let close = run.close.clone();
         guard.settle(run);
+        titles::name(&app, &title_settings, &session, first_exchange, &close).await;
         crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
     });
     Ok(())
@@ -718,6 +728,26 @@ mod tests {
         let text = project_segment(&open(), true);
         assert!(text.contains("\"app\""));
         assert!(text.contains("D:/work/app"));
+    }
+
+    #[test]
+    fn the_narration_guidance_is_present_only_when_tools_are_on() {
+        const NARRATION: &str = "Before each group of tool calls, write one short sentence saying what you are about to do.";
+        let with_tools = turn_system(&Settings::default(), &open(), true);
+        assert!(
+            with_tools
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains(NARRATION))
+        );
+        assert!(TOOL_GUIDANCE.contains("use multi_edit"));
+        let without_tools = turn_system(&Settings::default(), &open(), false);
+        assert!(
+            without_tools
+                .segments
+                .iter()
+                .all(|segment| !segment.text.contains(NARRATION))
+        );
     }
 
     #[test]

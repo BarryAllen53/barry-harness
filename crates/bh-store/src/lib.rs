@@ -34,10 +34,20 @@ pub struct SessionView {
     pub messages: Vec<StoredMessage>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    #[default]
+    Auto,
+    User,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Session {
     id: String,
     title: String,
+    #[serde(default)]
+    title_source: TitleSource,
     created_at: i64,
     updated_at: i64,
     #[serde(default)]
@@ -251,6 +261,7 @@ impl Store {
         data.sessions.push(Session {
             id: id.to_owned(),
             title: title.to_owned(),
+            title_source: TitleSource::Auto,
             created_at: now,
             updated_at: now,
             change,
@@ -278,7 +289,9 @@ impl Store {
         let change = data.next_change();
         let entry = &mut data.sessions[index];
         entry.change = change;
-        if entry.messages.is_empty() || entry.title.is_empty() {
+        if (entry.messages.is_empty() || entry.title.is_empty())
+            && entry.title_source == TitleSource::Auto
+        {
             title.clone_into(&mut entry.title);
         }
         entry.updated_at = now;
@@ -350,8 +363,48 @@ impl Store {
         };
         entry.change = change;
         title.clone_into(&mut entry.title);
+        entry.title_source = TitleSource::User;
         entry.updated_at = now();
         self.commit(&mut data, previous)
+    }
+
+    pub fn auto_title(&self, session: &str, title: &str) -> Result<bool, StoreError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(false);
+        }
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let Some(index) = data
+            .sessions
+            .iter()
+            .position(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Ok(false);
+        };
+        if data.sessions[index].title_source != TitleSource::Auto {
+            return Ok(false);
+        }
+        if data.sessions[index].title == title {
+            return Ok(false);
+        }
+        let previous = data.clone();
+        let change = data.next_change();
+        let entry = &mut data.sessions[index];
+        entry.change = change;
+        title.clone_into(&mut entry.title);
+        entry.updated_at = now();
+        self.commit(&mut data, previous)?;
+        Ok(true)
+    }
+
+    pub fn title_source(&self, session: &str) -> Result<Option<TitleSource>, StoreError> {
+        let data = self.lock();
+        Ok(data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .map(|entry| entry.title_source))
     }
 
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
@@ -470,6 +523,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
     data.sessions.push(Session {
         id: session.to_owned(),
         title: title.to_owned(),
+        title_source: TitleSource::Auto,
         created_at: now,
         updated_at: now,
         change: 0,
@@ -524,6 +578,83 @@ mod tests {
         assert_eq!(summaries[0].title, "Renamed");
         assert!(store.rename_session("s-404", "Name").is_err());
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_automatic_title_is_replaced_but_a_chosen_one_is_kept() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "New session", None).unwrap();
+        store
+            .append_message("s-1", "Fix the parser", "user", "fix it", None)
+            .unwrap();
+        assert!(
+            store
+                .auto_title("s-1", "Parser crash on empty input")
+                .unwrap()
+        );
+        assert_eq!(
+            store.view("s-1").unwrap().unwrap().title,
+            "Parser crash on empty input"
+        );
+        assert!(
+            !store
+                .auto_title("s-1", "Parser crash on empty input")
+                .unwrap()
+        );
+        store.rename_session("s-1", "My own name").unwrap();
+        assert!(!store.auto_title("s-1", "Something else").unwrap());
+        assert_eq!(store.view("s-1").unwrap().unwrap().title, "My own name");
+        assert!(!store.auto_title("s-404", "Nowhere").unwrap());
+        discard(&path);
+    }
+
+    #[test]
+    fn a_name_chosen_before_the_first_message_survives_it() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "New session", None).unwrap();
+        store.rename_session("s-1", "Planned work").unwrap();
+        store
+            .append_message("s-1", "Fix the parser", "user", "fix it", None)
+            .unwrap();
+        assert_eq!(store.view("s-1").unwrap().unwrap().title, "Planned work");
+        assert_eq!(
+            store.title_source("s-1").unwrap(),
+            Some(super::TitleSource::User)
+        );
+        discard(&path);
+    }
+
+    #[test]
+    fn a_chosen_title_stays_chosen_after_reopening() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "New session", None).unwrap();
+        store.rename_session("s-1", "Mine").unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(
+            reopened.title_source("s-1").unwrap(),
+            Some(super::TitleSource::User)
+        );
+        assert!(!reopened.auto_title("s-1", "Suggested").unwrap());
+        discard(&path);
+    }
+
+    #[test]
+    fn an_old_file_without_a_title_source_reads_as_automatic() {
+        let path = scratch();
+        let legacy = r#"{"sessions":[{"id":"s-old","title":"Old name","created_at":1,"updated_at":2,"messages":[{"role":"user","text":"legacy"}]}]}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.title_source("s-old").unwrap(),
+            Some(super::TitleSource::Auto)
+        );
+        assert!(store.auto_title("s-old", "New name").unwrap());
+        assert_eq!(store.view("s-old").unwrap().unwrap().title, "New name");
+        discard(&path);
     }
 
     #[test]

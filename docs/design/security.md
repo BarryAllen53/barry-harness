@@ -241,7 +241,7 @@ Status: planned. None of the checks in this section ship in release 0.1.0; the r
 
 `bh-tools` holds every file and shell tool. One guard resolves each path argument against the session's project root, canonicalizes it, and rejects a result whose canonical form does not start with the canonical root. Absolute paths are accepted only inside the root. A violation returns an error tool result and one warning, never a write.
 
-`write_file` and `edit_file` refuse a file whose content hash does not match the last read in this session. A file that was never read cannot be overwritten. This keeps an approved diff and the bytes that land on disk in agreement.
+`write_file`, `edit_file` and `multi_edit` refuse a file whose content hash does not match the last read in this session. A file that was never read cannot be overwritten. This keeps an approved diff and the bytes that land on disk in agreement.
 
 Permission evaluation, in order: `deny` sends no tools; read-only tools run without a prompt; `allow` runs file tools without a prompt; `run_shell` asks once per session in every mode until "Allow for this session" is chosen, and the allow list lives in memory only. `ask` sends an approval frame and waits for `tool_decide` or cancellation.
 
@@ -255,7 +255,7 @@ The GitHub tools run `gh` the same way: argument list, no shell, `GH_PROMPT_DISA
 
 The automatic maintenance pass (`auto_update`, off by default) runs the same tools without an approval card, so its preconditions are strict: the setting is on, a project is selected, the working tree is clean and the folder is a git repository. It aborts when a file other than a known lockfile or manifest changes during the update, so it cannot commit unrelated edits. It never force-pushes, never merges, and opens a draft pull request through `gh` only after the branch is pushed. Every skip and failure goes to the log with the reason.
 
-`write_file` and `edit_file` run a write guard before saving. A supported source file whose brackets do not balance, or a `.json` file that does not parse, is refused and the file on disk stays as it was. The check skips strings, comments, char literals, Rust lifetimes and raw strings; it is a syntax tripwire, not a compiler.
+`write_file`, `edit_file` and `multi_edit` run a write guard before saving. A supported source file whose brackets do not balance, or a `.json` file that does not parse, is refused and the file on disk stays as it was. The check skips strings, comments, char literals, Rust lifetimes and raw strings; it is a syntax tripwire, not a compiler.
 
 A provider definition (`ProviderSpec` in `bh-types`) names an id, a base URL, a protocol, the header that carries the key, the model source and optional limits. It is user input, so it is validated before it is used and before it is written to `settings.json`: the id and the credential key are slugs, the base URL is https or loopback http with no credentials, query, fragment, backslash or dot segment, header names are HTTP tokens, header values are printable ASCII, a header whose name looks like a credential cannot be stored in the definition, `Authorization` is reserved for the bearer style, a named session header must not be a reserved or adapter header, the model path is absolute and free of dot segments and unsafe percent escapes, and only a provider in the local group may skip authentication.
 
@@ -270,7 +270,7 @@ The key for such a provider is stored in the Windows Credential Manager together
 A child agent started through the `delegate` tool is a separate run of the same agent loop with its own message list, cancel token and activity stream. It inherits the parent's project boundary, permission mode and cancellation and cannot ask for more. The boundary is enforced where tools execute, not only in the tool list a child is shown, so a forced call to a tool the role was not offered is refused.
 
 - The researcher, architect and reviewer roles are read-only: `read_file`, `list_dir`, `glob`, `grep`, `skill` and the read-only git calls `git_status`, `git_diff`, `git_log` and `git_show`.
-- The implementer and tester roles add only `write_file`, `edit_file` and `run_shell`, and those go through the normal approval card. No role gets git or GitHub mutations. A role assignment, Suggest or Auto mode never adds an approval-free path.
+- The implementer and tester roles add only `write_file`, `edit_file`, `multi_edit` and `run_shell`, and those go through the normal approval card. No role gets git or GitHub mutations. A role assignment, Suggest or Auto mode never adds an approval-free path.
 - No child can delegate. Nesting depth is 1.
 - No child is offered MCP tools or the task tools (`task_background`, `task_output`, `task_stop`), so it cannot read or stop the parent's, its own or another child's background jobs.
 - A child never inherits the parent's "Allow for this session" grants. Approval ids are namespaced by run, so a child's card cannot answer the parent's pending call, and the provider's own call id is left unchanged.

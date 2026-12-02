@@ -1,9 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
-use bh_types::{
-    ContentBlock, StopReason,
-    ipc::{Attachment, CloseReason, CompletedBlock, StreamFrame, ToolPreview, UiEvent},
-};
+use bh_types::ipc::{Attachment, StreamFrame};
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 
 use crate::{
@@ -24,7 +21,11 @@ use crate::{
         toolbar::{ComposerToolbar, ProjectBar},
     },
     ipc,
-    logic::{announcer::Urgency, transcript::FinalMessage},
+    logic::{
+        announcer::Urgency,
+        history::{Replayed, replay},
+        transcript::FinalMessage,
+    },
     router::{self, Route, navigate},
 };
 
@@ -92,17 +93,9 @@ impl Chat {
     }
 
     fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame, turn: u64) {
-        let now = js_sys::Date::now();
+        let now = now_ms();
         let applied = state.try_update(|current| {
-            let applied = current.view.apply(frame);
-            if applied.reasoning_progressed && current.reasoning_started_at.is_none() {
-                current.reasoning_started_at = Some(now);
-            }
-            if applied.reasoning_finished {
-                current.reasoning_elapsed_ms = current
-                    .reasoning_started_at
-                    .map(|started| elapsed_ms(started, now));
-            }
+            let applied = current.view.apply_at(frame, Some(now));
             (applied.closed, current.view.usage())
         });
         let (closed, usage) = applied.unwrap_or((false, None));
@@ -153,172 +146,33 @@ impl Chat {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn elapsed_ms(started: f64, now: f64) -> u64 {
-    (now - started).max(0.0) as u64
+fn now_ms() -> u64 {
+    js_sys::Date::now().max(0.0) as u64
 }
 
 fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
-    let mut entries: Vec<Entry> = Vec::with_capacity(messages.len());
-    let mut states: Vec<RwSignal<AssistantState>> = Vec::new();
-    let mut owners: Vec<(String, RwSignal<AssistantState>)> = Vec::new();
-    for message in messages {
-        let id = chat.allocate_id();
-        if message.role == "assistant" {
-            let state = RwSignal::new(AssistantState::default());
-            let mut events = Vec::new();
-            match &message.blocks {
-                Some(blocks) => {
-                    for (index, block) in blocks.iter().enumerate() {
-                        if let Some(completed) = completed_of(block) {
-                            events.push(UiEvent::BlockDone {
-                                index: u32::try_from(index).unwrap_or(0),
-                                block: completed,
-                            });
-                        }
-                    }
-                }
-                None if !message.text.is_empty() => events.push(UiEvent::BlockDone {
-                    index: 0,
-                    block: CompletedBlock::Text {
-                        text: message.text.clone(),
-                    },
-                }),
-                None => {}
-            }
-            if !events.is_empty() {
-                let _ = state.try_update(|current| {
-                    current.view.apply(StreamFrame::Batch { events });
-                });
-            }
-            for block in message.blocks.iter().flatten() {
-                if let ContentBlock::ToolUse(call) = block {
-                    owners.push((call.call_id.as_str().to_owned(), state));
-                }
-            }
-            states.push(state);
-            entries.push(Entry::Assistant {
-                id,
+    let entries = replay(messages)
+        .into_iter()
+        .map(|item| match item {
+            Replayed::User(text) => Entry::User {
+                id: chat.allocate_id(),
                 stamp: Stamp::now(),
-                state,
-            });
-        } else {
-            if let Some(parsed) = crate::logic::tool_text::results(&message.text) {
-                let mut attached = false;
-                for entry in parsed {
-                    let Some(position) = owners
-                        .iter()
-                        .rposition(|(call_id, _)| *call_id == entry.call_id)
-                    else {
-                        continue;
-                    };
-                    let (_, owner) = owners.remove(position);
-                    attached = true;
-                    let completed = CompletedBlock::ToolResult {
-                        call_id: entry.call_id,
-                        name: String::new(),
-                        ok: entry.ok,
-                        preview: ToolPreview {
-                            title: "Tool result".to_owned(),
-                            note: Some(entry.content),
-                            ..ToolPreview::default()
-                        },
-                    };
-                    let _ = owner.try_update(|current| {
-                        current.view.apply(StreamFrame::Batch {
-                            events: vec![UiEvent::BlockDone {
-                                index: 0,
-                                block: completed,
-                            }],
-                        });
-                    });
-                }
-                if attached {
-                    continue;
-                }
-            }
-            for block in message.blocks.iter().flatten() {
-                let ContentBlock::ToolResult(result) = block else {
-                    continue;
-                };
-                let Some(position) = owners
-                    .iter()
-                    .position(|(call_id, _)| call_id == result.call_id.as_str())
-                else {
-                    continue;
-                };
-                let (_, owner) = owners.remove(position);
-                let Some(completed) = completed_of(block) else {
-                    continue;
-                };
-                let _ = owner.try_update(|current| {
-                    current.view.apply(StreamFrame::Batch {
-                        events: vec![UiEvent::BlockDone {
-                            index: 0,
-                            block: completed,
-                        }],
-                    });
-                });
-            }
-            if message.text.trim().is_empty() {
-                continue;
-            }
-            entries.push(Entry::User {
-                id,
-                stamp: Stamp::now(),
-                text: message.text.clone(),
-            });
-        }
-    }
-    for state in states {
-        let _ = state.try_update(|current| {
-            current.view.apply(StreamFrame::Closed {
-                reason: CloseReason::Completed {
-                    stop_reason: StopReason::EndTurn,
-                },
-            });
-            current.final_message = FinalMessage::assemble(&current.view);
-        });
-    }
-    chat.entries.set(entries);
-}
-
-fn completed_of(block: &ContentBlock) -> Option<CompletedBlock> {
-    match block {
-        ContentBlock::Text(text) => Some(CompletedBlock::Text {
-            text: text.text.clone(),
-        }),
-        ContentBlock::Reasoning(reasoning) => Some(CompletedBlock::Reasoning {
-            summary: reasoning.summary.clone().unwrap_or_default(),
-        }),
-        ContentBlock::ToolUse(call) => Some(CompletedBlock::ToolUse {
-            call_id: call.call_id.as_str().to_owned(),
-            name: call.name.clone(),
-            input: call.arguments.as_str().to_owned(),
-        }),
-        ContentBlock::ToolResult(result) => Some(CompletedBlock::ToolResult {
-            call_id: result.call_id.as_str().to_owned(),
-            name: String::new(),
-            ok: !result.is_error,
-            preview: ToolPreview {
-                title: "Tool result".to_owned(),
-                note: Some(tool_result_text(result)),
-                ..ToolPreview::default()
+                text,
             },
-        }),
-        ContentBlock::Image(_) => None,
-    }
-}
-
-fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
-    result
-        .content
-        .iter()
-        .map(|part| match part {
-            bh_types::ToolResultPart::Text { text } => text.as_str(),
-            bh_types::ToolResultPart::Image(_) => "[image]",
+            Replayed::Assistant(view) => {
+                let final_message = FinalMessage::assemble(&view);
+                Entry::Assistant {
+                    id: chat.allocate_id(),
+                    stamp: Stamp::now(),
+                    state: RwSignal::new(AssistantState {
+                        view: *view,
+                        final_message,
+                    }),
+                }
+            }
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    chat.entries.set(entries);
 }
 
 #[component]
@@ -422,6 +276,7 @@ pub fn App() -> impl IntoView {
         });
     };
     refresh_sessions();
+    StoredValue::new_local(ipc::listen_sessions_changed(refresh_sessions));
     let loads = StoredValue::new(0_u64);
     let list_loads = StoredValue::new(0_u64);
     Effect::new(move |_| {

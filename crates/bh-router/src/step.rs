@@ -48,7 +48,10 @@ impl AgentRole {
         );
         read_only
             || (matches!(self, Self::Implementer | Self::Tester)
-                && matches!(name, "write_file" | "edit_file" | "run_shell"))
+                && matches!(
+                    name,
+                    "write_file" | "edit_file" | "multi_edit" | "run_shell"
+                ))
     }
 }
 

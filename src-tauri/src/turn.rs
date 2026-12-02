@@ -4,7 +4,8 @@ use bh_provider::{
     BlockKind, Provider, ProviderError, ProviderEvent, ProviderRequest, ProviderStream,
 };
 use bh_types::{
-    ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage,
+    ContentBlock, JsonText, ProviderKind, ReasoningBlock, StopReason, TextBlock, ToolCallId,
+    ToolUseBlock, Usage,
     ipc::{
         CloseReason, CompletedBlock, ContextLimit, LimitSource, RequestUsage, StreamFrame, UiEvent,
     },
@@ -40,7 +41,10 @@ struct BlockCollector {
     started_calls: Vec<(u32, ToolCallId, String)>,
     malformed: Vec<ToolCallId>,
     usage: Option<Usage>,
+    raw_stop: Option<String>,
 }
+
+const INTERRUPTED_REASONING: &str = "interrupted";
 
 impl BlockCollector {
     fn observe(&mut self, event: &ProviderEvent) {
@@ -72,6 +76,7 @@ impl BlockCollector {
                 self.done.insert(*index, block);
             }
             ProviderEvent::UsageUpdate { usage } => self.usage = Some(*usage),
+            ProviderEvent::MessageStop { raw_stop, .. } => self.raw_stop.clone_from(raw_stop),
             _ => {}
         }
     }
@@ -103,14 +108,39 @@ impl BlockCollector {
         true
     }
 
-    fn into_blocks(self) -> Vec<ContentBlock> {
+    fn into_blocks(self, provider: ProviderKind) -> Vec<ContentBlock> {
         let mut blocks = self.done;
+        for (index, summary) in self.partial_reasoning {
+            if summary.trim().is_empty() || blocks.contains_key(&index) {
+                continue;
+            }
+            let Ok(raw) = serde_json::value::to_raw_value(&serde_json::json!({ "text": summary }))
+            else {
+                continue;
+            };
+            blocks.insert(
+                index,
+                ContentBlock::Reasoning(ReasoningBlock {
+                    provider,
+                    origin: Some(INTERRUPTED_REASONING.to_owned()),
+                    raw,
+                    summary: Some(summary),
+                }),
+            );
+        }
         for (index, text) in self.partial_text {
             blocks
                 .entry(index)
                 .or_insert(ContentBlock::Text(TextBlock { text }));
         }
         blocks.into_values().collect()
+    }
+}
+
+fn close_stop_reason(close: &CloseReason) -> Option<StopReason> {
+    match close {
+        CloseReason::Completed { stop_reason } => Some(*stop_reason),
+        _ => None,
     }
 }
 
@@ -170,11 +200,6 @@ pub async fn drive(
         }
         Err(error) => Err(error),
     };
-    tracing::info!(
-        correlation_id,
-        elapsed_ms = started.elapsed().as_millis(),
-        "turn stream done"
-    );
     let close = match outcome {
         Ok(stop_reason) => CloseReason::Completed { stop_reason },
         Err(_) if cancel.is_cancelled() => CloseReason::Cancelled,
@@ -187,6 +212,18 @@ pub async fn drive(
         }
     };
     let usage = collector.usage;
+    let malformed = std::mem::take(&mut collector.malformed);
+    let raw_stop = collector.raw_stop.take();
+    let blocks = collector.into_blocks(provider.kind());
+    tracing::info!(
+        correlation_id,
+        elapsed_ms = started.elapsed().as_millis(),
+        stop_reason = ?close_stop_reason(&close),
+        raw_stop = raw_stop.as_deref().unwrap_or(""),
+        block_count = blocks.len(),
+        usage_received = usage.is_some(),
+        "turn stream done"
+    );
     if usage.is_some() || context_window.is_some() {
         let frame = StreamFrame::Usage(RequestUsage {
             usage,
@@ -199,9 +236,8 @@ pub async fn drive(
             tracing::warn!(correlation_id, %error, "the usage frame could not be delivered");
         }
     }
-    let malformed = std::mem::take(&mut collector.malformed);
     TurnRun {
-        blocks: collector.into_blocks(),
+        blocks,
         malformed,
         close,
     }
@@ -556,6 +592,50 @@ mod tests {
                 .boxed())
             })
         }
+    }
+
+    #[test]
+    fn a_reasoning_summary_without_a_block_end_is_kept() {
+        let mut collector = super::BlockCollector::default();
+        collector.observe(&ProviderEvent::ReasoningSummaryDelta {
+            index: 0,
+            text: "weighing the options".to_owned(),
+        });
+        collector.observe(&ProviderEvent::ReasoningSummaryDelta {
+            index: 2,
+            text: "  ".to_owned(),
+        });
+        let blocks = collector.into_blocks(ProviderKind::Gemini);
+        assert_eq!(blocks.len(), 1);
+        let bh_types::ContentBlock::Reasoning(reasoning) = &blocks[0] else {
+            panic!("expected a reasoning block");
+        };
+        assert_eq!(reasoning.summary.as_deref(), Some("weighing the options"));
+        assert_eq!(reasoning.provider, ProviderKind::Gemini);
+    }
+
+    #[test]
+    fn a_finished_reasoning_block_is_not_replaced_by_its_stream() {
+        let mut collector = super::BlockCollector::default();
+        collector.observe(&ProviderEvent::ReasoningSummaryDelta {
+            index: 0,
+            text: "streamed".to_owned(),
+        });
+        collector.observe(&ProviderEvent::BlockDone {
+            index: 0,
+            block: bh_types::ContentBlock::Reasoning(bh_types::ReasoningBlock {
+                provider: ProviderKind::Gemini,
+                origin: None,
+                raw: serde_json::value::to_raw_value(&serde_json::json!({})).unwrap(),
+                summary: Some("final".to_owned()),
+            }),
+        });
+        let blocks = collector.into_blocks(ProviderKind::Gemini);
+        assert_eq!(blocks.len(), 1);
+        let bh_types::ContentBlock::Reasoning(reasoning) = &blocks[0] else {
+            panic!("expected a reasoning block");
+        };
+        assert_eq!(reasoning.summary.as_deref(), Some("final"));
     }
 
     #[tokio::test]
