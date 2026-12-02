@@ -9,7 +9,7 @@ use tauri::State;
 
 use crate::commands::AppState;
 
-pub const LIST_LIMIT: usize = 200;
+pub const LIST_LIMIT: usize = u32::MAX as usize;
 const TITLE_MAX: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +79,26 @@ pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionVie
 #[tauri::command]
 pub fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
-    list(&store, 200)
+    list(&store, u32::MAX)
+}
+
+#[tauri::command]
+pub fn session_deleted_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    open(&state)?
+        .list_deleted(LIST_LIMIT)
+        .map_err(|error| store_error(&error))
+}
+
+#[tauri::command]
+pub fn session_restore(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    store.restore(&id).map_err(|error| store_error(&error))?;
+    list(&store, u32::try_from(LIST_LIMIT).unwrap_or(200))
 }
 
 #[tauri::command]
@@ -125,10 +144,13 @@ fn rename(store: &Store, id: &str, title: &str) -> Result<Vec<SessionSummary>, E
 }
 
 fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {
-    state
-        .history()
-        .cloned()
-        .ok_or_else(|| invalid("The session store is not available. Restart Barry."))
+    state.history().cloned().ok_or_else(|| {
+        invalid(
+            state
+                .history_error()
+                .unwrap_or("The session store is not available. Restart Barry."),
+        )
+    })
 }
 
 pub fn create(
@@ -283,6 +305,20 @@ mod tests {
         assert_eq!(loaded.id, created.id);
         assert!(loaded.messages.is_empty());
         assert_eq!(loaded.project.as_deref(), Some("p-1"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn the_session_list_does_not_hide_entries_after_two_hundred() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        for number in 0..201 {
+            store
+                .create_session(&format!("s-{number}"), "Session", None)
+                .unwrap();
+        }
+        assert_eq!(list(&store, u32::MAX).unwrap().len(), 201);
+        drop(store);
         std::fs::remove_file(path).ok();
     }
 

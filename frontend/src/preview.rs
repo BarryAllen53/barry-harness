@@ -22,7 +22,8 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),
         "provider_status" => serde_json::to_value(provider_status()),
-        "session_list" | "session_delete" => serde_json::to_value(sessions()),
+        "session_list" | "session_delete" | "session_restore" => serde_json::to_value(sessions()),
+        "session_deleted_list" => serde_json::to_value(Vec::<SessionSummary>::new()),
         "session_load" => {
             let id = payload
                 .get("id")

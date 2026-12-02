@@ -125,12 +125,27 @@ fn SessionRow(
 pub fn SessionRail(
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     route: RwSignal<Route>,
+    session_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let deleted = RwSignal::new(Vec::<ipc::SessionSummary>::new());
+    let show_deleted = RwSignal::new(false);
+    let refresh_deleted = move || {
+        spawn_local(async move {
+            match ipc::session_deleted_list().await {
+                Ok(list) => {
+                    deleted.set(list);
+                    session_error.set(None);
+                }
+                Err(error) => session_error.set(Some(error.message)),
+            }
+        });
+    };
     let new_session = move |_| {
         spawn_local(async move {
             match ipc::session_new(None).await {
                 Ok(view) => navigate(route, Route::Conversation(view.id)),
                 Err(error) => {
+                    session_error.set(Some(error.message.clone()));
                     leptos::logging::warn!("session could not be created: {}", error.message);
                 }
             }
@@ -141,11 +156,53 @@ pub fn SessionRail(
             <button type="button" class="button rail-new" on:click=new_session>
                 "New session"
             </button>
+            {move || session_error.get().map(|message| view! {
+                <p class="session-error" role="alert">{message}</p>
+            })}
             <ul class="session-list">
                 <For each=move || sessions.get() key=|session| session.id.clone() let:session>
                     <SessionRow session=session sessions=sessions route=route />
                 </For>
             </ul>
+            <button type="button" class="button button-quiet" aria-expanded=move || show_deleted.get().to_string()
+                on:click=move |_| {
+                    let open = !show_deleted.get_untracked();
+                    show_deleted.set(open);
+                    if open { refresh_deleted(); }
+                }>
+                "Deleted sessions"
+            </button>
+            <Show when=move || show_deleted.get()>
+                <div class="session-trash">
+                    <p>"Deleted sessions are kept for 30 days."</p>
+                    <button type="button" class="button button-quiet" on:click=move |_| refresh_deleted()>"Refresh"</button>
+                    <Show when=move || !deleted.get().is_empty() fallback=|| view! { <p>"No deleted sessions."</p> }>
+                        <ul>
+                            <For each=move || deleted.get() key=|item| item.id.clone() let:item>
+                                {let id = item.id.clone(); view! {
+                                    <li>
+                                        <span>{item.title}</span>
+                                        <button type="button" class="button" on:click=move |_| {
+                                            let id = id.clone();
+                                            spawn_local(async move {
+                                                match ipc::session_restore(&id).await {
+                                                    Ok(list) => {
+                                                        sessions.set(list);
+                                                        deleted.update(|entries| entries.retain(|entry| entry.id != id));
+                                                        session_error.set(None);
+                                                        navigate(route, Route::Conversation(id));
+                                                    }
+                                                    Err(error) => session_error.set(Some(error.message)),
+                                                }
+                                            });
+                                        }>"Restore"</button>
+                                    </li>
+                                }}
+                            </For>
+                        </ul>
+                    </Show>
+                </div>
+            </Show>
         </aside>
     }
 }

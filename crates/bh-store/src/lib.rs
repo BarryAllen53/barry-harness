@@ -143,9 +143,22 @@ impl Store {
         let parsed = primary
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Data>(bytes).ok());
+        let backup = if parsed.is_none() {
+            match std::fs::read(beside(path, ".bak")) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(StoreError::Open(format!(
+                        "session backup could not be read: {error}"
+                    )));
+                }
+            }
+        } else {
+            None
+        };
         let (mut data, recovered) = if let Some(data) = parsed {
             (data, false)
-        } else if let Ok(bytes) = std::fs::read(beside(path, ".bak")) {
+        } else if let Some(bytes) = backup {
             let data = serde_json::from_slice(&bytes).map_err(|error| {
                 StoreError::Open(format!("session backup is unreadable: {error}"))
             })?;
@@ -153,9 +166,11 @@ impl Store {
                 set_aside(path, Some(bytes))?;
             }
             (data, true)
-        } else if let Some(bytes) = &primary {
-            set_aside(path, Some(bytes))?;
-            (Data::default(), false)
+        } else if primary.is_some() {
+            return Err(StoreError::Open(format!(
+                "{} is damaged and no readable backup is available. The original file was left untouched.",
+                path.display()
+            )));
         } else {
             (Data::default(), false)
         };
@@ -356,6 +371,26 @@ impl Store {
             .collect())
     }
 
+    pub fn list_deleted(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
+        let data = self.lock();
+        let mut entries: Vec<&Session> = data
+            .sessions
+            .iter()
+            .filter(|entry| entry.deleted_at.is_some())
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_at));
+        Ok(entries
+            .into_iter()
+            .take(limit)
+            .map(|entry| SessionSummary {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                updated_at: entry.updated_at,
+                project: entry.project.clone(),
+            })
+            .collect())
+    }
+
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -543,33 +578,26 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_file_is_kept_aside_instead_of_overwritten() {
+    fn an_unreadable_file_is_left_untouched_and_open_fails() {
         let path = scratch();
         std::fs::write(&path, "{ not json").unwrap();
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.list(10).unwrap(), Vec::new());
-        store.create_session("s-1", "New", None).unwrap();
-        let kept = kept_beside(&path);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "{ not json");
-        std::fs::remove_file(&kept[0]).ok();
+        assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        assert!(kept_beside(&path).is_empty());
         std::fs::remove_file(path).ok();
     }
 
     #[test]
-    fn a_session_file_that_is_not_utf8_is_kept_byte_for_byte() {
+    fn a_session_file_that_is_not_utf8_is_left_byte_for_byte() {
         let path = scratch();
         let mut bytes = vec![0xFF, 0xFE];
         for unit in "{\"sessions\":[]}".encode_utf16() {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&path, &bytes).unwrap();
-        let store = Store::open(&path).unwrap();
-        store.create_session("s-1", "", None).unwrap();
-        let kept = kept_beside(&path);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(std::fs::read(&kept[0]).unwrap(), bytes);
-        std::fs::remove_file(&kept[0]).ok();
+        assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(kept_beside(&path).is_empty());
         std::fs::remove_file(path).ok();
     }
 
@@ -774,6 +802,7 @@ mod tests {
             .unwrap();
         store.create_session("s-2", "Other", None).unwrap();
         store.delete("s-1").unwrap();
+        assert_eq!(store.list_deleted(10).unwrap()[0].id, "s-1");
         let listed: Vec<String> = store.list(10).unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(listed, vec!["s-2".to_owned()]);
         assert!(store.view("s-1").unwrap().is_none());
@@ -781,6 +810,7 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.list(10).unwrap().len(), 1);
         reopened.restore("s-1").unwrap();
+        assert!(reopened.list_deleted(10).unwrap().is_empty());
         assert_eq!(reopened.list(10).unwrap().len(), 2);
         assert_eq!(reopened.view("s-1").unwrap().unwrap().messages.len(), 1);
         assert!(reopened.restore("s-404").is_err());

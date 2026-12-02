@@ -109,6 +109,8 @@ fn main() -> ExitCode {
             sessions::session_new,
             sessions::session_load,
             sessions::session_list,
+            sessions::session_deleted_list,
+            sessions::session_restore,
             sessions::session_delete,
             sessions::session_rename,
             sessions::session_set_project

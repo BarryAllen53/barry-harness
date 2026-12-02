@@ -1070,6 +1070,30 @@ textarea {
   overflow-y: auto;
 }
 
+.session-error {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
+.session-trash {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
+.session-trash ul {
+  list-style: none;
+  padding: 0;
+}
+
+.session-trash li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
 .session-item {
   display: flex;
   align-items: stretch;

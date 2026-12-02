@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 43] = [
+pub const APP_COMMANDS: [&str; 45] = [
     "send_prompt",
     "cancel_turn",
     "tool_decide",
@@ -14,6 +14,8 @@ pub const APP_COMMANDS: [&str; 43] = [
     "session_new",
     "session_load",
     "session_list",
+    "session_deleted_list",
+    "session_restore",
     "session_delete",
     "session_rename",
     "session_set_project",

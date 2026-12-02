@@ -340,6 +340,7 @@ pub fn App() -> impl IntoView {
     let catalog = Catalog::new();
     let projects = RwSignal::new(Vec::<ipc::ProjectEntry>::new());
     let sessions = RwSignal::new(Vec::<ipc::SessionSummary>::new());
+    let session_error = RwSignal::new(None::<String>);
     let active = RwSignal::new(None::<String>);
     let session_project = RwSignal::new(None::<String>);
     let missing = RwSignal::new(None::<String>);
@@ -396,8 +397,12 @@ pub fn App() -> impl IntoView {
     let refresh_sessions = move || {
         spawn_local(async move {
             match ipc::session_list().await {
-                Ok(list) => sessions.set(list),
+                Ok(list) => {
+                    sessions.set(list);
+                    session_error.set(None);
+                }
                 Err(error) => {
+                    session_error.set(Some(error.message.clone()));
                     leptos::logging::warn!("sessions could not be listed: {}", error.message);
                 }
             }
@@ -432,16 +437,21 @@ pub fn App() -> impl IntoView {
             spawn_local(async move {
                 let open = match ipc::session_list().await {
                     Ok(list) if !list.is_empty() => Some(list[0].id.clone()),
-                    _ => match ipc::session_new(None).await {
+                    Ok(_) => match ipc::session_new(None).await {
                         Ok(view) => Some(view.id),
                         Err(error) => {
                             leptos::logging::warn!(
                                 "session could not be created: {}",
                                 error.message
                             );
+                            session_error.set(Some(error.message));
                             None
                         }
                     },
+                    Err(error) => {
+                        session_error.set(Some(error.message));
+                        None
+                    }
                 };
                 if let Some(id) = open {
                     router::redirect(route, Route::Conversation(id));
@@ -478,7 +488,7 @@ pub fn App() -> impl IntoView {
                                 "conversation could not be loaded: {}",
                                 error.message
                             );
-                            missing.set(Some(id.clone()));
+                            missing.set(Some(error.message));
                         }
                     }
                 });
@@ -579,7 +589,7 @@ pub fn App() -> impl IntoView {
             "Skip to message box"
         </a>
         <div class="app-shell" class:rail-hidden=move || !rail.get()>
-            <SessionRail sessions=sessions route=route />
+            <SessionRail sessions=sessions route=route session_error=session_error />
             <div class="app-main">
                 <header class="app-header">
                     <div class="brand">
@@ -692,7 +702,7 @@ pub fn App() -> impl IntoView {
                                     <section class="empty-state" role="status">
                                         <Icon name=IconName::LogoMark />
                                         <p class="empty-state-title">"This conversation is not here"</p>
-                                        <p>"It was deleted, or the file that held it cannot be read. Start a new conversation or open another one from the list."</p>
+                                        <p>{move || missing.get().unwrap_or_default()}</p>
                                         <button
                                             type="button"
                                             class="button"

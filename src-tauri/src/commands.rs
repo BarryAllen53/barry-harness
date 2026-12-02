@@ -45,10 +45,15 @@ pub struct AppState {
     extensions: std::sync::Arc<bh_ext::Extensions>,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
+    history_error: Option<String>,
 }
 
 impl AppState {
     pub fn from_environment() -> Self {
+        let (history, history_error) = match open_store() {
+            Ok(store) => (Some(store), None),
+            Err(error) => (None, Some(error)),
+        };
         Self {
             settings: Mutex::new(bh_config::Config::open()),
             store: CredentialStore::new(),
@@ -61,7 +66,8 @@ impl AppState {
             todos: crate::todos::Todos::from_environment(),
             extensions: std::sync::Arc::new(bh_ext::Extensions::from_environment()),
             pending: tokio::sync::Mutex::new(None),
-            history: open_store(),
+            history,
+            history_error,
         }
     }
 
@@ -71,6 +77,10 @@ impl AppState {
 
     pub fn history(&self) -> Option<&Arc<bh_store::Store>> {
         self.history.as_ref()
+    }
+
+    pub fn history_error(&self) -> Option<&str> {
+        self.history_error.as_deref()
     }
 
     pub fn approvals(&self) -> &Approvals {
@@ -166,15 +176,15 @@ fn settings_error(message: String) -> ErrorEnvelope {
     }
 }
 
-fn open_store() -> Option<Arc<bh_store::Store>> {
+fn open_store() -> Result<Arc<bh_store::Store>, String> {
     let base = std::env::var_os("APPDATA")
         .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
     let path = base.join("BarryHarness").join("sessions.db");
     match bh_store::Store::open(&path) {
-        Ok(store) => Some(Arc::new(store)),
+        Ok(store) => Ok(Arc::new(store)),
         Err(error) => {
             tracing::warn!(%error, "sessions will not be saved");
-            None
+            Err(format!("Session history is unavailable: {error}"))
         }
     }
 }

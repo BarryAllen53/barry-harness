@@ -173,6 +173,7 @@ browse is built in: when `%USERPROFILE%\.local\bin\browse.exe` is installed the 
 | `%APPDATA%\BarryHarness\plugins\` | Global plugin packages, one folder with a `plugin.json` each. |
 | `%APPDATA%\BarryHarness\.bh-catalog\` | One JSON record per catalog entry that was installed, listing the skill folders Remove should delete. |
 | `%APPDATA%\BarryHarness\sessions.db` | Chat history as JSON. |
+| `%APPDATA%\BarryHarness\sessions.db.bak` | Previous saved history, used when the main history is missing or damaged. |
 | `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each Claude, ChatGPT, OpenAI or Gemini account, read with a sign-in or an API key, and of each gateway, local server or own provider: model ids, names, families and limits under a hashed account or key fingerprint. Never a key or token. |
 | `%APPDATA%\BarryHarness\catalog-salt.bin` | 32 random bytes that salt the account fingerprints of the model list cache, made on first use. Not a credential. |
 | `%LOCALAPPDATA%\BarryHarness\logs\` | Application log. Keys and tokens are never logged. |

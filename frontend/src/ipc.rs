@@ -169,6 +169,14 @@ pub async fn session_list() -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value("session_list", &()).await
 }
 
+pub async fn session_deleted_list() -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value("session_deleted_list", &()).await
+}
+
+pub async fn session_restore(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value("session_restore", &serde_json::json!({ "id": id })).await
+}
+
 pub async fn session_delete(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value("session_delete", &serde_json::json!({ "id": id })).await
 }
