@@ -559,9 +559,10 @@ pub fn App() -> impl IntoView {
             });
             focus_input();
         }
-        "about" => chat
-            .announcements
-            .say("Barry Harness, version 0.1.0", Urgency::Terminal),
+        "about" => chat.announcements.say(
+            concat!("Barry Harness, version ", env!("CARGO_PKG_VERSION")),
+            Urgency::Terminal,
+        ),
         other => leptos::logging::warn!("unknown menu action: {other}"),
     }));
     let close_settings = Callback::new(move |()| {
