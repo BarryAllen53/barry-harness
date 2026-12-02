@@ -199,7 +199,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bh-anthropic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-provider",
  "bh-types",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "bh-antigravity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-provider",
  "bh-types",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "bh-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "bh-anthropic",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "bh-auth"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "keyring",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "bh-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-anthropic",
  "bh-provider",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "bh-compat"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-anthropic",
  "bh-auth",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "bh-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-types",
  "serde",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "bh-ext"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-provider",
  "bh-types",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "bh-frontend"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-types",
  "js-sys",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "bh-gemini"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-provider",
  "bh-types",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "bh-openai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-provider",
  "bh-types",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "bh-provider"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-types",
  "futures-util",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "bh-router"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-config",
  "bh-types",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "bh-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-types",
  "serde",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "bh-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-types",
  "globset",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "bh-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6453,7 +6453,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bh-auth",
  "bh-compat",

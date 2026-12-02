@@ -4,6 +4,10 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+Changes for the next release will be listed here.
+
+## [0.3.0] - 2026-12-02
+
 ### Added
 
 - Conversations are named automatically after the first reply. A name you type yourself is never replaced.
@@ -97,7 +101,8 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0
 [0.2.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.2.0
 [0.1.1]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.1.1
 [0.1.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.1.0
