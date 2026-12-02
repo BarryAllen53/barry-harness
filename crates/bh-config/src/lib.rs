@@ -351,6 +351,10 @@ impl Config {
         self.revision
     }
 
+    pub fn is_unreadable(&self) -> bool {
+        self.unread
+    }
+
     pub fn write(&mut self, base: u64, settings: Settings) -> Result<(), Refused> {
         if base != self.revision {
             return Err(Refused::Stale);
@@ -383,54 +387,28 @@ impl Config {
 enum Stored {
     Missing,
     Readable(Box<Settings>),
-    Unreadable(Option<Vec<u8>>),
+    Unreadable,
 }
 
 fn stored(path: &Path) -> Stored {
     match fs::read(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stored::Missing,
-        Err(_) => Stored::Unreadable(None),
+        Err(_) => Stored::Unreadable,
         Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
             Ok(settings) => Stored::Readable(Box::new(settings)),
-            Err(_) => Stored::Unreadable(Some(bytes)),
+            Err(_) => Stored::Unreadable,
         },
     }
-}
-
-fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let kept = path.with_extension(format!("unreadable-{stamp}.json"));
-    if fs::rename(path, &kept).is_ok() {
-        return Ok(kept);
-    }
-    let bytes = bytes.ok_or_else(|| format!("{} cannot be read or set aside", path.display()))?;
-    fs::write(&kept, bytes)
-        .map_err(|error| format!("cannot keep a copy of {}: {error}", path.display()))?;
-    Ok(kept)
 }
 
 fn load_from(path: &Path) -> (Settings, bool) {
     match stored(path) {
         Stored::Missing => (Settings::default(), false),
         Stored::Readable(settings) => (settings.sanitized(), false),
-        Stored::Unreadable(bytes) => match set_aside(path, bytes.as_deref()) {
-            Ok(kept) => {
-                tracing::warn!(
-                    kept = %kept.display(),
-                    "the settings file could not be read and was set aside"
-                );
-                (Settings::default(), false)
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    %reason,
-                    "the settings file could not be read and will not be replaced; move or delete it to continue with default settings"
-                );
-                (Settings::default(), true)
-            }
-        },
+        Stored::Unreadable => {
+            tracing::warn!(path = %path.display(), "the settings file could not be read and was left unchanged");
+            (Settings::default(), true)
+        }
     }
 }
 
@@ -440,8 +418,11 @@ fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
         fs::create_dir_all(directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
     }
-    if let Stored::Unreadable(bytes) = stored(path) {
-        set_aside(path, bytes.as_deref())?;
+    if matches!(stored(path), Stored::Unreadable) {
+        return Err(format!(
+            "{} cannot be read and was left unchanged",
+            path.display()
+        ));
     }
     let text = serde_json::to_string_pretty(&settings)
         .map_err(|error| format!("cannot encode the settings: {error}"))?;
@@ -505,8 +486,8 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut config = Config::open_at(path.clone());
         assert_eq!(config.settings(), &Settings::default());
-        config.replace(Settings::default()).unwrap();
-        assert_eq!(kept_copies(&directory, &path), vec![bytes]);
+        assert!(config.replace(Settings::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_dir_all(directory).ok();
     }
 
@@ -516,15 +497,8 @@ mod tests {
         let path = directory.join("settings.json");
         let mut config = Config::open_at(path.clone());
         std::fs::write(&path, b"\xC3\x28 not utf8").unwrap();
-        config.replace(Settings::default()).unwrap();
-        assert_eq!(
-            Config::open_at(path.clone()).settings(),
-            &Settings::default()
-        );
-        assert_eq!(
-            kept_copies(&directory, &path),
-            vec![b"\xC3\x28 not utf8".to_vec()]
-        );
+        assert!(config.replace(Settings::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xC3\x28 not utf8");
         std::fs::remove_dir_all(directory).ok();
     }
 
@@ -559,7 +533,7 @@ mod tests {
         );
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
-        assert_eq!(kept_copies(&directory, &path), vec![b"{ broken".to_vec()]);
+        assert_eq!(kept_copies(&directory, &path), Vec::<Vec<u8>>::new());
         std::fs::remove_dir_all(directory).ok();
     }
 
@@ -576,11 +550,8 @@ mod tests {
             name: "p".to_owned(),
             path: "p".to_owned(),
         });
-        config.replace(settings).unwrap();
-        assert_eq!(
-            kept_copies(&directory, &path),
-            vec![b"{ \"projects\": [ broken".to_vec()]
-        );
+        assert!(config.replace(settings).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ \"projects\": [ broken");
         std::fs::remove_dir_all(directory).ok();
     }
 

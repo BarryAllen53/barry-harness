@@ -336,6 +336,19 @@ pub fn App() -> impl IntoView {
         announcements: Announcements::default(),
     };
     let settings = RwSignal::new(None::<ipc::Settings>);
+    let settings_error = RwSignal::new(None::<String>);
+    let close_requested = RwSignal::new(false);
+    StoredValue::new_local(ipc::listen_close_requested(move || {
+        if matches!(route.get_untracked(), Route::Settings) {
+            close_requested.set(true);
+        } else {
+            spawn_local(async move {
+                if let Err(error) = ipc::finish_close().await {
+                    settings_error.set(Some(error.message));
+                }
+            });
+        }
+    }));
     let statuses = RwSignal::new(Vec::<ipc::SignInStatus>::new());
     let catalog = Catalog::new();
     let projects = RwSignal::new(Vec::<ipc::ProjectEntry>::new());
@@ -389,7 +402,7 @@ pub fn App() -> impl IntoView {
                 projects.set(loaded.projects.clone());
                 settings.set(Some(loaded));
             }
-            Err(error) => leptos::logging::warn!("settings could not be loaded: {}", error.message),
+            Err(error) => settings_error.set(Some(error.message)),
         }
     });
     catalog.reload();
@@ -591,6 +604,7 @@ pub fn App() -> impl IntoView {
         <div class="app-shell" class:rail-hidden=move || !rail.get()>
             <SessionRail sessions=sessions route=route session_error=session_error />
             <div class="app-main">
+                {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}
                 <header class="app-header">
                     <div class="brand">
                         <button
@@ -677,6 +691,7 @@ pub fn App() -> impl IntoView {
                                 statuses=statuses
                                 catalog=catalog
                                 on_close=close_settings
+                                close_requested=close_requested
                             />
                         </main>
                     }

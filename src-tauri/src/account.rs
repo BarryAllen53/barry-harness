@@ -38,15 +38,18 @@ fn parse_provider(name: &str) -> Result<ProviderId, ErrorEnvelope> {
     providers::provider_id(name).ok_or_else(|| parse_provider_error(name))
 }
 
-fn status(store: &CredentialStore, provider: ProviderId) -> SignInStatus {
-    let state = store.state(provider, Mode::OAuth).ok().flatten();
-    SignInStatus {
+fn status(store: &CredentialStore, provider: ProviderId) -> Result<SignInStatus, ErrorEnvelope> {
+    let state = store.state(provider, Mode::OAuth).map_err(auth_envelope)?;
+    Ok(SignInStatus {
         provider: built_in_key(provider).to_owned(),
         signed_in: state.is_some(),
         account_label: state.as_ref().and_then(|state| state.account_label.clone()),
         expires_at: state.map(|state| state.expires_at),
-        has_api_key: store.get(provider, Mode::ApiKey).ok().flatten().is_some(),
-    }
+        has_api_key: store
+            .get(provider, Mode::ApiKey)
+            .map_err(auth_envelope)?
+            .is_some(),
+    })
 }
 
 async fn store_tokens(
@@ -70,8 +73,8 @@ async fn store_tokens(
 }
 
 #[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> Settings {
-    state.settings()
+pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, ErrorEnvelope> {
+    state.readable_settings()
 }
 
 #[tauri::command]
@@ -94,7 +97,7 @@ pub fn settings_set(
 }
 
 #[tauri::command]
-pub fn credential_state(state: State<'_, AppState>) -> Vec<SignInStatus> {
+pub fn credential_state(state: State<'_, AppState>) -> Result<Vec<SignInStatus>, ErrorEnvelope> {
     [
         ProviderId::Anthropic,
         ProviderId::OpenAi,
@@ -128,7 +131,7 @@ pub fn credential_set(
             .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
             .map_err(auth_envelope)?;
         state.catalog().invalidate(built_in_key(id));
-        return Ok(status(state.store(), id));
+        return status(state.store(), id);
     }
     let mut settings = state.settings();
     let Some(spec) = providers::spec_for(&settings, &provider) else {
@@ -187,7 +190,7 @@ pub fn credential_delete(
             .delete(id, Mode::ApiKey)
             .map_err(auth_envelope)?;
         state.catalog().invalidate(built_in_key(id));
-        return Ok(status(state.store(), id));
+        return status(state.store(), id);
     }
     let settings = state.settings();
     let Some(spec) = providers::spec_for(&settings, &provider) else {
@@ -301,7 +304,7 @@ pub async fn sign_out(
         .await
         .map_err(auth_envelope)?;
     state.catalog().invalidate(built_in_key(provider));
-    Ok(status(state.store(), provider))
+    status(state.store(), provider)
 }
 
 fn open_browser(url: &str) -> std::io::Result<()> {

@@ -17,6 +17,8 @@ These changes are on the main branch and are not yet part of a numbered release.
 
 ### Improved
 
+- Settings save as you make changes. Closing Barry waits for any pending settings save to finish.
+- Long sign-in details are kept securely so they can be read after restarting. Saved task lists and conversations are better protected when a write fails.
 - Settings, connection messages and other parts of the app now use simpler language.
 - Longer tasks can continue through more model and tool calls. Temporary connection problems are retried more often.
 - The context indicator uses the selected model's listed limit when available and explains where the limit came from.

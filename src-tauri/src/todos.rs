@@ -19,6 +19,7 @@ pub const MAX_TEXT: usize = 500;
 pub struct Todos {
     path: Option<PathBuf>,
     lists: Mutex<BTreeMap<String, Vec<TodoItem>>>,
+    unreadable: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -40,13 +41,18 @@ struct IncomingItem {
 
 impl Todos {
     pub fn new(path: PathBuf) -> Self {
-        let lists = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
-            .map_or_else(BTreeMap::new, |stored| stored.lists);
+        let (lists, unreadable) = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
+                Ok(stored) => (stored.lists, false),
+                Err(_) => (BTreeMap::new(), true),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (BTreeMap::new(), false),
+            Err(_) => (BTreeMap::new(), true),
+        };
         Self {
             path: Some(path),
             lists: Mutex::new(lists),
+            unreadable,
         }
     }
 
@@ -55,28 +61,27 @@ impl Todos {
         Self::new(base.join("BarryHarness").join("todos.json"))
     }
 
-    fn save(&self, lists: &BTreeMap<String, Vec<TodoItem>>) {
+    fn save(&self, lists: &BTreeMap<String, Vec<TodoItem>>) -> Result<(), String> {
+        if self.unreadable {
+            return Err("The saved task lists could not be read and were left unchanged. Restart Barry after checking the task list file.".to_owned());
+        }
         let Some(path) = &self.path else {
-            return;
+            return Ok(());
         };
         let stored = Stored {
             lists: lists.clone(),
         };
-        let Ok(text) = serde_json::to_string(&stored) else {
-            return;
-        };
+        let text = serde_json::to_string(&stored).map_err(|error| error.to_string())?;
         if let Some(directory) = path.parent()
             && let Err(error) = std::fs::create_dir_all(directory)
         {
             tracing::warn!(%error, "the task list directory could not be created");
-            return;
+            return Err(format!("The task list could not be saved: {error}"));
         }
         let temporary = path.with_extension("json.tmp");
-        if let Err(error) =
-            std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))
-        {
-            tracing::warn!(%error, "the task list could not be saved");
-        }
+        std::fs::write(&temporary, text)
+            .and_then(|()| std::fs::rename(&temporary, path))
+            .map_err(|error| format!("The task list could not be saved: {error}"))
     }
 }
 
@@ -104,12 +109,11 @@ impl Todos {
                 status: item.status,
             });
         }
-        let lists = {
-            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
-            lists.insert(session.to_owned(), items.clone());
-            lists.clone()
-        };
-        self.save(&lists);
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut updated = lists.clone();
+        updated.insert(session.to_owned(), items.clone());
+        self.save(&updated)?;
+        *lists = updated;
         Ok(items)
     }
 
@@ -122,13 +126,15 @@ impl Todos {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn forget(&self, session: &str) {
-        let lists = {
-            let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
-            lists.remove(session);
-            lists.clone()
-        };
-        self.save(&lists);
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut updated = lists.clone();
+        updated.remove(session);
+        match self.save(&updated) {
+            Ok(()) => *lists = updated,
+            Err(error) => tracing::warn!(%error, "task list was not removed"),
+        }
     }
 }
 
@@ -216,6 +222,43 @@ mod tests {
         second.forget("s-1");
         let third = Todos::new(path.clone());
         assert_eq!(third.list("s-1").len(), 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn an_unreadable_list_is_not_overwritten() {
+        let path =
+            std::env::temp_dir().join(format!("bh-todos-corrupt-{}.json", std::process::id()));
+        std::fs::write(&path, b"{broken").unwrap();
+        let todos = Todos::new(path.clone());
+        assert!(todos.replace("s-1", r#"{"items":[]}"#).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn concurrent_updates_keep_both_sessions_on_disk() {
+        let path =
+            std::env::temp_dir().join(format!("bh-todos-concurrent-{}.json", std::process::id()));
+        let todos = std::sync::Arc::new(Todos::new(path.clone()));
+        std::thread::scope(|scope| {
+            for session in ["s-1", "s-2"] {
+                let todos = std::sync::Arc::clone(&todos);
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        todos
+                            .replace(
+                                session,
+                                r#"{"items":[{"text":"saved","status":"pending"}]}"#,
+                            )
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let reopened = Todos::new(path.clone());
+        assert_eq!(reopened.list("s-1").len(), 1);
+        assert_eq!(reopened.list("s-2").len(), 1);
         std::fs::remove_file(path).ok();
     }
 

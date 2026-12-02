@@ -136,6 +136,7 @@ pub fn SettingsView(
     statuses: RwSignal<Vec<ipc::SignInStatus>>,
     catalog: Catalog,
     on_close: Callback<()>,
+    close_requested: RwSignal<bool>,
 ) -> impl IntoView {
     let tab = RwSignal::new(Tab::Providers);
     let tab_buttons = [
@@ -249,9 +250,9 @@ pub fn SettingsView(
         });
     };
 
-    let changes = StoredValue::new(0_u64);
     let saved = StoredValue::new(initial.clone());
     let revision = StoredValue::new(0_u64);
+    let in_flight = StoredValue::new(false);
     Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(current) = ipc::settings_revision().await {
@@ -260,20 +261,29 @@ pub fn SettingsView(
         });
     });
     Effect::new(move |_| {
-        let value = draft.get();
-        if saved.get_value() == value {
-            return;
-        }
-        changes.update_value(|count| *count += 1);
-        let expected = changes.get_value();
-        set_timeout(
-            move || {
-                if changes.try_get_value() == Some(expected) {
-                    persist(draft, settings, message, saved, revision);
-                }
-            },
-            std::time::Duration::from_millis(600),
+        draft.track();
+        persist(
+            draft,
+            settings,
+            message,
+            saved,
+            revision,
+            in_flight,
+            close_requested,
         );
+    });
+    Effect::new(move |_| {
+        if close_requested.get() {
+            persist(
+                draft,
+                settings,
+                message,
+                saved,
+                revision,
+                in_flight,
+                close_requested,
+            );
+        }
     });
     Effect::new(move |_| {
         let Some(loaded) = settings.get() else {
@@ -286,7 +296,15 @@ pub fn SettingsView(
     });
     on_cleanup(move || {
         if saved.try_get_value().is_some() {
-            persist(draft, settings, message, saved, revision);
+            persist(
+                draft,
+                settings,
+                message,
+                saved,
+                revision,
+                in_flight,
+                close_requested,
+            );
         }
     });
 
@@ -1604,14 +1622,27 @@ fn persist(
     message: RwSignal<Option<String>>,
     saved: StoredValue<ipc::Settings>,
     revision: StoredValue<u64>,
+    in_flight: StoredValue<bool>,
+    close_requested: RwSignal<bool>,
 ) {
+    if in_flight.try_get_value() != Some(false) {
+        return;
+    }
     let Some(value) = draft.try_get_untracked() else {
         return;
     };
     if saved.try_get_value().as_ref() == Some(&value) {
+        if close_requested.get_untracked() {
+            spawn_local(async move {
+                if let Err(error) = ipc::finish_close().await {
+                    message.try_set(Some(error.message));
+                    close_requested.try_set(false);
+                }
+            });
+        }
         return;
     }
-    saved.try_update_value(|last| last.clone_from(&value));
+    in_flight.try_set_value(true);
     let base = revision.try_get_value();
     spawn_local(async move {
         let result = match base {
@@ -1620,21 +1651,34 @@ fn persist(
         };
         match result {
             Ok(stored) => {
+                saved.try_update_value(|last| last.clone_from(&stored));
                 apply_font_scale(stored.font_scale);
+                if draft.try_get_untracked().as_ref() == Some(&value) {
+                    draft.try_set(stored.clone());
+                }
                 settings.try_set(Some(stored));
                 if let Ok(next) = ipc::settings_revision().await {
                     revision.try_update_value(|last| *last = next);
                 }
                 message.try_set(Some("Settings saved.".to_owned()));
+                in_flight.try_set_value(false);
+                persist(
+                    draft,
+                    settings,
+                    message,
+                    saved,
+                    revision,
+                    in_flight,
+                    close_requested,
+                );
             }
             Err(error) => {
                 message.try_set(Some(error.message));
-                if let Ok(current) = ipc::settings_get().await {
-                    draft.try_set(current);
-                    if let Ok(next) = ipc::settings_revision().await {
-                        revision.try_update_value(|last| *last = next);
-                    }
+                if let Ok(next) = ipc::settings_revision().await {
+                    revision.try_update_value(|last| *last = next);
                 }
+                in_flight.try_set_value(false);
+                close_requested.try_set(false);
             }
         }
     });

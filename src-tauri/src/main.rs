@@ -33,9 +33,24 @@ mod turn;
 
 use std::process::ExitCode;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::commands::AppState;
+
+fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == "main"
+        && let tauri::WindowEvent::CloseRequested { api, .. } = event
+        && window
+            .state::<AppState>()
+            .close_guard_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        api.prevent_close();
+        if let Err(error) = window.emit("app-close-requested", ()) {
+            tracing::warn!(%error, "could not request a safe close");
+        }
+    }
+}
 
 fn main() -> ExitCode {
     logging::init();
@@ -66,10 +81,13 @@ fn main() -> ExitCode {
             Ok(())
         })
         .menu(menu::build)
+        .on_window_event(close_requested)
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .plugin(webview_guard)
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
+            commands::close_guard_ready,
+            commands::finish_close,
             commands::cancel_turn,
             commands::tool_decide,
             extensions::extensions_get,

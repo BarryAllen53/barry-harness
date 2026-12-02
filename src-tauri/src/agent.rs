@@ -61,13 +61,14 @@ impl AgentStore {
         )
     }
 
-    fn record(&self, role: &str, text: &str, blocks: Vec<ContentBlock>) {
-        if let Err(error) =
-            self.store
-                .append_message(&self.session, &self.title, role, text, Some(blocks))
-        {
-            tracing::warn!(%error, "a turn message was not saved");
-        }
+    fn record(
+        &self,
+        role: &str,
+        text: &str,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<(), bh_store::StoreError> {
+        self.store
+            .append_message(&self.session, &self.title, role, text, Some(blocks))
     }
 }
 
@@ -104,6 +105,7 @@ pub(crate) enum CallOutcome {
     Stopped,
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn run(
     provider: &dyn Provider,
     request: ProviderRequest,
@@ -154,8 +156,16 @@ pub async fn run(
                 stop_reason: StopReason::ToolUse
             }
         ) || uses.is_empty();
-        record(agent, &assistant);
+        let saved = record(agent, &assistant);
         messages.push(assistant);
+        if let Err(error) = saved {
+            tracing::warn!(%error, "a turn message was not saved");
+            return stopped(
+                agent,
+                messages,
+                "The conversation could not be saved. Check your storage before continuing.",
+            );
+        }
         if finished {
             return AgentRun {
                 messages,
@@ -198,8 +208,16 @@ pub async fn run(
             blocks: results,
             origin: None,
         };
-        record(agent, &results);
+        let saved = record(agent, &results);
         messages.push(results);
+        if let Err(error) = saved {
+            tracing::warn!(%error, "tool results were not saved");
+            return stopped(
+                agent,
+                messages,
+                "The conversation could not be saved. Check your storage before continuing.",
+            );
+        }
         if let Some(close) = close {
             return AgentRun { messages, close };
         }
@@ -685,14 +703,15 @@ fn text_of(blocks: &[ContentBlock]) -> String {
         .join("\n\n")
 }
 
-fn record(agent: &Agent<'_>, message: &Message) {
+fn record(agent: &Agent<'_>, message: &Message) -> Result<(), bh_store::StoreError> {
     if let Some(store) = agent.store {
         store.record(
             role_name(message.role),
             &text_of(&message.blocks),
             message.blocks.clone(),
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

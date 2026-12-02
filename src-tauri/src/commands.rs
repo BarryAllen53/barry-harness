@@ -33,6 +33,7 @@ const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to a
 const GRAPH_GUIDANCE: &str = "This project has a code graph at graphify-out/graph.json, kept up to date automatically. Prefer it over reading files one by one: run `graphify query \"<question>\"`, `graphify explain \"<name>\"`, `graphify path \"A\" \"B\"` or `graphify god-nodes` in the project folder through run_shell. `graphify update .` refreshes it after a large edit.";
 
 pub struct AppState {
+    pub close_guard_ready: std::sync::atomic::AtomicBool,
     settings: Mutex<bh_config::Config>,
     store: CredentialStore,
     refresher: Refresher,
@@ -55,6 +56,7 @@ impl AppState {
             Err(error) => (None, Some(error)),
         };
         Self {
+            close_guard_ready: std::sync::atomic::AtomicBool::new(false),
             settings: Mutex::new(bh_config::Config::open()),
             store: CredentialStore::new(),
             refresher: Refresher::new(),
@@ -105,6 +107,14 @@ impl AppState {
             .unwrap_or_else(PoisonError::into_inner)
             .settings()
             .clone()
+    }
+
+    pub fn readable_settings(&self) -> Result<Settings, ErrorEnvelope> {
+        let current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        if current.is_unreadable() {
+            return Err(settings_error("Settings could not be read. The original file was left unchanged; check it and restart Barry.".to_owned()));
+        }
+        Ok(current.settings().clone())
     }
 
     pub fn settings_revision(&self) -> u64 {
@@ -163,6 +173,18 @@ impl AppState {
     pub fn pending(&self) -> &tokio::sync::Mutex<Option<(ProviderId, Pending)>> {
         &self.pending
     }
+}
+
+#[tauri::command]
+pub fn close_guard_ready(state: tauri::State<'_, AppState>) {
+    state
+        .close_guard_ready
+        .store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[tauri::command]
+pub fn finish_close(window: Window) -> Result<(), String> {
+    window.destroy().map_err(|error| error.to_string())
 }
 
 fn settings_error(message: String) -> ErrorEnvelope {

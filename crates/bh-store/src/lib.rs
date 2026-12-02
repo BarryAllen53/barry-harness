@@ -51,7 +51,7 @@ struct Session {
     messages: Vec<StoredMessage>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Data {
     #[serde(default = "version")]
     version: u32,
@@ -220,6 +220,14 @@ impl Store {
             .map_err(|error| StoreError::Query(error.to_string()))
     }
 
+    fn commit(&self, data: &mut Data, previous: Data) -> Result<(), StoreError> {
+        if let Err(error) = self.persist(data) {
+            *data = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn new_session_id(&self) -> String {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -238,6 +246,7 @@ impl Store {
         if data.sessions.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
+        let previous = data.clone();
         let change = data.next_change();
         data.sessions.push(Session {
             id: id.to_owned(),
@@ -250,7 +259,7 @@ impl Store {
             deleted_at: None,
             messages: Vec::new(),
         });
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 
     pub fn append_message(
@@ -264,6 +273,7 @@ impl Store {
         let now = now();
         let mut data = self.lock();
         data.ensure_writable()?;
+        let previous = data.clone();
         let index = entry_index(&mut data, session, title, now);
         let change = data.next_change();
         let entry = &mut data.sessions[index];
@@ -277,7 +287,7 @@ impl Store {
             text: text.to_owned(),
             blocks,
         });
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 
     pub fn append_turn(
@@ -294,6 +304,7 @@ impl Store {
     pub fn set_project(&self, session: &str, project: Option<&str>) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
+        let previous = data.clone();
         let change = data.next_change();
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
@@ -304,7 +315,7 @@ impl Store {
         entry.project = project.map(str::to_owned);
         entry.detached = project.is_none();
         entry.updated_at = now();
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 
     pub fn adopt_project(&self, session: &str, project: &str) -> Result<bool, StoreError> {
@@ -316,14 +327,21 @@ impl Store {
         if entry.project.is_some() || entry.detached || !entry.messages.is_empty() {
             return Ok(false);
         }
+        let previous = data.clone();
+        let entry = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session)
+            .expect("session was checked above");
         entry.project = Some(project.to_owned());
-        self.persist(&data)?;
+        self.commit(&mut data, previous)?;
         Ok(true)
     }
 
     pub fn rename_session(&self, session: &str, title: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
+        let previous = data.clone();
         let change = data.next_change();
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
@@ -333,7 +351,7 @@ impl Store {
         entry.change = change;
         title.clone_into(&mut entry.title);
         entry.updated_at = now();
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
@@ -403,22 +421,24 @@ impl Store {
     pub fn delete(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
+        let previous = data.clone();
         if let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) {
             entry.deleted_at = Some(now());
         }
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 
     pub fn restore(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
+        let previous = data.clone();
         let entry = data
             .sessions
             .iter_mut()
             .find(|entry| entry.id == session && entry.deleted_at.is_some())
             .ok_or_else(|| StoreError::Query("deleted session not found".to_owned()))?;
         entry.deleted_at = None;
-        self.persist(&data)
+        self.commit(&mut data, previous)
     }
 }
 
@@ -790,6 +810,27 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["version"], 1);
         drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_failed_save_does_not_change_the_in_memory_conversation() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "Original", None).unwrap();
+        let temp = beside(&path, ".tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(
+            store
+                .append_message("s-1", "Original", "user", "unsaved", None)
+                .is_err()
+        );
+        assert!(store.view("s-1").unwrap().unwrap().messages.is_empty());
+        std::fs::remove_dir(&temp).unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert!(reopened.view("s-1").unwrap().unwrap().messages.is_empty());
+        drop(reopened);
         discard(&path);
     }
 

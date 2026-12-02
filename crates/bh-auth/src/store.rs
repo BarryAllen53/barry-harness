@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 
+use rand::RngExt;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +76,13 @@ impl Default for KeyringBackend {
     }
 }
 
-impl KeyringBackend {
+trait Backend: Send + Sync {
+    fn read(&self, user: &str) -> Result<Option<String>, AuthError>;
+    fn write(&self, user: &str, secret: &str) -> Result<(), AuthError>;
+    fn erase(&self, user: &str) -> Result<(), AuthError>;
+}
+
+impl Backend for KeyringBackend {
     fn read(&self, user: &str) -> Result<Option<String>, AuthError> {
         let entry = self.entry(user)?;
         match entry.get_password() {
@@ -97,7 +104,9 @@ impl KeyringBackend {
             Err(error) => Err(store_error(&error)),
         }
     }
+}
 
+impl KeyringBackend {
     fn entry(&self, user: &str) -> Result<keyring::Entry, AuthError> {
         keyring::Entry::new(&self.service, user).map_err(|error| store_error(&error))
     }
@@ -115,6 +124,8 @@ fn store_error(error: &keyring::Error) -> AuthError {
 enum Wire {
     OAuth {
         access: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        access_parts: Vec<String>,
         refresh: Option<String>,
         expires_at: u64,
         account_label: Option<String>,
@@ -147,6 +158,24 @@ fn validate_compat_slug(slug: &str) -> Result<(), AuthError> {
 
 fn exceeds_store_limit(secret: &str) -> bool {
     secret.encode_utf16().count() > MAX_SECRET_UTF16_UNITS
+}
+
+fn split_access(access: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut units = 0;
+    for character in access.chars() {
+        if units + character.len_utf16() > 1000 {
+            parts.push(std::mem::take(&mut part));
+            units = 0;
+        }
+        part.push(character);
+        units += character.len_utf16();
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 fn validate_origin(origin: &str) -> Result<(), AuthError> {
@@ -197,13 +226,13 @@ fn encode(wire: &Wire) -> Result<String, AuthError> {
 }
 
 pub struct CredentialStore {
-    backend: KeyringBackend,
+    backend: Box<dyn Backend>,
 }
 
 impl CredentialStore {
     pub fn new() -> Self {
         Self {
-            backend: KeyringBackend::default(),
+            backend: Box::new(KeyringBackend::default()),
         }
     }
 
@@ -223,12 +252,33 @@ impl CredentialStore {
         Ok(Some(match decode(&secret)? {
             Wire::OAuth {
                 access,
+                access_parts,
                 refresh,
                 expires_at,
                 account_label,
                 account_id,
             } => Credential::OAuth(Tokens {
-                access: access.unwrap_or_default(),
+                access: if access_parts.is_empty() {
+                    access.unwrap_or_default()
+                } else {
+                    let mut joined = String::new();
+                    for part in access_parts {
+                        if !part.starts_with(&format!("{}:access:", Self::user(provider, mode))) {
+                            return Err(AuthError::new(
+                                AuthErrorKind::Store,
+                                "the saved sign-in is invalid",
+                            ));
+                        }
+                        let fragment = self.backend.read(&part)?.ok_or_else(|| {
+                            AuthError::new(
+                                AuthErrorKind::Store,
+                                "part of the saved sign-in is missing",
+                            )
+                        })?;
+                        joined.push_str(&fragment);
+                    }
+                    joined
+                },
                 refresh,
                 expires_at,
                 account_label,
@@ -247,6 +297,7 @@ impl CredentialStore {
         let wire = match credential {
             Credential::OAuth(tokens) => Wire::OAuth {
                 access: Some(tokens.access.clone()),
+                access_parts: Vec::new(),
                 refresh: tokens.refresh.clone(),
                 expires_at: tokens.expires_at,
                 account_label: tokens.account_label.clone(),
@@ -257,19 +308,75 @@ impl CredentialStore {
                 origin: None,
             },
         };
+        let user = Self::user(provider, mode);
+        let previous = self
+            .backend
+            .read(&user)?
+            .map(|old| decode(&old))
+            .transpose()?;
         let mut wire = wire;
         let mut secret = encode(&wire)?;
+        let mut written: Vec<String> = Vec::new();
         if exceeds_store_limit(&secret)
-            && let Wire::OAuth { access, .. } = &mut wire
+            && let Wire::OAuth {
+                access,
+                access_parts,
+                ..
+            } = &mut wire
         {
-            *access = None;
+            let access_text = access.take().unwrap_or_default();
+            let fragments = split_access(&access_text);
+            let nonce: u64 = rand::rng().random();
+            for (index, fragment) in fragments.iter().enumerate() {
+                let name = format!("{user}:access:{nonce:016x}:{index}");
+                if let Err(error) = self.backend.write(&name, fragment) {
+                    for part in &written {
+                        let _ = self.backend.erase(part);
+                    }
+                    return Err(error);
+                }
+                written.push(name);
+            }
+            access_parts.clone_from(&written);
             secret = encode(&wire)?;
         }
-        self.backend.write(&Self::user(provider, mode), &secret)
+        if exceeds_store_limit(&secret) {
+            for part in &written {
+                let _ = self.backend.erase(part);
+            }
+            return Err(AuthError::new(
+                AuthErrorKind::Store,
+                "the sign-in is too large to save",
+            ));
+        }
+        if let Err(error) = self.backend.write(&user, &secret) {
+            for part in &written {
+                let _ = self.backend.erase(part);
+            }
+            return Err(error);
+        }
+        if let Some(Wire::OAuth { access_parts, .. }) = previous {
+            for part in access_parts {
+                if part.starts_with(&format!("{user}:access:")) {
+                    let _ = self.backend.erase(&part);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn delete(&self, provider: ProviderId, mode: Mode) -> Result<(), AuthError> {
-        self.backend.erase(&Self::user(provider, mode))
+        let user = Self::user(provider, mode);
+        let previous = self.backend.read(&user)?.and_then(|old| decode(&old).ok());
+        self.backend.erase(&user)?;
+        if let Some(Wire::OAuth { access_parts, .. }) = previous {
+            for part in access_parts {
+                if part.starts_with(&format!("{user}:access:")) {
+                    let _ = self.backend.erase(&part);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn compat_user(slug: &str) -> Result<String, AuthError> {
@@ -332,5 +439,109 @@ impl CredentialStore {
 impl Default for CredentialStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::{
+        AuthError, AuthErrorKind, Backend, Credential, CredentialStore, Mode, ProviderId, Tokens,
+    };
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Default)]
+    struct Memory {
+        values: Mutex<HashMap<String, String>>,
+        fail_main_write: Mutex<bool>,
+    }
+
+    impl Backend for Arc<Memory> {
+        fn read(&self, user: &str) -> Result<Option<String>, AuthError> {
+            Ok(self.values.lock().unwrap().get(user).cloned())
+        }
+        fn write(&self, user: &str, secret: &str) -> Result<(), AuthError> {
+            if !user.contains(":access:") && *self.fail_main_write.lock().unwrap() {
+                return Err(AuthError::new(AuthErrorKind::Store, "save failed"));
+            }
+            self.values
+                .lock()
+                .unwrap()
+                .insert(user.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn erase(&self, user: &str) -> Result<(), AuthError> {
+            self.values.lock().unwrap().remove(user);
+            Ok(())
+        }
+    }
+
+    fn oauth(access: String) -> Credential {
+        Credential::OAuth(Tokens {
+            access,
+            refresh: None,
+            expires_at: 9_999_999_999,
+            account_label: None,
+            account_id: None,
+        })
+    }
+
+    #[test]
+    fn long_access_token_survives_reopening_without_a_refresh_token() {
+        let backend = Arc::new(Memory::default());
+        let first = CredentialStore {
+            backend: Box::new(Arc::clone(&backend)),
+        };
+        let original = oauth("🔐".repeat(1500));
+        first
+            .set(ProviderId::OpenAi, Mode::OAuth, &original)
+            .unwrap();
+        let reopened = CredentialStore {
+            backend: Box::new(Arc::clone(&backend)),
+        };
+        assert_eq!(
+            reopened.get(ProviderId::OpenAi, Mode::OAuth).unwrap(),
+            Some(original)
+        );
+        reopened.delete(ProviderId::OpenAi, Mode::OAuth).unwrap();
+        assert!(backend.values.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_previous_sign_in() {
+        let backend = Arc::new(Memory::default());
+        let store = CredentialStore {
+            backend: Box::new(Arc::clone(&backend)),
+        };
+        let original = oauth("previous".to_owned());
+        store
+            .set(ProviderId::OpenAi, Mode::OAuth, &original)
+            .unwrap();
+        *backend.fail_main_write.lock().unwrap() = true;
+        assert!(
+            store
+                .set(ProviderId::OpenAi, Mode::OAuth, &oauth("x".repeat(4000)))
+                .is_err()
+        );
+        assert_eq!(
+            store.get(ProviderId::OpenAi, Mode::OAuth).unwrap(),
+            Some(original)
+        );
+        assert_eq!(backend.values.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn existing_single_entry_credentials_still_load() {
+        let backend = Arc::new(Memory::default());
+        backend.write("openai:oauth", r#"{"kind":"o_auth","access":"old-token","refresh":null,"expires_at":9999999999,"account_label":null,"account_id":null}"#).unwrap();
+        let store = CredentialStore {
+            backend: Box::new(backend),
+        };
+        assert_eq!(
+            store.get(ProviderId::OpenAi, Mode::OAuth).unwrap(),
+            Some(oauth("old-token".to_owned()))
+        );
     }
 }

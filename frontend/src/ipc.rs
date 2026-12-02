@@ -869,7 +869,14 @@ fn listen_event(event: &'static str, handler: impl Fn(JsValue) + 'static) -> Opt
             });
         match outcome {
             Ok(assigned) if stopped.get() => unlisten(event, assigned),
-            Ok(assigned) => registration.set(Some(assigned)),
+            Ok(assigned) => {
+                registration.set(Some(assigned));
+                if event == "app-close-requested"
+                    && let Err(error) = invoke_raw("close_guard_ready", &()).await
+                {
+                    logging::error!("the close guard could not be enabled: {}", error.message);
+                }
+            }
             Err(error) => logging::error!("the {event} listener was rejected: {}", error.message),
         }
     });
@@ -887,6 +894,14 @@ pub fn listen_menu(handler: impl Fn(String) + 'static) -> Option<Listener> {
 
 pub fn listen_models_changed(handler: impl Fn() + 'static) -> Option<Listener> {
     listen_event("models-changed", move |_| handler())
+}
+
+pub fn listen_close_requested(handler: impl Fn() + 'static) -> Option<Listener> {
+    listen_event("app-close-requested", move |_| handler())
+}
+
+pub async fn finish_close() -> Result<(), ErrorEnvelope> {
+    invoke("finish_close", &()).await
 }
 
 pub async fn models_list() -> Result<Vec<ModelInfo>, ErrorEnvelope> {

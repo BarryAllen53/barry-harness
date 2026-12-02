@@ -147,7 +147,11 @@ impl Registry {
                         owner.clone(),
                         Task {
                             name: view.name,
-                            state: TaskState::Stopped,
+                            state: if view.state == TaskState::Running {
+                                TaskState::Stopped
+                            } else {
+                                view.state
+                            },
                             output: String::new(),
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
@@ -343,6 +347,7 @@ impl Registry {
         }
     }
 
+    #[cfg(test)]
     pub fn forget_session(&self, session: &str) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks.retain(|_, (owner, _)| owner != session);
@@ -588,16 +593,19 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_run_is_listed_after_a_restart_as_stopped() {
+    fn finished_and_interrupted_runs_keep_their_status_after_restart() {
         let path = std::env::temp_dir().join(format!("bh-tasks-test-{}.json", std::process::id()));
         let first = Registry::new(path.clone());
         let (id, _) = first.begin("s-1", "cargo test").unwrap();
         first.exit(&id, Some(0));
+        let (running, _) = first.begin("s-2", "still running").unwrap();
         let second = Registry::new(path.clone());
         let list = second.list("s-1");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, id);
-        assert_eq!(list[0].state, TaskState::Stopped);
+        assert_eq!(list[0].state, TaskState::Exited { code: Some(0) });
+        assert_eq!(second.list("s-2")[0].id, running);
+        assert_eq!(second.list("s-2")[0].state, TaskState::Stopped);
         let (next, _) = second.begin("s-1", "again").unwrap();
         assert_ne!(next, id);
         std::fs::remove_file(path).ok();
