@@ -52,7 +52,10 @@ jobs:
           $name = "barry-harness-$version-windows-x64"
           $staging = Join-Path $env:RUNNER_TEMP $name
           New-Item -ItemType Directory -Path $staging | Out-Null
-          Copy-Item target/release/barry.exe, target/release/bh.exe, LICENSE, README.md, CHANGELOG.md -Destination $staging
+          Copy-Item target/release/barry.exe, target/release/bh.exe, LICENSE, README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md -Destination $staging
+          New-Item -ItemType Directory -Path (Join-Path $staging "docs") | Out-Null
+          Copy-Item docs/google-sign-in.md -Destination (Join-Path $staging "docs")
+          Copy-Item docs/design -Destination (Join-Path $staging "docs/design") -Recurse
           $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
           Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $archive
           $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
@@ -66,5 +69,12 @@ jobs:
           TAG: ${{ github.ref_name }}
           ARCHIVE: ${{ steps.package.outputs.archive }}
         run: |
-          gh release create $env:TAG $env:ARCHIVE "$($env:ARCHIVE).sha256" --repo $env:GITHUB_REPOSITORY --title $env:TAG --generate-notes --verify-tag
+          $version = $env:TAG.TrimStart("v")
+          $escapedVersion = [regex]::Escape($version)
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $match = [regex]::Match($changelog, "(?ms)^## \[$escapedVersion\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)")
+          if (-not $match.Success) { throw "No changelog entry found for $($env:TAG)" }
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -LiteralPath $notesFile -Value $match.Groups[1].Value.Trim() -Encoding utf8
+          gh release create $env:TAG $env:ARCHIVE "$($env:ARCHIVE).sha256" --repo $env:GITHUB_REPOSITORY --title $env:TAG --notes-file $notesFile --verify-tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
