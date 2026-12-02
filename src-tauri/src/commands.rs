@@ -27,11 +27,11 @@ pub const PROMPT_MAX_CHARS: usize = 200_000;
 const PROJECT_NAME_MAX: usize = 120;
 const PROJECT_PATH_MAX: usize = 400;
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Read a file before you edit or overwrite it. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Before each group of tool calls, write one short sentence saying what you are about to do. Run independent calls together. When making several changes to one file, use multi_edit.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. When making several changes to one file, use multi_edit.";
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
-const GRAPH_GUIDANCE: &str = "This project has a code graph at graphify-out/graph.json, kept up to date automatically. Prefer it over reading files one by one: run `graphify query \"<question>\"`, `graphify explain \"<name>\"`, `graphify path \"A\" \"B\"` or `graphify god-nodes` in the project folder through run_shell. `graphify update .` refreshes it after a large edit.";
+const GRAPH_GUIDANCE: &str = "Use the automatically supplied Graphify query result to guide project investigation. Graph results can be incomplete or stale: verify relevant source files before editing. When more graph detail is needed, use graphify query, explain, path, or god-nodes through run_shell.";
 
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
@@ -342,7 +342,8 @@ async fn turn_tools(
     };
     let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
     let mut extra = extensions.system_segments(project);
-    if let Some(project) = project
+    if permission != PermissionMode::Deny
+        && let Some(project) = project
         && project.join("graphify-out").join("graph.json").is_file()
     {
         extra.push(SystemSegment {
@@ -509,6 +510,22 @@ pub async fn send_prompt(
     let renew = renewal(app.clone(), resolved.signed_in);
     tauri::async_runtime::spawn(async move {
         let managed = app.state::<AppState>();
+        let mut request = request;
+        if permission != PermissionMode::Deny
+            && let Some(root) = project.as_deref()
+        {
+            let graph_context = crate::graphify::required_context(
+                root,
+                &user_text,
+                &ticket.cancel,
+                managed.settings().graphify_auto,
+            )
+            .await;
+            request.system.segments.push(SystemSegment {
+                text: graph_context,
+                stability: Stability::Session,
+            });
+        }
         let learning = crate::learning::turn(&delegation_settings, project.as_deref(), &user_text);
         let tree_before = match project.as_deref().filter(|_| learning.is_some()) {
             Some(root) => crate::learning::working_tree(root).await,
@@ -731,8 +748,8 @@ mod tests {
     }
 
     #[test]
-    fn the_narration_guidance_is_present_only_when_tools_are_on() {
-        const NARRATION: &str = "Before each group of tool calls, write one short sentence saying what you are about to do.";
+    fn the_tool_efficiency_guidance_is_present_only_when_tools_are_on() {
+        const NARRATION: &str = "Group independent calls together and avoid repeating explanations for routine tool calls.";
         let with_tools = turn_system(&Settings::default(), &open(), true);
         assert!(
             with_tools

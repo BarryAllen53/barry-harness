@@ -66,7 +66,10 @@ pub fn note_read(session: &str, path: &Path, content: &str) {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert((session.to_owned(), path.to_path_buf()), digest(content));
+        .insert(
+            (session.to_owned(), path.to_path_buf()),
+            content_digest(content),
+        );
 }
 
 pub(crate) fn was_read(session: &str, path: &Path, content: &str) -> bool {
@@ -74,7 +77,7 @@ pub(crate) fn was_read(session: &str, path: &Path, content: &str) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&(session.to_owned(), path.to_path_buf()))
-        .is_some_and(|known| *known == digest(content))
+        .is_some_and(|known| *known == content_digest(content))
 }
 
 pub fn reset_session(session: &str) {
@@ -84,7 +87,7 @@ pub fn reset_session(session: &str) {
         .retain(|(known, _), _| known != session);
 }
 
-fn digest(content: &str) -> [u8; 32] {
+pub fn content_digest(content: &str) -> [u8; 32] {
     Sha256::digest(content.as_bytes()).into()
 }
 
@@ -127,8 +130,8 @@ pub fn builtins() -> Vec<ToolSpec> {
     [
         (
             "read_file",
-            "Read a UTF-8 text file inside the project. Returns numbered lines.",
-            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based."},"limit":{"type":"integer","description":"How many lines to return, up to 2000."}},"required":["path"],"additionalProperties":false}"#,
+            "Read numbered lines from a UTF-8 file. Defaults to 400 lines; use offset and limit to continue. For a truncated line, use the indicated char_offset to read its remainder.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based."},"limit":{"type":"integer","description":"How many lines to return, up to 2000."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
             "write_file",
@@ -347,10 +350,36 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         }
     };
     let outcome = match name {
-        "read_file" => read::read(context, &args),
-        "list_dir" => search::list_dir(context, &args),
-        "glob" => search::glob(context, &args),
-        "grep" => search::grep(context, &args),
+        "read_file" | "list_dir" | "glob" | "grep" => {
+            let name = name.to_owned();
+            let session = context.session.to_owned();
+            let root = context.root.to_owned();
+            let shell = context.shell;
+            let cancel = context.cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let context = ToolContext {
+                    session: &session,
+                    root: &root,
+                    shell,
+                    cancel,
+                    output: None,
+                };
+                match name.as_str() {
+                    "read_file" => read::read(&context, &args),
+                    "list_dir" => search::list_dir(&context, &args),
+                    "glob" => search::glob(&context, &args),
+                    "grep" => search::grep(&context, &args),
+                    _ => unreachable!(),
+                }
+            })
+            .await
+            .unwrap_or_else(|error| {
+                Err(ToolError::new(
+                    ErrorCode::Internal,
+                    format!("tool worker failed: {error}"),
+                ))
+            })
+        }
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
         "multi_edit" => write::multi_edit(context, &args),
@@ -918,6 +947,70 @@ mod tests {
         assert!(!outcome.is_error, "{}", outcome.content);
         assert!(outcome.content.contains("     1\tone"));
         assert!(outcome.content.contains("     2\ttwo"));
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn read_file_pages_large_results_and_preserves_utf8() {
+        use std::fmt::Write as _;
+        let root = scratch();
+        let mut lines = String::new();
+        for n in 1..=450 {
+            writeln!(lines, "line {n}").unwrap();
+        }
+        std::fs::write(root.join("a.txt"), lines).unwrap();
+        let first = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(first.content.contains("offset 401"));
+        assert!(!first.content.contains("line 401"));
+        let next = execute(
+            "read_file",
+            r#"{"path":"a.txt","offset":401}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(next.content.contains("line 401"));
+        assert!(next.content.contains("line 450"));
+        std::fs::write(root.join("long.txt"), "ü".repeat(40_000)).unwrap();
+        let long = execute("read_file", r#"{"path":"long.txt"}"#, &context(&root)).await;
+        assert!(!long.is_error);
+        assert!(long.content.contains("was truncated"));
+        assert!(long.content.contains("char_offset 32768"));
+        let remainder = execute(
+            "read_file",
+            r#"{"path":"long.txt","offset":1,"limit":1,"char_offset":32768}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!remainder.is_error, "{}", remainder.content);
+        assert_eq!(remainder.content.matches('ü').count(), 40_000 - 32_768);
+        assert!(!remainder.content.contains("was truncated"));
+        let bad = execute(
+            "read_file",
+            r#"{"path":"long.txt","offset":1,"limit":2,"char_offset":5}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(bad.is_error);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn cancelled_search_stops_before_walking_the_project() {
+        let root = scratch();
+        let context = context(&root);
+        context.cancel.cancel();
+        for (name, args) in [
+            ("list_dir", "{}"),
+            ("glob", r#"{"pattern":"**/*"}"#),
+            ("grep", r#"{"pattern":"x"}"#),
+        ] {
+            let result = execute(name, args, &context).await;
+            assert!(
+                result.is_error && result.content.starts_with("cancelled:"),
+                "{}",
+                result.content
+            );
+        }
         clean(&root);
     }
 

@@ -20,6 +20,7 @@ const MAX_LINE_CHARS: usize = 200;
 const SKIPPED: [&str; 3] = [".git", "node_modules", "target"];
 
 pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    check_cancel(context)?;
     let raw = optional_string(args, "path")?.unwrap_or_else(|| ".".to_owned());
     let path = resolve(context.root, &raw)?;
     if !path.is_dir() {
@@ -39,6 +40,7 @@ pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolE
         )
     })?;
     for entry in listing {
+        check_cancel(context)?;
         let entry = entry.map_err(|error| {
             ToolError::new(
                 ErrorCode::ToolFailed,
@@ -71,11 +73,13 @@ pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolE
 }
 
 pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    check_cancel(context)?;
     let pattern = string_arg(args, "pattern")?;
     let matcher = compile(&pattern)?;
     let base = base_of(context, args)?;
     let mut found = Vec::new();
     for entry in walk(&base) {
+        check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -107,6 +111,7 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 }
 
 pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    check_cancel(context)?;
     let pattern = string_arg(args, "pattern")?;
     let regex = Regex::new(&pattern).map_err(|error| {
         ToolError::new(
@@ -121,6 +126,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let mut out = String::new();
     let mut hits = 0;
     'files: for entry in walk(&base) {
+        check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -144,6 +150,9 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             continue;
         };
         for (index, line) in text.lines().enumerate() {
+            if index.is_multiple_of(1024) {
+                check_cancel(context)?;
+            }
             if !regex.is_match(line) {
                 continue;
             }
@@ -166,6 +175,16 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         return Ok(format!("no matches for {pattern}"));
     }
     Ok(out)
+}
+
+fn check_cancel(context: &ToolContext<'_>) -> Result<(), ToolError> {
+    if context.cancel.is_cancelled() {
+        return Err(ToolError::new(
+            ErrorCode::Cancelled,
+            "the search was cancelled",
+        ));
+    }
+    Ok(())
 }
 
 fn compile(pattern: &str) -> Result<GlobMatcher, ToolError> {

@@ -71,6 +71,7 @@ pub fn Conversation(
 ) -> impl IntoView {
     let log = NodeRef::<Div>::new();
     let following = RwSignal::new(true);
+    let scroll_scheduled = StoredValue::new(false);
     let scroll_to_latest = move || {
         if let Some(element) = log.get_untracked() {
             element.set_scroll_top(element.scroll_height());
@@ -78,9 +79,16 @@ pub fn Conversation(
     };
     Effect::new(move || {
         entries.with(|list| list.last().map(Entry::track));
-        if following.get_untracked() {
-            scroll_to_latest();
-            set_timeout(scroll_to_latest, std::time::Duration::ZERO);
+        if following.get_untracked() && !scroll_scheduled.get_value() {
+            scroll_scheduled.set_value(true);
+            request_animation_frame(move || {
+                if scroll_scheduled.try_get_value().is_some() {
+                    scroll_scheduled.set_value(false);
+                    if following.get_untracked() {
+                        scroll_to_latest();
+                    }
+                }
+            });
         }
     });
     let on_scroll = move |_| {
@@ -255,6 +263,7 @@ fn message_actions(state: RwSignal<AssistantState>, retry: Callback<()>) -> Opti
 }
 
 fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<String>>) -> AnyView {
+    let steps = Memo::new(move |_| state.with(|current| current.view.steps()));
     view! {
         <div class="message-body">
             {move || {
@@ -265,7 +274,7 @@ fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<Strin
                     })
                     .map(|tools| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })
             }}
-            <For each=move || state.with(|current| current.view.steps()) key=step_key let:step>
+            <For each=move || steps.get() key=step_key let:step>
                 {render_step(state, session, step)}
             </For>
         </div>
@@ -298,31 +307,26 @@ fn render_step(
         }
         Step::Tool(key) => {
             let line_key = key.clone();
+            let line = Memo::new(move |_| state.with(|current| current.view.tool_at(&line_key)));
             let card_key = key.clone();
             let child_key = key;
+            let card = Memo::new(move |_| {
+                state.with(|current| {
+                    let line = current.view.tool_at(&card_key)?;
+                    current
+                        .view
+                        .approvals()
+                        .into_iter()
+                        .find(|card| card.call_id == line.call_id)
+                })
+            });
+            let child_id = Memo::new(move |_| {
+                state.with(|current| current.view.tool_at(&child_key).map(|line| line.call_id))
+            });
             view! {
-                {move || {
-                    state
-                        .with(|current| current.view.tool_at(&line_key))
-                        .map(|line| tool_line(&line))
-                }}
-                {move || {
-                    state
-                        .with(|current| {
-                            let line = current.view.tool_at(&card_key)?;
-                            current
-                                .view
-                                .approvals()
-                                .into_iter()
-                                .find(|card| card.call_id == line.call_id)
-                        })
-                        .map(|card| approval_card(state, session, &card))
-                }}
-                {move || {
-                    state
-                        .with(|current| current.view.tool_at(&child_key))
-                        .map(|line| subagent_activity(state, session, line.call_id))
-                }}
+                {live_tool_line(line)}
+                {move || card.get().map(|card| approval_card(state, session, &card))}
+                {move || child_id.get().map(|id| subagent_activity(state, session, id))}
             }
             .into_any()
         }
@@ -331,13 +335,14 @@ fn render_step(
 
 fn reasoning_step(state: RwSignal<AssistantState>, index: u64) -> AnyView {
     let block = Memo::new(move |_| state.with(|current| current.view.reasoning_at(index)));
+    let expanded = RwSignal::new(false);
     let streaming = move || {
         block.with(|block| block.as_ref().is_some_and(|block| !block.done))
             && state.with(|current| current.final_message.is_none())
     };
     view! {
         <details class="reasoning">
-            <summary>
+            <summary on:click=move |_| expanded.update(|value| *value = !*value)>
                 <Icon name=IconName::Brain />
                 <span>
                     {move || {
@@ -346,14 +351,7 @@ fn reasoning_step(state: RwSignal<AssistantState>, index: u64) -> AnyView {
                 </span>
             </summary>
             <div class="reasoning-body" aria-hidden=move || if streaming() { "true" } else { "false" }>
-                {move || {
-                    block
-                        .with(|block| block.as_ref().map(|block| paragraphs(&block.text)))
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|paragraph| view! { <p>{paragraph}</p> })
-                        .collect_view()
-                }}
+                {move || expanded.get().then(|| block.with(|block| block.as_ref().map_or_default(|block| block.text.clone())))}
             </div>
         </details>
     }
@@ -482,6 +480,49 @@ fn copy_text(text: String) {
             leptos::logging::warn!("the text could not be copied");
         }
     });
+}
+
+fn live_tool_line(line: Memo<Option<ToolLine>>) -> AnyView {
+    let command = Memo::new(move |_| {
+        line.with(|line| line.as_ref().and_then(|line| line.preview.command.clone()))
+    });
+    let diff = Memo::new(move |_| {
+        line.with(|line| line.as_ref().and_then(|line| line.preview.diff.clone()))
+    });
+    let note = Memo::new(move |_| {
+        line.with(|line| line.as_ref().and_then(|line| line.preview.note.clone()))
+    });
+    let stdout = Memo::new(move |_| {
+        line.with(|line| line.as_ref().map_or_default(|line| tail(&line.stdout, 500)))
+    });
+    let stderr = Memo::new(move |_| {
+        line.with(|line| line.as_ref().map_or_default(|line| tail(&line.stderr, 500)))
+    });
+    view! {
+        <details class=move || line.with(|line| match line.as_ref().map(|line| line.state) {
+            Some(ToolState::Running) => "tool-line running",
+            Some(ToolState::Ok) => "tool-line ok",
+            Some(ToolState::Denied) => "tool-line denied",
+            _ => "tool-line failed",
+        })>
+            <summary>
+                <span class="tool-name">{move || line.with(|line| line.as_ref().map_or_default(|line| line.name.clone()))}</span>
+                <span class="tool-state">{move || line.with(|line| line.as_ref().map_or_default(|line| state_label(line.state)))}</span>
+                <span class="tool-title">{move || line.with(|line| line.as_ref().map_or_default(|line| line.preview.title.clone()))}</span>
+            </summary>
+            {move || command.get().map(|command| {
+                let copy = command.clone();
+                view! { <div class="tool-command-block"><pre class="tool-command">{command}</pre>
+                    <button type="button" class="button button-quiet tool-copy" aria-label="Copy the command" on:click=move |_| copy_text(copy.clone())>"Copy command"</button>
+                </div> }
+            })}
+            {move || diff.get().map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
+            {move || note.get().map(|note| view! { <p class="tool-note">{note}</p> })}
+            {move || { let text = stdout.get(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=false /> }) }}
+            {move || { let text = stderr.get(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
+            {move || line.with(|line| line.as_ref().and_then(|line| line.exit).map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> }))}
+        </details>
+    }.into_any()
 }
 
 fn tool_line(line: &ToolLine) -> AnyView {

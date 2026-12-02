@@ -71,7 +71,10 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
             output_tokens: 320,
             ..bh_types::Usage::default()
         }),
-        context_window: Some(200_000),
+        context: Some(bh_types::ipc::ContextLimit {
+            tokens: Some(200_000),
+            source: bh_types::ipc::LimitSource::BuiltIn,
+        }),
     }));
     frames.push(StreamFrame::Closed {
         reason: CloseReason::Completed {
@@ -212,7 +215,10 @@ fn child_pass() -> Vec<StreamFrame> {
         }),
         child(StreamFrame::Usage(RequestUsage {
             usage: None,
-            context_window: Some(200_000),
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: Some(200_000),
+                source: bh_types::ipc::LimitSource::BuiltIn,
+            }),
         })),
     ]
 }
@@ -692,10 +698,7 @@ fn models() -> Vec<ModelInfo> {
                     .then(|| "May return 429 through an API key".to_owned()),
                 stale: matches!(provider, "openrouter" | "gemini"),
                 efforts: Vec::new(),
-                context: Some(bh_types::ipc::ContextLimit {
-                    tokens: Some(context),
-                    source: bh_types::ipc::LimitSource::BuiltIn,
-                }),
+                context_window: Some(context),
                 max_output: None,
                 tools: Some(true),
             },

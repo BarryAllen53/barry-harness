@@ -11,6 +11,8 @@ mod coalescer;
 mod commands;
 #[cfg(test)]
 mod conformance_tests;
+mod context_compaction;
+mod context_reduction;
 mod errors;
 mod extensions;
 mod graphify;

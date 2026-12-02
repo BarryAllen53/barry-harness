@@ -107,7 +107,9 @@ pub fn session_delete(
     id: String,
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
-    delete(&store, &id)
+    let sessions = delete(&store, &id)?;
+    crate::context_compaction::forget_summary(&id);
+    Ok(sessions)
 }
 
 #[tauri::command]

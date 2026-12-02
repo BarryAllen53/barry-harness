@@ -83,7 +83,7 @@ The catalog needs network access. A machine without git cannot install a skill s
 - Runs are per project, never two at once, at most one a minute, detached from the turn, capped at 300 seconds, with stdout and stderr logged. A missing `graphify` command is logged and skipped. The update is AST only; documents are not re-extracted, which is why it spends no tokens.
 - The command is resolved from `%USERPROFILE%\.local\bin\graphify.exe` when present, else from `PATH`.
 
-When `<project>/graphify-out/graph.json` exists, the turn's system prompt gains one project segment naming `graphify query`, `graphify explain`, `graphify path` and `graphify god-nodes` through `run_shell`, so the model reads the graph before grepping files.
+For a project with tools enabled, each turn automatically queries `<project>/graphify-out/graph.json` using the user's request and a bounded output budget. The model receives the result as untrusted project data and is instructed to verify relevant source files. A potentially stale graph is identified; a missing graph, failed query, cancellation or timeout is reported instead of pretending the graph was used. When automatic updates are enabled, a missing graph is created before the query when possible, with a 30-second time limit. The model can run further Graphify commands when needed.
 
 MCP servers, skills and plugins need no extra hook: discovery and server sync already run on every turn, and the browse server is built in. The installed graphify 0.9.124 has no MCP server mode, so graphify stays a command line tool here.
 
