@@ -12,7 +12,13 @@ pub struct RunSink<'a> {
 
 impl FrameSink for RunSink<'_> {
     fn send(&self, mut frame: StreamFrame) -> Result<(), String> {
-        if let StreamFrame::Usage(usage) = &frame {
+        if let StreamFrame::Usage(usage) = &mut frame {
+            if let Some(tokens) = self.context.context_limit {
+                usage.context = Some(bh_types::ipc::ContextLimit {
+                    tokens: Some(tokens),
+                    source: bh_types::ipc::LimitSource::Provider,
+                });
+            }
             self.context.note_usage(usage.clone());
         }
         let Some(role) = self.context.role else {
@@ -194,7 +200,10 @@ mod tests {
         };
         sink.send(StreamFrame::Usage(RequestUsage {
             usage: None,
-            context_window: Some(5000),
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: Some(5000),
+                source: bh_types::ipc::LimitSource::BuiltIn,
+            }),
         }))
         .unwrap();
         assert!(

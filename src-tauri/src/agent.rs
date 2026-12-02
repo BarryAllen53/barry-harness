@@ -17,8 +17,8 @@ use crate::{
     turn::{self, FrameSink},
 };
 
-pub const MAX_ITERATIONS: usize = 50;
-pub const MAX_CALLS: usize = 100;
+pub const MAX_ITERATIONS: usize = 500;
+pub const MAX_CALLS: usize = 1000;
 const MALFORMED_ARGUMENTS: &str = "The arguments for this tool call were not a JSON object, so it was not run. Call the tool again with a JSON object.";
 const UNANSWERED_CALL: &str =
     "The turn stopped before this tool call ran, so it produced no result.";
@@ -49,14 +49,16 @@ pub struct AgentStore {
 }
 
 impl AgentStore {
-    pub fn record_user(&self, text: &str) {
-        self.record(
+    pub fn record_user(&self, text: &str) -> Result<(), bh_store::StoreError> {
+        self.store.append_message(
+            &self.session,
+            &self.title,
             "user",
             text,
-            vec![ContentBlock::Text(TextBlock {
+            Some(vec![ContentBlock::Text(TextBlock {
                 text: text.to_owned(),
-            })],
-        );
+            })]),
+        )
     }
 
     fn record(&self, role: &str, text: &str, blocks: Vec<ContentBlock>) {
@@ -1137,7 +1139,7 @@ mod tests {
 
         fn capabilities(&self, _model: &str) -> ProviderCapabilities {
             ProviderCapabilities {
-                context_window: 200_000,
+                context_window: Some(200_000),
                 max_output_tokens: 8_000,
                 efforts: Vec::new(),
                 reasoning_display: Vec::new(),
@@ -1535,7 +1537,7 @@ mod tests {
 
         fn capabilities(&self, _model: &str) -> ProviderCapabilities {
             ProviderCapabilities {
-                context_window: 1_000_000,
+                context_window: Some(1_000_000),
                 max_output_tokens: 8_000,
                 efforts: Vec::new(),
                 reasoning_display: Vec::new(),

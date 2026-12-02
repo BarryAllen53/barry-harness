@@ -1,115 +1,116 @@
-# Trio Otomasyon Sistemi Tasarımı (superpowers + GSD + ponytail)
+# Trio Automation System Design (superpowers + GSD + ponytail)
 
-Tarih: 2026-12-01
-Durum: Faz 1 uygulandı ve otomatik kontroller geçti. Canlı masaüstü kontrolü yapılmadı.
+Date: 2026-12-01
+Status: Phase 1 is implemented and the automated checks pass. A live desktop check was not run.
 
-## 1. Amaç ve niyet
+## 1. Purpose and intent
 
-Barry Harness içinde, kullanıcı tek cümle yazdığında üç skill koleksiyonu (superpowers, GSD, ponytail) çakışmadan, kullanıcıya hiçbir işlem yaptırmadan, görevin türüne göre doğru olanı devreye girsin. Kullanıcı ne istediğini söyler; sistem hangi koleksiyonu, hangi fazda, hangi agent ile kullanacağına kendisi karar verir.
+Inside Barry Harness, when the user writes a single sentence, the right one of three skill collections (superpowers, GSD, ponytail) takes over for the kind of task, without conflicts and without asking the user to do anything. The user says what they want; the system decides which collection to use, in which phase and with which agent.
 
-## 2. Hedefler / hedef olmayanlar
+## 2. Goals / non-goals
 
-**Hedefler:**
-- Otomatik yönlendirme: görev türü (hızlı düzeltme / özellik / araştırma / doküman / release) sistem tarafından sınıflandırılır.
-- Çakışmasız kompozisyon: her koleksiyon kendi en güçlü olduğu seviyeye oturur.
-- Ayarlar > Uzantılar'dan tek anahtarla açılıp kapatılır; koleksiyon bazında seçilebilir.
-- Faz durumu kalıcıdır: oturum kapanıp açılsa da `STATE.md` üzerinden devam eder.
+**Goals:**
+- Automatic routing: the system classifies the task kind (quick fix / feature / research / docs / release).
+- Conflict-free composition: each collection sits at the level where it is strongest.
+- Turned on and off with one switch under Settings > Extensions; selectable per collection.
+- Phase state persists: it continues from `STATE.md` even after the session is closed and reopened.
 
-**Hedef olmayanlar:**
-- Koleksiyon içeriklerini yeniden yazmak. Üçü de kendi kurallarıyla kullanılır; sistem sadece sıralama ve atama yapar.
-- Model-agnostik soyutlama katmanı. Barry'nin kendi provider soyutlaması yeterli.
+**Non-goals:**
+- Rewriting the collections' contents. All three are used with their own rules; the system only orders and assigns.
+- A model-agnostic abstraction layer. Barry's own provider abstraction is enough.
 
-## 3. Kompozisyon modeli: katmanlar, aynı anda
+## 3. Composition model: layers, at the same time
 
-Üç koleksiyon aynı işi yapmaya çalıştığı için çakışıyorlar. Çözüm: seviye bazlı sahiplik. Her seviyede tek sahip var, diğerleri ona hizmet eder.
+The three collections conflict because they try to do the same job. The solution: ownership by level. Each level has a single owner; the others serve it.
 
-| Seviye | Sahip | Destekçi | Kural |
+| Level | Owner | Supporter | Rule |
 |---|---|---|---|
-| Proje / milestone | **GSD** | ponytail (kod zevki) | Spec, roadmap, faz durumu GSD artefaktlarında |
-| Özellik / faz içi | **Superpowers** | — | brainstorming → writing-plans → TDD döngüsü fazın içinde çalışır |
-| Kod yazımı | **Ponytail** | — | Her implement adımında ladder zorunlu; asla validation kesmez |
-| Araştırma | herhangi | `delegate_research` | Sahip koleksiyonun araştırma skill'i varsa o, yoksa boş |
-| İnceleme | iki katman | — | 1. ponytail-review (diff, kod kalitesi) → 2. requesting-code-review (spec uyumu) |
+| Project / milestone | **GSD** | ponytail (code taste) | Spec, roadmap and phase state live in GSD artifacts |
+| Feature / within a phase | **Superpowers** | — | brainstorming → writing-plans → the TDD cycle runs inside the phase |
+| Code writing | **Ponytail** | — | The ladder is mandatory in every implement step; it never cuts validation |
+| Research | any | `delegate_research` | The owning collection's research skill if it has one, otherwise none |
+| Review | two layers | — | 1. ponytail-review (diff, code quality) → 2. requesting-code-review (spec compliance) |
 
-**Çakışma çözümü** — aynı seviyeye iki koleksiyon talip olduğunda:
+**Conflict resolution** — when two collections claim the same level:
 
-1. Planlama: GSD plan-phase kazanan (faz/milestone düzeyi); superpowers writing-plans fazın içindeki özellik planını yazar. İkisi farklı derinlikler, üst üste binmez.
-2. Doğrulama: GSD verify faz kapısını kapatır (insan walkthrough); superpowers verification-before-completion task iddiasından önce kanıt ister. İkisi de çalışır, farklı noktalar.
-3. Debug: superpowers systematic-debugging. GSD'nin forensics'i yalnız oturum sonu analizinde.
-4. Kod stili: her yerde ponytail. Implement eden her agent (subagent dahil) ponytail SKILL.md ile çalışır.
+1. Planning: GSD plan-phase wins (phase/milestone level); superpowers writing-plans writes the feature plan inside the phase. They are different depths and do not overlap.
+2. Verification: GSD verify closes the phase gate (human walkthrough); superpowers verification-before-completion asks for evidence before a task claim. Both run, at different points.
+3. Debugging: superpowers systematic-debugging. GSD's forensics only in end-of-session analysis.
+4. Code style: ponytail everywhere. Every implementing agent (subagents included) works with the ponytail SKILL.md.
 
-## 4. Mimari
+## 4. Architecture
 
-### 4.1 Bileşenler
+### 4.1 Components
 
 ```
 ┌─────────────────────────────────────────────┐
-│  Extensions sekmesi                          │
+│  Extensions tab                              │
 │  ┌─────────────────────────────────────┐    │
-│  │ Trio Automation kartı                │    │
-│  │  [●] Açık/Kapalı  (master anahtar)   │    │
+│  │ Trio Automation card                 │    │
+│  │  [●] On/Off  (master switch)         │    │
 │  │  [✓] superpowers                     │    │
 │  │  [✓] GSD                             │    │
 │  │  [✓] ponytail                        │    │
-│  │  Otomasyon düzeyi: öner / sessiz uygula │  │
+│  │  Automation level: suggest / auto    │    │
 │  └─────────────────────────────────────┘    │
 ├─────────────────────────────────────────────┤
-│  trio-router (yeni crate)                    │
-│  - Classifier: görev türü sınıflandırma      │
+│  trio-router (new crate)                     │
+│  - Classifier: task kind classification      │
 │  - Phase state: .barry/trio/STATE.md         │
-│  - Injector: system prompt'a segment ekleme  │
-│  - Gates: faz geçiş kilitleri                │
+│  - Injector: adds a system prompt segment    │
+│  - Gates: phase transition locks             │
 ├─────────────────────────────────────────────┤
-│  bh-ext (mevcut): skill discovery + catalog  │
-│  agent altyapısı (faz 2'de): subagent spawn  │
+│  bh-ext (existing): skill discovery + catalog│
+│  agent infrastructure (phase 2): subagent    │
+│  spawn                                       │
 └─────────────────────────────────────────────┘
 ```
 
-### 4.2 Router döngüsü
+### 4.2 Router loop
 
-Her kullanıcı mesajında:
+On every user message:
 
-1. **Sınıflandır** — mesaj + oturum bağlamı → görev türü (`quick-fix`, `feature`, `research`, `docs`, `release`) + aktif faz. Ucuz model çağrısı; sağlanamazsa heuristik (anahtar kelimeler + faz durumu).
-2. **Durumu güncelle** — `.barry/trio/STATE.md` (GSD `STATE.md` ile uyumlu; quick-fix'te yazılmaz).
-3. **Seç** — matrix'ten: bu tür + faz için hangi skill'ler, hangi agent rolü.
-4. **Enjekte et** — seçilen skill'ler + faz talimatı + agent rolü system prompt segment olarak.
-5. **Kilitle** — faz çıkış kapısı: model "bitti" iddiasında bulunursa kapı koşulu kanıtı olmadan geçmez (önce test sonucu, sonra review temiz).
+1. **Classify** — message + session context → task kind (`quick-fix`, `feature`, `research`, `docs`, `release`) + active phase. A cheap model call; if that is not available, a heuristic (keywords + phase state).
+2. **Update the state** — `.barry/trio/STATE.md` (compatible with GSD `STATE.md`; not written for a quick fix).
+3. **Select** — from the matrix: which skills and which agent role for this kind + phase.
+4. **Inject** — the selected skills + phase instruction + agent role as a system prompt segment.
+5. **Lock** — phase exit gate: if the model claims "done", the gate does not pass without evidence for its condition (test result first, then a clean review).
 
-### 4.3 Agent atama
+### 4.3 Agent assignment
 
-Skill klasörü taramasından iki registry üretilir (`trio refresh` ya da skill değişiminde otomatik):
+Two registries are produced from scanning the skill folders (on `trio refresh` or automatically when skills change):
 
-- **Skill registry:** ad, koleksiyon, tetikleyiciler, hangi fazda kullanılır.
-- **Agent registry:** her skill'in kendi `agents/` klasörü varsa tanımları oradan alınır (koleksiyonların kendi subagent'ları); yoksa Barry'nin sabit rol preset'ine düşer.
+- **Skill registry:** name, collection, triggers, the phase it is used in.
+- **Agent registry:** if a skill has its own `agents/` folder, the definitions are taken from there (the collections' own subagents); otherwise it falls back to Barry's fixed role preset.
 
-| Rol | Varsayılan kaynak | Kullanım fazı |
+| Role | Default source | Phase used |
 |---|---|---|
-| Araştırma | koleksiyonun kendi agent'ı, yoksa `delegate_research` | spec, plan |
-| Mimari | `delegate_architect` | spec, plan |
-| Uygulama | inline ya da `delegate_code` (ayara bağlı) | execute |
-| İnceleme | koleksiyonun review agent'ı, yoksa `delegate_review` | review |
+| Research | the collection's own agent, otherwise `delegate_research` | spec, plan |
+| Architecture | `delegate_architect` | spec, plan |
+| Implementation | inline or `delegate_code` (depends on the setting) | execute |
+| Review | the collection's review agent, otherwise `delegate_review` | review |
 | Test | `delegate_test` | execute |
-| Orkestratör | main agent (router'ın kendisi) | tümü |
+| Orchestrator | main agent (the router itself) | all |
 
-### 4.4 Ayarlar UI
+### 4.4 Settings UI
 
-Extensions sekmesinde "Trio" kartı. İçinde: master aç/kapa, üç koleksiyon toggle'ı, otomasyon düzeyi (öner / sessiz uygula), "kullanıcıya sor" seçeneği. Kart kapanınca Barry saf sohbet moduna döner: hiçbir skill otomatik yüklenmez, user `/skill` ile elle çağırır.
+A "Trio" card in the Extensions tab. Inside: master on/off, three collection toggles, automation level (suggest / auto), an "ask the user" option. When the card is off, Barry returns to plain chat mode: no skill is loaded automatically, and the user calls them by hand with `/skill`.
 
-## 5. Uygulama fazları
+## 5. Implementation phases
 
-**Faz 1 — Temel otomasyon (subagent'sız):** trio-router crate'i, classifier (heuristik), prompt injection hook'u, faz durumu, Extensions kartı, üç koleksiyonun paketlenmesi. Uygulama tek main agent loop'unda faz takibiyle.
+**Phase 1 — Base automation (without subagents):** the trio-router crate, the classifier (heuristic), the prompt injection hook, phase state, the Extensions card, packaging of the three collections. Implemented in the single main agent loop with phase tracking.
 
-**Faz 2 — Gerçek subagent'lar:** Barry'ye subagent spawn tool'u (bh-tools ya da yeni crate): fresh context, kısıtlı araç seti, parent'a rapor. Router'ın execute fazı bunları kullanır.
+**Phase 2 — Real subagents:** a subagent spawn tool for Barry (bh-tools or a new crate): fresh context, restricted tool set, report to the parent. The router's execute phase uses them.
 
-**Faz 3 — Öğrenme:** GSD extract-learnings + ponytail ölçümleri geri besleme: proje şablonları, başına otomatik öneriler.
+**Phase 3 — Learning:** GSD extract-learnings + ponytail measurements as feedback: project templates, automatic suggestions per project.
 
-## 6. Riskler ve açık kararlar
+## 6. Risks and open decisions
 
-- **Classifier doğruluğu:** heuristik ucuz ama hatalı; yanlış sınıflandırma gereksiz ağır pipeline başlatır. Çözüm: otomasyon düzeyi "öner" seçeneğinde router kararını kullanıcıya gösterir, tek tıkla değiştirilir.
-- **Token maliyeti:** üç koleksiyon + faz artefaktları bağlamı büyütür. Router faz başına yalnız o fazın skill'ini yükler, faz kapanınca çıkarır.
-- **GSD'nin Claude Code'a bağımlılığı:** GSD komutları (slash komutları) Barry'ye birebir taşınmaz; iş mantığı fazlar olarak router'a alınır, komut yüzeyi Barry'nin kendi UI'sine bağlanır. Ctsstc'nin SKILL.md dönüşümü referans alınır.
-- **Kullanıcı denetimi:** "sessiz uygula" modunda bile faz geçişlerinde kullanıcı onayı kapısı kapatılamaz — bu bilinçli tasarım kararı: otomasyon kararı önerir, gates insan denetimini korur.
+- **Classifier accuracy:** the heuristic is cheap but error-prone; a wrong classification starts an unnecessarily heavy pipeline. Mitigation: in the "suggest" automation level the router shows its decision to the user, and it can be changed with one click.
+- **Token cost:** three collections + phase artifacts enlarge the context. The router loads only the current phase's skill per phase and removes it when the phase closes.
+- **GSD's dependency on Claude Code:** GSD commands (slash commands) do not carry over to Barry one to one; the business logic is taken into the router as phases, and the command surface is bound to Barry's own UI. Ctsstc's SKILL.md conversion is used as a reference.
+- **User control:** even in "auto" mode the user approval gate at phase transitions cannot be turned off — a deliberate design decision: automation suggests the decision, gates keep human control.
 
-## 7. İlk adım
+## 7. First step
 
-Faz 1'in implementation planı yazılacak: crate iskeleti, STATE.md formatı, matrix şeması, prompt injection noktası, Extensions kartı.
+Write Phase 1's implementation plan: crate skeleton, STATE.md format, matrix schema, prompt injection point, Extensions card.

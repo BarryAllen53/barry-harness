@@ -1,4 +1,7 @@
-use bh_types::{Usage, ipc::RequestUsage};
+use bh_types::{
+    Usage,
+    ipc::{LimitSource, RequestUsage},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pressure {
@@ -25,16 +28,16 @@ pub struct ContextMeter {
     pub window: Option<u32>,
     pub percent: Option<u8>,
     pub pressure: Pressure,
+    pub source: Option<LimitSource>,
 }
 
 pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
-    let RequestUsage {
-        usage,
-        context_window,
-    } = request?;
+    let RequestUsage { usage, context } = request?;
     let usage: Usage = usage?;
     let total_input = usage.total_input();
-    let window = context_window.filter(|window| *window > 0);
+    let window = context
+        .and_then(|context| context.tokens)
+        .filter(|window| *window > 0);
     let percent = window.map(|window| {
         let window = u64::from(window);
         let value = total_input.saturating_mul(100) / window;
@@ -51,6 +54,7 @@ pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
         window,
         percent,
         pressure,
+        source: context.map(|context| context.source),
     })
 }
 
@@ -69,7 +73,15 @@ impl ContextMeter {
 
     pub fn detail(&self) -> String {
         match (self.window, self.percent) {
-            (Some(_), Some(percent)) => format!("{percent}% of the context window"),
+            (Some(_), Some(percent)) => format!(
+                "{percent}% of the context window. Limit source: {}. Input tokens are from the latest provider request.",
+                match self.source {
+                    Some(LimitSource::Provider) => "model catalog",
+                    Some(LimitSource::Configured) => "provider configuration",
+                    Some(LimitSource::BuiltIn) => "built-in model information",
+                    _ => "assumed",
+                }
+            ),
             (None, _) => "the model does not report a context window".to_owned(),
             (Some(_), None) => "the context window is unknown".to_owned(),
         }
@@ -101,7 +113,10 @@ mod tests {
                 input_tokens: total,
                 ..Usage::default()
             }),
-            context_window: window,
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: window,
+                source: bh_types::ipc::LimitSource::BuiltIn,
+            }),
         }
     }
 
@@ -142,7 +157,10 @@ mod tests {
         assert!(
             measure(Some(RequestUsage {
                 usage: None,
-                context_window: Some(1_000),
+                context: Some(bh_types::ipc::ContextLimit {
+                    tokens: Some(1_000),
+                    source: bh_types::ipc::LimitSource::BuiltIn
+                }),
             }))
             .is_none()
         );
@@ -160,7 +178,10 @@ mod tests {
         };
         let meter = measure(Some(RequestUsage {
             usage: Some(usage),
-            context_window: Some(1_000),
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: Some(1_000),
+                source: bh_types::ipc::LimitSource::BuiltIn,
+            }),
         }))
         .unwrap();
         assert_eq!(meter.total_input, 100);

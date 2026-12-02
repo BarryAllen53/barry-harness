@@ -51,7 +51,7 @@ impl Provider for Answering {
     }
     fn capabilities(&self, _model: &str) -> ProviderCapabilities {
         ProviderCapabilities {
-            context_window: 200_000,
+            context_window: Some(200_000),
             max_output_tokens: 16_000,
             efforts: Vec::new(),
             reasoning_display: Vec::new(),

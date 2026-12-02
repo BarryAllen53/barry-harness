@@ -574,14 +574,16 @@ fn known_tools(model: &str) -> bool {
 
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gpt-5") || model.starts_with("gpt-4.1");
-    let (context_window, max_output_tokens) = if known {
-        (400_000, 128_000)
+    let context_window = if model.starts_with("gpt-5") {
+        Some(400_000)
+    } else if model.starts_with("gpt-4.1") {
+        Some(1_047_576)
     } else {
-        (128_000, 16_384)
+        None
     };
     ProviderCapabilities {
         context_window,
-        max_output_tokens,
+        max_output_tokens: if known { 128_000 } else { 16_384 },
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
         tools: known_tools(model),

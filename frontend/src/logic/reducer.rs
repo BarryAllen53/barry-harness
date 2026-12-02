@@ -341,7 +341,21 @@ impl TurnView {
                 }
                 line.state = state;
                 if *preview != ToolPreview::default() {
-                    line.preview = preview.clone();
+                    if !preview.title.is_empty() && preview.title != "Tool result" {
+                        line.preview.title = preview.title.clone();
+                    }
+                    if preview.path.is_some() {
+                        line.preview.path = preview.path.clone();
+                    }
+                    if preview.command.is_some() {
+                        line.preview.command = preview.command.clone();
+                    }
+                    if preview.diff.is_some() {
+                        line.preview.diff = preview.diff.clone();
+                    }
+                    if preview.note.is_some() {
+                        line.preview.note = preview.note.clone();
+                    }
                 }
             }
             return;
@@ -413,8 +427,21 @@ impl TurnView {
                     applied.reasoning_finished = true;
                     self.insert_block(index, BlockKind::Reasoning, summary);
                 }
-                CompletedBlock::ToolUse { call_id, name, .. } => {
+                CompletedBlock::ToolUse {
+                    call_id,
+                    name,
+                    input,
+                } => {
                     self.note_tool_start(index, &call_id, &name);
+                    self.set_tool_preview(
+                        index,
+                        &call_id,
+                        &ToolPreview {
+                            title: name,
+                            diff: Some(input),
+                            ..ToolPreview::default()
+                        },
+                    );
                 }
                 CompletedBlock::ToolResult {
                     call_id,
@@ -479,11 +506,16 @@ impl TurnView {
         }
     }
 
-    fn insert_block(&mut self, index: u32, kind: BlockKind, text: String) {
+    fn insert_block(&mut self, index: u32, kind: BlockKind, mut text: String) {
         let seq = self
             .open
             .remove(&(kind, index))
             .unwrap_or_else(|| self.take_seq());
+        if text.is_empty() {
+            if let Some(existing) = self.blocks.get(&seq) {
+                text = existing.text.clone();
+            }
+        }
         self.blocks.insert(
             seq,
             BlockBuffer {
@@ -519,6 +551,26 @@ mod tests {
 
     use super::{ApprovalCard, SubagentView, ToolLine, ToolState, TurnView};
 
+    #[test]
+    fn empty_reasoning_completion_keeps_streamed_content() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::ReasoningDelta {
+                    index: 0,
+                    text: "thinking".to_owned(),
+                },
+                UiEvent::BlockDone {
+                    index: 0,
+                    block: bh_types::ipc::CompletedBlock::Reasoning {
+                        summary: String::new(),
+                    },
+                },
+            ],
+        });
+        assert_eq!(view.reasoning_text(), "thinking");
+    }
+
     fn child_frame(frame: StreamFrame) -> StreamFrame {
         StreamFrame::Batch {
             events: vec![UiEvent::Subagent {
@@ -538,7 +590,10 @@ mod tests {
                 input_tokens: 10,
                 ..bh_types::Usage::default()
             }),
-            context_window: Some(1000),
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: Some(1000),
+                source: bh_types::ipc::LimitSource::BuiltIn,
+            }),
         }));
         view.apply(StreamFrame::Batch {
             events: vec![UiEvent::ToolCall {
@@ -562,7 +617,10 @@ mod tests {
                     input_tokens: 500,
                     ..bh_types::Usage::default()
                 }),
-                context_window: Some(2000),
+                context: Some(bh_types::ipc::ContextLimit {
+                    tokens: Some(2000),
+                    source: bh_types::ipc::LimitSource::BuiltIn,
+                }),
             },
         )));
         assert_eq!(view.tools()[0].name, "read_file");

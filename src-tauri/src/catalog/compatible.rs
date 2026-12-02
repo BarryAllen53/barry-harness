@@ -337,11 +337,14 @@ mod tests {
     async fn a_local_server_that_is_not_running_says_so_and_lists_nothing() {
         let scratch = Scratch::new("compatible-local");
         let registry = Registry::new(DiskCache::new(scratch.cache_file()));
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
+        let reserved_without_listening = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved_without_listening
+            .bind(([127, 0, 0, 1], 0).into())
             .unwrap();
-        let base = format!("http://{}/v1", listener.local_addr().unwrap());
-        drop(listener);
+        let base = format!(
+            "http://{}/v1",
+            reserved_without_listening.local_addr().unwrap()
+        );
         let ollama = spec("ollama", &base, ProviderGroup::Local);
         let target = target(&ollama, "print-local");
         list_into(&registry, &target, &ollama, None).await;

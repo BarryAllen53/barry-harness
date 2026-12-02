@@ -16,6 +16,7 @@ The desktop app is built with [Tauri 2](https://tauri.app) and a [Leptos](https:
 - **Prompt caching.** Anthropic cache breakpoints are planned from the request structure so the cached prefix stays byte-stable across turns; cache reads, writes and the hit ratio are reported.
 - **Resilient transport.** rustls TLS, HTTP/2, bounded retries with exponential backoff and jitter, `Retry-After` support, connect, first-event and idle timeouts, and cancellation that aborts the request.
 - **Extensions.** MCP servers add their tools to a turn, skills are read on demand through a `skill` tool, plugins package skills, instruction files and servers, and `AGENTS.md` files reach the system prompt.
+- **Trio automation.** An opt-in router picks superpowers, GSD or ponytail skills for the task and phase, gates each phase on the user's approval and test evidence, delegates to researcher, architect, implementer, reviewer and tester child agents with tight limits, and feeds back only the project learnings you accept.
 - **Desktop app.** Model picker, effort and system prompt settings, projects, chat history, light, dark and high-contrast themes, font scaling, screen reader announcements and keyboard navigation.
 - **Locked-down shell.** The frontend has no network access. Its content security policy allows only the app's own assets and the IPC endpoint, and its capability file grants only the app's own commands.
 - **Command line.** `bh chat` streams one reply from the Anthropic API to stdout, with usage and cache statistics on stderr.
@@ -175,6 +176,9 @@ browse is built in: when `%USERPROFILE%\.local\bin\browse.exe` is installed the 
 | `%APPDATA%\BarryHarness\catalog-cache.json` | The last model list of each Claude, ChatGPT, OpenAI or Gemini account, read with a sign-in or an API key, and of each gateway, local server or own provider: model ids, names, families and limits under a hashed account or key fingerprint. Never a key or token. |
 | `%APPDATA%\BarryHarness\catalog-salt.bin` | 32 random bytes that salt the account fingerprints of the model list cache, made on first use. Not a credential. |
 | `%LOCALAPPDATA%\BarryHarness\logs\` | Application log. Keys and tokens are never logged. |
+| `.barry/trio/STATE.md` | In the project: the Trio phase and the spec and plan file counts the phase gates compare against. Written only while Trio is on. |
+| `.barry/trio/TEST_RESULT` | In the project: the reference to the last passing Cargo test result in the execute phase, which the execute gate requires. |
+| `.barry/trio/learning.json` | In the project: up to 100 run summaries and 100 learning records, each pending, accepted or rejected. Only accepted records reach the main agent's prompt. A cloned repository can ship this file with accepted records, so read it in a project you do not trust. |
 
 ## Command line
 
@@ -200,6 +204,7 @@ Get-Content prompt.txt | bh chat --show-thinking
 | `crates/bh-auth` | OAuth with PKCE, loopback redirect listener, token refresh and credential storage. |
 | `crates/bh-config` | Versioned settings file. |
 | `crates/bh-ext` | AGENTS.md, skill and plugin discovery, and the MCP client for stdio and Streamable HTTP servers. |
+| `crates/bh-router` | Trio routing: task classification, the skill and role matrix, phase state and gates, and the project learning store. |
 | `crates/bh-store` | Chat history store. |
 | `crates/bh-cli` | The `bh` command line. |
 | `frontend` | Leptos frontend built by Trunk. |

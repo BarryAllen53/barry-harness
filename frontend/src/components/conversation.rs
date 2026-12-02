@@ -482,8 +482,8 @@ fn tool_section(state: RwSignal<AssistantState>) -> Option<AnyView> {
     Some(
         view! {
             <div class="tool-lines">
-                <For each=move || state.with(|current| current.view.tools()) key=|line| line.call_id.clone() let:line>
-                    {tool_line(&line)}
+                <For each=move || state.with(|current| current.view.tools()) key=|line| line.seq let:line>
+                    {move || state.with(|current| current.view.tools().into_iter().find(|item| item.seq == line.seq)).map(|item| tool_line(&item))}
                 </For>
             </div>
         }

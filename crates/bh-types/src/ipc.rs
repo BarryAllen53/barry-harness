@@ -2,12 +2,52 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ErrorCode, StopReason, Usage, UserAction};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitSource {
+    Provider,
+    Configured,
+    BuiltIn,
+    #[default]
+    Assumed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextLimit {
+    #[serde(default)]
+    pub tokens: Option<u32>,
+    #[serde(default)]
+    pub source: LimitSource,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ReceivedRequestUsage")]
 pub struct RequestUsage {
-    #[serde(default)]
     pub usage: Option<Usage>,
+    pub context: Option<ContextLimit>,
+}
+
+#[derive(Deserialize)]
+struct ReceivedRequestUsage {
     #[serde(default)]
-    pub context_window: Option<u32>,
+    usage: Option<Usage>,
+    #[serde(default)]
+    context: Option<ContextLimit>,
+    #[serde(default)]
+    context_window: Option<u32>,
+}
+
+impl From<ReceivedRequestUsage> for RequestUsage {
+    fn from(received: ReceivedRequestUsage) -> Self {
+        let legacy = received.context_window.map(|tokens| ContextLimit {
+            tokens: Some(tokens),
+            source: LimitSource::BuiltIn,
+        });
+        Self {
+            usage: received.usage,
+            context: received.context.or(legacy),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,7 +211,7 @@ pub enum CloseReason {
 
 #[cfg(test)]
 mod tests {
-    use super::{StreamFrame, ToolDecision, ToolPreview};
+    use super::{ContextLimit, LimitSource, RequestUsage, StreamFrame, ToolDecision, ToolPreview};
 
     #[test]
     fn the_wire_names_are_stable() {
@@ -187,5 +227,45 @@ mod tests {
         let json = serde_json::to_string(&frame).unwrap();
         assert!(json.contains("\"type\":\"approval\""));
         assert!(json.contains("\"call_id\":\"c1\""));
+    }
+
+    #[test]
+    fn a_usage_frame_names_the_limit_and_where_it_came_from() {
+        let frame = StreamFrame::Usage(RequestUsage {
+            usage: None,
+            context: Some(ContextLimit {
+                tokens: Some(1_000_000),
+                source: LimitSource::Provider,
+            }),
+        });
+        let json = serde_json::to_string(&frame).unwrap();
+        assert!(json.contains("\"context\":{\"tokens\":1000000,\"source\":\"provider\"}"));
+        assert_eq!(serde_json::from_str::<StreamFrame>(&json).unwrap(), frame);
+    }
+
+    #[test]
+    fn an_older_usage_payload_keeps_its_context_window() {
+        let legacy: RequestUsage =
+            serde_json::from_str(r#"{"usage":null,"context_window":200000}"#).unwrap();
+        assert_eq!(
+            legacy.context,
+            Some(ContextLimit {
+                tokens: Some(200_000),
+                source: LimitSource::BuiltIn,
+            })
+        );
+        let empty: RequestUsage = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, RequestUsage::default());
+    }
+
+    #[test]
+    fn an_unknown_limit_is_assumed_and_has_no_tokens() {
+        assert_eq!(
+            ContextLimit::default(),
+            ContextLimit {
+                tokens: None,
+                source: LimitSource::Assumed,
+            }
+        );
     }
 }

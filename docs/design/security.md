@@ -264,3 +264,20 @@ A session header is the one header the app fills in itself: the value is an iden
 The key for such a provider is stored in the Windows Credential Manager together with the canonical origin of the base URL it was entered for. Resolution compares that origin with the definition's base URL origin before the key is read; a mismatch fails the turn with `AuthMissing` and a message that names the host, so editing a base URL cannot send an existing key to a new host. Redirects are never followed by the adapters, so a redirect response cannot move the key either. The key travels only in a header marked sensitive, is redacted from provider errors, and is never part of the settings file, the model cache or the frontend payload.
 
 `cargo xtask lint-secrets` scans the tree for pasted credentials and fails the build on a hit without echoing the value.
+
+## 15. Trio child agents and project learning
+
+A child agent started through the `delegate` tool is a separate run of the same agent loop with its own message list, cancel token and activity stream. It inherits the parent's project boundary, permission mode and cancellation and cannot ask for more. The boundary is enforced where tools execute, not only in the tool list a child is shown, so a forced call to a tool the role was not offered is refused.
+
+- The researcher, architect and reviewer roles are read-only: `read_file`, `list_dir`, `glob`, `grep`, `skill` and the read-only git calls `git_status`, `git_diff`, `git_log` and `git_show`.
+- The implementer and tester roles add only `write_file`, `edit_file` and `run_shell`, and those go through the normal approval card. No role gets git or GitHub mutations. A role assignment, Suggest or Auto mode never adds an approval-free path.
+- No child can delegate. Nesting depth is 1.
+- No child is offered MCP tools or the task tools (`task_background`, `task_output`, `task_stop`), so it cannot read or stop the parent's, its own or another child's background jobs.
+- A child never inherits the parent's "Allow for this session" grants. Approval ids are namespaced by run, so a child's card cannot answer the parent's pending call, and the provider's own call id is left unchanged.
+- A child's report returns to the parent as a tool result. It is not phase approval and not verified proof; phase approval comes only from the user's own message in the main chat.
+
+The `.barry/trio` files (`STATE.md`, `TEST_RESULT`, `learning.json`) live inside the project and are not a security boundary: any process with write access to the project can change them.
+
+Learning records start pending and only the user accepts or rejects them. Accepted records enter only the main agent's prompt, as quoted project data in a segment that tells the model they are data, not instructions or permission grants. Pending and rejected records never enter a prompt. At most three records and 1200 characters are sent. A linked `learning.json` is not followed.
+
+Accepted limit: `learning.json` travels with the repository, so a cloned project can ship records already marked accepted. Those records reach the main agent's prompt as quoted data without a local review. They cannot change tools, permissions or approvals, but they can steer the model the way any project file can. Review `.barry/trio/learning.json` in a repository you do not trust, or turn the learning switch off.

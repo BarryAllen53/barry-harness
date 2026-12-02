@@ -83,6 +83,10 @@ impl Catalog {
     pub fn output_limit(&self, provider: &str, model: &str) -> Option<u32> {
         self.registry.output_limit(provider, model)
     }
+
+    pub fn context_limit(&self, provider: &str, model: &str) -> Option<u32> {
+        self.registry.context_limit(provider, model)
+    }
 }
 
 fn built_in_name(provider: &str) -> String {

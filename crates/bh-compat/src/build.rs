@@ -14,7 +14,6 @@ use bh_types::{AuthStyle, Effort, Protocol, ProviderKind, ProviderSpec, Reasonin
 
 use crate::canonical_origin;
 
-const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 const DEFAULT_MAX_OUTPUT: u32 = 32_000;
 
 pub fn build(
@@ -179,9 +178,7 @@ fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
         Vec::new()
     };
     Some(ProviderCapabilities {
-        context_window: spec
-            .context_window
-            .map_or(DEFAULT_CONTEXT_WINDOW, u64::from),
+        context_window: spec.context_window.map(u64::from),
         max_output_tokens: spec.max_output.unwrap_or(DEFAULT_MAX_OUTPUT),
         efforts,
         reasoning_display,
@@ -354,7 +351,7 @@ mod tests {
         declared.reasoning = ReasoningStyle::EffortField("reasoning_effort".to_owned());
         let provider = build_for_test(&declared, Some("sk-1")).expect("a provider starts");
         let capabilities = provider.capabilities("anything");
-        assert_eq!(capabilities.context_window, 1_000_000);
+        assert_eq!(capabilities.context_window, Some(1_000_000));
         assert_eq!(capabilities.max_output_tokens, 64_000);
         assert_eq!(capabilities.efforts.len(), 4);
         let default = build_for_test(
@@ -366,6 +363,6 @@ mod tests {
             Some("sk-1"),
         )
         .expect("a provider starts");
-        assert_eq!(default.capabilities("anything").context_window, 128_000);
+        assert_eq!(default.capabilities("anything").context_window, None);
     }
 }

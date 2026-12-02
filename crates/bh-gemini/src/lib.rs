@@ -538,7 +538,7 @@ fn system_text(request: &ProviderRequest) -> String {
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gemini-");
     ProviderCapabilities {
-        context_window: if known { 1_000_000 } else { 128_000 },
+        context_window: if known { Some(1_000_000) } else { None },
         max_output_tokens: if known { 65_536 } else { 8_192 },
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],

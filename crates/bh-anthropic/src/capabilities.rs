@@ -8,6 +8,17 @@ const CURRENT_FAMILY_PREFIXES: [&str; 4] = [
     "claude-fable-5",
 ];
 
+const MILLION_CONTEXT_PREFIXES: [&str; 6] = [
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-mythos",
+];
+
+const STANDARD_CONTEXT_PREFIXES: [&str; 1] = ["claude-haiku-4-5"];
+
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     official_capabilities(model, None)
 }
@@ -22,7 +33,20 @@ pub(crate) fn official_capabilities(
     {
         current_family()
     } else {
-        configured.cloned().unwrap_or_else(unknown_model)
+        configured
+            .cloned()
+            .unwrap_or_else(|| unknown_model(known_context_window(model)))
+    }
+}
+
+fn known_context_window(model: &str) -> Option<u64> {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| model.starts_with(prefix));
+    if starts(&MILLION_CONTEXT_PREFIXES) {
+        Some(1_000_000)
+    } else if starts(&STANDARD_CONTEXT_PREFIXES) {
+        Some(200_000)
+    } else {
+        None
     }
 }
 
@@ -37,7 +61,7 @@ pub(crate) fn compatible_capabilities(
 
 fn current_family() -> ProviderCapabilities {
     ProviderCapabilities {
-        context_window: 1_000_000,
+        context_window: Some(1_000_000),
         max_output_tokens: 128_000,
         efforts: vec![
             Effort::Low,
@@ -61,9 +85,9 @@ fn current_family() -> ProviderCapabilities {
     }
 }
 
-fn unknown_model() -> ProviderCapabilities {
+fn unknown_model(context_window: Option<u64>) -> ProviderCapabilities {
     ProviderCapabilities {
-        context_window: 200_000,
+        context_window,
         max_output_tokens: 32_000,
         efforts: vec![Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
@@ -83,7 +107,7 @@ fn unknown_model() -> ProviderCapabilities {
 
 fn compatible_default() -> ProviderCapabilities {
     ProviderCapabilities {
-        context_window: 200_000,
+        context_window: None,
         max_output_tokens: 32_000,
         efforts: Vec::new(),
         reasoning_display: Vec::new(),
@@ -107,10 +131,39 @@ fn without_cache() -> CacheCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::compatible_capabilities;
+    use super::{capabilities_for, compatible_capabilities};
 
     #[test]
     fn a_compatible_anthropic_endpoint_reports_tools() {
         assert!(compatible_capabilities(None).tools);
+    }
+
+    #[test]
+    fn current_models_have_a_million_token_context() {
+        for model in [
+            "claude-sonnet-5",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-mythos-preview",
+            "claude-opus-5",
+        ] {
+            assert_eq!(
+                capabilities_for(model).context_window,
+                Some(1_000_000),
+                "{model}"
+            );
+        }
+        assert_eq!(
+            capabilities_for("claude-haiku-4-5").context_window,
+            Some(200_000)
+        );
+    }
+
+    #[test]
+    fn an_unknown_model_or_endpoint_has_no_invented_context_window() {
+        assert_eq!(capabilities_for("claude-next").context_window, None);
+        assert_eq!(compatible_capabilities(None).context_window, None);
     }
 }

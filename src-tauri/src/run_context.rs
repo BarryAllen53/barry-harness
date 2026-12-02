@@ -30,7 +30,7 @@ impl RunBudget {
         if child && !increment(&self.children, 64) {
             return false;
         }
-        if !increment(&self.total, 100) {
+        if !increment(&self.total, 1000) {
             if child {
                 self.children.fetch_sub(1, Ordering::AcqRel);
             }
@@ -76,6 +76,7 @@ pub struct RunContext {
     pub clock: ActiveClock,
     pub delegates: Option<Arc<crate::subagents::Runtime>>,
     pub learning: Option<Arc<crate::learning::Recorder>>,
+    pub context_limit: Option<u32>,
     iterations: AtomicUsize,
     calls: AtomicUsize,
     usage: Mutex<Vec<bh_types::ipc::RequestUsage>>,
@@ -92,6 +93,7 @@ impl RunContext {
             clock: ActiveClock::at(Instant::now(), Duration::from_secs(180)),
             delegates: None,
             learning: None,
+            context_limit: None,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -113,11 +115,11 @@ impl RunContext {
     }
 
     pub fn charge_iteration(&self) -> bool {
-        increment(&self.iterations, if self.role.is_some() { 8 } else { 50 })
+        increment(&self.iterations, if self.role.is_some() { 32 } else { 500 })
     }
 
     pub fn charge_tool(&self) -> bool {
-        if !increment(&self.calls, if self.role.is_some() { 16 } else { 100 }) {
+        if !increment(&self.calls, if self.role.is_some() { 64 } else { 1000 }) {
             return false;
         }
         if !self.budget.charge(self.role.is_some()) {
@@ -183,6 +185,7 @@ impl StartClaim<'_> {
             clock: ActiveClock::at(Instant::now(), Duration::from_secs(180)),
             delegates: None,
             learning: None,
+            context_limit: None,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -313,11 +316,11 @@ mod tests {
             assert!(budget.charge(true));
         }
         assert!(!budget.charge(true));
-        for _ in 0..36 {
+        for _ in 0..936 {
             assert!(budget.charge(false));
         }
         assert!(!budget.charge(false));
-        assert_eq!(budget.used(), (100, 64));
+        assert_eq!(budget.used(), (1000, 64));
     }
 
     #[test]
@@ -327,14 +330,14 @@ mod tests {
             for index in 0..12 {
                 let budget = Arc::clone(&budget);
                 scope.spawn(move || {
-                    for _ in 0..30 {
+                    for _ in 0..300 {
                         budget.charge(index % 2 == 0);
                     }
                 });
             }
         });
         let (total, child) = budget.used();
-        assert_eq!(total, 100);
+        assert_eq!(total, 1000);
         assert!(child <= 64);
     }
 
@@ -394,16 +397,16 @@ mod tests {
             .claim_start(AgentRole::Tester)
             .unwrap()
             .child("child".to_owned(), "call".to_owned());
-        for _ in 0..8 {
+        for _ in 0..32 {
             assert!(child.charge_iteration());
         }
         assert!(!child.charge_iteration());
-        for _ in 0..16 {
+        for _ in 0..64 {
             assert!(child.charge_tool());
         }
         assert!(!child.charge_tool());
         assert!(parent.charge_tool());
-        assert_eq!(parent.budget.used(), (17, 16));
+        assert_eq!(parent.budget.used(), (65, 64));
     }
 
     #[tokio::test(start_paused = true)]

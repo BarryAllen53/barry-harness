@@ -5,7 +5,7 @@ use crate::{CacheTtl, ReasoningDisplay};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ProviderCapabilities {
-    pub context_window: u64,
+    pub context_window: Option<u64>,
     pub max_output_tokens: u32,
     pub efforts: Vec<Effort>,
     pub reasoning_display: Vec<ReasoningDisplay>,

@@ -20,8 +20,8 @@ impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
             base_delay: Duration::from_millis(500),
-            max_delay: Duration::from_secs(30),
-            max_attempts: 5,
+            max_delay: Duration::from_secs(120),
+            max_attempts: 8,
         }
     }
 }

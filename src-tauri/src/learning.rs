@@ -515,7 +515,7 @@ mod tests {
         };
         let reported = RequestUsage {
             usage: Some(usage),
-            context_window: None,
+            context: None,
         };
         assert_eq!(
             tokens(&[reported.clone(), reported.clone()]),
@@ -709,7 +709,7 @@ mod tests {
 
             fn capabilities(&self, _model: &str) -> ProviderCapabilities {
                 ProviderCapabilities {
-                    context_window: 200_000,
+                    context_window: Some(200_000),
                     max_output_tokens: 8_000,
                     efforts: Vec::new(),
                     reasoning_display: Vec::new(),

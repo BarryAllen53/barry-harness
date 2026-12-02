@@ -691,7 +691,10 @@ fn models() -> Vec<ModelInfo> {
                     .then(|| "May return 429 through an API key".to_owned()),
                 stale: matches!(provider, "openrouter" | "gemini"),
                 efforts: Vec::new(),
-                context_window: Some(context),
+                context: Some(bh_types::ipc::ContextLimit {
+                    tokens: Some(context),
+                    source: bh_types::ipc::LimitSource::BuiltIn,
+                }),
                 max_output: None,
                 tools: Some(true),
             },

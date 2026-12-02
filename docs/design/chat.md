@@ -96,15 +96,21 @@ The model's todo_write tool replaces a session list with pending, in_progress an
 
 Normalize Usage across adapters so input_tokens excludes separately reported cached input. Usage.total_input then counts each input token once. Context refers to the latest parent request, not a sum across iterations. Use real reported usage and the selected model's catalog window. Show tokens alone when the window is unknown, and an unknown state when usage was absent. Warn at 80% and 95%. Subagent usage remains separate.
 
-### Subagents: the permitted omission
+### Subagents: Trio child agents
 
-The subagent feature is omitted, which the plan allows when its isolation, cancellation, approval and limit tests cannot be met. The reasons, in the order they decided it:
+Subagents ship as Trio child agents. When Trio and its subagent switch are on, the main agent gets a `delegate` tool that takes a role and a task. The roles are researcher, architect, implementer, reviewer and tester; each can use its own provider and model from the Trio card, and a role without one uses the chat's model. A child is a separate run of the same agent loop with a per-run identity: its own message list, cancel token and activity stream, plus a link to the parent run. The parent's history and reasoning are not passed in, and only the child's final report returns to the parent as a tool result.
 
-- The tool loop runs inside one Tauri command with one `Agent` value holding the session's cancel token, approvals and output sink. A child agent needs its own copy of all four plus a parent link for nested activity, and the registry, the store and the UI would each need a parent id to keep the two transcripts apart.
-- The task registry already covers the need that motivated subagents here: work that outlives a turn and can be followed and stopped. A background command returns an id, streams into the registry, and reaches the model through `task_output` and `task_stop`.
-- Approvals for a child would need to appear inside nested activity while the parent keeps its own pending card, and nothing in the current approval path carries a nesting level. Shipping that half-built is what the plan forbids.
+Limits as built:
 
-No inactive agent chip, no placeholder command and no partial child path exist in the app. Revisit this when the tool loop moves to a per-run runtime with its own identity; that is the change that makes isolation testable.
+- Maximum nesting depth is 1: a child cannot delegate.
+- At most 4 children run at once across the app; a fifth start is refused rather than queued.
+- A parent turn starts at most 6 children.
+- The parent and its children share the 100 tool-call budget, and the children together use at most 64 of it.
+- Each child has at most 8 model iterations, 16 tool calls, 180 seconds of active time (time spent waiting on an approval card does not count) and 8192 output tokens, or the model's limit when lower.
+
+The researcher, architect and reviewer roles are read-only. The implementer and tester roles can write and run the shell through the normal approval card. No child gets MCP tools, the task tools or `delegate`. Approval ids are namespaced per run, so a child's card cannot answer the parent's pending call, and a child never inherits the parent's "Allow for this session" grants. Stop cancels the stopped run and its children.
+
+Child activity is shown under the parent's delegation card while the session is open, but it is not persisted: after a reload the child's own steps are gone.
 
 A subagent has its own history, cancel token and activity stream. It inherits the session's provider, model, project and permission rules unless a supported explicit override is supplied. Its approvals appear inside its nested activity in the parent transcript. Only its final answer returns to the parent. Maximum nesting depth is 1; at most 4 subagents run per app. Stop cancels the relevant child or all children of the stopped parent. If isolation, cancellation, approvals and limit tests cannot pass, omit the entire subagent feature and report the permitted cut. Do not ship inactive agent chips or partial execution paths.
 

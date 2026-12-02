@@ -24,7 +24,6 @@ use crate::{
 };
 
 const CASCADE_SOURCE_CLIENT: u32 = 1;
-const UNKNOWN_CONTEXT_WINDOW: u64 = 128_000;
 const UNKNOWN_MAX_OUTPUT_TOKENS: u32 = 8_192;
 
 #[derive(Clone, Copy, Debug)]
@@ -251,7 +250,7 @@ impl Provider for AntigravityProvider {
         let entry = self.catalog.find(model);
         let thinking = entry.is_some_and(|entry| entry.thinking);
         ProviderCapabilities {
-            context_window: entry.map_or(UNKNOWN_CONTEXT_WINDOW, |entry| entry.context_window),
+            context_window: entry.map(|entry| entry.context_window),
             max_output_tokens: entry
                 .map_or(UNKNOWN_MAX_OUTPUT_TOKENS, |entry| entry.max_output_tokens),
             efforts: vec![Effort::None],

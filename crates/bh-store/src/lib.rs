@@ -46,11 +46,15 @@ struct Session {
     project: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     detached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted_at: Option<i64>,
     messages: Vec<StoredMessage>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Data {
+    #[serde(default = "version")]
+    version: u32,
     #[serde(default)]
     sessions: Vec<Session>,
     #[serde(default)]
@@ -58,6 +62,14 @@ struct Data {
 }
 
 impl Data {
+    fn ensure_writable(&self) -> Result<(), StoreError> {
+        if self.version > version() {
+            Err(StoreError::TooNew(self.version))
+        } else {
+            Ok(())
+        }
+    }
+
     fn next_change(&mut self) -> u64 {
         self.changes += 1;
         self.changes
@@ -68,6 +80,8 @@ impl Data {
 pub enum StoreError {
     Open(String),
     Query(String),
+    InUse,
+    TooNew(u32),
 }
 
 impl std::fmt::Display for StoreError {
@@ -79,6 +93,11 @@ impl std::fmt::Display for StoreError {
             Self::Query(message) => {
                 write!(formatter, "the session file rejected a change: {message}")
             }
+            Self::InUse => write!(formatter, "the session file is already in use"),
+            Self::TooNew(version) => write!(
+                formatter,
+                "session file version {version} is newer than this app"
+            ),
         }
     }
 }
@@ -88,6 +107,18 @@ impl std::error::Error for StoreError {}
 pub struct Store {
     path: PathBuf,
     data: Mutex<Data>,
+    _file_lock: std::fs::File,
+    recovered: bool,
+}
+
+fn version() -> u32 {
+    1
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 impl Store {
@@ -96,25 +127,62 @@ impl Store {
             std::fs::create_dir_all(directory)
                 .map_err(|error| StoreError::Open(error.to_string()))?;
         }
-        let data = match std::fs::read(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
-            Err(_) => {
-                set_aside(path, None)?;
-                Data::default()
-            }
-            Ok(bytes) => {
-                if let Ok(data) = serde_json::from_slice(&bytes) {
-                    data
-                } else {
-                    set_aside(path, Some(&bytes))?;
-                    Data::default()
-                }
-            }
+        let file_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(beside(path, ".lock"))
+            .map_err(|error| StoreError::Open(error.to_string()))?;
+        file_lock.try_lock().map_err(|_| StoreError::InUse)?;
+        let primary = match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(StoreError::Open(error.to_string())),
         };
-        Ok(Self {
+        let parsed = primary
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Data>(bytes).ok());
+        let (mut data, recovered) = if let Some(data) = parsed {
+            (data, false)
+        } else if let Ok(bytes) = std::fs::read(beside(path, ".bak")) {
+            let data = serde_json::from_slice(&bytes).map_err(|error| {
+                StoreError::Open(format!("session backup is unreadable: {error}"))
+            })?;
+            if let Some(bytes) = &primary {
+                set_aside(path, Some(bytes))?;
+            }
+            (data, true)
+        } else if let Some(bytes) = &primary {
+            set_aside(path, Some(bytes))?;
+            (Data::default(), false)
+        } else {
+            (Data::default(), false)
+        };
+        if data.version == 0 {
+            data.version = version();
+        }
+        let before = data.sessions.len();
+        data.sessions.retain(|entry| {
+            entry
+                .deleted_at
+                .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
+        });
+        let purge = before != data.sessions.len();
+        let store = Self {
             path: path.to_path_buf(),
             data: Mutex::new(data),
-        })
+            _file_lock: file_lock,
+            recovered,
+        };
+        if purge {
+            store.persist(&store.lock())?;
+        }
+        Ok(store)
+    }
+
+    pub fn recovered(&self) -> bool {
+        self.recovered
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
@@ -122,10 +190,17 @@ impl Store {
     }
 
     fn persist(&self, data: &Data) -> Result<(), StoreError> {
+        if data.version > version() {
+            return Err(StoreError::TooNew(data.version));
+        }
         let text = serde_json::to_string_pretty(data)
             .map_err(|error| StoreError::Query(error.to_string()))?;
-        let temporary = self.path.with_extension("json.tmp");
+        let temporary = beside(&self.path, ".tmp");
         std::fs::write(&temporary, text).map_err(|error| StoreError::Query(error.to_string()))?;
+        if self.path.exists() {
+            std::fs::copy(&self.path, beside(&self.path, ".bak"))
+                .map_err(|error| StoreError::Query(error.to_string()))?;
+        }
         std::fs::rename(&temporary, &self.path)
             .map_err(|error| StoreError::Query(error.to_string()))
     }
@@ -144,6 +219,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let now = now();
         let mut data = self.lock();
+        data.ensure_writable()?;
         if data.sessions.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
@@ -156,6 +232,7 @@ impl Store {
             change,
             project: project.map(str::to_owned),
             detached: false,
+            deleted_at: None,
             messages: Vec::new(),
         });
         self.persist(&data)
@@ -171,6 +248,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let now = now();
         let mut data = self.lock();
+        data.ensure_writable()?;
         let index = entry_index(&mut data, session, title, now);
         let change = data.next_change();
         let entry = &mut data.sessions[index];
@@ -200,6 +278,7 @@ impl Store {
 
     pub fn set_project(&self, session: &str, project: Option<&str>) -> Result<(), StoreError> {
         let mut data = self.lock();
+        data.ensure_writable()?;
         let change = data.next_change();
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
@@ -215,10 +294,11 @@ impl Store {
 
     pub fn adopt_project(&self, session: &str, project: &str) -> Result<bool, StoreError> {
         let mut data = self.lock();
+        data.ensure_writable()?;
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Ok(false);
         };
-        if entry.project.is_some() || entry.detached {
+        if entry.project.is_some() || entry.detached || !entry.messages.is_empty() {
             return Ok(false);
         }
         entry.project = Some(project.to_owned());
@@ -228,6 +308,7 @@ impl Store {
 
     pub fn rename_session(&self, session: &str, title: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
+        data.ensure_writable()?;
         let change = data.next_change();
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
@@ -245,7 +326,7 @@ impl Store {
         Ok(data
             .sessions
             .iter()
-            .find(|entry| entry.id == session)
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
             .map(|entry| SessionView {
                 id: entry.id.clone(),
                 title: entry.title.clone(),
@@ -256,7 +337,12 @@ impl Store {
 
     pub fn list(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
         let data = self.lock();
-        let mut entries: Vec<&Session> = data.sessions.iter().rev().collect();
+        let mut entries: Vec<&Session> = data
+            .sessions
+            .iter()
+            .rev()
+            .filter(|entry| entry.deleted_at.is_none())
+            .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
         Ok(entries
             .into_iter()
@@ -281,7 +367,22 @@ impl Store {
 
     pub fn delete(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
-        data.sessions.retain(|entry| entry.id != session);
+        data.ensure_writable()?;
+        if let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) {
+            entry.deleted_at = Some(now());
+        }
+        self.persist(&data)
+    }
+
+    pub fn restore(&self, session: &str) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let entry = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_some())
+            .ok_or_else(|| StoreError::Query("deleted session not found".to_owned()))?;
+        entry.deleted_at = None;
         self.persist(&data)
     }
 }
@@ -319,6 +420,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         change: 0,
         project: None,
         detached: false,
+        deleted_at: None,
         messages: Vec::new(),
     });
     data.sessions.len() - 1
@@ -333,7 +435,7 @@ mod tests {
 
     use bh_types::{ContentBlock, TextBlock};
 
-    use super::Store;
+    use super::{Store, StoreError};
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -482,9 +584,11 @@ mod tests {
             .unwrap();
         assert_eq!(store.list(10).unwrap()[0].id, "s-old");
         store.set_project("s-new", Some("p")).unwrap();
+        drop(store);
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.list(10).unwrap()[0].id, "s-new");
-        std::fs::remove_file(path).ok();
+        drop(reopened);
+        discard(&path);
     }
 
     #[test]
@@ -509,18 +613,20 @@ mod tests {
         assert!(!store.adopt_project("s-bound", "p-2").unwrap());
         assert!(!store.adopt_project("s-none", "p-2").unwrap());
         assert!(!store.adopt_project("s-missing", "p-2").unwrap());
+        drop(store);
         let reopened = Store::open(&path).unwrap();
         let project = |id: &str| reopened.view(id).unwrap().unwrap().project;
         assert_eq!(project("s-free").as_deref(), Some("p-2"));
         assert_eq!(project("s-bound").as_deref(), Some("p-1"));
         assert_eq!(project("s-none"), None);
         assert!(!reopened.adopt_project("s-none", "p-2").unwrap());
-        store.set_project("s-none", Some("p-3")).unwrap();
+        reopened.set_project("s-none", Some("p-3")).unwrap();
         assert_eq!(
-            store.view("s-none").unwrap().unwrap().project.as_deref(),
+            reopened.view("s-none").unwrap().unwrap().project.as_deref(),
             Some("p-3")
         );
-        std::fs::remove_file(path).ok();
+        drop(reopened);
+        discard(&path);
     }
 
     #[test]
@@ -529,5 +635,190 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert!(store.set_project("s-missing", Some("p")).is_err());
         std::fs::remove_file(path).ok();
+    }
+
+    fn beside(path: &std::path::Path, suffix: &str) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    }
+
+    fn discard(path: &std::path::Path) {
+        for kept in kept_beside(path) {
+            std::fs::remove_file(kept).ok();
+        }
+        for suffix in [".bak", ".lock", ".tmp"] {
+            std::fs::remove_file(beside(path, suffix)).ok();
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_second_open_of_the_same_file_is_refused_and_the_first_keeps_its_sessions() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message("s-1", "First", "user", "hi", None)
+            .unwrap();
+        let second = Store::open(&path);
+        assert!(matches!(second, Err(StoreError::InUse)));
+        store
+            .append_message("s-1", "First", "assistant", "hello", None)
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.view("s-1").unwrap().unwrap().messages.len(), 2);
+        drop(reopened);
+        discard(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_left_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let path = scratch();
+        let original = r#"{"sessions":[{"id":"s-1","title":"Kept","created_at":1,"updated_at":1,"messages":[]}]}"#;
+        std::fs::write(&path, original).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let opened = Store::open(&path);
+        assert!(matches!(opened, Err(StoreError::Open(_))));
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(kept_beside(&path).is_empty());
+        assert!(!beside(&path, ".bak").exists());
+        assert!(!beside(&path, ".tmp").exists());
+        discard(&path);
+    }
+
+    #[test]
+    fn an_empty_file_loads_every_session_from_the_backup() {
+        let path = scratch();
+        let backup = r#"{"sessions":[{"id":"s-1","title":"One","created_at":1,"updated_at":1,"messages":[{"role":"user","text":"a"}]},{"id":"s-2","title":"Two","created_at":2,"updated_at":2,"messages":[]}]}"#;
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(beside(&path, ".bak"), backup).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(store.recovered());
+        assert_eq!(store.list(10).unwrap().len(), 2);
+        assert_eq!(store.view("s-1").unwrap().unwrap().messages.len(), 1);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_missing_file_loads_the_backup_left_by_an_interrupted_save() {
+        let path = scratch();
+        let backup = r#"{"sessions":[{"id":"s-1","title":"One","created_at":1,"updated_at":1,"messages":[]}]}"#;
+        std::fs::write(beside(&path, ".bak"), backup).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(store.recovered());
+        assert_eq!(store.list(10).unwrap()[0].id, "s-1");
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_save_keeps_the_previous_save_as_the_backup() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        assert!(!store.recovered());
+        store.create_session("s-1", "One", None).unwrap();
+        store.create_session("s-2", "Two", None).unwrap();
+        let backup = std::fs::read_to_string(beside(&path, ".bak")).unwrap();
+        assert!(backup.contains("s-1"));
+        assert!(!backup.contains("s-2"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("s-2"));
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_file_from_a_newer_version_is_read_but_never_overwritten() {
+        let path = scratch();
+        let newer = r#"{"version":99,"sessions":[{"id":"s-1","title":"Future","created_at":1,"updated_at":1,"messages":[]}]}"#;
+        std::fs::write(&path, newer).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.list(10).unwrap()[0].title, "Future");
+        assert!(matches!(
+            store.create_session("s-2", "", None),
+            Err(StoreError::TooNew(99))
+        ));
+        assert!(store.rename_session("s-1", "Past").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_saved_file_records_its_version() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "", None).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_list_and_can_be_restored() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message("s-1", "Kept", "user", "hi", None)
+            .unwrap();
+        store.create_session("s-2", "Other", None).unwrap();
+        store.delete("s-1").unwrap();
+        let listed: Vec<String> = store.list(10).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(listed, vec!["s-2".to_owned()]);
+        assert!(store.view("s-1").unwrap().is_none());
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(reopened.list(10).unwrap().len(), 1);
+        reopened.restore("s-1").unwrap();
+        assert_eq!(reopened.list(10).unwrap().len(), 2);
+        assert_eq!(reopened.view("s-1").unwrap().unwrap().messages.len(), 1);
+        assert!(reopened.restore("s-404").is_err());
+        drop(reopened);
+        discard(&path);
+    }
+
+    #[test]
+    fn sessions_deleted_more_than_thirty_days_ago_are_purged_on_open() {
+        let path = scratch();
+        let now = super::now();
+        let old = now - 31 * 24 * 60 * 60;
+        let recent = now - 24 * 60 * 60;
+        let file = format!(
+            r#"{{"sessions":[{{"id":"s-old","title":"Old","created_at":1,"updated_at":1,"deleted_at":{old},"messages":[]}},{{"id":"s-recent","title":"Recent","created_at":1,"updated_at":1,"deleted_at":{recent},"messages":[]}},{{"id":"s-live","title":"Live","created_at":1,"updated_at":1,"messages":[]}}]}}"#
+        );
+        std::fs::write(&path, file).unwrap();
+        let store = Store::open(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("s-old"));
+        assert!(saved.contains("s-recent"));
+        assert!(store.restore("s-old").is_err());
+        store.restore("s-recent").unwrap();
+        assert_eq!(store.list(10).unwrap().len(), 2);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn only_a_session_without_messages_adopts_a_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message("s-talked", "Talked", "user", "hi", None)
+            .unwrap();
+        assert!(!store.adopt_project("s-talked", "p-1").unwrap());
+        assert_eq!(store.view("s-talked").unwrap().unwrap().project, None);
+        drop(store);
+        discard(&path);
     }
 }

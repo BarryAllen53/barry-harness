@@ -387,6 +387,12 @@ pub async fn send_prompt(
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
     let prompt = validate_prompt(prompt)?;
+    if state.history().is_none() {
+        return Err(errors::invalid_request(
+            "The session store is unavailable. Restart the app and check the session file before continuing.",
+            "session",
+        ));
+    }
     let user_text = prompt.clone();
     let settings = state.settings();
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
@@ -430,6 +436,9 @@ pub async fn send_prompt(
         .catalog()
         .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
+    let context_limit = state
+        .catalog()
+        .context_limit(&settings.provider, &settings.model);
     let attachment_blocks = attachments::resolve(
         attachments,
         capabilities.vision_input && provider.kind() == bh_types::ProviderKind::Anthropic,
@@ -455,7 +464,12 @@ pub async fn send_prompt(
         title: user_text.chars().take(60).collect(),
     });
     if let Some(store) = &store {
-        store.record_user(&user_text);
+        store.record_user(&user_text).map_err(|error| {
+            errors::invalid_request(
+                &format!("The message could not be saved: {error}"),
+                "session",
+            )
+        })?;
     }
     let app = window.app_handle().clone();
     let renew = renewal(app.clone(), resolved.signed_in);
@@ -468,6 +482,7 @@ pub async fn send_prompt(
         };
         let mut run_context =
             crate::run_context::RunContext::root(guard.correlation_id().to_owned());
+        run_context.context_limit = context_limit;
         run_context.learning = learning.clone();
         if delegation_settings.trio.enabled
             && delegation_settings.trio.agents.enabled

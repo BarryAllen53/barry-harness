@@ -57,12 +57,15 @@ fn a_provider_override_keeps_the_tool_rule_of_the_model() {
     let provider = OpenAiProvider::new(&config).unwrap();
     assert!(provider.capabilities("gpt-4o").tools);
     assert!(provider.capabilities("glm-5.3").tools);
-    assert_eq!(provider.capabilities("gpt-4o").context_window, 200_000);
+    assert_eq!(
+        provider.capabilities("gpt-4o").context_window,
+        Some(200_000)
+    );
 }
 
 fn bh_openai_test_capabilities() -> bh_provider::ProviderCapabilities {
     let mut capabilities = crate::capabilities_for("gpt-4o");
-    capabilities.context_window = 200_000;
+    capabilities.context_window = Some(200_000);
     capabilities.tools = false;
     capabilities
 }

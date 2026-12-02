@@ -199,7 +199,7 @@ pub fn bind_project(
         .set_project(id, project.as_deref())
         .map_err(|error| match &error {
             StoreError::Query(_) => invalid("This conversation no longer exists. Open a new one."),
-            StoreError::Open(_) => store_error(&error),
+            StoreError::Open(_) | StoreError::InUse | StoreError::TooNew(_) => store_error(&error),
         })?;
     load(store, id)
 }

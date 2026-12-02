@@ -213,8 +213,11 @@ fn the_cloud_envelope_carries_the_model_and_the_project() {
 fn a_gemini_model_reports_tool_support_and_another_model_does_not() {
     assert!(capabilities_for("gemini-2.5-pro").tools);
     assert!(!capabilities_for("text-bison").tools);
-    assert_eq!(capabilities_for("gemini-2.5-pro").context_window, 1_000_000);
-    assert_eq!(capabilities_for("text-bison").context_window, 128_000);
+    assert_eq!(
+        capabilities_for("gemini-2.5-pro").context_window,
+        Some(1_000_000)
+    );
+    assert_eq!(capabilities_for("text-bison").context_window, None);
 }
 
 #[test]

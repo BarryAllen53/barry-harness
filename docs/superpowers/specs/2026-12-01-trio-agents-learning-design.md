@@ -1,108 +1,108 @@
-# Trio Faz 2 ve Faz 3 tasarımı
+# Trio Phase 2 and Phase 3 design
 
-Tarih: 2026-12-01
-Durum: Kullanıcı 2026-12-01 tarihinde tasarımı onayladı. Plan ve uygulama için ek ara onay beklenmeyecek.
-Uygulama durumu: 2026-12-01 tarihinde `trio-automation` dalında uygulandı; üç inceleme turundan sonra onaylandı. Kabul edilen sapmalar ve doğrulanmamış noktalar planın Execution record bölümündedir.
+Date: 2026-12-01
+Status: The user approved the design on 2026-12-01. No further intermediate approval is expected for the plan and the implementation.
+Implementation status: Implemented on the `trio-automation` branch on 2026-12-01; approved after three review rounds. Accepted deviations and unverified points are in the plan's Execution record section.
 
-## Amaç
+## Purpose
 
-Faz 2, router'ın seçtiği rolleri ayrı bağlamda çalışan gerçek model çağrılarına bağlar. Faz 3, tamamlanan işlerin ölçümlerini ve kullanıcı tarafından onaylanan proje notlarını sonraki işlerde kullanır. Mevcut Faz 1 davranışı ve faz onayları korunur.
+Phase 2 binds the roles the router selects to real model calls that run in a separate context. Phase 3 uses the measurements of completed work and the project notes the user approved in later work. The existing Phase 1 behaviour and the phase approvals are kept.
 
-## Seçilen yaklaşım
+## Chosen approach
 
-İki yaklaşım değerlendirildi:
+Two approaches were considered:
 
-1. Bütün alt ajanlar sohbetin seçili modelini kullanır. Ayrı model ayarı gerektirmez; rol bazında model seçilemez.
-2. Her rol için provider ve model seçilir. Ek ayar gerekir; araştırma ve inceleme farklı modellerle çalışabilir.
+1. Every subagent uses the chat's selected model. No separate model setting is needed; a model cannot be chosen per role.
+2. A provider and model are chosen for each role. Extra settings are needed; research and review can run on different models.
 
-Kullanıcı ikinci yaklaşımı seçti. Mevcut provider kayıtları, model listeleri ve kimlik bilgisi deposu kullanılır. Yeni provider bağlantı türü veya ikinci bir API anahtarı deposu eklenmez.
+The user chose the second approach. The existing provider records, model lists and credential store are used. No new provider connection type or second API key store is added.
 
-Kullanıcı, Suggest modunun mevcut izin modunu izlemesini seçti: Suggest yalnız akışı adlandırır; Ask normal araç onayı ister, Allow ayrıca delegasyon onayı istemez. Rol ataması veya Auto modu araç yetkisini yükseltmez.
+The user chose that Suggest mode follows the existing permission mode: Suggest only names the flow; Ask requests normal tool approval, and Allow does not request a separate delegation approval. A role assignment or Auto mode does not raise tool permissions.
 
-Kullanıcı proje şablonlarının ayrıntısını uygulayıcıya bıraktı. Tercihim proje iş akışı şablonlarıdır. Yeni proje iskeleti üretmek, mevcut projelerdeki Trio otomasyonu için gerekmiyor.
+The user left the details of project templates to the implementer. My preference is project workflow templates. Generating a new project skeleton is not needed for Trio automation in existing projects.
 
-Aşağıdaki çalışma sınırları ve öğrenme akışı tasarım onayına sunulan önerilerdir.
+The working limits and the learning flow below are the proposals submitted for design approval.
 
-## Faz 2: gerçek alt ajanlar
+## Phase 2: real subagents
 
-### Rol ve model ayarları
+### Role and model settings
 
-Extensions içindeki Trio kartına alt ajan anahtarı ve beş rolün model seçimi eklenir: araştırma, mimari, uygulama, inceleme ve test. Arayüz metinleri İngilizce kalır.
+A subagent switch and a model choice for the five roles are added to the Trio card under Extensions: research, architecture, implementation, review and test. Interface text stays in English.
 
-Her rol için mevcut provider listesi ve o provider'ın model listesi kullanılır. Atama yapılmayan rol sohbetin seçili provider ve modelini kullanır. Kullanıcı açık bir atama yaptıysa bağlantı veya kimlik bilgisi hatasında sessizce başka modele geçilmez. Hata ana ajana ve kullanıcıya bildirilir.
+Each role uses the existing provider list and that provider's model list. A role without an assignment uses the chat's selected provider and model. If the user made an explicit assignment, a connection or credential error does not silently switch to another model. The error is reported to the main agent and the user.
 
-Ayarlar serde varsayılanlarıyla eski config dosyalarını yükler. Provider anahtarları ve model adları saklanır; kimlik bilgileri Trio ayarlarına kopyalanmaz.
+Settings load old config files with serde defaults. Provider keys and model names are stored; credentials are not copied into the Trio settings.
 
-### Çalıştırma
+### Running
 
-Ana ajana rol ve görev özeti alan bir alt ajan aracı sunulur. Mevcut ajan döngüsü yeni bir `ProviderRequest` ve yeni mesaj listesiyle çalıştırılır. Üst sohbet geçmişi, gizli düşünce içeriği ve başka alt ajanların mesajları otomatik aktarılmaz.
+The main agent is offered a subagent tool that takes a role and a task summary. The existing agent loop runs with a new `ProviderRequest` and a new message list. The parent chat history, hidden reasoning content and other subagents' messages are not carried over automatically.
 
-Alt ajan kendi görevi, proje yolu, rol talimatı ve seçilen skill adlarıyla başlar. Koleksiyonda ilgili role ait ajan tanımı bulunursa güvenli biçimde skill dizini içinden okunur. Tanım yoksa sabit rol talimatı kullanılır. Ajan tanımı araç yetkisi, provider veya çalışma bütçesini değiştiremez.
+A subagent starts with its own task, the project path, the role instruction and the selected skill names. If the collection has an agent definition for the role, it is read safely from inside the skill directory. Without a definition the fixed role instruction is used. An agent definition cannot change tool permissions, the provider or the working budget.
 
-İlk uygulamada alt ajan çağrısı sonucunu bekleyen bir araç çağrısıdır. Çalışma mevcut Tasks görünümünde izlenir ve durdurulabilir. Ana model sonuç gelmeden aynı araç çağrısına devam etmez. Ayrı işletim sistemi süreci veya yeni bir sunucu açılmaz. Uygulama genelinde aynı anda en fazla dört alt ajan çalışır; üst sınır mevcut sohbet tasarımıyla korunur.
+In the first implementation a subagent call is a tool call that waits for its result. The run is followed in the existing Tasks view and can be stopped. The main model does not continue the same tool call before the result arrives. No separate operating system process or new server is started. At most four subagents run at the same time across the app; the cap is kept as in the existing chat design.
 
-Alt ajan raporu ana ajana araç sonucu olarak döner. Raporun başarı, hata ve iptal durumları ayrılır. Rapor doğrulanmış kanıt yerine geçirilmez; ana ajan sonuçları ve dosya değişikliklerini kontrol eder.
+The subagent report returns to the main agent as a tool result. The report's success, error and cancellation states are kept apart. The report does not stand in for verified evidence; the main agent checks results and file changes.
 
-Her çalışma kendi kimliğini, üst çalışma kimliğini, mesaj listesini, iptal token'ını ve etkinlik akışını taşır. Bu çalışma bağlamı mevcut ajan döngüsüne verilir; ikinci bir araç çalıştırma döngüsü yazılmaz. Böylece eski sohbet tasarımının çalışma kimliği önkoşulu karşılanır.
+Each run carries its own id, parent run id, message list, cancel token and activity stream. This run context is passed to the existing agent loop; no second tool execution loop is written. This meets the run identity prerequisite of the earlier chat design.
 
-Alt ajanların ayrıntılı model mesajları ana modelin sohbet geçmişine eklenmez. Kullanıcı, üst ajanın delegasyon etkinliği altında alt ajanın ilerlemesini ve onay kartlarını görür. Tasks çıktısı rol ve son raporu da gösterir. Her alt ajanın onay kimliğine çalışma kimliği eklenir. Provider'ın kendi araç çağrı kimliği değiştirilmez. Böylece aynı provider çağrı kimliğini üretse bile üst ajan ve alt ajan onayları çakışmaz. Yeni etkinlik alanları eski kayıtlar için serde varsayılanlarıyla yüklenir.
+The subagents' detailed model messages are not added to the main model's chat history. The user sees the subagent's progress and approval cards under the parent agent's delegation activity. The Tasks output also shows the role and the final report. Each subagent's approval id carries the run id. The provider's own tool call id is not changed. So even when the same provider produces the same call id, parent and subagent approvals do not collide. New activity fields load with serde defaults for old records.
 
-Alt ajan kendi, üst ajanın veya başka alt ajanların görev kayıtlarını ve arka plan işlerini okuyamaz ve durduramaz. İlk uygulamada task yönetimi araçları alt ajanlara sunulmaz ve zorlanan çağrılar da reddedilir. Shell komutları alt ajandan bağımsız arka plan işine dönüştürülmez; alt ajanın süre ve iptal sınırları içinde ön planda izlenir. Böylece test komutu çalışabilir ve çıktısı kaybolmaz.
+A subagent cannot read or stop its own, the parent's or other subagents' task records and background jobs. In the first implementation task management tools are not offered to subagents, and forced calls are refused. Shell commands are not turned into background jobs independent of the subagent; they are followed in the foreground within the subagent's time and cancellation limits. So a test command can run and its output is not lost.
 
-### Yetki ve sınırlar
+### Permissions and limits
 
-- Alt ajan üst ajanın proje sınırını, izin modunu ve iptalini devralır. Daha geniş izin isteyemez.
-- Araştırma, mimari ve inceleme rolleri yalnız dosya okuma, listeleme, arama ve skill okuma araçlarını kullanır. Shell, yazma ve MCP araçları bu rollere verilmez. Kısıt yalnız araç şemasında değil, araç çalıştırma katmanında da denetlenir.
-- Uygulama ve test rolleri mevcut izin/onay mekanizmasını kullanır. Yeni bir otomatik izin yolu eklenmez.
-- Alt ajan başka alt ajan başlatamaz. İç içe çağrı derinliği birdir.
-- Bir üst turn en fazla altı alt ajan çağrısı başlatır. Her alt ajan en fazla sekiz model turu, on altı araç çağrısı ve 180 saniye etkin çalışma süresi kullanır. İnsan onayı beklenen süre bu sayaca katılmaz. Provider yanıtı ve araç çalışma süresi sayaca katılır.
-- Üst turn ve alt ajanların toplam araç çağrısı bütçesi mevcut 100 çağrı sınırını aşmaz. Alt ajanlar birlikte en fazla 64 araç çağrısı kullanabilir; ana ajanın bütçesini tek başlarına tüketemezler. Alt ajan çıktısı modelin desteklediği sınır ile 8192 token'ın küçüğünü kullanır.
-- Mevcut Tasks kapasitesi doluysa yeni çalışma hata döner; çalışan iş iptal edilerek yer açılmaz.
-- Trio veya alt ajan anahtarı kapalıysa alt ajan aracı sunulmaz ve çağrı zorlanırsa çalıştırılmaz.
+- A subagent inherits the parent's project boundary, permission mode and cancellation. It cannot request wider permissions.
+- The research, architecture and review roles use only the file read, list, search and skill read tools. Shell, write and MCP tools are not given to these roles. The restriction is enforced in the tool execution layer, not only in the tool schema.
+- The implementation and test roles use the existing permission/approval mechanism. No new automatic permission path is added.
+- A subagent cannot start another subagent. Nesting depth is one.
+- A parent turn starts at most six subagent calls. Each subagent uses at most eight model turns, sixteen tool calls and 180 seconds of active working time. Time spent waiting for human approval does not count. Provider response and tool execution time count.
+- The total tool call budget of the parent turn and its subagents does not exceed the existing 100-call limit. Subagents together can use at most 64 tool calls; they cannot exhaust the main agent's budget by themselves. Subagent output uses the smaller of the model's supported limit and 8192 tokens.
+- If the existing Tasks capacity is full, a new run returns an error; no running work is cancelled to make room.
+- If the Trio or subagent switch is off, the subagent tool is not offered, and a forced call is not run.
 
-Faz onayı yalnız kullanıcının ana sohbet mesajından alınır. Alt ajan raporu veya alt ajanın yazdığı bir metin faz onayı sayılmaz. Mevcut proje içi faz dosyaları güvenlik sınırı değildir; proje yazma yetkisi olan bir süreç bunları değiştirebilir.
+Phase approval is taken only from the user's main chat message. A subagent report or text a subagent wrote does not count as phase approval. The existing in-project phase files are not a security boundary; a process with project write access can change them.
 
-## Faz 3: proje öğrenmeleri ve ölçümler
+## Phase 3: project learnings and measurements
 
-### Veri sınırı
+### Data boundary
 
-Trio kartında ayrı bir öğrenme ve ölçüm anahtarı bulunur. Varsayılanı açıktır; Trio ana anahtarı kapalıysa çalışmaz. Kullanıcı bu anahtarı kapattığında kayıtları silmeden öğrenme ve ölçüm toplamayı durdurabilir.
+The Trio card has a separate learning and measurement switch. It is on by default; it does not run while the Trio master switch is off. When the user turns this switch off, learning and measurement collection stops without deleting records.
 
-Veriler yalnız açık projenin `.barry/trio` dizininde tutulur. Global skill dosyaları, `AGENTS.md` ve kullanıcı hesabındaki talimatlar değiştirilmez. Yeni bir eğitim veya embedding servisi kullanılmaz.
+Data is kept only in the open project's `.barry/trio` directory. Global skill files, `AGENTS.md` and instructions in the user's account are not changed. No new training or embedding service is used.
 
-Ölçümler model çağrısı, araç çağrısı, süre, raporlanan token kullanımı ve çalışma sonucunu içerir. Provider bir kullanım alanını bildirmiyorsa alan bilinmiyor olarak saklanır; sıfır veya tahmin edilmiş ücret yazılmaz. Alt ajan kullanımı ayrı saklanır. Bir toplam gösterilirse aynı kullanım iki kez sayılmaz. Sohbetin context göstergesi son ana model isteğini gösterir; alt ajan token'ları bu göstergeye eklenmez.
+Measurements include model calls, tool calls, duration, reported token usage and the run outcome. If the provider does not report a usage field, the field is stored as unknown; no zero or estimated cost is written. Subagent usage is stored separately. If a total is shown, the same usage is not counted twice. The chat's context meter shows the latest main model request; subagent tokens are not added to it.
 
-Kod değişikliği ölçümleri mevcut git çalışma ağacının önceki ve sonraki durumuna dayanabilir. Bunlar çalışma ağacı farkı olarak adlandırılır; başka süreçlerin değişiklikleri alt ajanın kazancı gibi sunulmaz. Baseline olmadan tasarruf yüzdesi veya ponytail kazancı hesaplanmaz.
+Code change measurements can rely on the state of the existing git working tree before and after. They are named working tree differences; changes by other processes are not presented as the subagent's gain. Without a baseline no savings percentage or ponytail gain is calculated.
 
-### Öğrenme akışı
+### Learning flow
 
-Başarılı doğrulamadan sonra ana ajan, kurulu GSD öğrenme skill'i varsa onu kullanarak kısa öğrenme önerileri çıkarabilir. Kurulu değilse mevcut rol talimatıyla aynı kayıt biçimini üretir. Skill adı registry'den doğrulanır; olmayan bir skill adı uydurulmaz.
+After a successful verification the main agent can extract short learning suggestions, using the installed GSD learning skill if it is present. If it is not installed, it produces the same record format with the existing role instruction. The skill name is verified against the registry; a skill name that does not exist is not invented.
 
-Öneri; kısa bir proje kuralı, ilgili faz ve dayandığı kanıt referansından oluşur. Ham sohbet dökümü, araç çıktıları, kimlik bilgileri ve dosya içerikleri otomatik öğrenme kaydına kopyalanmaz. Kaydedilecek metin kullanıcıya gösterilir.
+A suggestion consists of a short project rule, the related phase and the evidence reference it rests on. Raw chat transcripts, tool output, credentials and file contents are not copied into a learning record automatically. The text to be saved is shown to the user.
 
-Yeni öneriler beklemede kalır. Kullanıcı Trio kartından kabul eder veya reddeder. Yalnız kabul edilen kayıtlar sonraki işlerde proje önerisi olarak kullanılır. Faz onayı, kullanıcıya gösterilmemiş öğrenme önerisini kabul etmiş sayılmaz.
+New suggestions stay pending. The user accepts or rejects them from the Trio card. Only accepted records are used as project suggestions in later work. A phase approval does not count as accepting a learning suggestion that was not shown to the user.
 
-Öneriler proje kuralı veya iş akışı şablonu olabilir. İş akışı şablonu, görev türü ve fazla ilişkilendirilmiş kısa bir kontrol listesidir. En fazla sekiz adım içerir; toplam metin sınırı yine 500 karakterdir. Kullanıcı şablonu kabul etmeden sonraki işlerde kullanılmaz. Şablonlar yeni proje dosyaları oluşturmaz ve shell komutu çalıştırmaz.
+Suggestions can be a project rule or a workflow template. A workflow template is a short checklist tied to a task kind and a phase. It has at most eight steps; the total text limit is still 500 characters. A template is not used in later work until the user accepts it. Templates do not create new project files and do not run shell commands.
 
-Proje kuralları ve iş akışı şablonları görev türüne ve fazına göre seçilir. Yalnız ana ajanın prompt'una, veri olarak sınırlandırılmış bir segmentte eklenir. Ana ajan ilgili noktaları alt ajanın görev özetine aktarabilir. Modelden otomatik komut çalıştırması veya izinleri değiştirmesi istenmez. En fazla üç kayıt, toplam 1200 karakter gönderilir.
+Project rules and workflow templates are selected by task kind and phase. They are added only to the main agent's prompt, in a segment bounded as data. The main agent can pass the relevant points into a subagent's task summary. The model is not asked to run commands automatically or to change permissions. At most three records, 1200 characters in total, are sent.
 
-En fazla 100 çalışma özeti ve 100 öğrenme kaydı saklanır. Her öneri metni en fazla 500 karakterdir. Yinelenen öneriler birleştirilir. Bozuk kayıt veya yazma hatası sohbeti durdurmaz; hata görünür olur ve mevcut dosya sessizce boş bir dosyayla değiştirilmez.
+At most 100 run summaries and 100 learning records are kept. Each suggestion text is at most 500 characters. Duplicate suggestions are merged. A corrupt record or a write failure does not stop the chat; the error is visible and the existing file is not silently replaced with an empty one.
 
-Trio kapalıyken otomatik öğrenme çıkarımı, metrik yazımı ve öneri enjeksiyonu yapılmaz. Öğrenme anahtarı kapalıyken mevcut kayıtlar silinmez; yeni öneri ve otomatik bağlam eklenmez.
+While Trio is off, no automatic learning extraction, metric writing or suggestion injection happens. While the learning switch is off, existing records are not deleted; no new suggestions or automatic context are added.
 
-## Kabul koşulları
+## Acceptance criteria
 
-- Farklı rollere atanmış iki sahte provider ile doğru modelin çağrıldığı ve geçmişin taşınmadığı test edilir.
-- Alt ajan gerçek provider arayüzünü ve mevcut araç döngüsünü kullanır; yalnız rol metni eklenerek uygulanmış sayılmaz.
-- Salt okunur rolün yazma, shell, MCP ve alt ajan çağrıları zorlanarak engellendiği test edilir.
-- Kullanıcı onayı, iptal, süre aşımı, dolu Tasks kapasitesi ve toplam çağrı bütçesi test edilir.
-- Alt ajan hatası ana turn'ü düşürmez. Kullanıcı iptali çalışan alt ajana ulaşır.
-- Eski config yükleme ve rol atamalarının kaydetme/yükleme testleri geçer.
-- Öğrenme kayıtlarının proje dışına çıkmadığı, bekleyen kayıtların prompt'a girmediği ve kabul edilenlerin bütçe içinde seçildiği test edilir.
-- Bozuk kayıt, eşzamanlı yazma, bilinmeyen kullanım ve yinelenen öneri testleri geçer.
-- Trio kapalıyken önceki prompt ve dosya yan etkileri değişmez.
-- Workspace testleri, fmt, uyarısız clippy ve üretim frontend derlemesi geçer. Yeni akış bağımsız incelemeden geçer.
+- With two fake providers assigned to different roles, a test shows the right model is called and history is not carried over.
+- A subagent uses the real provider interface and the existing tool loop; adding role text alone does not count as implemented.
+- A test shows that forced write, shell, MCP and subagent calls of a read-only role are blocked.
+- User approval, cancellation, timeout, full Tasks capacity and the total call budget are tested.
+- A subagent failure does not bring down the main turn. A user cancellation reaches a running subagent.
+- Old config loading and role assignment save/load tests pass.
+- Tests show learning records do not leave the project, pending records do not enter the prompt and accepted ones are selected within the budget.
+- Corrupt record, concurrent write, unknown usage and duplicate suggestion tests pass.
+- While Trio is off, the previous prompt and file side effects do not change.
+- Workspace tests, fmt, warning-free clippy and the production frontend build pass. The new flow passes an independent review.
 
-## Kapsam dışında
+## Out of scope
 
-Ayrı ajan sunucusu, çok seviyeli ajan ağacı, rol başına yeni kimlik bilgisi deposu, global otomatik skill düzenleme, model eğitimi ve ölçülmemiş maliyet tasarrufu iddiaları bu fazlara eklenmez.
+A separate agent server, a multi-level agent tree, a new credential store per role, automatic global skill editing, model training and unmeasured cost savings claims are not added in these phases.

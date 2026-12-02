@@ -5,7 +5,9 @@ use bh_provider::{
 };
 use bh_types::{
     ContentBlock, JsonText, StopReason, TextBlock, ToolCallId, ToolUseBlock, Usage,
-    ipc::{CloseReason, CompletedBlock, RequestUsage, StreamFrame, UiEvent},
+    ipc::{
+        CloseReason, CompletedBlock, ContextLimit, LimitSource, RequestUsage, StreamFrame, UiEvent,
+    },
 };
 use futures_util::StreamExt;
 use tokio::time::{Instant, sleep_until};
@@ -34,6 +36,7 @@ pub struct TurnRun {
 struct BlockCollector {
     done: BTreeMap<u32, ContentBlock>,
     partial_text: BTreeMap<u32, String>,
+    partial_reasoning: BTreeMap<u32, String>,
     started_calls: Vec<(u32, ToolCallId, String)>,
     malformed: Vec<ToolCallId>,
     usage: Option<Usage>,
@@ -45,6 +48,12 @@ impl BlockCollector {
             ProviderEvent::TextDelta { index, text } => {
                 self.partial_text.entry(*index).or_default().push_str(text);
             }
+            ProviderEvent::ReasoningSummaryDelta { index, text } => {
+                self.partial_reasoning
+                    .entry(*index)
+                    .or_default()
+                    .push_str(text);
+            }
             ProviderEvent::BlockStart {
                 index,
                 kind: BlockKind::ToolUse { call_id, name },
@@ -53,7 +62,14 @@ impl BlockCollector {
                 .push((*index, call_id.clone(), name.clone())),
             ProviderEvent::BlockDone { index, block } => {
                 self.partial_text.remove(index);
-                self.done.insert(*index, block.clone());
+                let mut block = block.clone();
+                if let ContentBlock::Reasoning(reasoning) = &mut block {
+                    let streamed = self.partial_reasoning.remove(index);
+                    if reasoning.summary.as_ref().is_none_or(String::is_empty) {
+                        reasoning.summary = streamed;
+                    }
+                }
+                self.done.insert(*index, block);
             }
             ProviderEvent::UsageUpdate { usage } => self.usage = Some(*usage),
             _ => {}
@@ -131,7 +147,10 @@ pub async fn drive(
 ) -> TurnRun {
     let started = std::time::Instant::now();
     let mut collector = BlockCollector::default();
-    let context_window = u32::try_from(provider.capabilities(&request.model).context_window).ok();
+    let context_window = provider
+        .capabilities(&request.model)
+        .context_window
+        .and_then(|value| u32::try_from(value).ok());
     let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
         Ok(events) => {
             tracing::info!(
@@ -171,7 +190,10 @@ pub async fn drive(
     if usage.is_some() || context_window.is_some() {
         let frame = StreamFrame::Usage(RequestUsage {
             usage,
-            context_window,
+            context: Some(ContextLimit {
+                tokens: context_window,
+                source: LimitSource::Assumed,
+            }),
         });
         if let Err(error) = sink.send(frame) {
             tracing::warn!(correlation_id, %error, "the usage frame could not be delivered");
@@ -337,7 +359,7 @@ mod tests {
 
         fn capabilities(&self, _model: &str) -> ProviderCapabilities {
             ProviderCapabilities {
-                context_window: 1,
+                context_window: Some(1),
                 max_output_tokens: 1,
                 efforts: Vec::new(),
                 reasoning_display: Vec::new(),
@@ -484,7 +506,7 @@ mod tests {
 
         fn capabilities(&self, _model: &str) -> ProviderCapabilities {
             ProviderCapabilities {
-                context_window: 1_000_000,
+                context_window: Some(1_000_000),
                 max_output_tokens: 1,
                 efforts: Vec::new(),
                 reasoning_display: Vec::new(),
@@ -561,6 +583,9 @@ mod tests {
             })
             .expect("the turn reports its usage");
         assert_eq!(reported.usage.map(|usage| usage.total_input()), Some(120));
-        assert_eq!(reported.context_window, Some(1_000_000));
+        assert_eq!(
+            reported.context.and_then(|context| context.tokens),
+            Some(1_000_000)
+        );
     }
 }
