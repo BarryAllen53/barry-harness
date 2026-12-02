@@ -89,13 +89,17 @@ mod tests {
             self.0.lock().unwrap().len()
         }
 
-        pub(super) fn approvals(&self) -> usize {
+        pub(super) fn events(&self) -> Vec<UiEvent> {
             self.0
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|frame| matches!(frame, StreamFrame::Approval { .. }))
-                .count()
+                .filter_map(|frame| match frame {
+                    StreamFrame::Batch { events } => Some(events.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
         }
 
         pub(super) fn tool_results(&self) -> Vec<(String, bool)> {

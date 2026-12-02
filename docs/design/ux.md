@@ -301,7 +301,9 @@ Focus indicator: 3 px `--color-focus` outline with a 2 px offset on every focusa
 | Focus inspector | Ctrl+4 | Focuses the active inspector tab |
 | Focus terminal pane | Ctrl+5 | Opens it if closed |
 | Next region, previous region | F6, Shift+F6 | Cycles: sidebar, conversation, composer, inspector, terminal, footer |
-| Toggle projects sidebar | Ctrl+B | Focus stays or moves to the toggle's logical target |
+| Toggle projects sidebar | Ctrl+B | Focus stays or moves to the toggle's logical target. Shipped for the session rail |
+| Skills | Ctrl+K | Opens the Skills screen. Shipped before the command palette exists, which will take Ctrl+K over and list Skills as a command |
+| Subagents | Ctrl+Shift+A | Toggles the subagents popover in the header. Escape closes it and returns focus to its button |
 | Toggle inspector | Ctrl+I | |
 | Toggle terminal pane | Ctrl+J | |
 | Open media gallery | Ctrl+M | |
@@ -347,6 +349,7 @@ Enter is ignored while an IME composition is active (`isComposing`).
 | Ctrl+J | Downloads page in browsers. Not present in Tauri. | Keep |
 | Ctrl+I | Italic in rich editors. The composer is plain text. | Keep |
 | Ctrl+B | Bold. Plain text. | Keep |
+| Ctrl+Shift+A | Chrome tab search. Not present in Tauri. Letter added to Ctrl+Shift, so no layout switching. | Keep, test case KB-01 |
 | Ctrl+M | Narrator and NVDA do not bind it by default. | Keep, test case KB-01 |
 | Ctrl+N, Ctrl+O | Browser new window and open. Intercepted in the app. | Keep |
 | Ctrl+, | None | Keep |
@@ -356,6 +359,8 @@ Enter is ignored while an IME composition is active (`isComposing`).
 | F1 | Help in Windows apps. Intercepted. | Keep |
 | Alt+Up, Alt+Down | Browser back is Alt+Left. | Keep, test case KB-01 |
 | Ctrl+1 to Ctrl+5 | Tab switching in browsers. No tabs in the app. | Keep |
+
+Ctrl+S is deliberately unbound, because it would be read as save by both Skills and Settings. Letters are matched by physical key code so Turkish and other layouts behave the same, Ctrl+Alt is never accepted, and nothing fires while an input method is composing. The desktop menu owns Ctrl+N and Ctrl+, while the window handler owns the rest, so each shortcut runs once.
 
 Test case KB-01 in section 10 runs every shortcut under NVDA, JAWS and Narrator in both focus mode and browse or scan mode to confirm that the app receives it and the screen reader does not intercept it.
 

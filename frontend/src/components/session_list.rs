@@ -2,6 +2,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     ipc,
+    logic::session_title::title_for,
     router::{Route, navigate},
 };
 
@@ -26,14 +27,18 @@ fn save(
 
 #[component]
 fn SessionRow(
-    session: ipc::SessionSummary,
+    id: String,
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     route: RwSignal<Route>,
 ) -> impl IntoView {
-    let id = StoredValue::new(session.id);
-    let title = StoredValue::new(session.title.clone());
+    let id = StoredValue::new(id);
+    let title = Memo::new(move |_| {
+        sessions
+            .with(|list| title_for(list, &id.get_value()))
+            .unwrap_or_default()
+    });
     let editing = RwSignal::new(false);
-    let draft = RwSignal::new(session.title);
+    let draft = RwSignal::new(String::new());
     view! {
         <li class="session-item">
             <Show
@@ -45,14 +50,14 @@ fn SessionRow(
                         class:active=move || matches!(route.get(), Route::Conversation(ref current) if *current == id.get_value())
                         on:click=move |_| navigate(route, Route::Conversation(id.get_value()))
                     >
-                        <span class="session-title">{title.get_value()}</span>
+                        <span class="session-title">{move || title.get()}</span>
                     </button>
                     <button
                         type="button"
                         class="session-rename-open"
-                        aria-label=format!("Rename session {}", title.get_value())
+                        aria-label=move || format!("Rename session {}", title.get())
                         on:click=move |_| {
-                            draft.set(title.get_value());
+                            draft.set(title.get_untracked());
                             editing.set(true);
                         }
                     >
@@ -61,7 +66,7 @@ fn SessionRow(
                     <button
                         type="button"
                         class="session-remove"
-                        aria-label=format!("Delete session {}", title.get_value())
+                        aria-label=move || format!("Delete session {}", title.get())
                         on:click=move |_| {
                             let remove = id.get_value();
                             spawn_local(async move {
@@ -153,7 +158,13 @@ pub fn SessionRail(
     };
     view! {
         <aside class="session-rail" aria-label="Sessions">
-            <button type="button" class="button rail-new" on:click=new_session>
+            <button
+                type="button"
+                class="button rail-new"
+                aria-keyshortcuts="Control+N"
+                title="New session (Ctrl+N)"
+                on:click=new_session
+            >
                 "New session"
             </button>
             {move || session_error.get().map(|message| view! {
@@ -161,7 +172,7 @@ pub fn SessionRail(
             })}
             <ul class="session-list">
                 <For each=move || sessions.get() key=|session| session.id.clone() let:session>
-                    <SessionRow session=session sessions=sessions route=route />
+                    <SessionRow id=session.id sessions=sessions route=route />
                 </For>
             </ul>
             <button type="button" class="button button-quiet" aria-expanded=move || show_deleted.get().to_string()

@@ -23,15 +23,14 @@ use crate::{
     titles,
 };
 
-pub const PROMPT_MAX_CHARS: usize = 200_000;
 const PROJECT_NAME_MAX: usize = 120;
 const PROJECT_PATH_MAX: usize = 400;
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. When making several changes to one file, use multi_edit.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading or listing files through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir and glob. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. When making several changes to one file, use multi_edit.";
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
-const GRAPH_GUIDANCE: &str = "Use the automatically supplied Graphify query result to guide project investigation. Graph results can be incomplete or stale: verify relevant source files before editing. When more graph detail is needed, use graphify query, explain, path, or god-nodes through run_shell.";
+const GRAPH_GUIDANCE: &str = "A Graphify query result may be supplied automatically for this project. Treat it as a starting map, not the answer: graph results can be incomplete or stale, so verify relevant source files before editing. Run your own targeted graphify query, explain, path or god-nodes command through run_shell when you need more detail or the supplied result does not cover the task.";
 
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
@@ -42,7 +41,6 @@ pub struct AppState {
     conversations: Conversations,
     approvals: Approvals,
     tasks: std::sync::Arc<crate::tasks::Registry>,
-    child_slots: crate::run_context::ChildSlots,
     todos: crate::todos::Todos,
     extensions: std::sync::Arc<bh_ext::Extensions>,
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
@@ -65,7 +63,6 @@ impl AppState {
             conversations: Conversations::default(),
             approvals: Approvals::default(),
             tasks: std::sync::Arc::new(crate::tasks::Registry::from_environment()),
-            child_slots: crate::run_context::ChildSlots::default(),
             todos: crate::todos::Todos::from_environment(),
             extensions: std::sync::Arc::new(bh_ext::Extensions::from_environment()),
             pending: tokio::sync::Mutex::new(None),
@@ -513,16 +510,17 @@ pub async fn send_prompt(
         let mut request = request;
         if permission != PermissionMode::Deny
             && let Some(root) = project.as_deref()
-        {
-            let graph_context = crate::graphify::required_context(
+            && let Some(text) = crate::graphify::required_context(
                 root,
+                Some(&session),
                 &user_text,
                 &ticket.cancel,
                 managed.settings().graphify_auto,
             )
-            .await;
+            .await
+        {
             request.system.segments.push(SystemSegment {
-                text: graph_context,
+                text,
                 stability: Stability::Session,
             });
         }
@@ -581,7 +579,6 @@ pub async fn send_prompt(
             run_context.delegates = Some(Arc::new(crate::subagents::Runtime {
                 settings: delegation_settings,
                 resolve,
-                slots: managed.child_slots.clone(),
                 learning: learning.clone(),
             }));
         }
@@ -701,12 +698,6 @@ fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {
             "validation",
         ));
     }
-    if prompt.chars().count() > PROMPT_MAX_CHARS {
-        return Err(errors::invalid_request(
-            "The message is longer than 200,000 characters. Shorten it, then send again.",
-            "validation",
-        ));
-    }
     Ok(prompt)
 }
 
@@ -765,6 +756,21 @@ mod tests {
                 .iter()
                 .all(|segment| !segment.text.contains(NARRATION))
         );
+    }
+
+    #[test]
+    fn tool_guidance_requires_graphify_first_and_targeted_batched_reads() {
+        assert!(TOOL_GUIDANCE.contains("graphify-out/graph.json"));
+        assert!(TOOL_GUIDANCE.contains(
+            "run at least one targeted graphify query, explain or path command through run_shell"
+        ));
+        assert!(TOOL_GUIDANCE.contains("before your first read_file, grep or glob"));
+        assert!(TOOL_GUIDANCE.contains("(loc=L...)"));
+        assert!(TOOL_GUIDANCE.contains("offset and limit"));
+        assert!(TOOL_GUIDANCE.contains("never repeat a read"));
+        assert!(TOOL_GUIDANCE.contains("ONE response"));
+        assert!(TOOL_GUIDANCE.contains("unrelated to the task"));
+        assert!(!TOOL_GUIDANCE.contains("at most"));
     }
 
     #[test]

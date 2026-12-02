@@ -42,6 +42,7 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
         )
     })?;
     note_read(context.session, &path, &text);
+    crate::cache::invalidate(&path);
     Ok(format!("wrote {} bytes to {name}", text.len()))
 }
 
@@ -172,6 +173,7 @@ fn store_edit(
         )
     })?;
     note_read(context.session, path, edited);
+    crate::cache::invalidate(path);
     Ok(())
 }
 

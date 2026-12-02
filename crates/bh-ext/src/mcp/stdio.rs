@@ -42,7 +42,7 @@ impl Stdio {
         let path = std::env::var_os("PATH");
         let (program, leading) = program_and_leading_args(&spec.command, path.as_deref());
         let mut command = Command::new(&program);
-        command
+        bh_process::quiet(&mut command)
             .args(&leading)
             .args(&spec.args)
             .stdin(ProcessStdio::piped())
@@ -245,9 +245,30 @@ impl Stdio {
 impl Drop for Stdio {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
+        kill_process_tree(self.child.id());
         let _ = self.child.start_kill();
     }
 }
+
+#[cfg(windows)]
+fn kill_process_tree(id: Option<u32>) {
+    let Some(id) = id else {
+        return;
+    };
+    let mut command = std::process::Command::new("taskkill");
+    command
+        .args(["/PID", &id.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    bh_process::quiet_std(&mut command);
+    if let Err(error) = command.spawn() {
+        tracing::warn!(%error, id, "the server process tree could not be stopped");
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_process_tree(_id: Option<u32>) {}
 
 #[cfg(windows)]
 fn program_and_leading_args(

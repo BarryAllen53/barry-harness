@@ -216,6 +216,7 @@ dependencies = [
 name = "bh-antigravity"
 version = "0.3.0"
 dependencies = [
+ "bh-process",
  "bh-provider",
  "bh-types",
  "futures-util",
@@ -240,6 +241,7 @@ dependencies = [
  "bh-ext",
  "bh-gemini",
  "bh-openai",
+ "bh-process",
  "bh-provider",
  "bh-router",
  "bh-store",
@@ -318,6 +320,7 @@ dependencies = [
 name = "bh-ext"
 version = "0.3.0"
 dependencies = [
+ "bh-process",
  "bh-provider",
  "bh-types",
  "reqwest",
@@ -372,6 +375,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bh-process"
+version = "0.3.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "bh-provider"
 version = "0.3.0"
 dependencies = [
@@ -409,6 +419,7 @@ dependencies = [
 name = "bh-tools"
 version = "0.3.0"
 dependencies = [
+ "bh-process",
  "bh-types",
  "globset",
  "regex",

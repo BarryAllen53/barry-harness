@@ -109,6 +109,7 @@ pub fn session_delete(
     let store = open(&state)?;
     let sessions = delete(&store, &id)?;
     crate::context_compaction::forget_summary(&id);
+    crate::graphify::forget_session(&id);
     Ok(sessions)
 }
 
@@ -264,24 +265,13 @@ fn envelope(code: ErrorCode, message: impl Into<String>) -> ErrorEnvelope {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
     use bh_config::{ProjectEntry, Settings};
     use bh_store::Store;
 
     use super::{ProjectContext, adopt, bind_project, create, delete, list, load, turn_project};
 
-    fn scratch() -> PathBuf {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "bh-sessions-test-{}-{}.json",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        std::env::temp_dir().join(name)
+    fn scratch() -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new("bh-sessions-test")
     }
 
     fn settings_with_project(folder: &std::path::Path) -> Settings {
@@ -305,7 +295,6 @@ mod tests {
         assert_eq!(loaded.id, created.id);
         assert!(loaded.messages.is_empty());
         assert_eq!(loaded.project.as_deref(), Some("p-1"));
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -319,7 +308,6 @@ mod tests {
         }
         assert_eq!(list(&store, u32::MAX).unwrap().len(), 201);
         drop(store);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -336,7 +324,6 @@ mod tests {
         let third = create(&store, &settings, Some("p-1")).unwrap();
         assert_ne!(third.id, first.id);
         assert_eq!(list(&store, 10).unwrap().len(), 2);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -345,7 +332,6 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let error = load(&store, "s-missing").unwrap_err();
         assert!(error.message.contains("no longer exists"));
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -356,7 +342,6 @@ mod tests {
         let settings = settings_with_project(&folder);
         let created = create(&store, &settings, None).unwrap();
         assert!(bind_project(&store, &settings, &created.id, Some("nope")).is_err());
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -369,7 +354,6 @@ mod tests {
         assert_eq!(list(&store, 10).unwrap().len(), 1);
         let remaining = delete(&store, &created.id).unwrap();
         assert_eq!(remaining, Vec::new());
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -386,7 +370,6 @@ mod tests {
             store.view("s-1").unwrap().unwrap().project.as_deref(),
             Some("p-1")
         );
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -405,7 +388,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(load(&store, &created.id).unwrap().title, "Fix the parser");
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -422,7 +404,6 @@ mod tests {
             ProjectContext::Absent
         );
         assert_eq!(load(&store, &created.id).unwrap().project, None);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -446,7 +427,6 @@ mod tests {
             store.view("s-1").unwrap().unwrap().project.as_deref(),
             Some("p-1")
         );
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -461,7 +441,6 @@ mod tests {
         settings.active_project = Some("p-1".to_owned());
         adopt(&store, &settings, "s-1");
         assert_eq!(load(&store, "s-1").unwrap().project.as_deref(), Some("p-1"));
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -475,7 +454,6 @@ mod tests {
             ProjectContext::Unreadable(entry) => assert_eq!(entry.name, "Project one"),
             other => panic!("expected an unreadable project, got {other:?}"),
         }
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -501,6 +479,5 @@ mod tests {
         let root = turn_project(&store, &settings, "s-1").root().unwrap();
         assert_eq!(root, first);
         std::fs::remove_dir_all(second).ok();
-        std::fs::remove_file(path).ok();
     }
 }

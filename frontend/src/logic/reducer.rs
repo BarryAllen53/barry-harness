@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bh_types::ipc::{
     CloseReason, CompletedBlock, ErrorEnvelope, RequestUsage, StreamFrame, ToolDecision,
@@ -71,6 +71,7 @@ pub struct ToolExit {
 }
 
 const OUTPUT_CAP: usize = 60 * 1024;
+const SUBAGENT_TASK_CHARS: usize = 300;
 
 fn append_bounded(target: &mut String, text: &str) {
     target.push_str(text);
@@ -96,12 +97,33 @@ pub struct SubagentView {
     pub run_id: String,
     pub parent_call_id: String,
     pub role: String,
+    pub provider: String,
+    pub model: String,
+    pub task: String,
+    pub files: BTreeSet<String>,
     pub view: Box<TurnView>,
 }
 
 impl SubagentView {
     pub fn running(&self) -> bool {
         self.view.outcome().is_none()
+    }
+
+    fn note_files(&mut self, events: &[UiEvent]) {
+        for event in events {
+            if let UiEvent::ToolResult {
+                name,
+                ok: true,
+                preview: ToolPreview {
+                    path: Some(path), ..
+                },
+                ..
+            } = event
+                && matches!(name.as_str(), "write_file" | "edit_file" | "multi_edit")
+            {
+                self.files.insert(path.clone());
+            }
+        }
     }
 }
 
@@ -212,6 +234,41 @@ impl TurnView {
             .filter(|child| child.parent_call_id == parent_call_id)
             .cloned()
             .collect()
+    }
+
+    pub fn all_subagents(&self) -> impl Iterator<Item = &SubagentView> {
+        self.subagents.values()
+    }
+
+    fn subagent_entry(
+        &mut self,
+        run_id: String,
+        parent_call_id: &str,
+        role: &str,
+    ) -> Option<&mut SubagentView> {
+        if run_id.len() > 128
+            || parent_call_id.len() > 256
+            || !matches!(
+                role,
+                "researcher" | "architect" | "implementer" | "reviewer" | "tester"
+            )
+        {
+            return None;
+        }
+        let child = self
+            .subagents
+            .entry(run_id.clone())
+            .or_insert_with(|| SubagentView {
+                run_id,
+                parent_call_id: parent_call_id.to_owned(),
+                role: role.to_owned(),
+                provider: String::new(),
+                model: String::new(),
+                task: String::new(),
+                files: BTreeSet::new(),
+                view: Box::default(),
+            });
+        (child.parent_call_id == parent_call_id && child.role == role).then_some(child)
     }
 
     pub fn subagent(&self, run_id: &str) -> Option<SubagentView> {
@@ -418,31 +475,35 @@ impl TurnView {
                 role,
                 frame,
             } => {
-                if run_id.len() > 128
-                    || parent_call_id.len() > 256
-                    || !matches!(
-                        role.as_str(),
-                        "researcher" | "architect" | "implementer" | "reviewer" | "tester"
-                    )
-                    || (!self.subagents.contains_key(&run_id) && self.subagents.len() >= 6)
-                    || matches!(frame.as_ref(), StreamFrame::Batch { events } if events.iter().any(|event| matches!(event, UiEvent::Subagent { .. })))
+                if matches!(frame.as_ref(), StreamFrame::Batch { events } if events.iter().any(|event| matches!(event, UiEvent::Subagent { .. } | UiEvent::SubagentStarted { .. })))
                 {
                     return;
                 }
-                let child = self
-                    .subagents
-                    .entry(run_id.clone())
-                    .or_insert_with(|| SubagentView {
-                        run_id,
-                        parent_call_id: parent_call_id.clone(),
-                        role: role.clone(),
-                        view: Box::default(),
-                    });
-                if child.parent_call_id == parent_call_id
-                    && child.role == role
-                    && child.view.apply_at(*frame, now_ms).closed
-                {
+                let Some(child) = self.subagent_entry(run_id, &parent_call_id, &role) else {
+                    return;
+                };
+                if let StreamFrame::Batch { events } = frame.as_ref() {
+                    child.note_files(events);
+                }
+                if child.view.apply_at(*frame, now_ms).closed {
                     child.view.approvals.clear();
+                }
+            }
+            UiEvent::SubagentStarted {
+                run_id,
+                parent_call_id,
+                role,
+                provider,
+                model,
+                task,
+            } => {
+                if provider.len() > 128 || model.len() > 256 {
+                    return;
+                }
+                if let Some(child) = self.subagent_entry(run_id, &parent_call_id, &role) {
+                    child.provider = provider;
+                    child.model = model;
+                    child.task = task.chars().take(SUBAGENT_TASK_CHARS).collect();
                 }
             }
             UiEvent::TextDelta { index, text } => {
@@ -766,6 +827,76 @@ mod tests {
         ));
         assert!(!view.subagent("child-1").unwrap().running());
         assert_eq!(view.outcome(), None);
+    }
+
+    fn started(run_id: &str, role: &str, task: &str) -> StreamFrame {
+        StreamFrame::Batch {
+            events: vec![UiEvent::SubagentStarted {
+                run_id: run_id.to_owned(),
+                parent_call_id: "delegate-1".to_owned(),
+                role: role.to_owned(),
+                provider: "anthropic".to_owned(),
+                model: "claude-opus".to_owned(),
+                task: task.to_owned(),
+            }],
+        }
+    }
+
+    fn child_result(name: &str, ok: bool, path: Option<&str>) -> StreamFrame {
+        child_frame(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: format!("child-1:{name}"),
+                name: name.to_owned(),
+                ok,
+                preview: ToolPreview {
+                    title: name.to_owned(),
+                    path: path.map(str::to_owned),
+                    ..ToolPreview::default()
+                },
+            }],
+        })
+    }
+
+    #[test]
+    fn a_started_event_records_provider_model_and_a_bounded_task() {
+        let mut view = TurnView::default();
+        view.apply(started("child-1", "implementer", &"é".repeat(500)));
+        let child = view.subagent("child-1").unwrap();
+        assert_eq!(child.provider, "anthropic");
+        assert_eq!(child.model, "claude-opus");
+        assert_eq!(child.task.chars().count(), 300);
+        assert!(child.running());
+        assert_eq!(view.subagents("delegate-1").len(), 1);
+    }
+
+    #[test]
+    fn a_started_event_with_an_unknown_role_is_ignored() {
+        let mut view = TurnView::default();
+        view.apply(started("child-0", "orchestrator", "x"));
+        assert!(view.subagent("child-0").is_none());
+        for index in 0..70 {
+            view.apply(started(&format!("run-{index}"), "tester", "x"));
+        }
+        assert_eq!(view.subagents("delegate-1").len(), 70);
+        assert!(view.subagent("run-69").is_some());
+    }
+
+    #[test]
+    fn child_frames_keep_the_started_details_and_collect_distinct_written_files() {
+        let mut view = TurnView::default();
+        view.apply(started("child-1", "implementer", "Fix it"));
+        view.apply(child_result("write_file", true, Some("src/a.rs")));
+        view.apply(child_result("edit_file", true, Some("src/a.rs")));
+        view.apply(child_result("multi_edit", true, Some("src/b.rs")));
+        view.apply(child_result("write_file", false, Some("src/failed.rs")));
+        view.apply(child_result("read_file", true, Some("src/read.rs")));
+        view.apply(child_result("edit_file", true, None));
+        let child = view.subagent("child-1").unwrap();
+        assert_eq!(child.task, "Fix it");
+        assert_eq!(
+            child.files.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["src/a.rs", "src/b.rs"]
+        );
     }
 
     #[test]

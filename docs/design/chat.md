@@ -86,7 +86,7 @@ On Windows use process-tree termination with verified descendant cleanup. The br
 
 Keep existing shell timeouts: 120 seconds by default, clamped to 1 through 600 seconds. Backgrounding does not reset the original deadline. Incremental decoding uses lossy UTF-8 at minimum; incomplete multibyte sequences carry across read boundaries. Invalid console-code-page bytes may appear as replacement characters. Stdout and stderr retain their identity. Never log output, command environments, keys or tokens.
 
-Keep at most 1 MiB of decoded output per call, including stream labels and truncation metadata. Maintain absolute positions when earlier output is evicted. Render at most 500 lines or 64 KiB in a card's visible output window. Scrolling up pauses following; Jump to end restores it. Limit aggregate retained output to 32 MiB per session by evicting the oldest finished output first; keep its command metadata and truncation notice. Keep the agent's existing 50-iteration and 100-call turn limits.
+Keep at most 1 MiB of decoded output per call, including stream labels and truncation metadata. Maintain absolute positions when earlier output is evicted. Render at most 500 lines or 64 KiB in a card's visible output window. Scrolling up pauses following; Jump to end restores it. Limit aggregate retained output to 32 MiB per session by evicting the oldest finished output first; keep its command metadata and truncation notice.
 
 A project-bound cwd and path validation are retained, including rejection of network and device workspaces. The shell still runs with the app's rights. It is not a filesystem or network sandbox; the approval card must not claim otherwise.
 
@@ -103,16 +103,14 @@ Subagents ship as Trio child agents. When Trio and its subagent switch are on, t
 Limits as built:
 
 - Maximum nesting depth is 1: a child cannot delegate.
-- At most 4 children run at once across the app; a fifth start is refused rather than queued.
-- A parent turn starts at most 6 children.
-- The parent and its children share the 100 tool-call budget, and the children together use at most 64 of it.
-- Each child has at most 8 model iterations, 16 tool calls, 180 seconds of active time (time spent waiting on an approval card does not count) and 8192 output tokens, or the model's limit when lower.
+- There is no cap on model iterations, tool calls, child starts, concurrent children or active time, for the parent or for a child. A run ends when the model finishes, the user stops it, or an error occurs. Only the Tasks capacity can refuse a new child.
+- Each child request asks for at most 8192 output tokens, or the model's limit when lower.
 
 The researcher, architect and reviewer roles are read-only. The implementer and tester roles can write and run the shell through the normal approval card. No child gets MCP tools, the task tools or `delegate`. Approval ids are namespaced per run, so a child's card cannot answer the parent's pending call, and a child never inherits the parent's "Allow for this session" grants. Stop cancels the stopped run and its children.
 
 Child activity is shown under the parent's delegation card while the session is open, but it is not persisted: after a reload the child's own steps are gone.
 
-A subagent has its own history, cancel token and activity stream. It inherits the session's provider, model, project and permission rules unless a supported explicit override is supplied. Its approvals appear inside its nested activity in the parent transcript. Only its final answer returns to the parent. Maximum nesting depth is 1; at most 4 subagents run per app. Stop cancels the relevant child or all children of the stopped parent. If isolation, cancellation, approvals and limit tests cannot pass, omit the entire subagent feature and report the permitted cut. Do not ship inactive agent chips or partial execution paths.
+A subagent has its own history, cancel token and activity stream. It inherits the session's provider, model, project and permission rules unless a supported explicit override is supplied. Its approvals appear inside its nested activity in the parent transcript. Only its final answer returns to the parent. Maximum nesting depth is 1. Stop cancels the relevant child or all children of the stopped parent. If isolation, cancellation, approvals and limit tests cannot pass, omit the entire subagent feature and report the permitted cut. Do not ship inactive agent chips or partial execution paths.
 
 ## Persistence and failures
 

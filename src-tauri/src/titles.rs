@@ -283,15 +283,8 @@ mod tests {
 
     use super::{apply, clean, exchange, first_exchange, should_name, suggest};
 
-    fn scratch() -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "bh-titles-test-{}-{}.json",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        std::env::temp_dir().join(name)
+    fn scratch() -> crate::test_dir::TestDir {
+        crate::test_dir::TestDir::new("bh-titles-test")
     }
 
     #[test]
@@ -352,7 +345,6 @@ mod tests {
         store.rename_session("s-2", "My own name").unwrap();
         assert!(!first_exchange(&store, "s-2"));
         assert!(!first_exchange(&store, "s-missing"));
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -379,7 +371,6 @@ mod tests {
         let (question, answer) = exchange(&store.messages("s-1").unwrap()).unwrap();
         assert_eq!(question, "Why does the stream fail?");
         assert_eq!(answer, "The decoder drops the last chunk.");
-        std::fs::remove_file(path).ok();
     }
 
     enum Reply {
@@ -532,13 +523,11 @@ mod tests {
         let provider = Naming::new(Reply::Text("Parser crash".to_owned()));
         assert!(apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
         assert_eq!(store.view("s-1").unwrap().unwrap().title, "Parser crash");
-        std::fs::remove_file(&path).ok();
         let path = scratch();
         let store = seeded(&path);
         store.rename_session("s-1", "Mine").unwrap();
         assert!(!apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
         assert_eq!(store.view("s-1").unwrap().unwrap().title, "Mine");
-        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test]
@@ -551,7 +540,6 @@ mod tests {
         let limit = std::time::Duration::from_secs(5);
         assert!(!apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
         assert_eq!(store.view("s-1").unwrap().unwrap().title, before);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]

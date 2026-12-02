@@ -212,7 +212,8 @@ mod tests {
 
     #[test]
     fn the_list_survives_a_restart() {
-        let path = std::env::temp_dir().join(format!("bh-todos-test-{}.json", std::process::id()));
+        let directory = crate::test_dir::TestDir::new("bh-todos-test");
+        let path = directory.to_path_buf();
         let first = Todos::new(path.clone());
         let list = format!(r#"{{"items":[{}]}}"#, item("One", "in_progress"));
         first.replace("s-1", &list).unwrap();
@@ -222,24 +223,22 @@ mod tests {
         second.forget("s-1");
         let third = Todos::new(path.clone());
         assert_eq!(third.list("s-1").len(), 0);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn an_unreadable_list_is_not_overwritten() {
-        let path =
-            std::env::temp_dir().join(format!("bh-todos-corrupt-{}.json", std::process::id()));
+        let directory = crate::test_dir::TestDir::new("bh-todos-corrupt");
+        let path = directory.to_path_buf();
         std::fs::write(&path, b"{broken").unwrap();
         let todos = Todos::new(path.clone());
         assert!(todos.replace("s-1", r#"{"items":[]}"#).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn concurrent_updates_keep_both_sessions_on_disk() {
-        let path =
-            std::env::temp_dir().join(format!("bh-todos-concurrent-{}.json", std::process::id()));
+        let directory = crate::test_dir::TestDir::new("bh-todos-concurrent");
+        let path = directory.to_path_buf();
         let todos = std::sync::Arc::new(Todos::new(path.clone()));
         std::thread::scope(|scope| {
             for session in ["s-1", "s-2"] {
@@ -259,7 +258,6 @@ mod tests {
         let reopened = Todos::new(path.clone());
         assert_eq!(reopened.list("s-1").len(), 1);
         assert_eq!(reopened.list("s-2").len(), 1);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]

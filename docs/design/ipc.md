@@ -138,7 +138,7 @@ Cost confirmation: media jobs above a user-configured cost threshold (default 0,
 
 ### 3.7 Argument validation
 
-Every command struct derives `Deserialize` with `#[serde(deny_unknown_fields)]`, then a `validate()` enforcing: id formats, string length caps (prompt 200k chars, names 200, labels 100), numeric ranges, enum membership, path-valued fields only where listed above and always canonicalized and checked against the project root. IPC payload hard limit: 32 MiB per invoke (the transport default is larger; commands that take bytes enforce their own lower cap before copying). A per-window token bucket (50 commands/s sustained, burst 200) returns `RateLimited` to a runaway frontend; streaming channels are exempt.
+Every command struct derives `Deserialize` with `#[serde(deny_unknown_fields)]`, then a `validate()` enforcing: id formats, string length caps (names 200, labels 100; the prompt has none), numeric ranges, enum membership, path-valued fields only where listed above and always canonicalized and checked against the project root. IPC payload hard limit: 32 MiB per invoke (the transport default is larger; commands that take bytes enforce their own lower cap before copying). A per-window token bucket (50 commands/s sustained, burst 200) returns `RateLimited` to a runaway frontend; streaming channels are exempt.
 
 ## 4. Events and streaming
 

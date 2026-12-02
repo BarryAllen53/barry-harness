@@ -176,12 +176,10 @@ pub(crate) async fn language_servers(image_prefix: &str) -> Option<HashSet<u32>>
 
 #[cfg(windows)]
 fn process_list_command(image_prefix: &str) -> tokio::process::Command {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = tokio::process::Command::new("tasklist");
-    command
+    bh_process::quiet(&mut command)
         .args(["/FO", "CSV", "/NH", "/FI"])
-        .arg(format!("IMAGENAME eq {image_prefix}*"))
-        .creation_flags(CREATE_NO_WINDOW);
+        .arg(format!("IMAGENAME eq {image_prefix}*"));
     command
 }
 

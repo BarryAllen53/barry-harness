@@ -157,6 +157,84 @@ pub struct StoredMessage {
     pub blocks: Option<Vec<bh_types::ContentBlock>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub staged: bool,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub binary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceCommit {
+    pub hash: String,
+    pub subject: String,
+    pub when: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceBranch {
+    pub name: String,
+    pub current: bool,
+    pub upstream: Option<String>,
+    pub when: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRemote {
+    pub name: String,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceOverview {
+    pub project: Option<String>,
+    pub path: Option<String>,
+    pub repository: bool,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub github: Option<String>,
+    pub github_url: Option<String>,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
+    pub branches: Vec<WorkspaceBranch>,
+    pub remotes: Vec<WorkspaceRemote>,
+    pub files: Vec<WorkspaceFile>,
+    pub commits: Vec<WorkspaceCommit>,
+    pub incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDiff {
+    pub text: String,
+    pub truncated: bool,
+}
+
+pub async fn workspace_overview(session: &str) -> Result<WorkspaceOverview, ErrorEnvelope> {
+    invoke_value(
+        "workspace_overview",
+        &serde_json::json!({ "session": session }),
+    )
+    .await
+}
+
+pub async fn workspace_diff(session: &str, path: &str) -> Result<WorkspaceDiff, ErrorEnvelope> {
+    invoke_value(
+        "workspace_diff",
+        &serde_json::json!({ "session": session, "path": path }),
+    )
+    .await
+}
+
 pub async fn session_new(project: Option<&str>) -> Result<SessionView, ErrorEnvelope> {
     invoke_value("session_new", &serde_json::json!({ "project": project })).await
 }
@@ -771,7 +849,7 @@ async fn invoke_value<T: DeserializeOwned>(
     serde_wasm_bindgen::from_value(raw).map_err(|error| unreadable_reply(&error.to_string()))
 }
 
-fn in_browser_only() -> bool {
+pub fn in_browser_only() -> bool {
     let scope = js_sys::global();
     js_sys::Reflect::get(&scope, &JsValue::from_str("__TAURI_INTERNALS__"))
         .map_or(true, |bridge| bridge.is_undefined() || bridge.is_null())

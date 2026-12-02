@@ -249,6 +249,7 @@ mod tests {
     fn context(root: &Path) -> ToolContext<'_> {
         ToolContext {
             session: "test",
+            scope: "test",
             root,
             shell: Shell::Auto,
             cancel: CancellationToken::new(),

@@ -1,12 +1,14 @@
-use std::fmt::Write as _;
+use std::{fmt::Write as _, path::Path};
 
 use bh_types::ErrorCode;
 use serde_json::Value;
 
 use crate::{
     ToolContext,
+    cache::{self, Lookup, REPEATED_RANGE_NOTE},
+    content_digest,
     guard::{ToolError, resolve},
-    note_read, number_arg, relative, string_arg,
+    note_digest, number_arg, relative, string_arg,
 };
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -47,6 +49,7 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             format!("{name} is not UTF-8 text"),
         )
     })?;
+    let digest = content_digest(&text);
     let offset = number_arg(args, "offset")?.unwrap_or(1).max(1);
     let char_offset = number_arg(args, "char_offset")?.unwrap_or(0);
     let limit = number_arg(args, "limit")?
@@ -58,20 +61,65 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             "char_offset requires limit 1",
         ));
     }
+    let total = u64::try_from(text.lines().count()).unwrap_or(u64::MAX);
+    let mut window = Window {
+        offset,
+        limit,
+        head: None,
+        tail: None,
+    };
+    if char_offset == 0 && offset <= total {
+        let end = offset.saturating_add(limit - 1).min(total);
+        match cache::lookup(context.scope, &path, digest, offset, end) {
+            Lookup::Known => {
+                note_digest(context.session, &path, digest);
+                return Ok(format!(
+                    "{name} lines {offset}-{end} are unchanged since you read them earlier in this conversation; that earlier output is still current, so use it instead of reading again."
+                ));
+            }
+            Lookup::Gap { first, last } => {
+                window = Window {
+                    offset: first,
+                    limit: last - first + 1,
+                    head: (first > offset).then(|| (offset, first - 1)),
+                    tail: (last < end).then(|| (last + 1, end)),
+                };
+            }
+        }
+    }
+    let rendered = render(context, &path, digest, &text, &window, char_offset)?;
+    note_digest(context.session, &path, digest);
+    Ok(rendered.unwrap_or_else(|| format!("{name} has no lines at offset {offset}")))
+}
+
+fn render(
+    context: &ToolContext<'_>,
+    path: &Path,
+    digest: [u8; 32],
+    text: &str,
+    window: &Window,
+    char_offset: u64,
+) -> Result<Option<String>, ToolError> {
     let mut out = String::new();
+    if let Some((from, to)) = window.head {
+        write_repeat_note(&mut out, from, to);
+    }
     let mut shown = 0_u64;
+    let mut whole_lines: Option<(u64, u64)> = None;
     for (index, line) in text.lines().enumerate() {
         let number = u64::try_from(index).unwrap_or(u64::MAX) + 1;
-        if number < offset {
+        if number < window.offset {
             continue;
         }
-        if shown >= limit || (shown > 0 && out.len().saturating_add(line.len()) > MAX_RESULT_BYTES)
-        {
-            writeln!(
-                out,
-                "[More lines available; continue with offset {number}.]"
-            )
-            .expect("a string write cannot fail");
+        let over_budget = shown > 0 && out.len().saturating_add(line.len()) > MAX_RESULT_BYTES;
+        if shown >= window.limit || over_budget {
+            if over_budget || window.tail.is_none() {
+                writeln!(
+                    out,
+                    "[More lines available; continue with offset {number}.]"
+                )
+                .expect("a string write cannot fail");
+            }
             break;
         }
         if line.len() > MAX_RESULT_BYTES || char_offset > 0 {
@@ -87,13 +135,32 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         }
         writeln!(out, "{number:>6}\t{line}").expect("a string write cannot fail");
         shown += 1;
+        whole_lines = Some(whole_lines.map_or((number, number), |(first, _)| (first, number)));
     }
     if shown == 0 {
-        note_read(context.session, &path, &text);
-        return Ok(format!("{name} has no lines at offset {offset}"));
+        return Ok(None);
     }
-    note_read(context.session, &path, &text);
-    Ok(out)
+    if let Some((first, last)) = whole_lines {
+        cache::record(context.scope, path, digest, first, last);
+    }
+    if let Some((from, to)) = window.tail
+        && whole_lines.is_some_and(|(_, last)| last + 1 == from)
+    {
+        write_repeat_note(&mut out, from, to);
+    }
+    Ok(Some(out))
+}
+
+struct Window {
+    offset: u64,
+    limit: u64,
+    head: Option<(u64, u64)>,
+    tail: Option<(u64, u64)>,
+}
+
+fn write_repeat_note(out: &mut String, from: u64, to: u64) {
+    writeln!(out, "[Lines {from}-{to} {REPEATED_RANGE_NOTE}.]")
+        .expect("a string write cannot fail");
 }
 
 fn append_long_line(

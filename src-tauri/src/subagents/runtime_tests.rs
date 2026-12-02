@@ -11,7 +11,7 @@ use bh_provider::{
 use bh_router::AgentRole;
 use bh_types::{
     ContentBlock, JsonText, McpServerSpec, McpTransport, McpVar, ProviderKind, StopReason,
-    TextBlock, ToolCallId, ToolUseBlock, Usage,
+    TextBlock, ToolCallId, ToolUseBlock, Usage, ipc::UiEvent,
 };
 use futures_util::{StreamExt, future::BoxFuture};
 use tokio_util::sync::CancellationToken;
@@ -20,7 +20,7 @@ use super::{ResolvedChild, RoleResolver, Runtime, runtime::role_notes};
 use crate::{
     agent::{Agent, CallOutcome, PermissionMode},
     approvals::Approvals,
-    run_context::{ChildSlots, RunContext},
+    run_context::RunContext,
     tasks::Registry,
 };
 
@@ -31,10 +31,6 @@ pub(super) enum Mode {
     Panic,
     Fail,
     Call {
-        name: &'static str,
-        arguments: &'static str,
-    },
-    CallThenHang {
         name: &'static str,
         arguments: &'static str,
     },
@@ -91,9 +87,7 @@ impl Provider for Answering {
                     })
                 });
             }
-            Mode::Call { name, arguments } | Mode::CallThenHang { name, arguments }
-                if iteration == 0 =>
-            {
+            Mode::Call { name, arguments } if iteration == 0 => {
                 let call = ToolUseBlock {
                     call_id: ToolCallId::new("child-call"),
                     name: (*name).to_owned(),
@@ -116,9 +110,6 @@ impl Provider for Answering {
                 });
             }
             Mode::Answer | Mode::Call { .. } => {}
-            Mode::CallThenHang { .. } => {
-                return Box::pin(async { Ok(futures_util::stream::pending().boxed()) });
-            }
         }
         Box::pin(async {
             Ok(futures_util::stream::iter(vec![
@@ -202,7 +193,6 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
     let runtime = Arc::new(Runtime {
         settings,
         resolve,
-        slots: ChildSlots::default(),
         learning: None,
     });
     let mut context = RunContext::root("root-run".to_owned());
@@ -261,6 +251,91 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
         assert_eq!(request.max_output_tokens, 8192);
     }
     assert_eq!(tasks.list("session-models").len(), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_started_event_with_the_bounded_task_precedes_the_first_child_frame() {
+    let root = std::env::temp_dir().join(format!("bh-child-started-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let resolve: RoleResolver = Arc::new(move |_settings, _session| {
+        let provider = Arc::new(Answering {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            mode: Mode::Answer,
+        });
+        Box::pin(async move {
+            Ok(ResolvedChild {
+                provider,
+                renew: Box::new(|| Box::pin(async { None })),
+                output_limit: 16_000,
+                efforts: Vec::new(),
+            })
+        })
+    });
+    let runtime = Arc::new(Runtime {
+        settings: Settings::default(),
+        resolve,
+        learning: None,
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(Arc::clone(&runtime));
+    let approvals = Approvals::default();
+    let agent = Agent {
+        session: "session-started",
+        project: Some(&root),
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: Some(Arc::new(Registry::default())),
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let task = "é".repeat(400);
+    let delegate = ToolUseBlock {
+        call_id: ToolCallId::new("delegate-started"),
+        name: "delegate".to_owned(),
+        arguments: JsonText::new(serde_json::json!({"role":"researcher","task":task}).to_string())
+            .unwrap(),
+        provider_item_id: None,
+    };
+    let sink = super::tests::Recording::default();
+    let result = super::execute(&agent, 0, &delegate, &sink).await;
+    assert!(matches!(result, CallOutcome::Result(_)));
+    let events = sink.events();
+    let started = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::SubagentStarted { .. }))
+        .expect("a started event");
+    let first_child = events
+        .iter()
+        .position(|event| matches!(event, UiEvent::Subagent { .. }))
+        .expect("a child frame");
+    assert!(started < first_child);
+    let UiEvent::SubagentStarted {
+        run_id,
+        parent_call_id,
+        role,
+        provider,
+        model,
+        task: shown,
+    } = &events[started]
+    else {
+        unreachable!();
+    };
+    assert!(
+        matches!(&events[first_child], UiEvent::Subagent { run_id: child, .. } if child == run_id)
+    );
+    assert_eq!(parent_call_id, "delegate-started");
+    assert_eq!(role, "researcher");
+    assert_eq!(provider, &Settings::default().provider);
+    assert_eq!(model, &Settings::default().model);
+    assert_eq!(shown.chars().count(), 300);
+    assert!(task.starts_with(shown.as_str()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -361,7 +436,6 @@ async fn disabled_delegation_never_resolves_a_provider_even_when_called_directly
     let runtime = Arc::new(Runtime {
         settings,
         resolve: Arc::new(|_, _| panic!("disabled delegation resolved a provider")),
-        slots: ChildSlots::default(),
         learning: None,
     });
     let mut context = RunContext::root("root-run".to_owned());
@@ -446,7 +520,6 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     let runtime = Arc::new(Runtime {
         settings,
         resolve,
-        slots: ChildSlots::default(),
         learning: None,
     });
     let mut context = RunContext::root("root-run".to_owned());
@@ -482,13 +555,9 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request.messages.len(), 1);
-    assert_eq!(request.system.segments.len(), 2);
-    assert!(
-        request.system.segments[1]
-            .text
-            .contains("results are unavailable")
-    );
+    assert_eq!(request.system.segments.len(), 1);
     let rendered = format!("{request:?}");
+    assert!(!rendered.contains("Graphify"));
     assert!(rendered.contains("Inspect the task without changing files."));
     for marker in [
         "PARENT_PROMPT_MARKER",

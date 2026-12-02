@@ -39,7 +39,7 @@ The main agent is offered a subagent tool that takes a role and a task summary. 
 
 A subagent starts with its own task, the project path, the role instruction and the selected skill names. If the collection has an agent definition for the role, it is read safely from inside the skill directory. Without a definition the fixed role instruction is used. An agent definition cannot change tool permissions, the provider or the working budget.
 
-In the first implementation a subagent call is a tool call that waits for its result. The run is followed in the existing Tasks view and can be stopped. The main model does not continue the same tool call before the result arrives. No separate operating system process or new server is started. At most four subagents run at the same time across the app; the cap is kept as in the existing chat design.
+In the first implementation a subagent call is a tool call that waits for its result. The run is followed in the existing Tasks view and can be stopped. The main model does not continue the same tool call before the result arrives. No separate operating system process or new server is started.
 
 The subagent report returns to the main agent as a tool result. The report's success, error and cancellation states are kept apart. The report does not stand in for verified evidence; the main agent checks results and file changes.
 
@@ -55,8 +55,7 @@ A subagent cannot read or stop its own, the parent's or other subagents' task re
 - The research, architecture and review roles use only the file read, list, search and skill read tools. Shell, write and MCP tools are not given to these roles. The restriction is enforced in the tool execution layer, not only in the tool schema.
 - The implementation and test roles use the existing permission/approval mechanism. No new automatic permission path is added.
 - A subagent cannot start another subagent. Nesting depth is one.
-- A parent turn starts at most six subagent calls. Each subagent uses at most eight model turns, sixteen tool calls and 180 seconds of active working time. Time spent waiting for human approval does not count. Provider response and tool execution time count.
-- The total tool call budget of the parent turn and its subagents does not exceed the existing 100-call limit. Subagents together can use at most 64 tool calls; they cannot exhaust the main agent's budget by themselves. Subagent output uses the smaller of the model's supported limit and 8192 tokens.
+- There is no cap on subagent starts, concurrent subagents, model turns, tool calls or active working time, for a parent turn or a subagent. Subagent output uses the smaller of the model's supported limit and 8192 tokens.
 - If the existing Tasks capacity is full, a new run returns an error; no running work is cancelled to make room.
 - If the Trio or subagent switch is off, the subagent tool is not offered, and a forced call is not run.
 

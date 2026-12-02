@@ -30,6 +30,7 @@ bh-config.workspace = true
 bh-ext.workspace = true
 bh-gemini.workspace = true
 bh-openai.workspace = true
+bh-process.workspace = true
 bh-provider.workspace = true
 bh-router.workspace = true
 bh-store.workspace = true
@@ -42,7 +43,7 @@ rfd = "0.18.0"
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

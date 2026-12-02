@@ -76,6 +76,11 @@ impl Shell {
 
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let command = string_arg(args, "command")?;
+    if let Some(message) =
+        crate::shell_reads::refusal(&command, context.root, context.shell.resolve())
+    {
+        return Err(ToolError::new(ErrorCode::ToolInvalidInput, message));
+    }
     let timeout = number_arg(args, "timeout_ms")?
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);

@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::guard::ToolError;
 
+mod cache;
 mod exec;
 mod git;
 mod github;
@@ -20,6 +21,7 @@ mod quality;
 mod read;
 mod search;
 mod shell;
+mod shell_reads;
 pub mod supervise;
 mod syntax;
 mod write;
@@ -30,6 +32,7 @@ static READS: OnceLock<ReadMap> = OnceLock::new();
 
 pub struct ToolContext<'a> {
     pub session: &'a str,
+    pub scope: &'a str,
     pub root: &'a Path,
     pub shell: Shell,
     pub cancel: CancellationToken,
@@ -41,6 +44,7 @@ pub trait OutputSink: Sync {
     fn exit(&self, code: Option<i32>, duration: std::time::Duration, truncated: bool);
 }
 
+pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use shell::Shell;
 pub use supervise::Stream;
 
@@ -63,13 +67,14 @@ fn reads() -> &'static Mutex<HashMap<(String, PathBuf), [u8; 32]>> {
 }
 
 pub fn note_read(session: &str, path: &Path, content: &str) {
+    note_digest(session, path, content_digest(content));
+}
+
+pub(crate) fn note_digest(session: &str, path: &Path, digest: [u8; 32]) {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            (session.to_owned(), path.to_path_buf()),
-            content_digest(content),
-        );
+        .insert((session.to_owned(), path.to_path_buf()), digest);
 }
 
 pub(crate) fn was_read(session: &str, path: &Path, content: &str) -> bool {
@@ -130,7 +135,7 @@ pub fn builtins() -> Vec<ToolSpec> {
     [
         (
             "read_file",
-            "Read numbered lines from a UTF-8 file. Defaults to 400 lines; use offset and limit to continue. For a truncated line, use the indicated char_offset to read its remainder.",
+            "Read numbered lines from a UTF-8 file. Defaults to 400 lines; page with offset and limit (1 based first line, up to 2000 lines) and read only the line ranges you need, for example the loc=L ranges a graph query returns. A range already read earlier in the conversation and unchanged is not sent again. For a truncated line, use the indicated char_offset to read its remainder.",
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based."},"limit":{"type":"integer","description":"How many lines to return, up to 2000."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
@@ -353,22 +358,25 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "read_file" | "list_dir" | "glob" | "grep" => {
             let name = name.to_owned();
             let session = context.session.to_owned();
+            let scope = context.scope.to_owned();
+            let worker_args = args.clone();
             let root = context.root.to_owned();
             let shell = context.shell;
             let cancel = context.cancel.clone();
             tokio::task::spawn_blocking(move || {
                 let context = ToolContext {
                     session: &session,
+                    scope: &scope,
                     root: &root,
                     shell,
                     cancel,
                     output: None,
                 };
                 match name.as_str() {
-                    "read_file" => read::read(&context, &args),
-                    "list_dir" => search::list_dir(&context, &args),
-                    "glob" => search::glob(&context, &args),
-                    "grep" => search::grep(&context, &args),
+                    "read_file" => read::read(&context, &worker_args),
+                    "list_dir" => search::list_dir(&context, &worker_args),
+                    "glob" => search::glob(&context, &worker_args),
+                    "grep" => search::grep(&context, &worker_args),
                     _ => unreachable!(),
                 }
             })
@@ -395,11 +403,24 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
     };
     match outcome {
         Ok(output) => ToolOutcome {
-            content: output,
+            content: unless_repeated(context, name, &args, output),
             is_error: false,
         },
         Err(error) => ToolOutcome::error(&error),
     }
+}
+
+fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: String) -> String {
+    if !matches!(name, "list_dir" | "glob" | "grep") || output.len() < cache::MIN_REPEAT_BYTES {
+        return output;
+    }
+    if cache::repeated_output(context.scope, format!("{name} {args}"), &output) {
+        return format!(
+            "{name} returned the same {} lines as the identical call earlier in this conversation; nothing has changed since, so use that earlier output.",
+            output.lines().count()
+        );
+    }
+    output
 }
 
 pub(crate) fn string_arg(args: &Value, key: &str) -> Result<String, ToolError> {
@@ -450,6 +471,20 @@ pub(crate) fn relative(root: &Path, path: &Path) -> String {
     )
 }
 
+pub fn refuse_before_approval(
+    name: &str,
+    arguments: &str,
+    root: &Path,
+    shell: Shell,
+) -> Option<String> {
+    if name != "run_shell" {
+        return None;
+    }
+    let value: Value = serde_json::from_str(arguments).ok()?;
+    let command = value.get("command")?.as_str()?;
+    shell_reads::refusal(command, root, shell.resolve())
+}
+
 pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolPreview {
     preview::of(name, arguments, root)
 }
@@ -481,6 +516,7 @@ mod tests {
     fn context(root: &Path) -> ToolContext<'_> {
         ToolContext {
             session: "test-session",
+            scope: "test-scope",
             root,
             shell: Shell::Auto,
             cancel: CancellationToken::new(),
@@ -1027,6 +1063,216 @@ mod tests {
         )
         .await;
         assert!(outcome.is_error);
+        clean(&root);
+    }
+
+    fn numbered_file(root: &Path, name: &str, lines: u32) {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for n in 1..=lines {
+            writeln!(text, "line {n}").unwrap();
+        }
+        std::fs::write(root.join(name), text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_file_is_not_sent_twice_but_a_changed_one_is() {
+        let root = scratch();
+        numbered_file(&root, "a.txt", 20);
+        let first = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(first.content.contains("line 20"));
+        let again = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(!again.is_error);
+        assert!(
+            again.content.contains("unchanged since you read"),
+            "{}",
+            again.content
+        );
+        assert!(again.content.contains("lines 1-20"));
+        assert!(!again.content.contains("line 20\n"));
+        numbered_file(&root, "a.txt", 21);
+        let changed = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(changed.content.contains("line 21"));
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn an_overlapping_range_returns_only_the_lines_not_yet_seen() {
+        let root = scratch();
+        numbered_file(&root, "a.txt", 120);
+        let read = |range: &'static str| {
+            let root = root.clone();
+            async move { execute("read_file", range, &context(&root)).await.content }
+        };
+        read(r#"{"path":"a.txt","offset":1,"limit":50}"#).await;
+        let forward = read(r#"{"path":"a.txt","offset":30,"limit":50}"#).await;
+        assert!(
+            forward.contains("Lines 30-50 were read earlier in this conversation"),
+            "{forward}"
+        );
+        assert!(forward.contains("line 51\n"));
+        assert!(forward.contains("line 79\n"));
+        assert!(!forward.contains("line 40\n"));
+        assert!(!forward.contains("line 80\n"));
+        let both = read(r#"{"path":"a.txt","offset":1,"limit":100}"#).await;
+        assert!(both.contains("Lines 1-79 were read earlier"), "{both}");
+        assert!(both.contains("line 80\n") && both.contains("line 100\n"));
+        assert!(!both.contains("line 79\n"));
+        let covered = read(r#"{"path":"a.txt","offset":10,"limit":60}"#).await;
+        assert!(covered.contains("unchanged since you read"), "{covered}");
+        let backward = read(r#"{"path":"a.txt","offset":90,"limit":31}"#).await;
+        assert!(
+            backward.contains("Lines 90-100 were read earlier"),
+            "{backward}"
+        );
+        assert!(backward.contains("line 101\n") && backward.contains("line 120\n"));
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_range_that_was_already_read_is_noted_without_a_false_continuation() {
+        let root = scratch();
+        numbered_file(&root, "a.txt", 100);
+        execute(
+            "read_file",
+            r#"{"path":"a.txt","offset":60,"limit":41}"#,
+            &context(&root),
+        )
+        .await;
+        let earlier = execute(
+            "read_file",
+            r#"{"path":"a.txt","offset":40,"limit":41}"#,
+            &context(&root),
+        )
+        .await
+        .content;
+        assert!(earlier.contains("line 59\n"), "{earlier}");
+        assert!(!earlier.contains("line 60\n"));
+        assert!(
+            earlier.contains("Lines 60-80 were read earlier"),
+            "{earlier}"
+        );
+        assert!(!earlier.contains("More lines available"), "{earlier}");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_write_that_restores_the_old_content_still_forces_a_fresh_read() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        for (from, to) in [("one", "1"), ("1", "one")] {
+            let edit = execute(
+                "edit_file",
+                &format!(r#"{{"path":"a.txt","old_string":"{from}","new_string":"{to}"}}"#),
+                &context(&root),
+            )
+            .await;
+            assert!(!edit.is_error, "{}", edit.content);
+        }
+        let again = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        assert!(again.content.contains("     1\tone"), "{}", again.content);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn separate_conversations_do_not_share_what_was_already_read() {
+        let root = scratch();
+        numbered_file(&root, "a.txt", 5);
+        let mut first = context(&root);
+        first.scope = "conversation-one";
+        let mut second = context(&root);
+        second.scope = "conversation-two";
+        execute("read_file", r#"{"path":"a.txt"}"#, &first).await;
+        let other = execute("read_file", r#"{"path":"a.txt"}"#, &second).await;
+        assert!(other.content.contains("line 5"), "{}", other.content);
+        super::forget_scope("conversation-one");
+        let forgotten = execute("read_file", r#"{"path":"a.txt"}"#, &first).await;
+        assert!(
+            forgotten.content.contains("line 5"),
+            "{}",
+            forgotten.content
+        );
+        super::forget_scope("conversation-one");
+        super::forget_scope("conversation-two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_search_with_the_same_result_becomes_a_short_note() {
+        let root = scratch();
+        for n in 0..30 {
+            std::fs::write(root.join(format!("file{n}.txt")), "needle here\n").unwrap();
+        }
+        let args = r#"{"pattern":"needle"}"#;
+        let first = execute("grep", args, &context(&root)).await;
+        assert!(first.content.contains("file29.txt:1"));
+        let second = execute("grep", args, &context(&root)).await;
+        assert!(
+            second.content.contains("same 30 lines"),
+            "{}",
+            second.content
+        );
+        std::fs::write(root.join("file0.txt"), "needle changed\n").unwrap();
+        let third = execute("grep", args, &context(&root)).await;
+        assert!(
+            third.content.contains("needle changed"),
+            "{}",
+            third.content
+        );
+        let listing = execute("glob", r#"{"pattern":"*.txt"}"#, &context(&root)).await;
+        let listing_again = execute("glob", r#"{"pattern":"*.txt"}"#, &context(&root)).await;
+        assert!(listing.content.contains("file1.txt"));
+        assert!(
+            listing_again.content.contains("same 30 lines"),
+            "{}",
+            listing_again.content
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_shell_command_that_only_reads_a_project_file_is_refused_with_the_right_tool() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let outcome = execute("run_shell", r#"{"command":"cat a.txt"}"#, &context(&root)).await;
+        assert!(outcome.is_error);
+        assert!(outcome.content.contains("read_file"), "{}", outcome.content);
+        assert!(outcome.content.contains("was not run"));
+        clean(&root);
+    }
+
+    #[test]
+    fn read_file_documents_paging_and_the_cached_repeat() {
+        let tools = builtins();
+        let read = tools.iter().find(|tool| tool.name == "read_file").unwrap();
+        assert!(read.description.contains("offset and limit"));
+        assert!(read.description.contains("not sent again"));
+    }
+
+    #[test]
+    fn a_pure_shell_read_is_refused_before_any_approval_and_other_calls_are_not() {
+        let root = scratch();
+        std::fs::write(
+            root.join("a.txt"),
+            "one
+",
+        )
+        .unwrap();
+        let refused = super::refuse_before_approval(
+            "run_shell",
+            r#"{"command":"cat a.txt"}"#,
+            &root,
+            Shell::Auto,
+        );
+        assert!(refused.unwrap().contains("read_file"));
+        for (name, arguments) in [
+            ("run_shell", r#"{"command":"cargo build"}"#),
+            ("run_shell", "not json"),
+            ("read_file", r#"{"path":"a.txt"}"#),
+        ] {
+            assert!(super::refuse_before_approval(name, arguments, &root, Shell::Auto).is_none());
+        }
         clean(&root);
     }
 }

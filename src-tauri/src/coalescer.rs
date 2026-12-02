@@ -52,6 +52,12 @@ fn payload_len(event: &UiEvent) -> usize {
             StreamFrame::Approval { name, preview, .. } => name.len() + preview_len(preview),
             StreamFrame::Usage(_) | StreamFrame::Closed { .. } => 0,
         },
+        UiEvent::SubagentStarted {
+            provider,
+            model,
+            task,
+            ..
+        } => provider.len() + model.len() + task.len(),
         UiEvent::TextDelta { text, .. }
         | UiEvent::ReasoningDelta { text, .. }
         | UiEvent::ToolOutput { text, .. } => text.len(),

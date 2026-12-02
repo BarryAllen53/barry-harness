@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::AppState;
 
-pub const MAX_TASKS: usize = 8;
-const MAX_UNREAD_PER_SESSION: usize = MAX_TASKS / 2;
+const RETAINED_RECORDS: usize = 8;
+const MAX_UNREAD_PER_SESSION: usize = RETAINED_RECORDS / 2;
 const MAX_CLEARED_PER_SESSION: usize = 32;
 const OUTPUT_CAP: usize = 64 * 1024;
 
@@ -206,16 +206,11 @@ impl Registry {
 }
 
 impl Registry {
-    pub fn has_room(&self, session: &str) -> bool {
-        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        tasks.len() < MAX_TASKS || recyclable(&tasks, session).is_some()
-    }
-
-    pub fn begin(&self, session: &str, name: &str) -> Option<(String, CancellationToken)> {
+    pub fn begin(&self, session: &str, name: &str) -> (String, CancellationToken) {
         self.start(session, name, Retention::Disposable)
     }
 
-    pub fn begin_background(&self, session: &str) -> Option<(String, CancellationToken)> {
+    pub fn begin_background(&self, session: &str) -> (String, CancellationToken) {
         self.start(session, "task_background", Retention::UntilRead)
     }
 
@@ -224,17 +219,17 @@ impl Registry {
         session: &str,
         name: &str,
         retention: Retention,
-    ) -> Option<(String, CancellationToken)> {
+    ) -> (String, CancellationToken) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let mut cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
         if retention == Retention::UntilRead {
             release_unread_over_cap(&mut tasks, &mut cleared, session);
         }
-        if tasks.len() >= MAX_TASKS {
-            let reusable = recyclable(&tasks, session)?;
-            if let Some((owner, _)) = tasks.remove(&reusable) {
-                remember_cleared(&mut cleared, &owner, reusable);
-            }
+        if tasks.len() >= RETAINED_RECORDS
+            && let Some(reusable) = recyclable(&tasks, session)
+            && let Some((owner, _)) = tasks.remove(&reusable)
+        {
+            remember_cleared(&mut cleared, &owner, reusable);
         }
         drop(cleared);
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
@@ -256,7 +251,7 @@ impl Registry {
         );
         drop(tasks);
         self.persist();
-        Some((id, cancel))
+        (id, cancel)
     }
 
     pub fn output(&self, id: &str, text: &str) {
@@ -383,35 +378,34 @@ pub fn task_stop(state: State<'_, AppState>, session: String, id: String) -> boo
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_CLEARED_PER_SESSION, MAX_TASKS, MAX_UNREAD_PER_SESSION, ReadMiss, Registry, TaskState,
-        sequence,
+        MAX_CLEARED_PER_SESSION, MAX_UNREAD_PER_SESSION, RETAINED_RECORDS, ReadMiss, Registry,
+        TaskState, sequence,
     };
 
     #[test]
-    fn a_session_starts_at_most_eight_tasks() {
+    fn a_session_can_start_any_number_of_tasks() {
         let registry = Registry::default();
-        for index in 0..MAX_TASKS {
-            assert!(registry.begin("s-1", &format!("task {index}")).is_some());
+        for index in 0..RETAINED_RECORDS * 10 {
+            registry.begin("s-1", &format!("task {index}"));
         }
-        assert!(registry.begin("s-1", "one more").is_none());
-        assert_eq!(registry.list("s-1").len(), MAX_TASKS);
+        assert_eq!(registry.list("s-1").len(), RETAINED_RECORDS * 10);
     }
 
     #[test]
     fn a_full_registry_recycles_the_callers_own_finished_record_first() {
         let registry = Registry::default();
-        let (other, _) = registry.begin("s-2", "older elsewhere").unwrap();
+        let (other, _) = registry.begin("s-2", "older elsewhere");
         registry.exit(&other, Some(0));
         let mut ids = Vec::new();
-        for index in 1..MAX_TASKS {
-            ids.push(registry.begin("s-1", &format!("task {index}")).unwrap().0);
+        for index in 1..RETAINED_RECORDS {
+            ids.push(registry.begin("s-1", &format!("task {index}")).0);
         }
         registry.exit(&ids[0], Some(0));
-        let next = registry.begin("s-1", "Agent: reviewer").unwrap().0;
+        let next = registry.begin("s-1", "Agent: reviewer").0;
         assert!(registry.read("s-2", &other, 0).is_ok());
         assert_ne!(next, ids[0]);
         assert!(registry.read("s-1", &ids[0], 0).is_err());
-        assert_eq!(registry.list("s-1").len(), MAX_TASKS - 1);
+        assert_eq!(registry.list("s-1").len(), RETAINED_RECORDS - 1);
         for id in &ids[1..] {
             assert!(registry.read("s-1", id, 0).is_ok());
         }
@@ -420,31 +414,31 @@ mod tests {
     #[test]
     fn a_full_registry_recycles_a_finished_record_of_another_session() {
         let registry = Registry::default();
-        for index in 0..MAX_TASKS {
-            let (id, _) = registry.begin("s-other", &format!("task {index}")).unwrap();
+        for index in 0..RETAINED_RECORDS {
+            let (id, _) = registry.begin("s-other", &format!("task {index}"));
             registry.exit(&id, Some(0));
         }
-        let (id, _) = registry.begin("s-1", "Agent: reviewer").unwrap();
+        let (id, _) = registry.begin("s-1", "Agent: reviewer");
         assert_eq!(registry.list("s-1")[0].id, id);
-        assert_eq!(registry.list("s-other").len(), MAX_TASKS - 1);
+        assert_eq!(registry.list("s-other").len(), RETAINED_RECORDS - 1);
     }
 
     #[test]
     fn a_finished_background_record_survives_until_its_output_is_read() {
         let registry = Registry::default();
-        let (background, _) = registry.begin_background("s-1").unwrap();
+        let (background, _) = registry.begin_background("s-1");
         registry.output(&background, "build finished");
         registry.exit(&background, Some(0));
-        for _ in 0..MAX_TASKS {
-            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+        for _ in 0..RETAINED_RECORDS {
+            let (id, _) = registry.begin("s-1", "read_file");
             registry.exit(&id, Some(0));
         }
         assert_eq!(
             registry.read("s-1", &background, 0).as_deref(),
             Ok("build finished")
         );
-        for _ in 0..MAX_TASKS {
-            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+        for _ in 0..RETAINED_RECORDS {
+            let (id, _) = registry.begin("s-1", "read_file");
             registry.exit(&id, Some(0));
         }
         assert!(registry.read("s-1", &background, 0).is_err());
@@ -453,18 +447,18 @@ mod tests {
     #[test]
     fn reading_a_running_background_job_does_not_release_its_record() {
         let registry = Registry::default();
-        let (background, _) = registry.begin_background("s-1").unwrap();
+        let (background, _) = registry.begin_background("s-1");
         assert!(registry.read("s-1", &background, 0).is_ok());
         registry.exit(&background, Some(0));
-        for _ in 0..MAX_TASKS {
-            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+        for _ in 0..RETAINED_RECORDS {
+            let (id, _) = registry.begin("s-1", "read_file");
             registry.exit(&id, Some(0));
         }
         assert!(registry.read("s-1", &background, 0).is_ok());
     }
 
     fn finished_background(registry: &Registry, session: &str, text: &str) -> String {
-        let (id, _) = registry.begin_background(session).unwrap();
+        let (id, _) = registry.begin_background(session);
         registry.output(&id, text);
         registry.exit(&id, Some(0));
         id
@@ -473,11 +467,10 @@ mod tests {
     #[test]
     fn unread_background_records_of_one_session_do_not_block_another_session() {
         let registry = Registry::default();
-        for index in 0..MAX_TASKS {
+        for index in 0..RETAINED_RECORDS {
             finished_background(&registry, "s-1", &format!("build {index}"));
         }
-        assert!(registry.has_room("s-2"));
-        assert!(registry.begin("s-2", "read_file").is_some());
+        registry.begin("s-2", "read_file");
         assert_eq!(registry.list("s-2").len(), 1);
     }
 
@@ -491,15 +484,14 @@ mod tests {
                 "s-2"
             }
         };
-        let pinned: Vec<String> = (0..MAX_TASKS)
+        let pinned: Vec<String> = (0..RETAINED_RECORDS)
             .map(|index| finished_background(&registry, owner(index), "done"))
             .collect();
         assert_eq!(
             registry.list("s-1").len() + registry.list("s-2").len(),
-            MAX_TASKS
+            RETAINED_RECORDS
         );
-        assert!(registry.has_room("s-3"));
-        assert!(registry.begin("s-3", "read_file").is_some());
+        registry.begin("s-3", "read_file");
         assert!(registry.read("s-1", &pinned[0], 0).is_err());
         for (index, id) in pinned.iter().enumerate().skip(1) {
             assert!(registry.read(owner(index), id, 0).is_ok());
@@ -512,11 +504,11 @@ mod tests {
         let kept: Vec<String> = (0..MAX_UNREAD_PER_SESSION)
             .map(|index| finished_background(&registry, "s-1", &format!("build {index}")))
             .collect();
-        for _ in 0..MAX_TASKS * 2 {
-            let (id, _) = registry.begin("s-1", "read_file").unwrap();
+        for _ in 0..RETAINED_RECORDS * 2 {
+            let (id, _) = registry.begin("s-1", "read_file");
             registry.exit(&id, Some(0));
         }
-        let (other, _) = registry.begin("s-2", "read_file").unwrap();
+        let (other, _) = registry.begin("s-2", "read_file");
         registry.exit(&other, Some(0));
         for (index, id) in kept.iter().enumerate() {
             assert_eq!(
@@ -537,21 +529,26 @@ mod tests {
     }
 
     #[test]
-    fn running_work_is_never_recycled_and_leaves_no_room() {
+    fn running_work_is_never_recycled_and_never_refuses_a_start() {
         let registry = Registry::default();
-        for _ in 0..MAX_TASKS {
-            registry.begin_background("s-1").unwrap();
+        for _ in 0..RETAINED_RECORDS {
+            registry.begin_background("s-1");
         }
-        assert!(!registry.has_room("s-2"));
-        assert!(registry.begin("s-2", "read_file").is_none());
-        assert!(registry.begin_background("s-1").is_none());
-        assert_eq!(registry.list("s-1").len(), MAX_TASKS);
+        registry.begin("s-2", "read_file");
+        registry.begin_background("s-1");
+        assert_eq!(registry.list("s-1").len(), RETAINED_RECORDS + 1);
+        assert!(
+            registry
+                .list("s-1")
+                .iter()
+                .all(|task| task.state == TaskState::Running)
+        );
     }
 
     #[test]
     fn a_task_is_owned_by_its_session() {
         let registry = Registry::default();
-        let (id, _) = registry.begin("s-1", "cargo test").unwrap();
+        let (id, _) = registry.begin("s-1", "cargo test");
         assert!(registry.read("s-2", &id, 0).is_err());
         assert!(!registry.stop("s-2", &id));
         assert_eq!(registry.list("s-2").len(), 0);
@@ -561,7 +558,7 @@ mod tests {
     #[test]
     fn stopping_a_task_cancels_it_once() {
         let registry = Registry::default();
-        let (id, cancel) = registry.begin("s-1", "cargo test").unwrap();
+        let (id, cancel) = registry.begin("s-1", "cargo test");
         assert!(!cancel.is_cancelled());
         assert!(registry.stop("s-1", &id));
         assert!(cancel.is_cancelled());
@@ -573,7 +570,7 @@ mod tests {
     #[test]
     fn an_exit_after_a_stop_keeps_the_stopped_state() {
         let registry = Registry::default();
-        let (id, _) = registry.begin("s-1", "cargo test").unwrap();
+        let (id, _) = registry.begin("s-1", "cargo test");
         assert!(registry.stop("s-1", &id));
         registry.exit(&id, Some(0));
         assert_eq!(registry.list("s-1")[0].state, TaskState::Stopped);
@@ -582,7 +579,7 @@ mod tests {
     #[test]
     fn output_is_capped_and_can_be_read_from_the_end() {
         let registry = Registry::default();
-        let (id, _) = registry.begin("s-1", "cargo test").unwrap();
+        let (id, _) = registry.begin("s-1", "cargo test");
         registry.output(&id, "start");
         registry.output(&id, &"x".repeat(70_000));
         registry.output(&id, "end");
@@ -594,11 +591,12 @@ mod tests {
 
     #[test]
     fn finished_and_interrupted_runs_keep_their_status_after_restart() {
-        let path = std::env::temp_dir().join(format!("bh-tasks-test-{}.json", std::process::id()));
+        let directory = crate::test_dir::TestDir::new("bh-tasks-test");
+        let path = directory.to_path_buf();
         let first = Registry::new(path.clone());
-        let (id, _) = first.begin("s-1", "cargo test").unwrap();
+        let (id, _) = first.begin("s-1", "cargo test");
         first.exit(&id, Some(0));
-        let (running, _) = first.begin("s-2", "still running").unwrap();
+        let (running, _) = first.begin("s-2", "still running");
         let second = Registry::new(path.clone());
         let list = second.list("s-1");
         assert_eq!(list.len(), 1);
@@ -606,9 +604,8 @@ mod tests {
         assert_eq!(list[0].state, TaskState::Exited { code: Some(0) });
         assert_eq!(second.list("s-2")[0].id, running);
         assert_eq!(second.list("s-2")[0].state, TaskState::Stopped);
-        let (next, _) = second.begin("s-1", "again").unwrap();
+        let (next, _) = second.begin("s-1", "again");
         assert_ne!(next, id);
-        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -626,14 +623,14 @@ mod tests {
     #[test]
     fn a_record_recycled_for_another_session_reads_as_cleared_for_its_owner() {
         let registry = Registry::default();
-        let owned: Vec<String> = (0..MAX_TASKS)
+        let owned: Vec<String> = (0..RETAINED_RECORDS)
             .map(|index| {
-                let (id, _) = registry.begin("s-other", &format!("task {index}")).unwrap();
+                let (id, _) = registry.begin("s-other", &format!("task {index}"));
                 registry.exit(&id, Some(0));
                 id
             })
             .collect();
-        registry.begin("s-1", "Agent: reviewer").unwrap();
+        registry.begin("s-1", "Agent: reviewer");
         assert_eq!(
             registry.read("s-other", &owned[0], 0),
             Err(ReadMiss::Cleared)
@@ -661,8 +658,8 @@ mod tests {
     #[test]
     fn forgetting_a_session_drops_only_its_tasks() {
         let registry = Registry::default();
-        registry.begin("s-1", "a").unwrap();
-        registry.begin("s-2", "b").unwrap();
+        registry.begin("s-1", "a");
+        registry.begin("s-2", "b");
         registry.forget_session("s-1");
         assert_eq!(registry.list("s-1").len(), 0);
         assert_eq!(registry.list("s-2").len(), 1);

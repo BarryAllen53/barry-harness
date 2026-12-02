@@ -15,15 +15,18 @@ use crate::{
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
         status_bar::StatusBar,
+        subagents::{SubagentsMenu, collect},
         tasks_panel::TasksPanel,
         theme::ThemePicker,
         todo_panel::TodoPanel,
         toolbar::{ComposerToolbar, ProjectBar},
+        workspace::WorkspacePanel,
     },
     ipc,
     logic::{
         announcer::Urgency,
         history::{Replayed, replay},
+        shortcuts::{Chord, Modifiers, Shortcut},
         transcript::FinalMessage,
     },
     router::{self, Route, navigate},
@@ -249,6 +252,9 @@ pub fn App() -> impl IntoView {
         files.set(restored_files);
     });
     let rail = RwSignal::new(true);
+    let workspace_open = RwSignal::new(true);
+    let subagents_open = RwSignal::new(false);
+    let subagents = Memo::new(move |_| chat.entries.with(|entries| collect(entries)));
     spawn_local(async move {
         match ipc::settings_get().await {
             Ok(loaded) => {
@@ -398,22 +404,23 @@ pub fn App() -> impl IntoView {
     let open_settings = move || {
         navigate(route, Route::Settings);
     };
+    let new_chat = move || {
+        spawn_local(async move {
+            match ipc::session_new(None).await {
+                Ok(view) => {
+                    navigate(route, Route::Conversation(view.id));
+                    refresh_sessions();
+                }
+                Err(error) => {
+                    leptos::logging::warn!("session could not be created: {}", error.message);
+                }
+            }
+        });
+        focus_input();
+    };
     StoredValue::new_local(ipc::listen_menu(move |action| match action.as_str() {
         "settings" => open_settings(),
-        "new_chat" => {
-            spawn_local(async move {
-                match ipc::session_new(None).await {
-                    Ok(view) => {
-                        navigate(route, Route::Conversation(view.id));
-                        refresh_sessions();
-                    }
-                    Err(error) => {
-                        leptos::logging::warn!("session could not be created: {}", error.message);
-                    }
-                }
-            });
-            focus_input();
-        }
+        "new_chat" => new_chat(),
         "about" => chat.announcements.say(
             concat!("Barry Harness, version ", env!("CARGO_PKG_VERSION")),
             Urgency::Terminal,
@@ -424,22 +431,49 @@ pub fn App() -> impl IntoView {
         navigate(route, router::chat_route(active.get_untracked()));
         focus_input();
     });
+    let browser_only = ipc::in_browser_only();
     let shortcut = window_event_listener(ev::keydown, move |event| {
-        if event.ctrl_key() && !event.alt_key() && event.key() == "." {
+        let code = event.code();
+        let key = event.key();
+        let resolved = Shortcut::resolve(Chord {
+            code: &code,
+            key: &key,
+            modifiers: Modifiers::from_flags(
+                event.ctrl_key(),
+                event.shift_key(),
+                event.alt_key() || event.meta_key(),
+            ),
+            composing: event.is_composing(),
+        });
+        if let Some(action) = resolved
+            && (browser_only || !action.handled_by_menu())
+        {
             event.prevent_default();
-            stop();
-            return;
-        }
-        if event.ctrl_key() && !event.alt_key() && event.key() == "," {
-            event.prevent_default();
-            if matches!(route.get_untracked(), Route::Settings) {
-                close_settings.run(());
-            } else {
-                open_settings();
+            if event.repeat() {
+                return;
+            }
+            match action {
+                Shortcut::NewSession => new_chat(),
+                Shortcut::Settings => {
+                    if matches!(route.get_untracked(), Route::Settings) {
+                        close_settings.run(());
+                    } else {
+                        open_settings();
+                    }
+                }
+                Shortcut::StopGenerating => stop(),
+                Shortcut::Skills => navigate(route, Route::Skills),
+                Shortcut::Subagents => subagents_open.update(|open| *open = !*open),
+                Shortcut::SessionRail => rail.update(|open| *open = !*open),
             }
             return;
         }
-        if event.key() == "Escape"
+        if key == "Escape" && subagents_open.get_untracked() {
+            event.prevent_default();
+            subagents_open.set(false);
+            return;
+        }
+        if key == "Escape"
             && matches!(
                 route.get_untracked(),
                 Route::Settings | Route::Skills | Route::Plugins | Route::Mcps
@@ -467,6 +501,8 @@ pub fn App() -> impl IntoView {
                             type="button"
                             class="button button-quiet rail-toggle"
                             aria-pressed=move || rail.get().to_string()
+                            aria-keyshortcuts="Control+B"
+                            title="Show or hide the session list (Ctrl+B)"
                             aria-label="Show or hide the session list"
                             on:click=move |_| rail.update(|open| *open = !*open)
                         >
@@ -476,9 +512,17 @@ pub fn App() -> impl IntoView {
                         <span class="brand-name">"Barry Harness"</span>
                     </div>
                     <div class="header-actions">
+                        <SubagentsMenu
+                            agents=subagents
+                            session=active
+                            open=subagents_open
+                            announcements=chat.announcements
+                        />
                         <button
                             type="button"
                             class="button"
+                            aria-keyshortcuts="Control+K"
+                            title="Skills (Ctrl+K)"
                             on:click=move |_| navigate(route, Route::Skills)
                         >
                             <span>"Skills"</span>
@@ -501,6 +545,7 @@ pub fn App() -> impl IntoView {
                             type="button"
                             class="button"
                             aria-keyshortcuts="Control+Comma"
+                            title="Settings (Ctrl+,)"
                             on:click=move |_| open_settings()
                         >
                             <Icon name=IconName::Settings />
@@ -563,10 +608,11 @@ pub fn App() -> impl IntoView {
                             });
                         });
                         view! {
+                        <div class="chat-workspace" class:workspace-closed=move || !workspace_open.get()>
                         <main id="main" class="chat">
-                            <h1 class="chat-title" tabindex="-1">
+                            <div class="chat-heading"><h1 class="chat-title" tabindex="-1">
                                 {session_title}
-                            </h1>
+                            </h1><button type="button" class="button button-quiet workspace-toggle" aria-expanded=move || workspace_open.get().to_string() on:click=move |_| workspace_open.update(|value| *value = !*value)>"Workspace"</button></div>
                             <Show
                                 when=move || missing.get().is_none()
                                 fallback=move || view! {
@@ -634,6 +680,8 @@ pub fn App() -> impl IntoView {
                                 <TasksPanel tasks=tasks session=active />
                             </Show>
                         </main>
+                        <WorkspacePanel session=active project=session_project generating=chat.generating.into() open=workspace_open settings=settings tasks=tasks todos=todos usage=chat.usage />
+                        </div>
                         }
                     }
                     .into_any(),

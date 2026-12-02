@@ -12,3 +12,13 @@ fn a_nested_approval_round_trips_without_changing_legacy_parent_frames() {
     let frame: StreamFrame = serde_json::from_value(nested.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), nested);
 }
+
+#[test]
+fn a_subagent_started_event_round_trips() {
+    let started = serde_json::json!({"type":"batch","events":[{
+        "type":"subagent_started","run_id":"child-1","parent_call_id":"delegate-1","role":"reviewer",
+        "provider":"anthropic","model":"claude-opus","task":"Review the diff."
+    }]});
+    let frame: StreamFrame = serde_json::from_value(started.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), started);
+}

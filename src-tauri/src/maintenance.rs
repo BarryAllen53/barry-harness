@@ -45,6 +45,7 @@ async fn pass(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let context = ToolContext {
         session: SESSION,
+        scope: SESSION,
         root,
         shell: Shell::parse(&settings.shell),
         cancel: CancellationToken::new(),

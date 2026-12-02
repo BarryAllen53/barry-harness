@@ -28,11 +28,14 @@ mod session;
 mod sessions;
 mod subagents;
 mod tasks;
+#[cfg(test)]
+mod test_dir;
 mod titles;
 mod todos;
 mod tool_text;
 mod trio;
 mod turn;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -134,7 +137,9 @@ fn main() -> ExitCode {
             sessions::session_restore,
             sessions::session_delete,
             sessions::session_rename,
-            sessions::session_set_project
+            sessions::session_set_project,
+            workspace::workspace_overview,
+            workspace::workspace_diff
         ])
         .run(tauri::generate_context!());
     match result {

@@ -98,7 +98,8 @@ pub async fn run(
     mut sink: impl FnMut(Stream, &str),
 ) -> Result<(Finished, Output), ToolError> {
     let started = Instant::now();
-    let mut child = Command::new(&spec.program)
+    let mut command = Command::new(&spec.program);
+    let mut child = bh_process::quiet(&mut command)
         .envs(
             spec.env
                 .iter()
@@ -231,7 +232,8 @@ async fn read<R>(
 async fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     if let Some(id) = child.id() {
-        let _ = Command::new("taskkill")
+        let mut command = Command::new("taskkill");
+        let _ = bh_process::quiet(&mut command)
             .args(["/PID", &id.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())

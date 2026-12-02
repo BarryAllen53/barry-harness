@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-overview"
+description = "Enables the workspace_overview command without any pre-configured scope."
+commands.allow = ["workspace_overview"]
+
+[[permission]]
+identifier = "deny-workspace-overview"
+description = "Denies the workspace_overview command without any pre-configured scope."
+commands.deny = ["workspace_overview"]

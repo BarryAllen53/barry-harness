@@ -36,6 +36,37 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "tasks_list" => serde_json::to_value(tasks()),
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
+        "workspace_overview" => Ok(serde_json::json!({
+            "project": "barry-harness", "path": "C:\\dev\\barry-harness", "repository": true, "branch": "main",
+            "upstream": "origin/main",
+            "github": "BarryAllen53/barry-harness", "githubUrl": "https://github.com/BarryAllen53/barry-harness",
+            "ahead": 1, "behind": 0, "incomplete": false,
+            "branches": [
+                { "name": "main", "current": true, "upstream": "origin/main", "when": "2 hours ago" },
+                { "name": "feature/workspace-panels", "current": false, "upstream": null, "when": "1 day ago" },
+                { "name": "release/0.3", "current": false, "upstream": "origin/release/0.3", "when": "3 days ago" }
+            ],
+            "remotes": [
+                { "name": "origin", "url": "https://github.com/BarryAllen53/barry-harness" },
+                { "name": "upstream", "url": "https://github.com/example/barry-harness" }
+            ],
+            "files": [
+                { "path": "src/app.rs", "oldPath": null, "status": "modified", "staged": false, "additions": 18, "deletions": 4, "binary": false },
+                { "path": "src/workspace.rs", "oldPath": null, "status": "untracked", "staged": false, "additions": 42, "deletions": 0, "binary": false },
+                { "path": "docs/workspace.md", "oldPath": null, "status": "added", "staged": true, "additions": 12, "deletions": 0, "binary": false },
+                { "path": "src/theme.css", "oldPath": "src/colors.css", "status": "renamed", "staged": true, "additions": 3, "deletions": 3, "binary": false },
+                { "path": "old/panel.rs", "oldPath": null, "status": "deleted", "staged": false, "additions": 0, "deletions": 88, "binary": false },
+                { "path": "assets/logo.png", "oldPath": null, "status": "modified", "staged": false, "additions": null, "deletions": null, "binary": true }
+            ],
+            "commits": [
+                { "hash": "6f7abac", "subject": "Improve project context", "when": "2 hours ago" },
+                { "hash": "8355008", "subject": "Add the workspace panel", "when": "5 hours ago" },
+                { "hash": "0ab68a4", "subject": "chore(release): 0.3.0", "when": "2 days ago" }
+            ]
+        })),
+        "workspace_diff" => Ok(
+            serde_json::json!({ "text": "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,2 +1,2 @@\n-old line\n+new line\n", "truncated": false }),
+        ),
         _ => return None,
     };
     json.ok()

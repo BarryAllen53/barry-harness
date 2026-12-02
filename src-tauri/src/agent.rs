@@ -17,12 +17,11 @@ use crate::{
     turn::{self, FrameSink},
 };
 
-pub const MAX_ITERATIONS: usize = 500;
-pub const MAX_CALLS: usize = 1000;
 const MALFORMED_ARGUMENTS: &str = "The arguments for this tool call were not a JSON object, so it was not run. Call the tool again with a JSON object.";
 const UNANSWERED_CALL: &str =
     "The turn stopped before this tool call ran, so it produced no result.";
 const EMPTY_RESPONSE: &str = "Barry did not send an answer. Press Try again.";
+const MAX_PARALLEL_READS: usize = 8;
 
 pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
 
@@ -94,6 +93,50 @@ impl Agent<'_> {
         self.run
             .map_or(self.session, |run| run.allowance_scope(self.session))
     }
+
+    fn conversation_scope(&self) -> &str {
+        self.run.map_or(self.session, |run| run.id.as_str())
+    }
+}
+
+struct ScopeGuard(String);
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        bh_tools::forget_scope(&self.0);
+    }
+}
+
+fn reads_in_parallel(name: &str) -> bool {
+    bh_tools::is_read_only(name)
+        && !matches!(
+            name,
+            "project_check" | "todo_write" | "task_output" | "task_stop"
+        )
+}
+
+fn call_groups<'a>(
+    uses: &'a [(u32, ToolUseBlock)],
+    malformed: &[ToolCallId],
+) -> Vec<&'a [(u32, ToolUseBlock)]> {
+    let parallel =
+        |call: &ToolUseBlock| reads_in_parallel(&call.name) && !malformed.contains(&call.call_id);
+    let mut groups = Vec::new();
+    let mut rest = uses;
+    while let Some((_, first)) = rest.first() {
+        let span = if parallel(first) {
+            rest.iter()
+                .take(MAX_PARALLEL_READS)
+                .take_while(|(_, call)| parallel(call))
+                .count()
+        } else {
+            1
+        };
+        let (group, tail) = rest.split_at(span);
+        groups.push(group);
+        rest = tail;
+    }
+    groups
 }
 
 pub struct AgentRun {
@@ -119,14 +162,14 @@ pub async fn run(
         request.tools.retain(|tool| role.permits_tool(&tool.name));
         request.max_output_tokens = request.max_output_tokens.min(8192);
     }
+    let _scope = ScopeGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
-    let mut calls = 0_usize;
     let mut retried_empty = false;
     let mut compacted = crate::context_compaction::cached_summary(agent.session)
         .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
-    for _ in 0..MAX_ITERATIONS {
-        if agent.run.is_some_and(|run| !run.charge_iteration()) {
-            return stopped(agent, messages, "This agent reached its model-call limit.");
+    loop {
+        if let Some(run) = agent.run {
+            run.note_iteration();
         }
         let mut iteration = ProviderRequest {
             messages: request
@@ -137,15 +180,18 @@ pub async fn run(
                 .collect(),
             ..request.clone()
         };
+        let trimmed_bytes =
+            crate::context_reduction::trim_history(&mut iteration.messages, agent.text_tools);
         compact_if_needed(provider, &mut iteration, agent, renew, &mut compacted).await;
         let saved_bytes = crate::context_reduction::deduplicate_tool_results(
             &mut iteration.messages,
             agent.text_tools,
         );
-        if saved_bytes > 0 {
+        if saved_bytes + trimmed_bytes > 0 {
             tracing::debug!(
                 saved_bytes,
-                "removed repeated tool output from the provider request"
+                trimmed_bytes,
+                "shrank earlier tool output and reasoning in the provider request"
             );
         }
         refresh_cache_plan(&mut iteration, &provider.capabilities(&request.model).cache);
@@ -213,24 +259,26 @@ pub async fn run(
         }
         let mut results = Vec::with_capacity(uses.len());
         let mut close = None;
-        for (index, call) in &uses {
-            calls += 1;
-            if calls > MAX_CALLS || agent.run.is_some_and(|run| !run.charge_tool()) {
-                close = Some(failed(
-                    agent,
-                    "This turn reached the tool call limit. Send a shorter request.",
-                ));
-                break;
-            }
-            if outcome.malformed.contains(&call.call_id) {
-                results.push(result(call, MALFORMED_ARGUMENTS, true));
-                continue;
-            }
-            match execute_call(agent, *index, call, sink).await {
-                CallOutcome::Result(block) => results.push(block),
-                CallOutcome::Stopped => {
-                    close = Some(CloseReason::Cancelled);
-                    break;
+        let malformed = &outcome.malformed;
+        'groups: for group in call_groups(&uses, malformed) {
+            let steps =
+                futures_util::future::join_all(group.iter().map(|(index, call)| async move {
+                    if let Some(run) = agent.run {
+                        run.note_tool();
+                    }
+                    if malformed.contains(&call.call_id) {
+                        return CallOutcome::Result(result(call, MALFORMED_ARGUMENTS, true));
+                    }
+                    execute_call(agent, *index, call, sink).await
+                }))
+                .await;
+            for step in steps {
+                match step {
+                    CallOutcome::Result(block) => results.push(block),
+                    CallOutcome::Stopped => {
+                        close = Some(CloseReason::Cancelled);
+                        break 'groups;
+                    }
                 }
             }
         }
@@ -261,11 +309,6 @@ pub async fn run(
             return AgentRun { messages, close };
         }
     }
-    stopped(
-        agent,
-        messages,
-        "This turn reached the tool iteration limit. Send a shorter request.",
-    )
 }
 
 struct CompactionSink<'a>(Option<&'a crate::run_context::RunContext>);
@@ -287,25 +330,27 @@ async fn compact_if_needed(
     renew: &Renew,
     cache: &mut Option<([u8; 32], usize, Option<String>)>,
 ) {
-    let limit = agent
-        .run
-        .and_then(|run| run.context_limit.map(u64::from))
-        .or_else(|| provider.capabilities(&request.model).context_window);
-    let Some(limit) = limit else { return };
+    let trigger = crate::context_compaction::trigger_tokens(
+        agent
+            .run
+            .and_then(|run| run.context_limit.map(u64::from))
+            .or_else(|| provider.capabilities(&request.model).context_window),
+    );
     let overhead = serde_json::to_string(&request.system)
         .map_or(0, |value| value.len())
         .saturating_add(serde_json::to_string(&request.tools).map_or(0, |value| value.len()));
     if let Some((known, cut, summary)) = cache {
         if let Some(summary) = summary
             && let Some(plan) = crate::context_compaction::prefix_plan(&request.messages, *cut)
-            && *known == bh_tools::content_digest(&plan.prefix)
+            && *known == crate::context_compaction::prefix_digest(&request.messages, *cut)
         {
             let mut projected = request.messages.clone();
             if crate::context_compaction::project(&plan, summary, &mut projected) {
+                crate::context_reduction::retire_stubs(&mut projected, agent.text_tools);
                 let bytes = serde_json::to_string(&projected)
                     .map_or(usize::MAX, |value| value.len())
                     .saturating_add(overhead);
-                if u64::try_from(bytes / 3).unwrap_or(u64::MAX) < limit.saturating_mul(9) / 10 {
+                if u64::try_from(bytes / 3).unwrap_or(u64::MAX) < trigger.saturating_mul(9) / 8 {
                     request.messages = projected;
                     return;
                 }
@@ -316,12 +361,16 @@ async fn compact_if_needed(
         }
         *cache = None;
     }
-    let Some(plan) = crate::context_compaction::plan(&request.messages, limit, overhead) else {
+    let Some(plan) = crate::context_compaction::plan(&request.messages, trigger, overhead) else {
         return;
     };
-    let digest = bh_tools::content_digest(&plan.prefix);
-    if agent.cancel.is_cancelled() || agent.run.is_some_and(|run| !run.charge_iteration()) {
+    let digest = crate::context_compaction::prefix_digest(&request.messages, plan.cut);
+    let bytes_before = serde_json::to_string(&request.messages).map_or(0, |value| value.len());
+    if agent.cancel.is_cancelled() {
         return;
+    }
+    if let Some(run) = agent.run {
+        run.note_iteration();
     }
     let mut summary_request = request.clone();
     summary_request.system = bh_types::SystemPrompt { segments: vec![bh_types::SystemSegment {
@@ -376,6 +425,17 @@ async fn compact_if_needed(
     if let Some(summary) = &summary
         && crate::context_compaction::project(&plan, summary, &mut request.messages)
     {
+        crate::context_reduction::retire_stubs(&mut request.messages, agent.text_tools);
+        bh_tools::forget_scope(agent.conversation_scope());
+        let bytes_after = serde_json::to_string(&request.messages).map_or(0, |value| value.len());
+        if bytes_after.saturating_mul(10) > bytes_before.saturating_mul(9) {
+            tracing::warn!(
+                correlation_id = agent.correlation,
+                "context compaction did not shrink the request; it will not be tried again this turn"
+            );
+            *cache = Some((digest, plan.cut, None));
+            return;
+        }
         tracing::info!(
             correlation_id = agent.correlation,
             "older context compacted; stored history preserved"
@@ -500,6 +560,9 @@ async fn execute_call(
     ) {
         return CallOutcome::Stopped;
     }
+    if let Some(outcome) = refuse_pure_read(agent, call, root, &preview, sink) {
+        return outcome;
+    }
     let Some(decision) = decide(agent, call, &preview, sink).await else {
         return CallOutcome::Stopped;
     };
@@ -537,6 +600,35 @@ async fn execute_call(
         return CallOutcome::Stopped;
     }
     CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+}
+
+fn refuse_pure_read(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+    preview: &ToolPreview,
+    sink: &impl FrameSink,
+) -> Option<CallOutcome> {
+    let message =
+        bh_tools::refuse_before_approval(&call.name, call.arguments.as_str(), root, agent.shell)?;
+    let shown = ToolPreview {
+        note: Some(message.clone()),
+        ..preview.clone()
+    };
+    let sent = emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: false,
+            preview: shown,
+        },
+    );
+    Some(if sent {
+        CallOutcome::Result(result(call, &message, true))
+    } else {
+        CallOutcome::Stopped
+    })
 }
 
 struct ToolOutput<'a, S: FrameSink> {
@@ -590,7 +682,7 @@ async fn run_tool(
     let task = agent
         .tasks
         .as_deref()
-        .and_then(|tasks| tasks.begin(agent.session, &call.name));
+        .map(|tasks| tasks.begin(agent.session, &call.name));
     let task_id = task.as_ref().map(|(id, _)| id.clone());
     let cancel = match &task {
         Some((_, token)) => {
@@ -616,6 +708,7 @@ async fn run_tool(
     };
     let context = bh_tools::ToolContext {
         session: agent.session,
+        scope: agent.conversation_scope(),
         root,
         shell: agent.shell,
         cancel,
@@ -705,13 +798,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             is_error: true,
         };
     };
-    let Some((id, cancel)) = tasks.begin_background(agent.session) else {
-        return bh_tools::ToolOutcome {
-            content: "the task list is full of running tasks; stop one or wait for one to finish"
-                .to_owned(),
-            is_error: true,
-        };
-    };
+    let (id, cancel) = tasks.begin_background(agent.session);
     let shell = agent.shell.resolve();
     let (program, args) = shell.program_and_args(&command);
     let mut spec =
@@ -2211,44 +2298,6 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    #[test]
-    fn a_task_list_full_of_running_work_says_what_frees_space() {
-        let tasks = std::sync::Arc::new(crate::tasks::Registry::default());
-        for _ in 0..crate::tasks::MAX_TASKS {
-            tasks.begin_background("full").unwrap();
-        }
-        let approvals = Approvals::default();
-        let root = std::env::temp_dir();
-        let agent = Agent {
-            session: "full",
-            project: Some(&root),
-            permission: PermissionMode::Allow,
-            shell: bh_tools::Shell::Auto,
-            approvals: &approvals,
-            cancel: CancellationToken::new(),
-            correlation: "full",
-            store: None,
-            tasks: Some(std::sync::Arc::clone(&tasks)),
-            todos: None,
-            extensions: None,
-            text_tools: false,
-            run: None,
-        };
-        let call = ToolUseBlock {
-            call_id: ToolCallId::new("call-full"),
-            name: "task_background".to_owned(),
-            arguments: bh_types::JsonText::new(r#"{"command":"echo hi"}"#.to_owned()).unwrap(),
-            provider_item_id: None,
-        };
-        let outcome = super::start_background(&agent, &call, &root);
-        assert!(outcome.is_error);
-        assert_eq!(
-            outcome.content,
-            "the task list is full of running tasks; stop one or wait for one to finish"
-        );
-        assert_eq!(tasks.list("full").len(), crate::tasks::MAX_TASKS);
-    }
-
     #[tokio::test]
     async fn a_turned_off_tool_layer_sends_no_tool_call_results() {
         let (run, calls, root) =
@@ -2474,16 +2523,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tool_that_keeps_being_called_stops_at_the_iteration_limit() {
-        let (run, calls, root) = run_with(|_| {
-            vec![
-                tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
-                stop(bh_types::StopReason::ToolUse),
-            ]
+    async fn a_long_tool_loop_runs_until_the_model_finishes() {
+        let (run, calls, root) = run_with(|index| {
+            if index < 1200 {
+                vec![
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    stop(bh_types::StopReason::ToolUse),
+                ]
+            } else {
+                vec![text_event(0, "done"), stop(bh_types::StopReason::EndTurn)]
+            }
         })
         .await;
-        assert_eq!(calls, super::MAX_ITERATIONS);
-        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        assert_eq!(calls, 1201);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -2613,5 +2666,434 @@ mod tests {
         assert!(!text.contains("description:"));
         assert_eq!(frames.approvals(), 0);
         std::fs::remove_dir_all(directory).ok();
+    }
+
+    fn call(index: u32, name: &str) -> (u32, ToolUseBlock) {
+        (
+            index,
+            ToolUseBlock {
+                call_id: ToolCallId::new(format!("call-{index}")),
+                name: name.to_owned(),
+                arguments: bh_types::JsonText::new("{}".to_owned()).unwrap(),
+                provider_item_id: None,
+            },
+        )
+    }
+
+    #[test]
+    fn consecutive_reads_form_one_group_and_everything_else_stays_alone() {
+        let uses: Vec<_> = [
+            "read_file",
+            "grep",
+            "write_file",
+            "read_file",
+            "glob",
+            "project_check",
+            "read_file",
+            "run_shell",
+            "mcp__server__tool",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| call(u32::try_from(index).unwrap(), name))
+        .collect();
+        let sizes: Vec<usize> = super::call_groups(&uses, &[])
+            .iter()
+            .map(|group| group.len())
+            .collect();
+        assert_eq!(sizes, [2, 1, 2, 1, 1, 1, 1]);
+        let flattened: Vec<u32> = super::call_groups(&uses, &[])
+            .into_iter()
+            .flatten()
+            .map(|(index, _)| *index)
+            .collect();
+        assert_eq!(flattened, (0..9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn read_groups_are_capped_and_malformed_calls_are_isolated() {
+        let uses: Vec<_> = (0..10).map(|index| call(index, "read_file")).collect();
+        let sizes: Vec<usize> = super::call_groups(&uses, &[])
+            .iter()
+            .map(|group| group.len())
+            .collect();
+        assert_eq!(sizes, [8, 2]);
+        let sizes: Vec<usize> = super::call_groups(&uses[..5], &[ToolCallId::new("call-2")])
+            .iter()
+            .map(|group| group.len())
+            .collect();
+        assert_eq!(sizes, [2, 1, 2]);
+        assert_eq!(super::call_groups(&[], &[]).len(), 0);
+    }
+
+    fn event_order(recording: &Recording) -> Vec<String> {
+        let frames = recording
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut order = Vec::new();
+        for frame in frames.iter() {
+            let StreamFrame::Batch { events } = frame else {
+                continue;
+            };
+            for event in events {
+                match event {
+                    UiEvent::ToolCall { call_id, .. } => order.push(format!("call:{call_id}")),
+                    UiEvent::ToolResult { call_id, .. } => order.push(format!("result:{call_id}")),
+                    _ => {}
+                }
+            }
+        }
+        order
+    }
+
+    fn result_ids_and_texts(run: &AgentRun) -> Vec<(String, String)> {
+        run.messages
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some((
+                    result.call_id.as_str().to_owned(),
+                    super::joined_text(&result.content),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn run_recorded(
+        root: &std::path::Path,
+        run_context: Option<&crate::run_context::RunContext>,
+        script: impl Fn(usize) -> Vec<ProviderEvent> + Send + Sync + 'static,
+        recording: &Recording,
+    ) -> AgentRun {
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |index| script(index).into_iter().map(Ok).collect()),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "parallel-session",
+            project: Some(root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: run_context,
+        };
+        run(&provider, request(), &agent, recording, &renew()).await
+    }
+
+    fn done() -> Vec<ProviderEvent> {
+        vec![text_event(0, "done"), stop(bh_types::StopReason::EndTurn)]
+    }
+
+    #[tokio::test]
+    async fn reads_in_one_response_start_together_and_answer_in_call_order() {
+        let root = scratch();
+        for name in ["a", "b"] {
+            std::fs::write(
+                root.join(format!("{name}.txt")),
+                format!("{name} content\n"),
+            )
+            .unwrap();
+        }
+        let recording = Recording::new();
+        let run = run_recorded(
+            &root,
+            None,
+            |index| {
+                if index == 0 {
+                    vec![
+                        tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                        tool_event(1, "read_file", r#"{"path":"b.txt"}"#),
+                        tool_event(2, "grep", r#"{"pattern":"content"}"#),
+                        stop(bh_types::StopReason::ToolUse),
+                    ]
+                } else {
+                    done()
+                }
+            },
+            &recording,
+        )
+        .await;
+        let answers = result_ids_and_texts(&run);
+        let ids: Vec<&str> = answers.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["call-0", "call-1", "call-2"]);
+        assert!(answers[0].1.contains("a content"));
+        assert!(answers[1].1.contains("b content"));
+        assert!(answers[2].1.contains("a.txt:1"));
+        let order = event_order(&recording);
+        assert_eq!(order[..3], ["call:call-0", "call:call-1", "call:call-2"]);
+        assert!(order[3..].iter().all(|entry| entry.starts_with("result:")));
+        assert_eq!(order.len(), 6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_write_between_reads_keeps_the_calls_strictly_in_sequence() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let recording = Recording::new();
+        let run = run_recorded(
+            &root,
+            None,
+            |index| {
+                if index == 0 {
+                    vec![
+                        tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                        tool_event(1, "write_file", r#"{"path":"b.txt","content":"two"}"#),
+                        tool_event(2, "read_file", r#"{"path":"b.txt"}"#),
+                        stop(bh_types::StopReason::ToolUse),
+                    ]
+                } else {
+                    done()
+                }
+            },
+            &recording,
+        )
+        .await;
+        assert_eq!(
+            event_order(&recording),
+            [
+                "call:call-0",
+                "result:call-0",
+                "call:call-1",
+                "result:call-1",
+                "call:call-2",
+                "result:call-2"
+            ]
+        );
+        let answers = result_ids_and_texts(&run);
+        assert!(answers[2].1.contains("two"), "{}", answers[2].1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_repeated_read_is_a_stub_within_a_turn_and_fresh_in_the_next_turn() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let script = |index: usize| {
+            if index < 2 {
+                vec![
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    stop(bh_types::StopReason::ToolUse),
+                ]
+            } else {
+                done()
+            }
+        };
+        let first_turn = crate::run_context::RunContext::root("read-turn-1".to_owned());
+        let first = run_recorded(&root, Some(&first_turn), script, &Recording::new()).await;
+        let answers = result_ids_and_texts(&first);
+        assert!(answers[0].1.contains("     1\tone"));
+        assert!(
+            answers[1].1.contains("unchanged since you read"),
+            "{}",
+            answers[1].1
+        );
+        let second_turn = crate::run_context::RunContext::root("read-turn-2".to_owned());
+        let second = run_recorded(&root, Some(&second_turn), script, &Recording::new()).await;
+        assert!(result_ids_and_texts(&second)[0].1.contains("     1\tone"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    struct Capturing {
+        inner: Scripted,
+        seen: std::sync::Mutex<Vec<Vec<bh_types::Message>>>,
+    }
+
+    impl Provider for Capturing {
+        fn kind(&self) -> ProviderKind {
+            self.inner.kind()
+        }
+
+        fn capabilities(&self, model: &str) -> ProviderCapabilities {
+            self.inner.capabilities(model)
+        }
+
+        fn stream(
+            &self,
+            request: ProviderRequest,
+            cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            self.seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(request.messages.clone());
+            self.inner.stream(request, cancel)
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn the_request_drops_old_reasoning_and_shrinks_old_results_but_keeps_pairing() {
+        use bh_types::{Message, Role, ToolResultBlock, ToolResultPart};
+        let provider = Capturing {
+            inner: Scripted {
+                calls: AtomicUsize::new(0),
+                script: Box::new(|_| {
+                    vec![
+                        Ok(text_event(0, "ok")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ]
+                }),
+            },
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let user = |text: &str| Message {
+            role: Role::User,
+            origin: None,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: text.to_owned(),
+            })],
+        };
+        let mut original = request();
+        original.messages = vec![
+            user("first task"),
+            Message {
+                role: Role::Assistant,
+                origin: None,
+                blocks: vec![
+                    ContentBlock::Reasoning(bh_types::ReasoningBlock {
+                        provider: ProviderKind::Anthropic,
+                        origin: None,
+                        raw: serde_json::value::RawValue::from_string("{}".to_owned()).unwrap(),
+                        summary: None,
+                    }),
+                    ContentBlock::ToolUse(ToolUseBlock {
+                        call_id: ToolCallId::new("old"),
+                        name: "read_file".to_owned(),
+                        arguments: bh_types::JsonText::new(
+                            r#"{"path":"src/a.rs","offset":10,"limit":41}"#.to_owned(),
+                        )
+                        .unwrap(),
+                        provider_item_id: None,
+                    }),
+                ],
+            },
+            Message {
+                role: Role::User,
+                origin: None,
+                blocks: vec![ContentBlock::ToolResult(ToolResultBlock {
+                    call_id: ToolCallId::new("old"),
+                    content: vec![ToolResultPart::Text {
+                        text: "line\n".repeat(2000),
+                    }],
+                    is_error: false,
+                })],
+            },
+            Message {
+                role: Role::Assistant,
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: "answer".to_owned(),
+                })],
+            },
+            user("second task"),
+        ];
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "trim-session",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        run(&provider, original.clone(), &agent, &Silent, &renew()).await;
+        let seen = provider.seen.lock().unwrap().clone();
+        let sent = &seen[0];
+        assert_eq!(sent.len(), original.messages.len());
+        assert!(
+            sent[1]
+                .blocks
+                .iter()
+                .all(|block| !matches!(block, ContentBlock::Reasoning(_)))
+        );
+        let ContentBlock::ToolUse(call) = &sent[1].blocks[0] else {
+            panic!()
+        };
+        let ContentBlock::ToolResult(answer) = &sent[2].blocks[0] else {
+            panic!()
+        };
+        assert_eq!(call.call_id, answer.call_id);
+        let shrunk = super::joined_text(&answer.content);
+        assert!(shrunk.contains("read src/a.rs L10-50"), "{shrunk}");
+        assert!(shrunk.len() < 300);
+        assert_eq!(
+            serde_json::to_string(&sent[4]).unwrap(),
+            serde_json::to_string(&original.messages[4]).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_compaction_that_barely_shrinks_the_request_is_not_repeated() {
+        use bh_types::{Message, Role};
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|_| {
+                vec![
+                    Ok(text_event(
+                        0,
+                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                    )),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ]
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "no-progress-test",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let mut original = request();
+        for index in 0..22 {
+            original.messages.push(Message {
+                role: if index % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: "word ".repeat(if index < 2 { 1_800 } else { 4_200 }),
+                })],
+            });
+        }
+        let mut cache = None;
+        let mut first = original.clone();
+        super::compact_if_needed(&provider, &mut first, &agent, &renew(), &mut cache).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(cache, Some((_, _, None))));
+        let mut second = original.clone();
+        super::compact_if_needed(&provider, &mut second, &agent, &renew(), &mut cache).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second.messages.len(), original.messages.len());
+        crate::context_compaction::forget_summary(agent.session);
     }
 }

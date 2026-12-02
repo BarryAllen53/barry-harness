@@ -159,7 +159,7 @@ pub async fn working_tree(project: &Path) -> Option<BTreeSet<String>> {
 
 fn status_command(project: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
-    command
+    bh_process::quiet(&mut command)
         .arg("-C")
         .arg(project)
         .args([
@@ -172,11 +172,6 @@ fn status_command(project: &Path) -> tokio::process::Command {
         ])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     command
 }
 

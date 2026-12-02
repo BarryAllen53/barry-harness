@@ -120,6 +120,14 @@ pub enum UiEvent {
         role: String,
         frame: Box<StreamFrame>,
     },
+    SubagentStarted {
+        run_id: String,
+        parent_call_id: String,
+        role: String,
+        provider: String,
+        model: String,
+        task: String,
+    },
     TextDelta {
         index: u32,
         text: String,

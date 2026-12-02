@@ -330,7 +330,7 @@ fn cap_utf8(text: &mut String, max: usize) {
 
 async fn run(program: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
     let mut command = tokio::process::Command::new(program);
-    command
+    bh_process::quiet(&mut command)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
