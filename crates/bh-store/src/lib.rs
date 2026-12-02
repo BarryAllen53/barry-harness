@@ -583,7 +583,7 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
-        assert!(kept_beside(&path).is_empty());
+        assert_eq!(kept_beside(&path), Vec::<PathBuf>::new());
         std::fs::remove_file(path).ok();
     }
 
@@ -597,7 +597,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert!(matches!(Store::open(&path), Err(StoreError::Open(_))));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(kept_beside(&path).is_empty());
+        assert_eq!(kept_beside(&path), Vec::<PathBuf>::new());
         std::fs::remove_file(path).ok();
     }
 
@@ -717,7 +717,7 @@ mod tests {
         assert!(matches!(opened, Err(StoreError::Open(_))));
         drop(held);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-        assert!(kept_beside(&path).is_empty());
+        assert_eq!(kept_beside(&path), Vec::<PathBuf>::new());
         assert!(!beside(&path, ".bak").exists());
         assert!(!beside(&path, ".tmp").exists());
         discard(&path);
@@ -810,7 +810,7 @@ mod tests {
         let reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.list(10).unwrap().len(), 1);
         reopened.restore("s-1").unwrap();
-        assert!(reopened.list_deleted(10).unwrap().is_empty());
+        assert_eq!(reopened.list_deleted(10).unwrap(), Vec::new());
         assert_eq!(reopened.list(10).unwrap().len(), 2);
         assert_eq!(reopened.view("s-1").unwrap().unwrap().messages.len(), 1);
         assert!(reopened.restore("s-404").is_err());

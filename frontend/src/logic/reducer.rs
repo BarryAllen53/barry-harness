@@ -342,19 +342,19 @@ impl TurnView {
                 line.state = state;
                 if *preview != ToolPreview::default() {
                     if !preview.title.is_empty() && preview.title != "Tool result" {
-                        line.preview.title = preview.title.clone();
+                        line.preview.title.clone_from(&preview.title);
                     }
                     if preview.path.is_some() {
-                        line.preview.path = preview.path.clone();
+                        line.preview.path.clone_from(&preview.path);
                     }
                     if preview.command.is_some() {
-                        line.preview.command = preview.command.clone();
+                        line.preview.command.clone_from(&preview.command);
                     }
                     if preview.diff.is_some() {
-                        line.preview.diff = preview.diff.clone();
+                        line.preview.diff.clone_from(&preview.diff);
                     }
                     if preview.note.is_some() {
-                        line.preview.note = preview.note.clone();
+                        line.preview.note.clone_from(&preview.note);
                     }
                 }
             }
@@ -511,10 +511,10 @@ impl TurnView {
             .open
             .remove(&(kind, index))
             .unwrap_or_else(|| self.take_seq());
-        if text.is_empty() {
-            if let Some(existing) = self.blocks.get(&seq) {
-                text = existing.text.clone();
-            }
+        if text.is_empty()
+            && let Some(existing) = self.blocks.get(&seq)
+        {
+            text.clone_from(&existing.text);
         }
         self.blocks.insert(
             seq,

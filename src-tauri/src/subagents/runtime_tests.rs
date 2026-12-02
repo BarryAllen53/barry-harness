@@ -421,7 +421,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     };
     settings.extra.insert(
         "apiKey".to_owned(),
-        serde_json::json!("sk-SETTINGS_API_KEY_MARKER"),
+        serde_json::json!("SETTINGS_API_KEY_MARKER"),
     );
     settings.mcp_servers.push(McpServerSpec {
         id: "vault".to_owned(),
