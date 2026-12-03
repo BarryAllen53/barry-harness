@@ -115,6 +115,6 @@ jobs:
           }
           $manifestFile = Join-Path $env:RUNNER_TEMP "latest.json"
           Set-Content -LiteralPath $manifestFile -Value ($manifest | ConvertTo-Json -Depth 5) -Encoding utf8
-          $channel = if ($version.Contains("-")) { @("--prerelease", "--latest=false") } else { @("--latest") }
+          [string[]]$channel = if ($version.Contains("-")) { @("--prerelease", "--latest=false") } else { @("--latest") }
           gh release create $env:TAG $env:ARCHIVE "$($env:ARCHIVE).sha256" $env:INSTALLER "$($env:INSTALLER).sig" $manifestFile --repo $env:GITHUB_REPOSITORY --title $env:TAG --notes-file $notesFile --verify-tag @channel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
