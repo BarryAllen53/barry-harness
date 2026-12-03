@@ -816,6 +816,16 @@ fn final_ending(state: &AssistantState) -> Option<AnyView> {
                     <div>
                         <p class="message-error-title">"Request failed"</p>
                         <p>{error.message.clone()}</p>
+                        <details class="message-error-details">
+                            <summary>"Error details"</summary>
+                            <dl>
+                                <dt>"Code"</dt><dd>{error.code.as_str()}</dd>
+                                {error.request_id.clone().map(|id| view! {
+                                    <dt>"Provider request ID"</dt><dd>{id}</dd>
+                                })}
+                                <dt>"Barry correlation ID"</dt><dd>{error.correlation_id.clone()}</dd>
+                            </dl>
+                        </details>
                     </div>
                 </div>
             }

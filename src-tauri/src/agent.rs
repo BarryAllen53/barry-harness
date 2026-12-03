@@ -198,7 +198,6 @@ pub async fn run(
     let mut request = request;
     if let Some(role) = agent.run.and_then(|run| run.role) {
         request.tools.retain(|tool| role.permits_tool(&tool.name));
-        request.max_output_tokens = request.max_output_tokens.min(8192);
     }
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();

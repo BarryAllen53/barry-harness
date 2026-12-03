@@ -248,7 +248,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
                 .iter()
                 .all(|tool| bh_router::AgentRole::Reviewer.permits_tool(&tool.name))
         );
-        assert_eq!(request.max_output_tokens, 8192);
+        assert_eq!(request.max_output_tokens, 16_000);
     }
     assert_eq!(tasks.list("session-models").len(), 2);
     std::fs::remove_dir_all(root).unwrap();

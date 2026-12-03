@@ -385,6 +385,28 @@ textarea {
   font-weight: var(--font-weight-semibold);
 }
 
+.message-error-details {
+  margin-block-start: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.message-error-details summary {
+  min-block-size: var(--target-min);
+  cursor: pointer;
+}
+
+.message-error-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.message-error-details dd {
+  margin: 0;
+  font-family: var(--font-mono);
+}
+
 .empty-state {
   display: flex;
   flex-direction: column;
