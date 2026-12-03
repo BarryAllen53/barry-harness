@@ -31,6 +31,7 @@ pub struct TurnRun {
     pub blocks: Vec<ContentBlock>,
     pub malformed: Vec<ToolCallId>,
     pub close: CloseReason,
+    pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Default)]
@@ -240,6 +241,7 @@ pub async fn drive(
         blocks,
         malformed,
         close,
+        usage,
     }
 }
 

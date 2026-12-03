@@ -130,6 +130,9 @@ impl ChatDecoder {
         else {
             return;
         };
+        if self.text.is_none() {
+            self.close_reasoning(out);
+        }
         let text = self.text.get_or_insert_with(|| {
             out.push(Ok(ProviderEvent::BlockStart {
                 index: TEXT_INDEX,
@@ -151,6 +154,9 @@ impl ChatDecoder {
         let tools = tools
             .as_array()
             .ok_or_else(|| protocol("tool_calls must be an array"))?;
+        if !tools.is_empty() {
+            self.close_reasoning(out);
+        }
         for tool in tools {
             let index = tool
                 .get("index")
@@ -289,9 +295,7 @@ impl ChatDecoder {
             StopReason::ToolUse
         };
         let mut out = Vec::new();
-        if let Some((field, reasoning)) = self.reasoning.take() {
-            out.push(self.reasoning_block(&field, reasoning));
-        }
+        self.close_reasoning(&mut out);
         if let Some(text) = self.text.take() {
             out.push(Ok(ProviderEvent::BlockDone {
                 index: TEXT_INDEX,
@@ -305,6 +309,12 @@ impl ChatDecoder {
             usage: self.usage,
         }));
         out
+    }
+
+    fn close_reasoning(&mut self, out: &mut Vec<Item>) {
+        if let Some((field, reasoning)) = self.reasoning.take() {
+            out.push(self.reasoning_block(&field, reasoning));
+        }
     }
 
     fn reasoning_block(&self, field: &str, reasoning: String) -> Item {

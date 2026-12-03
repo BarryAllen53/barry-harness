@@ -40,10 +40,29 @@ struct Pump<S> {
     finished: bool,
     model: String,
     text: String,
-    reasoning: String,
+    reasoning: Reasoning,
     started: bool,
     calls: u32,
     next_index: u32,
+}
+
+#[derive(Default)]
+struct Reasoning {
+    text: String,
+    open: bool,
+}
+
+impl Reasoning {
+    fn push(&mut self, text: &str) -> String {
+        let piece = if self.text.is_empty() || self.open {
+            text.to_owned()
+        } else {
+            format!("\n\n{text}")
+        };
+        self.text.push_str(&piece);
+        self.open = true;
+        piece
+    }
 }
 
 pub(crate) fn provider_events<S, B>(
@@ -67,7 +86,7 @@ where
         finished: false,
         model,
         text: String::new(),
-        reasoning: String::new(),
+        reasoning: Reasoning::default(),
         started: false,
         calls: 0,
         next_index: TEXT_INDEX + 1,
@@ -205,13 +224,9 @@ where
                     continue;
                 };
                 if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                    self.reasoning.push_str(text);
-                    self.pending
-                        .push_back(Ok(ProviderEvent::ReasoningSummaryDelta {
-                            index: REASONING_INDEX,
-                            text: text.to_owned(),
-                        }));
+                    self.push_thought(text);
                 } else {
+                    self.close_reasoning();
                     self.text.push_str(text);
                     self.pending.push_back(Ok(ProviderEvent::TextDelta {
                         index: TEXT_INDEX,
@@ -242,10 +257,23 @@ where
         self.finished = true;
     }
 
-    fn flush_answer(&mut self) {
-        if !self.reasoning.is_empty() {
+    fn push_thought(&mut self, text: &str) {
+        let text = self.reasoning.push(text);
+        self.pending
+            .push_back(Ok(ProviderEvent::ReasoningSummaryDelta {
+                index: REASONING_INDEX,
+                text,
+            }));
+    }
+
+    fn close_reasoning(&mut self) {
+        if std::mem::take(&mut self.reasoning.open) && !self.reasoning.text.is_empty() {
             self.push_reasoning();
         }
+    }
+
+    fn flush_answer(&mut self) {
+        self.close_reasoning();
         if !self.text.is_empty() {
             self.pending.push_back(Ok(ProviderEvent::BlockDone {
                 index: TEXT_INDEX,
@@ -257,7 +285,7 @@ where
     }
 
     fn push_reasoning(&mut self) {
-        let summary = std::mem::take(&mut self.reasoning);
+        let summary = self.reasoning.text.clone();
         match serde_json::value::to_raw_value(&json!({ "text": summary, "model": self.model })) {
             Ok(raw) => self.pending.push_back(Ok(ProviderEvent::BlockDone {
                 index: REASONING_INDEX,
@@ -285,6 +313,7 @@ where
             }));
             return;
         };
+        self.close_reasoning();
         let call_id = ToolCallId::new(format!("gemini-call-{}", self.calls));
         self.calls += 1;
         let arguments = match call.get("args") {
@@ -602,5 +631,113 @@ mod tests {
         ))])
         .await;
         assert_eq!(stop_reason(&limited), Some(StopReason::MaxTokens));
+    }
+    fn done_indexes(items: &[Result<ProviderEvent, ProviderError>]) -> Vec<u32> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ProviderEvent::BlockDone { index, .. }) => Some(*index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn reasoning_closes_when_the_answer_text_begins_not_at_the_finish() {
+        let items = events(vec![
+            sse(
+                &json!({"candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "step one ", "thought": true},
+                    {"text": "step two", "thought": true},
+                ]}}]}),
+            ),
+            sse(
+                &json!({"candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "answer"},
+                ]}}]}),
+            ),
+            sse(&answer(&json!([{"text": " more"}]), "STOP")),
+        ])
+        .await;
+        let first_text = items
+            .iter()
+            .position(|item| matches!(item, Ok(ProviderEvent::TextDelta { .. })))
+            .unwrap();
+        let reasoning_done = items
+            .iter()
+            .position(|item| {
+                matches!(
+                    item,
+                    Ok(ProviderEvent::BlockDone {
+                        block: ContentBlock::Reasoning(_),
+                        ..
+                    })
+                )
+            })
+            .unwrap();
+        assert!(reasoning_done < first_text);
+        assert_eq!(done_indexes(&items), [REASONING_INDEX, TEXT_INDEX]);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            Ok(ProviderEvent::BlockDone {
+                block: ContentBlock::Text(text),
+                ..
+            }) if text.text == "answer more"
+        )));
+    }
+
+    #[tokio::test]
+    async fn reasoning_closes_before_a_function_call_is_emitted() {
+        let items = events(vec![
+            sse(
+                &json!({"candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "plan", "thought": true},
+                ]}}]}),
+            ),
+            sse(&answer(
+                &json!([{"functionCall": {"name": "read_file", "args": {}}}]),
+                "STOP",
+            )),
+        ])
+        .await;
+        assert_eq!(done_indexes(&items), [REASONING_INDEX, TEXT_INDEX + 1]);
+        assert_eq!(stop_reason(&items), Some(StopReason::ToolUse));
+    }
+
+    #[tokio::test]
+    async fn thinking_after_the_answer_started_is_closed_again_with_everything_so_far() {
+        let items = events(vec![
+            sse(
+                &json!({"candidates": [{"content": {"role": "model", "parts": [
+                    {"text": "first", "thought": true},
+                    {"text": "answer"},
+                    {"text": "second", "thought": true},
+                ]}}]}),
+            ),
+            sse(&answer(&json!([{"text": " more"}]), "STOP")),
+        ])
+        .await;
+        let summaries: Vec<Option<String>> = items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ProviderEvent::BlockDone {
+                    block: ContentBlock::Reasoning(block),
+                    ..
+                }) => Some(block.summary.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            summaries,
+            [Some("first".to_owned()), Some("first\n\nsecond".to_owned())]
+        );
+        let streamed: String = items
+            .iter()
+            .filter_map(|item| match item {
+                Ok(ProviderEvent::ReasoningSummaryDelta { text, .. }) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, "first\n\nsecond");
     }
 }

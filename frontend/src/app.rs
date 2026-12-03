@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
-use bh_types::ipc::{Attachment, StreamFrame};
+use bh_types::ipc::Attachment;
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 
 use crate::{
@@ -28,10 +28,12 @@ use crate::{
     logic::{
         activity::Spoken,
         announcer::Urgency,
+        frame_batch::TimedFrame,
         history::{Replayed, replay},
         queue::QueuedMessage,
         reducer::QuestionCard,
         shortcuts::{Chord, Modifiers, Shortcut},
+        subagents::Agent,
         transcript::FinalMessage,
         usage::Throughput,
     },
@@ -126,8 +128,8 @@ impl Chat {
         self.announcements
             .say("Generating response", Urgency::Lifecycle);
         spawn_local(async move {
-            let result = ipc::send_prompt(session, text, attachments, move |frame| {
-                self.apply(state, frame, turn);
+            let result = ipc::send_prompt(session, text, attachments, move |frames| {
+                self.apply_batch(state, frames, turn);
             })
             .await;
             if let Err(error) = result {
@@ -142,16 +144,21 @@ impl Chat {
         true
     }
 
-    fn apply(self, state: RwSignal<AssistantState>, frame: StreamFrame, turn: u64) {
-        let now = now_ms();
+    fn apply_batch(self, state: RwSignal<AssistantState>, frames: Vec<TimedFrame>, turn: u64) {
         let applied = state.try_update(|current| {
-            let applied = current.view.apply_at(frame, Some(now));
-            let spoken = self
-                .spoken
-                .try_update_value(|spoken| spoken.observe(&current.view))
-                .unwrap_or_default();
+            let mut closed = false;
+            let mut spoken = Vec::new();
+            for (frame, received_ms) in frames {
+                closed |= current.view.apply_at(frame, Some(received_ms)).closed;
+                if let Some(words) = self
+                    .spoken
+                    .try_update_value(|tracker| tracker.observe(&current.view))
+                {
+                    spoken.extend(words);
+                }
+            }
             (
-                applied.closed,
+                closed,
                 current.view.usage(),
                 current.view.throughput(),
                 spoken,
@@ -225,11 +232,6 @@ impl Chat {
             }
         });
     }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn now_ms() -> u64 {
-    js_sys::Date::now().max(0.0) as u64
 }
 
 fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String {
@@ -375,7 +377,12 @@ pub fn App() -> impl IntoView {
     let rail = RwSignal::new(true);
     let workspace_open = RwSignal::new(true);
     let subagents_open = RwSignal::new(false);
-    let subagents = Memo::new(move |_| chat.entries.with(|entries| collect(entries)));
+    let subagents = Memo::new(move |previous: Option<&Vec<Agent>>| {
+        if !route.with(Route::shows_chat) {
+            return previous.cloned().unwrap_or_default();
+        }
+        chat.entries.with(|entries| collect(entries))
+    });
     spawn_local(async move {
         match ipc::settings_get().await {
             Ok(loaded) => {

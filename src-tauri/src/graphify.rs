@@ -11,6 +11,7 @@ use std::{
 const MIN_INTERVAL: Duration = Duration::from_secs(60);
 const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+const CONTEXT_WAIT: Duration = Duration::from_secs(1);
 const QUERY_MAX_CHARS: usize = 300;
 const QUERY_OUTPUT_CHARS: usize = 8_000;
 const QUERY_BUDGET: &str = "1800";
@@ -311,6 +312,24 @@ pub fn schedule(project: Option<&Path>, enabled: bool) {
             record(&project, newest);
         }
     });
+}
+
+pub async fn bounded_context(
+    project: &Path,
+    session: &str,
+    question: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+    auto_update: bool,
+) -> Option<String> {
+    let project = project.to_path_buf();
+    let session = session.to_owned();
+    let question = question.to_owned();
+    let cancel = cancel.clone();
+    crate::bounded::within(CONTEXT_WAIT, async move {
+        required_context(&project, Some(&session), &question, &cancel, auto_update).await
+    })
+    .await
+    .flatten()
 }
 
 pub async fn required_context(
@@ -815,6 +834,21 @@ mod tests {
         let context = super::required_context(
             &directory,
             Some("graph-missing"),
+            "Find the code",
+            &tokio_util::sync::CancellationToken::new(),
+            false,
+        )
+        .await;
+        assert!(context.is_none());
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[tokio::test]
+    async fn the_bounded_context_matches_the_unbounded_one_when_it_is_quick() {
+        let directory = scratch("bounded-missing");
+        let context = super::bounded_context(
+            &directory,
+            "graph-bounded",
             "Find the code",
             &tokio_util::sync::CancellationToken::new(),
             false,

@@ -43,10 +43,25 @@ impl Workspace {
     }
 }
 
+type RepeatKey = (String, String);
+
+static REPORTED_REPEATS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<RepeatKey>>,
+> = std::sync::OnceLock::new();
+
+fn first_repeat(plugin: &str, server: &str) -> bool {
+    REPORTED_REPEATS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((plugin.to_owned(), server.to_owned()))
+}
+
 pub struct Extensions {
     global: PathBuf,
     mcp: mcp::Manager,
     synced: std::sync::atomic::AtomicBool,
+    sync_gate: tokio::sync::Mutex<()>,
 }
 
 impl Extensions {
@@ -55,6 +70,7 @@ impl Extensions {
             global,
             mcp: mcp::Manager::new(),
             synced: std::sync::atomic::AtomicBool::new(false),
+            sync_gate: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -107,11 +123,13 @@ impl Extensions {
         {
             for spec in &plugin.mcp_servers {
                 if seen.contains(&spec.id) {
-                    tracing::warn!(
-                        server = %spec.id,
-                        plugin = %plugin.name,
-                        "a plugin server repeats a server id and was skipped"
-                    );
+                    if first_repeat(&plugin.name, &spec.id) {
+                        tracing::warn!(
+                            server = %spec.id,
+                            plugin = %plugin.name,
+                            "a plugin server repeats a server id and was skipped"
+                        );
+                    }
                     continue;
                 }
                 seen.push(spec.id.clone());
@@ -190,6 +208,7 @@ impl Extensions {
     }
 
     pub async fn mcp_sync(&self, servers: &[McpServerSpec], project: Option<&Path>) {
+        let _one_sync_at_a_time = self.sync_gate.lock().await;
         let budget = self.sync_budget();
         let start = self.mcp.sync(servers, project);
         if tokio::time::timeout(budget, start).await.is_err() {
@@ -298,6 +317,14 @@ mod tests {
         let extensions = Extensions::new(std::env::temp_dir().join("bh-ext-budget"));
         assert_eq!(extensions.sync_budget(), super::mcp::COLD_SYNC_BUDGET);
         assert_eq!(extensions.sync_budget(), super::mcp::SYNC_BUDGET);
+    }
+
+    #[test]
+    fn a_repeated_server_is_reported_once_per_plugin_and_id() {
+        assert!(super::first_repeat("report-plugin", "report-server"));
+        assert!(!super::first_repeat("report-plugin", "report-server"));
+        assert!(super::first_repeat("report-plugin", "another-server"));
+        assert!(super::first_repeat("another-plugin", "report-server"));
     }
 
     #[test]

@@ -167,10 +167,14 @@ fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
     if spec.context_window.is_none() && spec.max_output.is_none() && !reasons {
         return None;
     }
-    let efforts = if reasons {
-        vec![Effort::None, Effort::Low, Effort::Medium, Effort::High]
-    } else {
-        Vec::new()
+    let efforts = match spec.reasoning {
+        ReasoningStyle::None => Vec::new(),
+        ReasoningStyle::ThinkingToggle(_) => {
+            vec![Effort::None, Effort::Low, Effort::Medium, Effort::High]
+        }
+        ReasoningStyle::EffortField(_) | ReasoningStyle::NestedEffort(_) => {
+            vec![Effort::Low, Effort::Medium, Effort::High]
+        }
     };
     let reasoning_display = if reasons {
         vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted]
@@ -204,7 +208,9 @@ fn invalid(reason: &str) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
-    use bh_types::{AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle};
+    use bh_types::{
+        AuthStyle, Effort, ModelSource, Protocol, ProviderGroup, ProviderSpec, ReasoningStyle,
+    };
 
     use super::build;
 
@@ -353,7 +359,16 @@ mod tests {
         let capabilities = provider.capabilities("anything");
         assert_eq!(capabilities.context_window, Some(1_000_000));
         assert_eq!(capabilities.max_output_tokens, 64_000);
-        assert_eq!(capabilities.efforts.len(), 4);
+        assert_eq!(
+            capabilities.efforts,
+            [Effort::Low, Effort::Medium, Effort::High]
+        );
+        declared.reasoning = ReasoningStyle::ThinkingToggle("thinking".to_owned());
+        let toggled = build_for_test(&declared, Some("sk-1")).expect("a provider starts");
+        assert_eq!(
+            toggled.capabilities("anything").efforts,
+            [Effort::None, Effort::Low, Effort::Medium, Effort::High]
+        );
         let default = build_for_test(
             &spec(
                 Protocol::OpenAiChat,

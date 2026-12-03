@@ -6,6 +6,7 @@ mod agent;
 mod app_commands;
 mod approvals;
 mod attachments;
+mod bounded;
 mod catalog;
 mod coalescer;
 mod commands;
@@ -89,6 +90,7 @@ fn main() -> ExitCode {
             maintenance::spawn(app.handle().clone());
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());
+            extensions::spawn_launch_sync(app.handle().clone());
             Ok(())
         })
         .menu(menu::build)

@@ -6,7 +6,8 @@ use bh_types::{
 };
 use tokio_util::sync::CancellationToken;
 
-const CLOSED_DURING_CALL: &str = "Barry was closed while this tool was running.";
+const CLOSED_DURING_CALL: &str =
+    "The app closed or lost its connection before this tool finished, so its result was not saved.";
 const TEXT_CALL_PREFIX: &str = "text-";
 
 static TURNS_STARTED: AtomicU64 = AtomicU64::new(0);
@@ -334,6 +335,49 @@ mod tests {
             &messages[1].blocks[0],
             ContentBlock::ToolResult(result) if result.call_id.as_str() == "call-2" && !result.is_error
         ));
+    }
+
+    #[test]
+    fn an_interruption_after_the_first_of_several_results_keeps_it_and_closes_the_rest() {
+        let messages = persisted(&[
+            ("user", vec![text("review")]),
+            (
+                "assistant",
+                vec![call("call-1"), call("call-2"), call("call-3")],
+            ),
+            ("user", vec![answer("call-1", "reviewed")]),
+        ]);
+        assert_eq!(messages.len(), 3);
+        assert_paired(&messages);
+        let ids: Vec<(&str, bool)> = messages[2]
+            .blocks
+            .iter()
+            .map(|block| match block {
+                ContentBlock::ToolResult(result) => (result.call_id.as_str(), result.is_error),
+                other => panic!("only results expected, found {other:?}"),
+            })
+            .collect();
+        assert_eq!(ids, [("call-1", false), ("call-2", true), ("call-3", true)]);
+    }
+
+    #[test]
+    fn a_history_interrupted_at_every_point_loads_paired() {
+        let calls = vec![call("call-1"), call("call-2"), call("call-3")];
+        for answered in 0..=3 {
+            let mut turns = vec![("user", vec![text("review")]), ("assistant", calls.clone())];
+            if answered > 0 {
+                turns.push((
+                    "user",
+                    (1..=answered)
+                        .map(|number| answer(&format!("call-{number}"), "done"))
+                        .collect(),
+                ));
+            }
+            let messages = persisted(&turns);
+            assert_paired(&messages);
+            let results = &messages.last().unwrap().blocks;
+            assert_eq!(results.len(), 3, "answered {answered}");
+        }
     }
 
     #[test]

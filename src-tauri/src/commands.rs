@@ -1,6 +1,9 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use bh_auth::{CredentialStore, Pending, ProviderId, Refresher};
 use bh_config::Settings;
@@ -25,6 +28,8 @@ use crate::{
 
 const PROJECT_NAME_MAX: usize = 120;
 const PROJECT_PATH_MAX: usize = 400;
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+const CLOSE_POLL: Duration = Duration::from_millis(25);
 
 const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading or listing files through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir and glob. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. When making several changes to one file, use multi_edit.";
 
@@ -77,6 +82,10 @@ impl AppState {
         &self.extensions
     }
 
+    pub fn shared_extensions(&self) -> Arc<bh_ext::Extensions> {
+        Arc::clone(&self.extensions)
+    }
+
     pub fn history(&self) -> Option<&Arc<bh_store::Store>> {
         self.history.as_ref()
     }
@@ -95,10 +104,17 @@ impl AppState {
     }
 
     pub fn turn_running(&self) -> bool {
-        self.conversations
-            .lock()
-            .values()
-            .any(session::Conversation::is_running)
+        self.conversations.any_running()
+    }
+
+    async fn stop_turns_before_closing(&self, limit: Duration) {
+        for session in self.conversations.cancel_running() {
+            self.approvals.forget(&session);
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        while self.conversations.any_running() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(CLOSE_POLL).await;
+        }
     }
 
     pub fn approvals(&self) -> &Approvals {
@@ -199,7 +215,8 @@ pub fn close_guard_ready(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn finish_close(window: Window) -> Result<(), String> {
+pub async fn finish_close(window: Window, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.stop_turns_before_closing(CLOSE_WAIT).await;
     window.destroy().map_err(|error| error.to_string())
 }
 
@@ -334,7 +351,12 @@ async fn turn_tools(
     let extensions = state.extensions();
     let servers = extensions.servers(project, &settings.mcp_servers);
     if permission != PermissionMode::Deny {
-        extensions.mcp_sync(&servers, project).await;
+        crate::extensions::sync_for_turn(
+            state.shared_extensions(),
+            servers,
+            project.map(std::path::Path::to_path_buf),
+        )
+        .await;
     }
     let mut tool_list = if permission == PermissionMode::Deny {
         Vec::new()
@@ -538,9 +560,9 @@ pub async fn send_prompt(
         let mut request = request;
         if permission != PermissionMode::Deny
             && let Some(root) = project.as_deref()
-            && let Some(text) = crate::graphify::required_context(
+            && let Some(text) = crate::graphify::bounded_context(
                 root,
-                Some(&session),
+                &session,
                 &user_text,
                 &ticket.cancel,
                 managed.settings().graphify_auto,

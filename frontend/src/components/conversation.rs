@@ -8,6 +8,7 @@ use crate::{
     },
     ipc,
     logic::{
+        output_tail::tail,
         reducer::{QuestionCard, Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
@@ -273,7 +274,7 @@ fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<Strin
             {move || {
                 state
                     .with(|current| {
-                        let tools = current.view.tools().len();
+                        let tools = current.view.tool_count();
                         (current.final_message.is_some() && tools > 1).then_some(tools)
                     })
                     .map(|tools| view! { <p class="tool-summary">{format!("{tools} tool calls")}</p> })
@@ -342,25 +343,30 @@ fn render_step(
             (move || crate::logic::markdown::view(&text.get())).into_any()
         }
         Step::Tool(key) => {
-            let line_key = key.clone();
-            let line = Memo::new(move |_| state.with(|current| current.view.tool_at(&line_key)));
+            let line = live_tool_line(state, &key);
             let card_key = key.clone();
             let child_key = key;
             let card = Memo::new(move |_| {
                 state.with(|current| {
-                    let line = current.view.tool_at(&card_key)?;
+                    let line = current.view.tool_ref(&card_key)?;
                     current
                         .view
-                        .approvals()
-                        .into_iter()
+                        .approval_cards()
+                        .iter()
                         .find(|card| card.call_id == line.call_id)
+                        .cloned()
                 })
             });
             let child_id = Memo::new(move |_| {
-                state.with(|current| current.view.tool_at(&child_key).map(|line| line.call_id))
+                state.with(|current| {
+                    current
+                        .view
+                        .tool_ref(&child_key)
+                        .map(|line| line.call_id.clone())
+                })
             });
             view! {
-                {live_tool_line(line)}
+                {line}
                 {move || card.get().map(|card| approval_card(state, session, &card))}
                 {move || child_id.get().map(|id| subagent_activity(state, session, id))}
             }
@@ -530,45 +536,51 @@ fn copy_text(text: String) {
     });
 }
 
-fn live_tool_line(line: Memo<Option<ToolLine>>) -> AnyView {
-    let command = Memo::new(move |_| {
-        line.with(|line| line.as_ref().and_then(|line| line.preview.command.clone()))
-    });
-    let diff = Memo::new(move |_| {
-        line.with(|line| line.as_ref().and_then(|line| line.preview.diff.clone()))
-    });
-    let note = Memo::new(move |_| {
-        line.with(|line| line.as_ref().and_then(|line| line.preview.note.clone()))
-    });
-    let stdout = Memo::new(move |_| {
-        line.with(|line| line.as_ref().map_or_default(|line| tail(&line.stdout, 500)))
-    });
-    let stderr = Memo::new(move |_| {
-        line.with(|line| line.as_ref().map_or_default(|line| tail(&line.stderr, 500)))
-    });
+fn tool_field<T>(
+    state: RwSignal<AssistantState>,
+    key: &str,
+    pick: impl Fn(&ToolLine) -> T + Send + Sync + 'static,
+) -> Memo<Option<T>>
+where
+    T: PartialEq + Send + Sync + 'static,
+{
+    let key = key.to_owned();
+    Memo::new(move |_| state.with(|current| current.view.tool_ref(&key).map(&pick)))
+}
+
+fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
+    let tool_state = tool_field(state, key, |line| line.state);
+    let name = tool_field(state, key, |line| line.name.clone());
+    let title = tool_field(state, key, |line| line.preview.title.clone());
+    let command = tool_field(state, key, |line| line.preview.command.clone());
+    let diff = tool_field(state, key, |line| line.preview.diff.clone());
+    let note = tool_field(state, key, |line| line.preview.note.clone());
+    let stdout = tool_field(state, key, |line| tail(&line.stdout, 500));
+    let stderr = tool_field(state, key, |line| tail(&line.stderr, 500));
+    let exit = tool_field(state, key, |line| line.exit);
     view! {
-        <details class=move || line.with(|line| match line.as_ref().map(|line| line.state) {
+        <details class=move || match tool_state.get() {
             Some(ToolState::Running) => "tool-line running",
             Some(ToolState::Ok) => "tool-line ok",
             Some(ToolState::Denied) => "tool-line denied",
             _ => "tool-line failed",
-        })>
+        }>
             <summary>
-                <span class="tool-name">{move || line.with(|line| line.as_ref().map_or_default(|line| line.name.clone()))}</span>
-                <span class="tool-state">{move || line.with(|line| line.as_ref().map_or_default(|line| state_label(line.state)))}</span>
-                <span class="tool-title">{move || line.with(|line| line.as_ref().map_or_default(|line| line.preview.title.clone()))}</span>
+                <span class="tool-name">{move || name.get().unwrap_or_default()}</span>
+                <span class="tool-state">{move || tool_state.get().map_or_default(state_label)}</span>
+                <span class="tool-title">{move || title.get().unwrap_or_default()}</span>
             </summary>
-            {move || command.get().map(|command| {
+            {move || command.get().flatten().map(|command| {
                 let copy = command.clone();
                 view! { <div class="tool-command-block"><pre class="tool-command">{command}</pre>
                     <button type="button" class="button button-quiet tool-copy" aria-label="Copy the command" on:click=move |_| copy_text(copy.clone())>"Copy command"</button>
                 </div> }
             })}
-            {move || diff.get().map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
-            {move || note.get().map(|note| view! { <p class="tool-note">{note}</p> })}
-            {move || { let text = stdout.get(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=false /> }) }}
-            {move || { let text = stderr.get(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
-            {move || line.with(|line| line.as_ref().and_then(|line| line.exit).map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> }))}
+            {move || diff.get().flatten().map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
+            {move || note.get().flatten().map(|note| view! { <p class="tool-note">{note}</p> })}
+            {move || { let text = stdout.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=false /> }) }}
+            {move || { let text = stderr.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
+            {move || exit.get().flatten().map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
         </details>
     }.into_any()
 }
@@ -652,14 +664,6 @@ fn ToolOutput(text: String, stderr: bool) -> impl IntoView {
             </div>
         </div>
     }
-}
-
-fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.lines().collect();
-    if all.len() <= lines {
-        return text.to_owned();
-    }
-    all[all.len() - lines..].join("\n")
 }
 
 fn exit_label(exit: ToolExit) -> String {

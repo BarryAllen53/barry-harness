@@ -16,6 +16,7 @@ const EXTENSIONS_CHANGED: &str = "extensions-changed";
 const FIRST_RUN_DELAY: Duration = Duration::from_secs(20);
 const FIRST_RUN_RETRY_DELAY: Duration = Duration::from_secs(600);
 const FIRST_RUN_ROUNDS: usize = 6;
+const TURN_SYNC_WAIT: Duration = Duration::from_millis(1500);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -277,6 +278,31 @@ pub fn catalog_remove(
     let global = state.extensions().global().to_path_buf();
     bh_ext::catalog::remove(entry, &global).map_err(catalog_failure)?;
     Ok(catalog_entry(entry, &global))
+}
+
+pub async fn sync_for_turn(
+    extensions: std::sync::Arc<bh_ext::Extensions>,
+    servers: Vec<bh_types::McpServerSpec>,
+    project: Option<PathBuf>,
+) {
+    let synced = crate::bounded::within(TURN_SYNC_WAIT, async move {
+        extensions.mcp_sync(&servers, project.as_deref()).await;
+    })
+    .await;
+    if synced.is_none() {
+        tracing::info!("mcp servers are still starting; they join a later turn");
+    }
+}
+
+pub fn spawn_launch_sync(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let settings = state.settings();
+        let project = active_project_path(&settings);
+        let extensions = state.shared_extensions();
+        let servers = extensions.servers(project.as_deref(), &settings.mcp_servers);
+        extensions.mcp_sync(&servers, project.as_deref()).await;
+    });
 }
 
 pub fn spawn_first_run(app: tauri::AppHandle) {

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::logic::{
-    reducer::{Step, ToolLine, ToolState, TurnView},
+    reducer::{SpokenStep, ToolLine, ToolState, TurnView},
     transcript::reasoning_label,
 };
 
@@ -17,41 +17,35 @@ pub struct Spoken {
 impl Spoken {
     pub fn observe(&mut self, view: &TurnView) -> Vec<String> {
         let mut words = Vec::new();
-        for step in view.steps() {
+        for step in view.spoken_steps() {
             match step {
-                Step::Reasoning(index) => {
-                    let Some(block) = view.reasoning_at(index) else {
-                        continue;
-                    };
+                SpokenStep::Reasoning(index, block) => {
                     if !block.done && self.reasoning_started.insert(index) {
                         words.push("Thinking".to_owned());
                     }
                     if block.done && self.reasoning_finished.insert(index) {
                         self.reasoning_started.insert(index);
-                        words.push(match block.elapsed_ms {
-                            Some(_) => reasoning_label(block.elapsed_ms),
+                        words.push(match block.elapsed_ms() {
+                            Some(elapsed) => reasoning_label(Some(elapsed)),
                             None => "Finished thinking".to_owned(),
                         });
                     }
                 }
-                Step::Tool(key) => {
-                    let Some(line) = view.tool_at(&key) else {
-                        continue;
-                    };
+                SpokenStep::Tool(line) => {
                     let previous = self.tools.insert(line.seq, line.state);
                     if previous != Some(line.state) {
                         if previous.is_none() && line.state == ToolState::Running {
-                            words.push(tool_start(&line));
-                        } else if let Some(text) = tool_finish(&line, line.state) {
+                            words.push(tool_start(line));
+                        } else if let Some(text) = tool_finish(line, line.state) {
                             words.push(text);
                         }
                     }
                 }
-                Step::Text(_) => {}
             }
         }
-        for card in view.approvals() {
-            if self.approvals.insert(card.call_id.clone()) {
+        for card in view.approval_cards() {
+            if !self.approvals.contains(&card.call_id) {
+                self.approvals.insert(card.call_id.clone());
                 words.push(if card.name == "run_shell" {
                     "Approval needed to run a command".to_owned()
                 } else {
@@ -59,8 +53,9 @@ impl Spoken {
                 });
             }
         }
-        for card in view.questions() {
-            if self.questions.insert(card.call_id.clone()) {
+        for card in view.question_cards() {
+            if !self.questions.contains(&card.call_id) {
+                self.questions.insert(card.call_id.clone());
                 words.push("The assistant is asking a question".to_owned());
             }
         }
@@ -101,7 +96,7 @@ fn tool_finish(line: &ToolLine, state: ToolState) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use bh_types::ipc::{CompletedBlock, StreamFrame, ToolPreview, UiEvent};
+    use bh_types::ipc::{CompletedBlock, StreamFrame, ToolPreview, ToolStream, UiEvent};
 
     use super::Spoken;
     use crate::logic::reducer::TurnView;
@@ -190,6 +185,64 @@ mod tests {
             preview: ToolPreview::default(),
         });
         assert_eq!(spoken.observe(&view), ["Approval needed to run a command"]);
+        assert_eq!(spoken.observe(&view), Vec::<String>::new());
+    }
+
+    #[test]
+    fn output_and_text_frames_after_a_tool_start_say_nothing() {
+        let mut view = TurnView::default();
+        let mut spoken = Spoken::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolCall {
+                index: 1,
+                call_id: "call-4".to_owned(),
+                name: "run_shell".to_owned(),
+                preview: ToolPreview::default(),
+            }],
+        });
+        assert_eq!(spoken.observe(&view), ["Running command"]);
+        for round in 0..50 {
+            view.apply(StreamFrame::Batch {
+                events: vec![
+                    UiEvent::ToolOutput {
+                        call_id: "call-4".to_owned(),
+                        stream: ToolStream::Stdout,
+                        text: format!(
+                            "line {round}
+"
+                        ),
+                    },
+                    UiEvent::TextDelta {
+                        index: 2,
+                        text: "working".to_owned(),
+                    },
+                ],
+            });
+            assert_eq!(spoken.observe(&view), Vec::<String>::new());
+        }
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "call-4".to_owned(),
+                name: "run_shell".to_owned(),
+                ok: true,
+                preview: ToolPreview::default(),
+            }],
+        });
+        assert_eq!(spoken.observe(&view), ["Command finished"]);
+    }
+
+    #[test]
+    fn a_question_is_announced_once() {
+        let mut view = TurnView::default();
+        let mut spoken = Spoken::default();
+        view.apply(StreamFrame::Question {
+            call_id: "question-1".to_owned(),
+            questions: Vec::new(),
+        });
+        assert_eq!(
+            spoken.observe(&view),
+            ["The assistant is asking a question"]
+        );
         assert_eq!(spoken.observe(&view), Vec::<String>::new());
     }
 }

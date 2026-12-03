@@ -8,13 +8,18 @@ use bh_types::{
     ErrorCode,
     ipc::{ErrorEnvelope, StreamFrame},
 };
-use leptos::{logging, prelude::set_timeout, task::spawn_local};
+use leptos::{
+    logging,
+    prelude::{request_animation_frame, set_timeout},
+    task::spawn_local,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::logic::{
     channel_order::Packet,
+    frame_batch::{FrameBatch, TimedFrame},
     frame_stream::{FrameStream, StreamStep},
 };
 
@@ -59,19 +64,53 @@ impl Drop for Subscription {
     }
 }
 
+struct FrameRelay {
+    batch: RefCell<FrameBatch>,
+    sink: RefCell<Box<dyn FnMut(Vec<TimedFrame>)>>,
+}
+
+const FLUSH_FALLBACK: Duration = Duration::from_millis(80);
+
+impl FrameRelay {
+    fn new(sink: impl FnMut(Vec<TimedFrame>) + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            batch: RefCell::default(),
+            sink: RefCell::new(Box::new(sink)),
+        })
+    }
+
+    fn enqueue(self: &Rc<Self>, frames: Vec<StreamFrame>) {
+        if self.batch.borrow_mut().push(frames, now_ms()) {
+            let on_frame = Rc::clone(self);
+            request_animation_frame(move || on_frame.flush());
+            let on_timer = Rc::clone(self);
+            set_timeout(move || on_timer.flush(), FLUSH_FALLBACK);
+        }
+    }
+
+    fn flush(&self) {
+        let frames = self.batch.borrow_mut().take();
+        if !frames.is_empty() {
+            (self.sink.borrow_mut())(frames);
+        }
+    }
+}
+
 pub async fn send_prompt(
     session: String,
     prompt: String,
     attachments: Vec<bh_types::ipc::Attachment>,
-    mut on_frame: impl FnMut(StreamFrame) + 'static,
+    on_frames: impl FnMut(Vec<TimedFrame>) + 'static,
 ) -> Result<(), ErrorEnvelope> {
+    let relay = FrameRelay::new(on_frames);
     #[cfg(feature = "preview")]
     if crate::preview::streams_turns() {
-        crate::preview::schedule_turn(&prompt, on_frame);
+        crate::preview::schedule_turn(&prompt, move |frame| relay.enqueue(vec![frame]));
         return Ok(());
     }
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
     let callback_slot = Rc::clone(&slot);
+    let callback_relay = Rc::clone(&relay);
     let mut stream = FrameStream::default();
     let callback = Closure::<dyn FnMut(JsValue)>::new(move |raw: JsValue| {
         let mut step = match serde_wasm_bindgen::from_value::<ChannelPacket>(raw) {
@@ -100,9 +139,7 @@ pub async fn send_prompt(
                 wait_for_gap: false,
             };
         }
-        for frame in step.frames {
-            on_frame(frame);
-        }
+        callback_relay.enqueue(step.frames);
         if step.ended
             && let Some(subscription) = callback_slot.borrow_mut().take()
         {
@@ -125,7 +162,13 @@ pub async fn send_prompt(
     if result.is_err() {
         slot.borrow_mut().take();
     }
+    relay.flush();
     result
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn now_ms() -> u64 {
+    js_sys::Date::now().max(0.0) as u64
 }
 
 pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {

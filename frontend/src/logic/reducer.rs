@@ -22,6 +22,15 @@ pub struct BlockBuffer {
     pub ended_ms: Option<u64>,
 }
 
+impl BlockBuffer {
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        match (self.started_ms, self.ended_ms) {
+            (Some(started), Some(ended)) => Some(ended.saturating_sub(started)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReasoningBlock {
     pub text: String,
@@ -42,6 +51,12 @@ pub enum Step {
     Reasoning(u64),
     Text(u64),
     Tool(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SpokenStep<'a> {
+    Reasoning(u64, &'a BlockBuffer),
+    Tool(&'a ToolLine),
 }
 
 fn step_rank(step: &Step) -> u8 {
@@ -74,6 +89,9 @@ pub struct ToolExit {
 
 const OUTPUT_CAP: usize = 60 * 1024;
 const SUBAGENT_TASK_CHARS: usize = 300;
+const CHARS_PER_TOKEN: u64 = 4;
+const MAX_STREAM_GAP_MS: u64 = 2_000;
+const MIN_THROUGHPUT_WINDOW_MS: u64 = 250;
 
 fn append_bounded(target: &mut String, text: &str) {
     target.push_str(text);
@@ -147,10 +165,10 @@ pub struct TurnView {
     outcome: Option<CloseReason>,
     usage: Option<RequestUsage>,
     subagents: BTreeMap<String, SubagentView>,
-    streamed_chars: u64,
-    reported_output_tokens: u64,
-    first_token_ms: Option<u64>,
-    last_event_ms: Option<u64>,
+    request_chars: u64,
+    settled_tokens: u64,
+    streaming_ms: Option<u64>,
+    last_delta_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,9 +183,6 @@ impl TurnView {
 
     pub fn apply_at(&mut self, frame: StreamFrame, now_ms: Option<u64>) -> Applied {
         let mut applied = Applied::default();
-        if let Some(now) = now_ms {
-            self.last_event_ms = Some(now);
-        }
         if self.outcome.is_some() {
             return applied;
         }
@@ -178,15 +193,8 @@ impl TurnView {
                 }
             }
             StreamFrame::Usage(request) => {
-                if let Some(usage) = &request.usage
-                    && usage.output_tokens > 0
-                {
-                    self.reported_output_tokens = self
-                        .reported_output_tokens
-                        .saturating_add(usage.output_tokens);
-                    if let Some(now) = now_ms {
-                        self.first_token_ms.get_or_insert(now);
-                    }
+                if let Some(usage) = &request.usage {
+                    self.settle_request(usage.output_tokens, now_ms);
                 }
                 self.usage = Some(request);
             }
@@ -234,11 +242,11 @@ impl TurnView {
     }
 
     pub fn throughput(&self) -> Option<Throughput> {
-        let first = self.first_token_ms?;
-        let last = self.last_event_ms.unwrap_or(first);
-        let elapsed_ms = last.saturating_sub(first).max(250);
-        let estimated = self.streamed_chars.div_ceil(4);
-        let tokens = self.reported_output_tokens.max(estimated);
+        let streaming_ms = self.streaming_ms?;
+        let elapsed_ms = streaming_ms.max(MIN_THROUGHPUT_WINDOW_MS);
+        let tokens = self
+            .settled_tokens
+            .saturating_add(self.request_chars.div_ceil(CHARS_PER_TOKEN));
         if tokens == 0 {
             return None;
         }
@@ -389,16 +397,55 @@ impl TurnView {
             .filter(|block| block.kind == BlockKind::Reasoning)
             .map(|block| ReasoningBlock {
                 text: block.text.trim().to_owned(),
-                elapsed_ms: match (block.started_ms, block.ended_ms) {
-                    (Some(started), Some(ended)) => Some(ended.saturating_sub(started)),
-                    _ => None,
-                },
+                elapsed_ms: block.elapsed_ms(),
                 done: block.done,
             })
     }
 
-    pub fn tool_at(&self, key: &str) -> Option<ToolLine> {
-        self.tools.get(key).cloned()
+    pub fn tool_count(&self) -> usize {
+        self.tools.len()
+    }
+
+    pub fn tool_ref(&self, key: &str) -> Option<&ToolLine> {
+        self.tools.get(key)
+    }
+
+    pub fn approval_cards(&self) -> &[ApprovalCard] {
+        &self.approvals
+    }
+
+    pub fn question_cards(&self) -> &[QuestionCard] {
+        &self.questions
+    }
+
+    pub fn spoken_steps(&self) -> impl Iterator<Item = SpokenStep<'_>> {
+        let mut reasoning = self
+            .blocks
+            .iter()
+            .filter(|(_, block)| {
+                block.kind == BlockKind::Reasoning && !block.text.trim().is_empty()
+            })
+            .map(|(seq, block)| (*seq, SpokenStep::Reasoning(*seq, block)))
+            .peekable();
+        let mut tools = self
+            .order
+            .iter()
+            .filter_map(|key| self.tools.get(key))
+            .map(|line| (line.seq, SpokenStep::Tool(line)))
+            .peekable();
+        std::iter::from_fn(move || {
+            let reasoning_first = match (reasoning.peek(), tools.peek()) {
+                (Some((reasoning_seq, _)), Some((tool_seq, _))) => reasoning_seq < tool_seq,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let next = if reasoning_first {
+                reasoning.next()
+            } else {
+                tools.next()
+            };
+            next.map(|(_, step)| step)
+        })
     }
 
     fn take_seq(&mut self) -> u64 {
@@ -410,11 +457,32 @@ impl TurnView {
         if chars == 0 {
             return;
         }
-        self.streamed_chars = self
-            .streamed_chars
+        self.request_chars = self
+            .request_chars
             .saturating_add(u64::try_from(chars).unwrap_or(u64::MAX));
         if let Some(now) = now_ms {
-            self.first_token_ms.get_or_insert(now);
+            let streaming_ms = self.streaming_ms.get_or_insert(0);
+            if let Some(last) = self.last_delta_ms {
+                let gap = now.saturating_sub(last);
+                if gap <= MAX_STREAM_GAP_MS {
+                    *streaming_ms = streaming_ms.saturating_add(gap);
+                }
+            }
+            self.last_delta_ms = Some(now);
+        }
+    }
+
+    fn settle_request(&mut self, reported_tokens: u64, now_ms: Option<u64>) {
+        let tokens = if reported_tokens > 0 {
+            reported_tokens
+        } else {
+            self.request_chars.div_ceil(CHARS_PER_TOKEN)
+        };
+        self.settled_tokens = self.settled_tokens.saturating_add(tokens);
+        self.request_chars = 0;
+        self.last_delta_ms = None;
+        if tokens > 0 && now_ms.is_some() {
+            self.streaming_ms.get_or_insert(0);
         }
     }
 
@@ -474,6 +542,7 @@ impl TurnView {
         preview: &ToolPreview,
         state: ToolState,
     ) {
+        self.last_delta_ms = None;
         let running = self
             .order
             .iter()
@@ -674,11 +743,6 @@ impl TurnView {
     }
 
     fn insert_block(&mut self, index: u32, kind: BlockKind, mut text: String, now_ms: Option<u64>) {
-        if !text.is_empty()
-            && let Some(now) = now_ms
-        {
-            self.first_token_ms.get_or_insert(now);
-        }
         let seq = self
             .open
             .remove(&(kind, index))
@@ -1330,57 +1394,110 @@ mod tests {
         assert_eq!(view.reasoning_at(1).expect("a block").elapsed_ms, None);
     }
 
+    fn text_batch(text: &str) -> StreamFrame {
+        StreamFrame::Batch {
+            events: vec![UiEvent::TextDelta {
+                index: 0,
+                text: text.to_owned(),
+            }],
+        }
+    }
+
+    fn usage_frame(output_tokens: u64) -> StreamFrame {
+        StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            usage: Some(bh_types::Usage {
+                output_tokens,
+                ..bh_types::Usage::default()
+            }),
+            context: None,
+        })
+    }
+
     #[test]
     fn throughput_reports_a_live_rate_and_the_turn_average_after_close() {
         let mut view = TurnView::default();
-        view.apply_at(
-            StreamFrame::Batch {
-                events: vec![UiEvent::TextDelta {
-                    index: 0,
-                    text: "abcdefghijkl".to_owned(),
-                }],
-            },
-            Some(1_000),
-        );
-        view.apply_at(
-            StreamFrame::Batch {
-                events: vec![UiEvent::TextDelta {
-                    index: 0,
-                    text: "mnop".to_owned(),
-                }],
-            },
-            Some(3_000),
-        );
+        view.apply_at(text_batch("abcdefghijkl"), Some(1_000));
+        view.apply_at(text_batch("mnop"), Some(2_000));
         let live = view.throughput().expect("a live rate");
         assert!(live.live);
         assert_eq!(live.tokens, 4);
-        assert_eq!(live.elapsed_ms, 2_000);
-        assert_eq!(live.label(), "2.0 tok/s");
+        assert_eq!(live.elapsed_ms, 1_000);
+        assert_eq!(live.label(), "4.0 tok/s");
         view.apply_at(
             StreamFrame::Closed {
                 reason: bh_types::ipc::CloseReason::Cancelled,
             },
-            Some(5_000),
+            Some(9_000),
         );
         let finished = view.throughput().expect("a finished rate");
         assert!(!finished.live);
-        assert_eq!(finished.elapsed_ms, 4_000);
-        assert_eq!(finished.label(), "avg 1.0 tok/s");
+        assert_eq!(finished.elapsed_ms, 1_000);
+        assert_eq!(finished.label(), "avg 4.0 tok/s");
+    }
+
+    #[test]
+    fn a_long_tool_pause_between_streams_does_not_dilute_the_rate() {
+        let mut view = TurnView::default();
+        view.apply_at(text_batch(&"a".repeat(400)), Some(1_000));
+        view.apply_at(text_batch(&"a".repeat(400)), Some(2_000));
+        view.apply_at(usage_frame(200), Some(2_100));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "call-1".to_owned(),
+                name: "read_file".to_owned(),
+                ok: true,
+                preview: ToolPreview::default(),
+            }],
+        });
+        view.apply_at(text_batch(&"a".repeat(400)), Some(60_000));
+        view.apply_at(text_batch(&"a".repeat(400)), Some(61_000));
+        view.apply_at(usage_frame(200), Some(61_100));
+        let throughput = view.throughput().expect("a rate");
+        assert_eq!(throughput.tokens, 400);
+        assert_eq!(throughput.elapsed_ms, 2_000);
+        assert_eq!(throughput.label(), "200 tok/s");
+    }
+
+    #[test]
+    fn a_silent_gap_between_deltas_is_not_counted_as_streaming() {
+        let mut view = TurnView::default();
+        view.apply_at(text_batch("abcd"), Some(1_000));
+        view.apply_at(text_batch("efgh"), Some(1_500));
+        view.apply_at(text_batch("ijkl"), Some(30_000));
+        view.apply_at(text_batch("mnop"), Some(30_500));
+        let throughput = view.throughput().expect("a rate");
+        assert_eq!(throughput.tokens, 4);
+        assert_eq!(throughput.elapsed_ms, 1_000);
+    }
+
+    #[test]
+    fn reported_tokens_replace_the_estimate_for_their_request_only() {
+        let mut view = TurnView::default();
+        view.apply_at(text_batch(&"a".repeat(40)), Some(1_000));
+        view.apply_at(text_batch(&"a".repeat(40)), Some(2_000));
+        view.apply_at(usage_frame(50), Some(2_100));
+        view.apply_at(text_batch(&"a".repeat(40)), Some(3_000));
+        view.apply_at(text_batch(&"a".repeat(40)), Some(4_000));
+        let throughput = view.throughput().expect("a rate");
+        assert_eq!(throughput.tokens, 70);
+        assert_eq!(throughput.elapsed_ms, 2_000);
+    }
+
+    #[test]
+    fn a_request_without_reported_tokens_keeps_its_estimate() {
+        let mut view = TurnView::default();
+        view.apply_at(text_batch(&"a".repeat(40)), Some(1_000));
+        view.apply_at(text_batch(&"a".repeat(40)), Some(2_000));
+        view.apply_at(usage_frame(0), Some(2_100));
+        let throughput = view.throughput().expect("a rate");
+        assert_eq!(throughput.tokens, 20);
+        assert_eq!(throughput.elapsed_ms, 1_000);
     }
 
     #[test]
     fn reported_output_tokens_fill_in_when_no_text_deltas_arrive() {
         let mut view = TurnView::default();
-        view.apply_at(
-            StreamFrame::Usage(bh_types::ipc::RequestUsage {
-                usage: Some(bh_types::Usage {
-                    output_tokens: 100,
-                    ..bh_types::Usage::default()
-                }),
-                context: None,
-            }),
-            Some(1_000),
-        );
+        view.apply_at(usage_frame(100), Some(1_000));
         let throughput = view.throughput().expect("a reported rate");
         assert_eq!(throughput.tokens, 100);
         assert!(throughput.live);
@@ -1405,5 +1522,68 @@ mod tests {
         assert_eq!(view.questions()[0].call_id, "question-1");
         view.resolve_question("question-1");
         assert_eq!(view.questions(), Vec::new());
+    }
+
+    #[test]
+    fn spoken_steps_borrow_reasoning_and_tools_in_step_order() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::ReasoningDelta {
+                    index: 0,
+                    text: "first thought".to_owned(),
+                },
+                UiEvent::TextDelta {
+                    index: 1,
+                    text: "an answer".to_owned(),
+                },
+                UiEvent::ToolCall {
+                    index: 2,
+                    call_id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    preview: preview("Read a.txt"),
+                },
+                UiEvent::ReasoningDelta {
+                    index: 3,
+                    text: "second thought".to_owned(),
+                },
+                UiEvent::ToolCall {
+                    index: 4,
+                    call_id: "c2".to_owned(),
+                    name: "run_shell".to_owned(),
+                    preview: preview("Run"),
+                },
+            ],
+        });
+        let borrowed: Vec<String> = view
+            .spoken_steps()
+            .map(|step| match step {
+                super::SpokenStep::Reasoning(seq, _) => format!("reasoning-{seq}"),
+                super::SpokenStep::Tool(line) => format!("tool-{}", line.seq),
+            })
+            .collect();
+        let owned: Vec<String> = view
+            .steps()
+            .into_iter()
+            .filter_map(|step| match step {
+                super::Step::Reasoning(seq) => Some(format!("reasoning-{seq}")),
+                super::Step::Tool(key) => Some(format!("tool-{key}")),
+                super::Step::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(borrowed, owned);
+        assert_eq!(borrowed.len(), 4);
+    }
+
+    #[test]
+    fn spoken_steps_skip_blank_reasoning() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ReasoningDelta {
+                index: 0,
+                text: "  \n".to_owned(),
+            }],
+        });
+        assert_eq!(view.spoken_steps().count(), 0);
     }
 }

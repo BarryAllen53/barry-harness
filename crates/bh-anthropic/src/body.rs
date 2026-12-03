@@ -225,9 +225,9 @@ fn reasoning_config(
     capabilities: &ProviderCapabilities,
     dialect: Dialect,
 ) -> Result<Option<(Thinking, OutputConfig)>, ProviderError> {
-    let reasoning_disabled =
-        capabilities.efforts.is_empty() || request.reasoning.effort == Effort::None;
-    if dialect == Dialect::Compatible && reasoning_disabled {
+    if request.reasoning.effort == Effort::None
+        || (dialect == Dialect::Compatible && capabilities.efforts.is_empty())
+    {
         return Ok(None);
     }
     let effort = effort_value(request.reasoning.effort, capabilities)?;
@@ -480,7 +480,41 @@ fn wire_tool_result(
 mod tests {
     use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
 
-    use super::wire_tool_result;
+    use super::{reasoning_config, wire_tool_result};
+    use crate::{Dialect, capabilities::official_capabilities};
+    use bh_provider::{CachePlan, ProviderRequest, ReasoningConfig, ReasoningDisplay};
+    use bh_types::{Effort, SystemPrompt};
+
+    fn request(effort: Effort) -> ProviderRequest {
+        ProviderRequest {
+            model: "claude-opus-5".to_owned(),
+            system: SystemPrompt::default(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            max_output_tokens: 1024,
+            reasoning: ReasoningConfig {
+                effort,
+                display: ReasoningDisplay::Summarized,
+            },
+            cache: CachePlan::default(),
+        }
+    }
+
+    #[test]
+    fn no_effort_leaves_thinking_out_for_both_dialects() {
+        let capabilities = official_capabilities("claude-opus-5", None);
+        assert!(capabilities.efforts.contains(&Effort::Low));
+        for dialect in [Dialect::Official, Dialect::Compatible] {
+            assert!(
+                reasoning_config(&request(Effort::None), &capabilities, dialect)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            reasoning_config(&request(Effort::Minimal), &capabilities, Dialect::Official).is_err()
+        );
+    }
 
     #[test]
     fn a_tool_result_keeps_its_image() {

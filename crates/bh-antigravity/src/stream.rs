@@ -5,7 +5,9 @@ use std::{
 };
 
 use bh_provider::{ProviderError, ProviderEvent, ProviderStream, TimeoutPhase};
-use bh_types::{ContentBlock, ErrorCode, StopReason, TextBlock, Usage};
+use bh_types::{
+    ContentBlock, ErrorCode, ProviderKind, ReasoningBlock, StopReason, TextBlock, Usage,
+};
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -161,6 +163,41 @@ struct StepText {
     thinking: String,
 }
 
+#[derive(Debug, Default)]
+struct Reasoning {
+    text: String,
+    open: bool,
+}
+
+impl Reasoning {
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.open = true;
+    }
+
+    fn close(&mut self, out: &mut VecDeque<Item>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        out.push_back(
+            serde_json::value::to_raw_value(&serde_json::json!({ "text": self.text }))
+                .map(|raw| ProviderEvent::BlockDone {
+                    index: REASONING_INDEX,
+                    block: ContentBlock::Reasoning(ReasoningBlock {
+                        provider: ProviderKind::Antigravity,
+                        origin: None,
+                        raw,
+                        summary: Some(self.text.clone()),
+                    }),
+                })
+                .map_err(|error| ProviderError::Protocol {
+                    message: format!("the reasoning text could not be stored: {error}"),
+                }),
+        );
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
     Continue,
@@ -172,6 +209,7 @@ pub(crate) struct Turn {
     baseline: Option<u32>,
     running: bool,
     steps: BTreeMap<u32, StepText>,
+    reasoning: Reasoning,
     replied: bool,
     stop: Option<String>,
     usage: BTreeMap<u32, Usage>,
@@ -260,19 +298,20 @@ impl Turn {
         let seen = self.steps.entry(index).or_default();
         if let Some(delta) = advance(&mut seen.thinking, &planner.thinking, out) {
             let separated = earlier_thinking && seen.thinking.len() == delta.len();
-            emit(&delta, separated, out, |text| {
-                ProviderEvent::ReasoningSummaryDelta {
-                    index: REASONING_INDEX,
-                    text,
-                }
-            });
+            let text = separated_text(&delta, separated);
+            self.reasoning.push(&text);
+            out.push_back(Ok(ProviderEvent::ReasoningSummaryDelta {
+                index: REASONING_INDEX,
+                text,
+            }));
         }
         if let Some(delta) = advance(&mut seen.response, &planner.response, out) {
             let separated = earlier_text && seen.response.len() == delta.len();
-            emit(&delta, separated, out, |text| ProviderEvent::TextDelta {
+            self.reasoning.close(out);
+            out.push_back(Ok(ProviderEvent::TextDelta {
                 index: TEXT_INDEX,
-                text,
-            });
+                text: separated_text(&delta, separated),
+            }));
         }
     }
 
@@ -338,6 +377,7 @@ impl Turn {
             Some(reason) if reason.contains("MAX_TOKENS") => StopReason::MaxTokens,
             _ => StopReason::EndTurn,
         };
+        self.reasoning.close(out);
         out.push_back(Ok(ProviderEvent::BlockDone {
             index: TEXT_INDEX,
             block: ContentBlock::Text(TextBlock { text }),
@@ -370,18 +410,13 @@ fn advance(seen: &mut String, current: &str, out: &mut VecDeque<Item>) -> Option
     None
 }
 
-fn emit(
-    delta: &str,
-    separated: bool,
-    out: &mut VecDeque<Item>,
-    event: impl Fn(String) -> ProviderEvent,
-) {
+fn separated_text(delta: &str, separated: bool) -> String {
     let mut text = String::with_capacity(delta.len() + STEP_SEPARATOR.len());
     if separated {
         text.push_str(STEP_SEPARATOR);
     }
     text.push_str(delta);
-    out.push_back(Ok(event(text)));
+    text
 }
 
 pub(crate) fn reported_error(error: &StepError) -> ProviderError {
@@ -606,5 +641,182 @@ where
         if self.turn.running {
             self.deadline = deadline_after(self.idle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use bh_provider::ProviderEvent;
+    use bh_types::ContentBlock;
+    use serde_json::{Value, json};
+
+    use super::{AgentStateUpdate, Item, Progress, STATUS_IDLE, STATUS_RUNNING, Turn};
+
+    fn update(value: &Value) -> AgentStateUpdate {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    fn step(thinking: &str, response: &str, status: &str) -> Value {
+        json!({
+            "mainTrajectoryUpdate": { "stepsUpdate": {
+                "indices": [0],
+                "steps": [{
+                    "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                    "status": status,
+                    "plannerResponse": { "thinking": thinking, "response": response }
+                }],
+                "totalLength": 1
+            } }
+        })
+    }
+
+    fn started() -> Turn {
+        let mut turn = Turn::default();
+        let baseline = json!({
+            "mainTrajectoryUpdate": { "stepsUpdate": { "indices": [], "steps": [], "totalLength": 0 } }
+        });
+        turn.apply(&update(&baseline), &mut VecDeque::new());
+        turn.apply(
+            &update(&json!({ "status": STATUS_RUNNING })),
+            &mut VecDeque::new(),
+        );
+        turn
+    }
+
+    fn feed(turn: &mut Turn, updates: &[Value]) -> Vec<Item> {
+        let mut out = VecDeque::new();
+        for value in updates {
+            turn.apply(&update(value), &mut out);
+        }
+        out.into_iter().collect()
+    }
+
+    fn names(events: &[Item]) -> Vec<&'static str> {
+        events
+            .iter()
+            .filter_map(|event| match event.as_ref().unwrap() {
+                ProviderEvent::ReasoningSummaryDelta { .. } => Some("reasoning"),
+                ProviderEvent::TextDelta { .. } => Some("text"),
+                ProviderEvent::BlockDone {
+                    block: ContentBlock::Reasoning(_),
+                    ..
+                } => Some("reasoning-done"),
+                ProviderEvent::BlockDone {
+                    block: ContentBlock::Text(_),
+                    ..
+                } => Some("text-done"),
+                ProviderEvent::MessageStop { .. } => Some("stop"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn reasoning_summaries(events: &[Item]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event.as_ref().unwrap() {
+                ProviderEvent::BlockDone {
+                    block: ContentBlock::Reasoning(block),
+                    ..
+                } => block.summary.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reasoning_closes_before_the_first_answer_text() {
+        let mut turn = started();
+        let events = feed(
+            &mut turn,
+            &[
+                step("plan", "", "CORTEX_STEP_STATUS_RUNNING"),
+                step("plan more", "", "CORTEX_STEP_STATUS_RUNNING"),
+                step("plan more", "ans", "CORTEX_STEP_STATUS_RUNNING"),
+                step("plan more", "answer", "CORTEX_STEP_STATUS_DONE"),
+                json!({ "status": STATUS_IDLE }),
+            ],
+        );
+        assert_eq!(
+            names(&events),
+            [
+                "reasoning",
+                "reasoning",
+                "reasoning-done",
+                "text",
+                "text",
+                "text-done",
+                "stop"
+            ]
+        );
+        assert_eq!(reasoning_summaries(&events), ["plan more"]);
+    }
+
+    #[test]
+    fn reasoning_without_an_answer_closes_when_the_run_ends() {
+        let mut turn = started();
+        let events = feed(
+            &mut turn,
+            &[
+                step("only thinking", "", "CORTEX_STEP_STATUS_DONE"),
+                json!({ "status": STATUS_IDLE }),
+            ],
+        );
+        assert_eq!(
+            names(&events),
+            ["reasoning", "reasoning-done", "text-done", "stop"]
+        );
+    }
+
+    #[test]
+    fn a_reply_without_reasoning_closes_no_reasoning_block() {
+        let mut turn = started();
+        let events = feed(
+            &mut turn,
+            &[
+                step("", "hello", "CORTEX_STEP_STATUS_DONE"),
+                json!({ "status": STATUS_IDLE }),
+            ],
+        );
+        assert_eq!(names(&events), ["text", "text-done", "stop"]);
+    }
+
+    #[test]
+    fn thinking_after_the_answer_started_is_closed_again_with_everything_so_far() {
+        let mut turn = started();
+        let mut out = VecDeque::new();
+        turn.apply(
+            &update(&step("first", "hi", "CORTEX_STEP_STATUS_RUNNING")),
+            &mut out,
+        );
+        let second = json!({
+            "mainTrajectoryUpdate": { "stepsUpdate": {
+                "indices": [1],
+                "steps": [{
+                    "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                    "status": "CORTEX_STEP_STATUS_DONE",
+                    "plannerResponse": { "thinking": "second", "response": "" }
+                }],
+                "totalLength": 2
+            } }
+        });
+        assert_eq!(turn.apply(&update(&second), &mut out), Progress::Continue);
+        turn.apply(&update(&json!({ "status": STATUS_IDLE })), &mut out);
+        let events: Vec<Item> = out.into_iter().collect();
+        assert_eq!(
+            names(&events),
+            [
+                "reasoning",
+                "reasoning-done",
+                "text",
+                "reasoning",
+                "reasoning-done",
+                "text-done",
+                "stop"
+            ]
+        );
+        assert_eq!(reasoning_summaries(&events), ["first", "first\n\nsecond"]);
     }
 }

@@ -13,6 +13,12 @@ pub enum Route {
     Settings,
 }
 
+impl Route {
+    pub fn shows_chat(&self) -> bool {
+        matches!(self, Self::Root | Self::Conversation(_))
+    }
+}
+
 pub fn parse(path: &str) -> Route {
     let path = path.trim_end_matches('/');
     if path.is_empty() || path == "/" {
@@ -125,6 +131,21 @@ mod tests {
             Route::Settings,
         ] {
             assert_eq!(parse(&path_of(&route)), route);
+        }
+    }
+
+    #[test]
+    fn only_the_root_and_a_conversation_show_the_chat() {
+        assert!(Route::Root.shows_chat());
+        assert!(Route::Conversation("s-1".to_owned()).shows_chat());
+        for route in [
+            Route::Projects,
+            Route::Skills,
+            Route::Plugins,
+            Route::Mcps,
+            Route::Settings,
+        ] {
+            assert!(!route.shows_chat());
         }
     }
 

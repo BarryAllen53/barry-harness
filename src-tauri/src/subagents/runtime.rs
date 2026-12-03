@@ -70,7 +70,7 @@ pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
-        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Verify the report before relying on it.".to_owned(),
+        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Calls run one at a time, not in parallel: give each call one task, expect to wait, and prefer a few focused tasks. Verify the report before relying on it.".to_owned(),
         input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"]},"task":{"type":"string","minLength":1}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }

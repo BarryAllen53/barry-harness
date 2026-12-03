@@ -333,6 +333,36 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn extend_last_message(
+        &self,
+        session: &str,
+        role: &str,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let change = data.next_change();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        let Some(last) = entry
+            .messages
+            .last_mut()
+            .filter(|message| message.role == role)
+        else {
+            return Err(StoreError::Query(format!(
+                "the last message of session {session} is not a {role} message"
+            )));
+        };
+        last.blocks.get_or_insert_with(Vec::new).extend(blocks);
+        entry.change = change;
+        entry.updated_at = now();
+        self.commit(&mut data, previous)
+    }
+
     pub fn append_turn(
         &self,
         session: &str,
@@ -766,6 +796,72 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert!(matches!(&blocks[0], ContentBlock::Text(text) if text.text == "hello"));
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn blocks_extend_the_last_message_of_the_same_role_in_one_row() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message("s-1", "First", "user", "hi", Some(vec![text_block("hi")]))
+            .unwrap();
+        store
+            .append_message("s-1", "First", "user", "", Some(vec![text_block("a")]))
+            .unwrap();
+        store
+            .extend_last_message("s-1", "user", vec![text_block("b"), text_block("c")])
+            .unwrap();
+        let messages = store.messages("s-1").unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].blocks.as_deref().unwrap().len(), 3);
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert_eq!(
+            reopened.messages("s-1").unwrap()[1]
+                .blocks
+                .as_deref()
+                .unwrap()
+                .len(),
+            3
+        );
+        drop(reopened);
+        discard(&path);
+    }
+
+    #[test]
+    fn extending_the_last_message_refuses_a_different_role_or_a_missing_session() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message(
+                "s-1",
+                "First",
+                "assistant",
+                "x",
+                Some(vec![text_block("x")]),
+            )
+            .unwrap();
+        assert!(
+            store
+                .extend_last_message("s-1", "user", vec![text_block("y")])
+                .is_err()
+        );
+        assert!(
+            store
+                .extend_last_message("s-404", "user", vec![text_block("y")])
+                .is_err()
+        );
+        assert_eq!(store.messages("s-1").unwrap().len(), 1);
+        assert_eq!(
+            store.messages("s-1").unwrap()[0]
+                .blocks
+                .as_deref()
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(store);
+        discard(&path);
     }
 
     #[test]

@@ -33,6 +33,18 @@ impl Conversations {
         }
         conversations.insert(session.to_owned(), Conversation::seed(messages));
     }
+
+    pub fn cancel_running(&self) -> Vec<String> {
+        self.lock()
+            .iter()
+            .filter(|(_, conversation)| conversation.cancel())
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
+    pub fn any_running(&self) -> bool {
+        self.lock().values().any(Conversation::is_running)
+    }
 }
 
 pub struct TurnGuard<S: FrameSink> {
@@ -125,6 +137,39 @@ mod tests {
             })],
             origin: None,
         }
+    }
+
+    fn begin(conversations: &Conversations, session: &str) -> crate::session::TurnTicket {
+        conversations
+            .lock()
+            .entry(session.to_owned())
+            .or_default()
+            .begin(
+                "go".to_owned(),
+                ModelRef {
+                    provider: ProviderKind::Anthropic,
+                    model: "m".to_owned(),
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn cancelling_running_turns_cancels_only_the_running_ones_and_reports_them() {
+        let conversations = Conversations::default();
+        conversations.seed("idle", Vec::new());
+        let running = begin(&conversations, "busy");
+        assert!(conversations.any_running());
+        assert_eq!(conversations.cancel_running(), ["busy".to_owned()]);
+        assert!(running.cancel.is_cancelled());
+        assert!(conversations.any_running());
+        conversations
+            .lock()
+            .get_mut("busy")
+            .unwrap()
+            .finish(running.turn, vec![text(Role::Assistant, "stopped")]);
+        assert!(!conversations.any_running());
+        assert_eq!(conversations.cancel_running(), Vec::<String>::new());
     }
 
     #[test]

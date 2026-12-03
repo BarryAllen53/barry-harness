@@ -456,16 +456,12 @@ fn reasoning_without_an_explicit_origin_is_bound_to_the_endpoint_and_model() {
         ProviderKind::OpenAi,
         source.origin.clone(),
     );
-    delta(
+    let mut events = delta(
         &mut decoder,
         &json!({ "reasoning_content": "private reasoning", "content": "answer" }),
     );
-    feed(
-        &mut decoder,
-        &json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }),
-    );
-    let blocks = decoder
-        .end_of_stream()
+    events.extend(finish_with(&mut decoder, "stop"));
+    let blocks = events
         .into_iter()
         .filter_map(|event| match event.unwrap() {
             ProviderEvent::BlockDone { block, .. } => Some(block),
@@ -895,5 +891,91 @@ fn a_nested_effort_carries_max_and_no_effort_omits_the_field() {
         encoded_with(&style, Effort::None)
             .get("reasoning")
             .is_none()
+    );
+}
+
+fn event_names(events: &[Item]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| match event.as_ref().unwrap() {
+            ProviderEvent::BlockStart { index, .. } => format!("start:{index}"),
+            ProviderEvent::BlockDone { index, .. } => format!("done:{index}"),
+            ProviderEvent::ReasoningSummaryDelta { index, .. } => format!("reasoning:{index}"),
+            ProviderEvent::TextDelta { index, .. } => format!("text:{index}"),
+            ProviderEvent::ToolArgumentsDelta { index, .. } => format!("arguments:{index}"),
+            ProviderEvent::MessageStop { .. } => "stop".to_owned(),
+            _ => "other".to_owned(),
+        })
+        .filter(|name| name != "other")
+        .collect()
+}
+
+#[test]
+fn reasoning_closes_before_the_answer_text_starts() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &json!({ "reasoning_content": "think " }));
+    events.extend(delta(&mut decoder, &json!({ "reasoning_content": "more" })));
+    events.extend(delta(&mut decoder, &json!({ "content": "answer" })));
+    events.extend(delta(&mut decoder, &json!({ "content": " text" })));
+    events.extend(finish_with(&mut decoder, "stop"));
+    assert_eq!(
+        event_names(&events),
+        [
+            "start:0",
+            "reasoning:0",
+            "reasoning:0",
+            "done:0",
+            "start:1",
+            "text:1",
+            "text:1",
+            "done:1",
+            "stop"
+        ]
+    );
+    let reasoning = events
+        .iter()
+        .find_map(|event| match event.as_ref().unwrap() {
+            ProviderEvent::BlockDone {
+                block: ContentBlock::Reasoning(block),
+                ..
+            } => Some(block),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reasoning.summary.as_deref(), Some("think more"));
+}
+
+#[test]
+fn reasoning_closes_before_the_first_tool_call_starts() {
+    let mut decoder = decoder();
+    let mut events = delta(&mut decoder, &json!({ "reasoning_content": "plan" }));
+    events.extend(delta(&mut decoder, &tool_delta(0, "call-1", "{}")));
+    events.extend(finish(&mut decoder));
+    assert_eq!(
+        event_names(&events),
+        [
+            "start:0",
+            "reasoning:0",
+            "done:0",
+            "start:2",
+            "arguments:2",
+            "done:2",
+            "stop"
+        ]
+    );
+    assert_eq!(completed_calls(&events).len(), 1);
+}
+
+#[test]
+fn reasoning_that_never_gets_an_answer_still_closes_once_at_the_end() {
+    let mut decoder = decoder();
+    let mut events = delta(
+        &mut decoder,
+        &json!({ "reasoning_content": "only thoughts" }),
+    );
+    events.extend(finish_with(&mut decoder, "stop"));
+    assert_eq!(
+        event_names(&events),
+        ["start:0", "reasoning:0", "done:0", "stop"]
     );
 }
