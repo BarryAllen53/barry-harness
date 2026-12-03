@@ -531,12 +531,12 @@ fn describe(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn providers_list(state: State<'_, AppState>) -> Vec<ProviderInfo> {
     list(state.inner())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn custom_provider_save(
     state: State<'_, AppState>,
     spec: ProviderSpec,
@@ -588,7 +588,7 @@ fn prepare(mut spec: ProviderSpec, settings: &Settings) -> Result<ProviderSpec, 
     Ok(spec)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn custom_provider_delete(
     state: State<'_, AppState>,
     id: String,
@@ -620,7 +620,7 @@ pub fn custom_provider_delete(
     Ok(list(state.inner()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn provider_enable(
     state: State<'_, AppState>,
     id: String,

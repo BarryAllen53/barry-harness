@@ -71,6 +71,9 @@ fn push_user(input: &mut Vec<Value>, message: &Message) {
             ContentBlock::Text(text) => {
                 parts.push(json!({ "type": "input_text", "text": text.text }));
             }
+            ContentBlock::Image(image) => {
+                parts.push(input_image(image));
+            }
             ContentBlock::ToolResult(result) => {
                 flush(input, "user", &mut parts);
                 input.push(json!({
@@ -83,6 +86,13 @@ fn push_user(input: &mut Vec<Value>, message: &Message) {
         }
     }
     flush(input, "user", &mut parts);
+}
+
+fn input_image(image: &bh_types::ImageBlock) -> Value {
+    json!({
+        "type": "input_image",
+        "image_url": format!("data:{};base64,{}", image.media_type, image.data),
+    })
 }
 
 fn push_assistant(
@@ -183,6 +193,7 @@ pub(crate) fn check_arguments(call: &ToolUseBlock) -> Result<(), ProviderError> 
 
 const ERROR_PREFIX: &str = "Error: ";
 const IMAGE_NOTE: &str = "[an image was returned but this route cannot show it in a tool result]";
+const MEDIA_NOTE: &str = "[a video was returned but this route cannot show it in a tool result]";
 
 pub(crate) fn result_text(result: &ToolResultBlock) -> String {
     let text = result
@@ -191,6 +202,7 @@ pub(crate) fn result_text(result: &ToolResultBlock) -> String {
         .map(|part| match part {
             ToolResultPart::Text { text } => text.as_str(),
             ToolResultPart::Image(_) => IMAGE_NOTE,
+            ToolResultPart::Media(_) => MEDIA_NOTE,
         })
         .collect::<Vec<_>>()
         .join("\n\n");

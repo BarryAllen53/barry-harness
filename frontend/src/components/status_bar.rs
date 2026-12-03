@@ -17,175 +17,254 @@ pub fn StatusBar(
     on_compact: Callback<()>,
 ) -> impl IntoView {
     let details = RwSignal::new(true);
-    move || {
-        let meter = measure(usage.get());
-        let throughput = throughput.get();
-        let class = meter.as_ref().map_or_else(
-            || "status-bar".to_owned(),
-            |meter| format!("status-bar pressure-{}", meter.pressure.name()),
-        );
-        view! {
-            <div class="status-shell">
-                <div class=class>
-                    {throughput
-                        .map_or_else(
-                            || {
-                                view! {
-                                    <span class="status-throughput status-idle">
-                                        {"— tok/s".to_owned()}
-                                    </span>
-                                }
-                            },
-                            |throughput| {
-                                view! {
-                                    <span class="status-throughput">
-                                        {throughput.label()}
-                                    </span>
-                                }
-                            },
-                        )}
-                    {meter
-                        .as_ref()
-                        .map(|meter| {
-                            view! {
-                                <span
-                                    class="status-context"
-                                    role="status"
-                                    aria-live="polite"
-                                    aria-atomic="true"
-                                >
-                                    <span class="status-tokens">{meter.tokens_label()}</span>
-                                    {meter
-                                        .percent_label()
-                                        .map(|label| {
-                                            view! { <span class="status-percent">{label}</span> }
-                                        })}
-                                    <span class="visually-hidden">{detail(meter)}</span>
-                                </span>
-                            }
-                        })}
-                    {meter
-                        .as_ref()
-                        .map(|meter| {
-                            view! {
-                                <div class="status-track" role="presentation" aria-hidden="true">
-                                    <div
-                                        class="status-fill"
-                                        style=format!("width: {}%", meter.percent.unwrap_or(0))
-                                    ></div>
-                                </div>
-                            }
-                        })}
-                </div>
-                <div class="status-details">
-                    <button
-                        type="button"
-                        class="status-details-toggle"
-                        aria-expanded=move || details.get().to_string()
-                        on:click=move |_| details.update(|open| *open = !*open)
-                    >
-                        {move || {
-                            if details.get() {
-                                "Hide context details"
-                            } else {
-                                "Context details"
-                            }
-                        }}
-                    </button>
-                    <button
-                        type="button"
-                        class="button button-quiet status-compact"
-                        prop:disabled=move || compacting.get()
-                        title="Summarize older messages so the next request uses less context"
-                        on:click=move |_| on_compact.run(())
-                    >
-                        {move || if compacting.get() { "Compacting…" } else { "Compact context" }}
-                    </button>
+    let meter = Memo::new(move |_| measure(usage.get()));
+    let pressure = move |name: &str| {
+        meter
+            .get()
+            .is_some_and(|meter| meter.pressure.name() == name)
+    };
+    view! {
+        <div class="status-shell">
+            <div
+                class="status-bar"
+                class:pressure-calm=move || pressure("calm")
+                class:pressure-notice=move || pressure("notice")
+                class:pressure-high=move || pressure("high")
+                class:pressure-critical=move || pressure("critical")
+            >
+                <span
+                    class="status-throughput"
+                    class:status-idle=move || throughput.get().is_none()
+                >
                     {move || {
-                        details
-                            .get()
-                            .then(|| {
-                                context_facts(
-                                    usage.get().as_ref(),
-                                    settings.get().as_ref(),
-                                    summary.get().as_ref(),
-                                )
-                            })
+                        throughput.get().map_or_else(
+                            || "— tok/s".to_owned(),
+                            super::super::logic::usage::Throughput::label,
+                        )
                     }}
+                </span>
+                <span class="status-context" role="status" aria-live="off" aria-atomic="true">
+                    <span class="status-tokens">
+                        {move || {
+                            meter.get().map_or_else(String::new, |meter| meter.tokens_label())
+                        }}
+                    </span>
+                    <span class="status-percent">
+                        {move || {
+                            meter
+                                .get()
+                                .and_then(|meter| meter.percent_label())
+                                .unwrap_or_default()
+                        }}
+                    </span>
+                    <span class="visually-hidden">
+                        {move || meter.get().map_or_else(String::new, |meter| detail(&meter))}
+                    </span>
+                </span>
+                <div class="status-track" role="presentation" aria-hidden="true">
+                    <div
+                        class="status-fill"
+                        style=move || {
+                            format!(
+                                "width: {}%",
+                                meter.get().and_then(|meter| meter.percent).unwrap_or(0),
+                            )
+                        }
+                    ></div>
                 </div>
             </div>
-        }
+            <div class="status-details">
+                <button
+                    type="button"
+                    class="status-details-toggle"
+                    aria-expanded=move || details.get().to_string()
+                    on:click=move |_| details.update(|open| *open = !*open)
+                >
+                    {move || {
+                        if details.get() {
+                            "Hide context details"
+                        } else {
+                            "Context details"
+                        }
+                    }}
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet status-compact"
+                    prop:disabled=move || compacting.get()
+                    title="Summarize older messages so the next request uses less context"
+                    on:click=move |_| on_compact.run(())
+                >
+                    {move || if compacting.get() { "Compacting…" } else { "Compact context" }}
+                </button>
+                <Show when=move || details.get()>{context_facts(usage, settings, summary)}</Show>
+            </div>
+        </div>
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn context_facts(
-    usage: Option<&RequestUsage>,
-    settings: Option<&Settings>,
-    summary: Option<&SessionSummary>,
-) -> AnyView {
-    let tokens = usage.and_then(|request| request.usage);
-    let window = usage
-        .and_then(|request| request.context)
-        .and_then(|context| context.tokens)
-        .map(u64::from);
+    usage: RwSignal<Option<RequestUsage>>,
+    settings: RwSignal<Option<Settings>>,
+    summary: Signal<Option<SessionSummary>>,
+) -> impl IntoView {
+    let tokens = move || usage.get().and_then(|request| request.usage);
+    let window = move || {
+        usage
+            .get()
+            .and_then(|request| request.context)
+            .and_then(|context| context.tokens)
+            .map(u64::from)
+    };
     let total_tokens =
-        tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
-    let percent = match (total_tokens, window) {
+        move || tokens().map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
+    let percent = move || match (total_tokens(), window()) {
         (Some(total), Some(window)) if window > 0 => Some(total.saturating_mul(100) / window),
         _ => None,
     };
-    let provider = settings.map_or_else(|| "—".to_owned(), |settings| settings.provider.clone());
-    let model = settings.map_or_else(|| "—".to_owned(), |settings| settings.model.clone());
-    let input = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens));
-    let output = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens));
-    let reasoning = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.reasoning_tokens));
-    let cache = tokens.map_or_else(
-        || "—".to_owned(),
-        |tokens| {
-            format!(
-                "{} / {}",
-                number(tokens.cache_read_tokens),
-                number(
-                    tokens
-                        .cache_write_5m_tokens
-                        .saturating_add(tokens.cache_write_1h_tokens)
-                )
-            )
-        },
-    );
-    let messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.message_count as u64),
-    );
-    let user_messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.user_messages as u64),
-    );
-    let assistant_messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.assistant_messages as u64),
-    );
-    let created = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
-    let updated = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
     view! {
         <dl class="status-facts">
-            <div><dt>"Messages"</dt><dd>{messages}</dd></div>
-            <div><dt>"Provider"</dt><dd>{provider}</dd></div>
-            <div><dt>"Model"</dt><dd>{model}</dd></div>
-            <div><dt>"Context limit"</dt><dd>{window.map_or_else(|| "Unknown".to_owned(), number)}</dd></div>
-            <div><dt>"Total tokens"</dt><dd>{total_tokens.map_or_else(|| "—".to_owned(), number)}</dd></div>
-            <div><dt>"Usage"</dt><dd>{percent.map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"))}</dd></div>
-            <div><dt>"Input tokens"</dt><dd>{input}</dd></div>
-            <div><dt>"Output tokens"</dt><dd>{output}</dd></div>
-            <div><dt>"Reasoning tokens"</dt><dd>{reasoning}</dd></div>
-            <div><dt>"Cache tokens (read/write)"</dt><dd>{cache}</dd></div>
-            <div><dt>"User messages"</dt><dd>{user_messages}</dd></div>
-            <div><dt>"Assistant messages"</dt><dd>{assistant_messages}</dd></div>
-            <div><dt>"Session created"</dt><dd>{created}</dd></div>
-            <div><dt>"Last activity"</dt><dd>{updated}</dd></div>
+            <div>
+                <dt>"Messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.message_count as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Provider"</dt>
+                <dd>
+                    {move || {
+                        settings
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |settings| settings.provider.clone())
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Model"</dt>
+                <dd>
+                    {move || {
+                        settings
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |settings| settings.model.clone())
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Context limit"</dt>
+                <dd>{move || window().map_or_else(|| "Unknown".to_owned(), number)}</dd>
+            </div>
+            <div>
+                <dt>"Total tokens"</dt>
+                <dd>{move || total_tokens().map_or_else(|| "—".to_owned(), number)}</dd>
+            </div>
+            <div>
+                <dt>"Usage"</dt>
+                <dd>
+                    {move || {
+                        percent()
+                            .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Input tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Output tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Reasoning tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| {
+                                number(tokens.reasoning_tokens)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Cache tokens (read/write)"</dt>
+                <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_label)}</dd>
+            </div>
+            <div>
+                <dt>"User messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.user_messages as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Assistant messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.assistant_messages as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Session created"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Last activity"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at))
+                    }}
+                </dd>
+            </div>
         </dl>
     }
-    .into_any()
+}
+
+fn cache_label(tokens: bh_types::Usage) -> String {
+    format!(
+        "{} / {}",
+        number(tokens.cache_read_tokens),
+        number(
+            tokens
+                .cache_write_5m_tokens
+                .saturating_add(tokens.cache_write_1h_tokens)
+        )
+    )
 }
 
 fn number(value: u64) -> String {

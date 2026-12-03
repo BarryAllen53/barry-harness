@@ -246,7 +246,7 @@ pub fn prefix_plan(messages: &[Message], cut: usize) -> Option<Plan> {
             ContentBlock::ToolResult(result) => result
                 .content
                 .iter()
-                .any(|part| matches!(part, ToolResultPart::Image(_))),
+                .any(|part| matches!(part, ToolResultPart::Image(_) | ToolResultPart::Media(_))),
             _ => false,
         })
     {

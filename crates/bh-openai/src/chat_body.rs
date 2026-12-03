@@ -90,25 +90,55 @@ pub(crate) fn encode(
 }
 
 fn push_user(messages: &mut Vec<Value>, message: &Message) {
-    let mut text = Vec::new();
+    let mut content: Vec<Value> = Vec::new();
+    let mut text: Vec<&str> = Vec::new();
     for block in &message.blocks {
         match block {
             ContentBlock::Text(block) => text.push(block.text.as_str()),
+            ContentBlock::Image(image) => {
+                push_text_parts(&mut content, &mut text);
+                content.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", image.media_type, image.data),
+                    },
+                }));
+            }
             ContentBlock::ToolResult(result) => {
-                push_user_text(messages, &mut text);
+                push_content(messages, &mut content, &mut text);
                 messages.push(json!({ "role": "tool", "tool_call_id": result.call_id.as_str(), "content": body::result_text(result) }));
             }
             _ => {}
         }
     }
-    push_user_text(messages, &mut text);
+    push_content(messages, &mut content, &mut text);
 }
 
-fn push_user_text(messages: &mut Vec<Value>, text: &mut Vec<&str>) {
-    let content = text.join("\n\n");
+fn push_text_parts(content: &mut Vec<Value>, text: &mut Vec<&str>) {
+    let joined = text.join("\n\n");
     text.clear();
-    if !content.is_empty() {
-        messages.push(json!({ "role": "user", "content": content }));
+    if !joined.is_empty() {
+        content.push(json!({ "type": "text", "text": joined }));
+    }
+}
+
+fn push_content(messages: &mut Vec<Value>, content: &mut Vec<Value>, text: &mut Vec<&str>) {
+    push_text_parts(content, text);
+    if content.is_empty() {
+        return;
+    }
+    if content.iter().all(|part| part["type"] == "text") {
+        let joined = content
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        content.clear();
+        if !joined.is_empty() {
+            messages.push(json!({ "role": "user", "content": joined }));
+        }
+    } else {
+        messages.push(json!({ "role": "user", "content": Value::Array(std::mem::take(content)) }));
     }
 }
 

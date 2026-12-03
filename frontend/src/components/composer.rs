@@ -283,10 +283,10 @@ fn add_files(
             continue;
         };
         let image = file.type_().starts_with("image/");
-        let limit = if image { 5_000_000.0 } else { 200_000.0 };
+        let limit = if image { 25_000_000.0 } else { 200_000.0 };
         let name = file.name();
         if file.size() > limit {
-            let megabytes = if image { "5" } else { "0.2" };
+            let megabytes = if image { "25" } else { "0.2" };
             notice.set(Some(format!(
                 "{name} is too large; the limit is {megabytes} MB"
             )));
@@ -306,7 +306,127 @@ fn add_files(
 }
 
 async fn read_file(file: web_sys::File, image: bool) -> Option<Attachment> {
+    if image {
+        return read_image(file).await;
+    }
     let name = file.name();
+    let text = read_text(&file).await?;
+    Some(Attachment::Inline {
+        name,
+        media_type: String::new(),
+        data: text,
+    })
+}
+
+const MAX_IMAGE_CHARS: usize = 4_500_000;
+const MAX_IMAGE_EDGE: u32 = 1_568;
+
+async fn read_image(file: web_sys::File) -> Option<Attachment> {
+    let name = file.name();
+    let data_url = read_data_url(&file).await?;
+    if let Some(attachment) = inline_from_data_url(&name, &data_url)
+        && data_url.len() <= MAX_IMAGE_CHARS
+    {
+        return Some(attachment);
+    }
+    let image = load_image(&data_url).await?;
+    let (width, height) = (image.natural_width(), image.natural_height());
+    if width == 0 || height == 0 {
+        return inline_from_data_url(&name, &data_url);
+    }
+    let longest = f64::from(width.max(height));
+    let mut edge = f64::from(MAX_IMAGE_EDGE).min(longest);
+    let mut quality = 0.9_f64;
+    for attempt in 0..5 {
+        if let Some(encoded) = encode_image(&image, edge, quality)
+            && encoded.len() <= MAX_IMAGE_CHARS
+        {
+            return inline_from_data_url(&name, &encoded);
+        }
+        if attempt < 2 {
+            quality = (quality - 0.15).max(0.55);
+        } else {
+            edge = (edge * 0.8).max(768.0);
+        }
+    }
+    None
+}
+
+fn inline_from_data_url(name: &str, data_url: &str) -> Option<Attachment> {
+    let (head, data) = data_url.split_once(',')?;
+    if !head.starts_with("data:image/") {
+        return None;
+    }
+    let media_type = head.strip_prefix("data:")?.split(';').next()?.to_owned();
+    Some(Attachment::Inline {
+        name: name.to_owned(),
+        media_type,
+        data: data.to_owned(),
+    })
+}
+
+async fn load_image(data_url: &str) -> Option<web_sys::HtmlImageElement> {
+    let image = web_sys::HtmlImageElement::new().ok()?;
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        let loaded = image.clone();
+        let onload = Closure::once_into_js(move || {
+            let _ = resolve.call0(&JsValue::NULL);
+            let _ = &loaded;
+        });
+        let onerror = Closure::once_into_js(move || {
+            let _ = reject.call0(&JsValue::NULL);
+        });
+        image.set_onload(Some(onload.unchecked_ref()));
+        image.set_onerror(Some(onerror.unchecked_ref()));
+        image.set_src(data_url);
+    });
+    JsFuture::from(promise).await.ok()?;
+    Some(image)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn encode_image(image: &web_sys::HtmlImageElement, edge: f64, quality: f64) -> Option<String> {
+    let width = f64::from(image.natural_width());
+    let height = f64::from(image.natural_height());
+    let longest = width.max(height);
+    let scale = (edge / longest).min(1.0);
+    let target_width = (width * scale).round().max(1.0);
+    let target_height = (height * scale).round().max(1.0);
+    let document = web_sys::window()?.document()?;
+    let canvas = document
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .ok()?;
+    canvas.set_width(u32::try_from(target_width as u64).ok()?);
+    canvas.set_height(u32::try_from(target_height as u64).ok()?);
+    let context = canvas
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<web_sys::CanvasRenderingContext2d>()
+        .ok()?;
+    context
+        .draw_image_with_html_image_element_and_dw_and_dh(
+            image,
+            0.0,
+            0.0,
+            target_width,
+            target_height,
+        )
+        .ok()?;
+    let options = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &options,
+        &JsValue::from_str("quality"),
+        &JsValue::from_f64(quality),
+    );
+    canvas
+        .to_data_url_with_type_and_encoder_options("image/webp", &options)
+        .ok()
+        .or_else(|| canvas.to_data_url_with_type("image/png").ok())
+}
+
+async fn read_text(file: &web_sys::File) -> Option<String> {
     let promise = js_sys::Promise::new(&mut |resolve, reject| {
         let Ok(reader) = web_sys::FileReader::new() else {
             let _ = reject.call0(&JsValue::NULL);
@@ -322,27 +442,28 @@ async fn read_file(file: web_sys::File, image: bool) -> Option<Attachment> {
         });
         reader.set_onload(Some(onload.unchecked_ref()));
         reader.set_onerror(Some(onerror.unchecked_ref()));
-        let _ = if image {
-            reader.read_as_data_url(&file)
-        } else {
-            reader.read_as_text(&file)
-        };
+        let _ = reader.read_as_text(file);
     });
-    let value = JsFuture::from(promise).await.ok()?;
-    let text = value.as_string()?;
-    if image {
-        let (head, data) = text.split_once(',')?;
-        let media_type = head.strip_prefix("data:")?.split(';').next()?.to_owned();
-        Some(Attachment::Inline {
-            name,
-            media_type,
-            data: data.to_owned(),
-        })
-    } else {
-        Some(Attachment::Inline {
-            name,
-            media_type: String::new(),
-            data: text,
-        })
-    }
+    JsFuture::from(promise).await.ok()?.as_string()
+}
+
+async fn read_data_url(file: &web_sys::File) -> Option<String> {
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        let Ok(reader) = web_sys::FileReader::new() else {
+            let _ = reject.call0(&JsValue::NULL);
+            return;
+        };
+        let loaded = reader.clone();
+        let onload = Closure::once_into_js(move || {
+            let value = loaded.result().unwrap_or(JsValue::NULL);
+            let _ = resolve.call1(&JsValue::NULL, &value);
+        });
+        let onerror = Closure::once_into_js(move || {
+            let _ = reject.call0(&JsValue::NULL);
+        });
+        reader.set_onload(Some(onload.unchecked_ref()));
+        reader.set_onerror(Some(onerror.unchecked_ref()));
+        let _ = reader.read_as_data_url(file);
+    });
+    JsFuture::from(promise).await.ok()?.as_string()
 }

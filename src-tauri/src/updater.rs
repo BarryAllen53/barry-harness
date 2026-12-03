@@ -314,7 +314,7 @@ pub fn spawn_startup_check(app: AppHandle) {
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_status(app: AppHandle, updates: State<'_, Updates>) -> UpdateStatus {
     status(&app, &updates)
 }

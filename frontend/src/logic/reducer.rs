@@ -90,7 +90,6 @@ pub struct ToolExit {
 const OUTPUT_CAP: usize = 60 * 1024;
 const SUBAGENT_TASK_CHARS: usize = 300;
 const CHARS_PER_TOKEN: u64 = 4;
-const MAX_STREAM_GAP_MS: u64 = 2_000;
 const MIN_THROUGHPUT_WINDOW_MS: u64 = 250;
 
 fn append_bounded(target: &mut String, text: &str) {
@@ -167,8 +166,9 @@ pub struct TurnView {
     subagents: BTreeMap<String, SubagentView>,
     request_chars: u64,
     settled_tokens: u64,
-    streaming_ms: Option<u64>,
-    last_delta_ms: Option<u64>,
+    decode_ms: u64,
+    first_ms: Option<u64>,
+    last_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,14 +248,20 @@ impl TurnView {
     }
 
     pub fn throughput(&self) -> Option<Throughput> {
-        let streaming_ms = self.streaming_ms?;
-        let elapsed_ms = streaming_ms.max(MIN_THROUGHPUT_WINDOW_MS);
         let tokens = self
             .settled_tokens
             .saturating_add(self.request_chars.div_ceil(CHARS_PER_TOKEN));
         if tokens == 0 {
             return None;
         }
+        let live_span = match (self.first_ms, self.last_ms) {
+            (Some(first), Some(last)) if last > first => last - first,
+            _ => 0,
+        };
+        let elapsed_ms = self
+            .decode_ms
+            .saturating_add(live_span)
+            .max(MIN_THROUGHPUT_WINDOW_MS);
         Some(Throughput {
             tokens,
             elapsed_ms,
@@ -467,14 +473,8 @@ impl TurnView {
             .request_chars
             .saturating_add(u64::try_from(chars).unwrap_or(u64::MAX));
         if let Some(now) = now_ms {
-            let streaming_ms = self.streaming_ms.get_or_insert(0);
-            if let Some(last) = self.last_delta_ms {
-                let gap = now.saturating_sub(last);
-                if gap <= MAX_STREAM_GAP_MS {
-                    *streaming_ms = streaming_ms.saturating_add(gap);
-                }
-            }
-            self.last_delta_ms = Some(now);
+            self.first_ms.get_or_insert(now);
+            self.last_ms = Some(now);
         }
     }
 
@@ -484,12 +484,15 @@ impl TurnView {
         } else {
             self.request_chars.div_ceil(CHARS_PER_TOKEN)
         };
+        if let (Some(first), Some(end)) = (self.first_ms, now_ms.or(self.last_ms))
+            && end > first
+        {
+            self.decode_ms = self.decode_ms.saturating_add(end - first);
+        }
         self.settled_tokens = self.settled_tokens.saturating_add(tokens);
         self.request_chars = 0;
-        self.last_delta_ms = None;
-        if tokens > 0 && now_ms.is_some() {
-            self.streaming_ms.get_or_insert(0);
-        }
+        self.first_ms = None;
+        self.last_ms = None;
     }
 
     fn running_line(&self, index: u32, call_id: &str) -> Option<String> {
@@ -548,7 +551,6 @@ impl TurnView {
         preview: &ToolPreview,
         state: ToolState,
     ) {
-        self.last_delta_ms = None;
         let running = self
             .order
             .iter()
@@ -674,6 +676,7 @@ impl TurnView {
                     name,
                     input,
                 } => {
+                    self.note_output(input.chars().count(), now_ms);
                     self.note_tool_start(index, &call_id, &name);
                     self.set_tool_preview(
                         index,
@@ -1476,12 +1479,12 @@ mod tests {
         view.apply_at(usage_frame(200), Some(61_100));
         let throughput = view.throughput().expect("a rate");
         assert_eq!(throughput.tokens, 400);
-        assert_eq!(throughput.elapsed_ms, 2_000);
-        assert_eq!(throughput.label(), "200 tok/s");
+        assert_eq!(throughput.elapsed_ms, 2_200);
+        assert_eq!(throughput.label(), "182 tok/s");
     }
 
     #[test]
-    fn a_silent_gap_between_deltas_is_not_counted_as_streaming() {
+    fn a_long_pause_between_deltas_stays_in_the_decode_span() {
         let mut view = TurnView::default();
         view.apply_at(text_batch("abcd"), Some(1_000));
         view.apply_at(text_batch("efgh"), Some(1_500));
@@ -1489,7 +1492,7 @@ mod tests {
         view.apply_at(text_batch("mnop"), Some(30_500));
         let throughput = view.throughput().expect("a rate");
         assert_eq!(throughput.tokens, 4);
-        assert_eq!(throughput.elapsed_ms, 1_000);
+        assert_eq!(throughput.elapsed_ms, 29_500);
     }
 
     #[test]
@@ -1502,7 +1505,7 @@ mod tests {
         view.apply_at(text_batch(&"a".repeat(40)), Some(4_000));
         let throughput = view.throughput().expect("a rate");
         assert_eq!(throughput.tokens, 70);
-        assert_eq!(throughput.elapsed_ms, 2_000);
+        assert_eq!(throughput.elapsed_ms, 2_100);
     }
 
     #[test]
@@ -1513,7 +1516,7 @@ mod tests {
         view.apply_at(usage_frame(0), Some(2_100));
         let throughput = view.throughput().expect("a rate");
         assert_eq!(throughput.tokens, 20);
-        assert_eq!(throughput.elapsed_ms, 1_000);
+        assert_eq!(throughput.elapsed_ms, 1_100);
     }
 
     #[test]

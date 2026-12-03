@@ -13,6 +13,17 @@ The main changes in each version are listed below. For the latest download, visi
 - Pending questions and the last token usage are kept when a conversation is closed or the app is restarted.
 - The status bar and the Session and Activity panels show the provider's real usage: message counts, context limit, total, input, output, reasoning and cache tokens, usage percent, and the session's first and last activity.
 - Settings > Instructions has a context budget field, so compaction can start at a chosen token count instead of the automatic 80 percent of the model window.
+- A Plan switch next to the permissions keeps a turn read-only until the plan is approved: Barry investigates, presents the plan, and only starts changing files after the approval.
+- Barry can look at images and short videos with `view_media` (PNG, JPEG, GIF, WebP, MP4, WebM, MOV). Images reach every provider that accepts them, videos where the provider supports video, and the rest get a clear note.
+- `web_fetch` reads public pages and returns readable text; local and private network addresses are refused.
+- A `screenshot` tool captures the whole screen, one monitor, one window or a region and sends the picture to the model. It asks first, warns that the capture shows whatever is visible, and shrinks large screens to a model-friendly size.
+- On routes that cannot carry a picture inside a tool result, pictures a tool returns are sent in a follow-up message instead, so the model actually sees a screenshot rather than a note that one exists.
+- `apply_patch` changes several files in one step from a patch, and every file is checked before anything is written.
+- `notebook_edit` changes Jupyter notebook cells and clears stale outputs when a code cell is replaced.
+- Background commands accept input with `task_input` and can be waited on with `task_wait` instead of being polled.
+- `list_mcp_resources` and `read_mcp_resource` read the resources and templates connected servers expose.
+- Tool rules (`run_shell(git *)`, `!run_shell(rm *)`) and a pre-tool hook command can allow, refuse or check a tool by name and pattern.
+- Shell commands keep their working directory for the rest of the conversation.
 - A Compact context button in the context details, and an item in the File menu, summarize older messages whenever you ask.
 - Trio settings can let every assistant edit files and run commands, keep the per-role limits, or make every assistant read-only.
 - Agents can send messages to the main agent, another running agent, their whole session, or another session. A live inbox in the chat shows delivered messages.
@@ -32,6 +43,11 @@ The main changes in each version are listed below. For the latest download, visi
 - Child agents use the model's real output and context limits, keep working when a reply reaches the output limit, and always return a diagnostic instead of an empty report.
 - Tool arguments that arrive with raw newlines, Windows paths, inner quotes or triple quotes are repaired before a tool runs.
 - File tools serialize writes per path, so parallel assistants cannot silently overwrite each other's changes.
+- The context details and the workspace Session and Activity panels update in place, so the reading position and focus stay put while a reply streams or a project refresh lands.
+- Message, user and assistant counts refresh while a reply is still running instead of waiting for the turn to end.
+- Stored messages tell the window to refresh the session list at once, so the context details and conversation list follow a turn without polling.
+- The token rate measures decode speed the same way as the desktop harness: output tokens over the span from the first streamed token to the end of the request, with a lower bound so a very short reply cannot show an absurd number.
+- Settings writes are batched, so typing a long instruction no longer saves the whole file and re-renders the app on every key.
 
 ### Fixed
 
@@ -48,6 +64,13 @@ The main changes in each version are listed below. For the latest download, visi
 - Long sessions stay responsive: session commands run off the main thread, the store keeps one backup copy instead of writing the file twice, and usage is no longer saved after every model request.
 - Long command, git and GitHub output keeps both its start and its end instead of losing the tail, and an overlong GitHub body or read limit is refused instead of being cut silently.
 - Background task output, provider errors, catalog output, skill and MCP descriptions, and the new-file diff preview now say when something was shortened instead of hiding it.
+- Opening Settings no longer makes the window unresponsive: reading and writing settings, credentials, providers, projects, tasks, to-dos and the update status now run off the main thread.
+- A reply that finishes while another screen is open no longer crashes the interface, so Settings and the other screens can always be left again.
+- Agent messages only appear in the conversation they were sent to, so changing conversations no longer mixes them or loses them.
+- Settings can be left from the bottom of the page as well as from the top, and a save no longer interrupts typing with an announcement.
+- A queued message now starts as soon as the reply you stopped has really finished, so stopping a reply no longer leaves the next one unsent.
+- Images attached to a message or returned by a tool are now shown to the OpenAI and Gemini routes instead of being dropped.
+- A large screenshot is reduced and re-encoded before it is sent, and every provider that accepts images receives attachments instead of only one route.
 
 ## [0.4.0] - 2026-12-03
 

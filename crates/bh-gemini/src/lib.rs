@@ -480,8 +480,26 @@ fn contents(request: &ProviderRequest) -> Vec<Value> {
                             "response": response_body(result),
                         },
                     }));
+                    for part in &result.content {
+                        if let bh_types::ToolResultPart::Image(image)
+                        | bh_types::ToolResultPart::Media(image) = part
+                        {
+                            parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": image.media_type,
+                                    "data": image.data,
+                                },
+                            }));
+                        }
+                    }
                 }
-                bh_types::ContentBlock::Reasoning(_) | bh_types::ContentBlock::Image(_) => {}
+                bh_types::ContentBlock::Image(image) => parts.push(json!({
+                    "inlineData": {
+                        "mimeType": image.media_type,
+                        "data": image.data,
+                    },
+                })),
+                bh_types::ContentBlock::Reasoning(_) => {}
             }
         }
         if parts.is_empty() {
@@ -514,6 +532,9 @@ fn response_body(result: &bh_types::ToolResultBlock) -> Value {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
             bh_types::ToolResultPart::Image(_) => {
                 "[an image was returned but Gemini cannot show it in a tool result]"
+            }
+            bh_types::ToolResultPart::Media(_) => {
+                "[a video was returned but Gemini cannot show it in a tool result]"
             }
         })
         .collect::<Vec<_>>()

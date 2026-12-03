@@ -85,7 +85,8 @@ pub fn record_turn(settings: &Settings, project: Option<&Path>, messages: &[bh_t
                             .iter()
                             .filter_map(|part| match part {
                                 bh_types::ToolResultPart::Text { text } => Some(text.as_str()),
-                                bh_types::ToolResultPart::Image(_) => None,
+                                bh_types::ToolResultPart::Image(_)
+                                | bh_types::ToolResultPart::Media(_) => None,
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
@@ -135,12 +136,12 @@ fn test_command(call: &bh_types::ToolUseBlock) -> bool {
         && !words.any(|word| matches!(word, "--help" | "-h" | "--list" | "--no-run"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trio_get(state: State<'_, AppState>) -> TrioSettings {
     state.settings().trio
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trio_set(
     state: State<'_, AppState>,
     trio: TrioSettings,

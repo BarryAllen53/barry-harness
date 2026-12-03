@@ -17,15 +17,20 @@ mod exec;
 mod git;
 mod github;
 mod guard;
+mod media;
+mod notebook;
+mod patch;
 mod preview;
 mod quality;
 mod read;
+mod screen;
 mod search;
 mod shell;
 mod shell_reads;
 pub mod supervise;
 mod syntax;
 mod truncate;
+mod web;
 mod write;
 
 type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;
@@ -55,6 +60,13 @@ pub use supervise::Stream;
 pub struct ToolOutcome {
     pub content: String,
     pub is_error: bool,
+    pub media: Vec<ToolMedia>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolMedia {
+    pub media_type: String,
+    pub data: String,
 }
 
 impl ToolOutcome {
@@ -62,6 +74,7 @@ impl ToolOutcome {
         Self {
             content: format!("{}: {}", error.code.as_str(), error.message),
             is_error: true,
+            media: Vec::new(),
         }
     }
 }
@@ -133,9 +146,15 @@ pub fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "read_file"
+            | "view_media"
+            | "web_fetch"
+            | "screenshot"
+            | "notebook_edit"
+            | "diagnostics"
             | "write_file"
             | "edit_file"
             | "multi_edit"
+            | "apply_patch"
             | "list_dir"
             | "glob"
             | "grep"
@@ -170,6 +189,8 @@ pub fn is_builtin(name: &str) -> bool {
             | "task_background"
             | "task_output"
             | "task_stop"
+            | "task_wait"
+            | "task_input"
             | "todo_write"
             | "project_check"
             | "deps_update"
@@ -180,6 +201,8 @@ pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
         "read_file"
+            | "view_media"
+            | "diagnostics"
             | "list_dir"
             | "glob"
             | "grep"
@@ -188,6 +211,8 @@ pub fn is_read_only(name: &str) -> bool {
             | "todo_write"
             | "task_output"
             | "task_stop"
+            | "task_wait"
+            | "task_input"
     ) || git::is_read_only(name)
         || (name.starts_with("gh_") && github::is_read_only(name))
 }
@@ -199,6 +224,36 @@ pub fn builtins() -> Vec<ToolSpec> {
             "read_file",
             "Read numbered lines from a UTF-8 file. Defaults to 400 lines; page with offset and limit (1 based first line, up to 2000 lines) and read only the line ranges you need, for example the loc=L ranges a graph query returns. A range already read earlier in the conversation and unchanged is not sent again. For a truncated line, use the indicated char_offset to read its remainder.",
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based."},"limit":{"type":"integer","description":"How many lines to return, up to 2000."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "view_media",
+            "View an image or a short video from the project. Images: PNG, JPEG, GIF, WebP. Video: MP4, WebM, MOV. Use it for screenshots, diagrams, photos and recordings when the answer depends on what they show. Files larger than 3 MB (image) or 12 MB (video) are refused; shrink them first.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "web_fetch",
+            "Fetch a web page or text resource and return it as plain text. Use it to read documentation, changelogs, issues and articles. HTML is reduced to readable text; scripts and styles are dropped. Only public http and https addresses work: local and private network addresses are refused. The page body is cut at 2 MB and the text at about 60,000 characters.",
+            r#"{"type":"object","properties":{"url":{"type":"string","description":"The full http or https address."},"max_chars":{"type":"integer","description":"Return at most this many characters (1000 to 60000)."}},"required":["url"],"additionalProperties":false}"#,
+        ),
+        (
+            "apply_patch",
+            "Change one or more files with a patch. Use this instead of several edits when the change is easier to express as a diff. The patch must start with *** Begin Patch and end with *** End Patch. Each file section starts with *** Add File: <path>, *** Update File: <path> or *** Delete File: <path>. Added lines start with +. Update sections contain hunks: a line starting with @@ (optionally followed by an anchor such as a function signature), then lines that keep their place with a leading space, removed lines with -, added lines with +. *** Move to: <path> renames an updated file. *** End of File inside a hunk means the change must be at the end of the file. Read a file before updating it. All files are checked before anything is written.",
+            r#"{"type":"object","properties":{"patch":{"type":"string","description":"The complete patch text, starting with *** Begin Patch."}},"required":["patch"],"additionalProperties":false}"#,
+        ),
+        (
+            "notebook_edit",
+            "Change one cell of a Jupyter notebook (.ipynb). Read the notebook first. action is replace, insert or delete; cell is the 0-based cell number. For replace and insert give the new source; for insert give cell_type (code, markdown or raw). Replacing a code cell clears its saved output and execution count.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"cell":{"type":"integer"},"action":{"type":"string","enum":["replace","insert","delete"]},"cell_type":{"type":"string","enum":["code","markdown","raw"]},"source":{"type":"string"}},"required":["path","cell","action"],"additionalProperties":false}"#,
+        ),
+        (
+            "diagnostics",
+            "Run the project's own lint check and return only the problems that mention a file. Use it after an edit to see whether the file still compiles or passes the checker.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"File path to filter for."}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "screenshot",
+            "Take a screenshot of the screen or of one window and look at it. The picture is sent to the model. Use it to read an app, check a layout, or diagnose something visual that the files cannot show. The capture includes everything visible, so ask before capturing private content. Options: target screen (default) or window with part of its title; display picks a monitor (0 is the first); region crops the monitor; max_width limits the long edge (320 to 2048, default 1568).",
+            r#"{"type":"object","properties":{"target":{"type":"string","enum":["screen","window"],"description":"Capture a whole monitor or one window."},"window":{"type":"string","description":"Part of a window title; use with target window."},"display":{"type":"integer","description":"Zero-based monitor number. Omit for the primary monitor."},"region":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["x","y","width","height"],"additionalProperties":false,"description":"Crop inside the chosen monitor."},"max_width":{"type":"integer","description":"Longest edge of the picture, 320 to 2048. Defaults to 1568."}},"additionalProperties":false}"#,
         ),
         (
             "write_file",
@@ -386,6 +441,16 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false}"#,
         ),
         (
+            "task_wait",
+            "Wait for a background task to finish, then return its recent output. Give its id from the task list and a timeout in milliseconds. Use this instead of polling with task_output when you need the result before continuing.",
+            r#"{"type":"object","properties":{"task":{"type":"string"},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 30000."},"tail":{"type":"integer"}},"required":["task"],"additionalProperties":false}"#,
+        ),
+        (
+            "task_input",
+            "Write text to the standard input of a background task this session started. Use it for programs that wait for a line, such as a REPL or a prompt. Set newline to false to send characters without pressing Enter.",
+            r#"{"type":"object","properties":{"task":{"type":"string"},"text":{"type":"string"},"newline":{"type":"boolean","description":"Add a line break after the text. Defaults to true."}},"required":["task","text"],"additionalProperties":false}"#,
+        ),
+        (
             "todo_write",
             "Replace the task list of this session. Up to 100 items, each up to 500 characters, with status pending, in_progress or completed.",
             r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["text","status"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}"#,
@@ -411,6 +476,43 @@ pub fn builtins() -> Vec<ToolSpec> {
     .collect()
 }
 
+pub fn planning() -> ToolSpec {
+    ToolSpec {
+        name: "plan_ready".to_owned(),
+        description: "Present your plan for approval. Use this only in plan mode, once you have read enough to name the files, steps and risks. The user approves or rejects it; after approval, make the changes they ask for.".to_owned(),
+        input_schema: RawValue::from_string(
+            r#"{"type":"object","properties":{"plan":{"type":"string","description":"The complete plan: what will change, in which files, and how you will verify it."}},"required":["plan"],"additionalProperties":false}"#
+                .to_owned(),
+        )
+        .expect("the plan schema is valid"),
+        origin: ToolOrigin::Builtin,
+    }
+}
+
+pub fn resources() -> Vec<ToolSpec> {
+    [
+        (
+            "list_mcp_resources",
+            "List the resources and resource templates the connected MCP servers expose. Resources are readable data such as files, schemas or documents. Use read_mcp_resource with a uri from this list.",
+            r#"{"type":"object","properties":{"server":{"type":"string","description":"Only list this server. Omit for every connected server."}},"additionalProperties":false}"#,
+        ),
+        (
+            "read_mcp_resource",
+            "Read one MCP resource by its uri. Text comes back as text; images come back as images; other binary data is described but not shown.",
+            r#"{"type":"object","properties":{"server":{"type":"string"},"uri":{"type":"string"}},"required":["server","uri"],"additionalProperties":false}"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, description, schema)| ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: RawValue::from_string(schema.to_owned()).expect("the resource schema is valid"),
+        origin: ToolOrigin::Builtin,
+    })
+    .collect()
+}
+
+#[allow(clippy::too_many_lines)]
 pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> ToolOutcome {
     let args: Value = match serde_json::from_str(arguments) {
         Ok(args @ Value::Object(_)) => args,
@@ -455,9 +557,53 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                 ))
             })
         }
+        "view_media" => {
+            let args = args.clone();
+            let session = context.session.to_owned();
+            let scope = context.scope.to_owned();
+            let root = context.root.to_owned();
+            let shell = context.shell;
+            let cancel = context.cancel.clone();
+            return tokio::task::spawn_blocking(move || {
+                let context = ToolContext {
+                    session: &session,
+                    scope: &scope,
+                    root: &root,
+                    shell,
+                    cancel,
+                    output: None,
+                };
+                match media::run(&context, &args) {
+                    Ok(outcome) => outcome,
+                    Err(error) => ToolOutcome::error(&error),
+                }
+            })
+            .await
+            .unwrap_or_else(|error| {
+                ToolOutcome::error(&ToolError::new(
+                    ErrorCode::Internal,
+                    format!("tool worker failed: {error}"),
+                ))
+            });
+        }
+        "web_fetch" => return web::run(&args).await,
+        "screenshot" => {
+            let args = args.clone();
+            return tokio::task::spawn_blocking(move || screen::run(&args))
+                .await
+                .unwrap_or_else(|error| {
+                    ToolOutcome::error(&ToolError::new(
+                        ErrorCode::Internal,
+                        format!("the screen capture worker failed: {error}"),
+                    ))
+                });
+        }
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
         "multi_edit" => write::multi_edit(context, &args),
+        "apply_patch" => patch::run(context, &args),
+        "notebook_edit" => notebook::run(context, &args),
+        "diagnostics" => diagnostics(context, &args).await,
         "run_shell" => shell::run(context, &args).await,
         "project_check" => quality::check(context, &args).await,
         "deps_update" => quality::update(context).await,
@@ -472,9 +618,29 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         Ok(output) => ToolOutcome {
             content: unless_repeated(context, name, &args, output),
             is_error: false,
+            media: Vec::new(),
         },
         Err(error) => ToolOutcome::error(&error),
     }
+}
+
+async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let path = string_arg(args, "path")?;
+    let output = quality::check(context, &serde_json::json!({ "kind": "lint" })).await?;
+    let needle = path.replace('\\', "/");
+    let matched: Vec<&str> = output
+        .lines()
+        .filter(|line| line.replace('\\', "/").contains(&needle))
+        .collect();
+    if matched.is_empty() {
+        let mut tail: Vec<&str> = output.lines().rev().take(40).collect();
+        tail.reverse();
+        return Ok(format!(
+            "no diagnostics mention {path}. The end of the project check follows:\n{}",
+            tail.join("\n")
+        ));
+    }
+    Ok(matched.join("\n"))
 }
 
 fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: String) -> String {
@@ -761,7 +927,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 41);
+        assert_eq!(tools.len(), 49);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

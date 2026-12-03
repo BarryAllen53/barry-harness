@@ -158,6 +158,21 @@ pub fn WorkspacePanel(
     let revision = StoredValue::new(0_u64);
     let diff_revision = StoredValue::new(0_u64);
     let current_project = StoredValue::new((None::<String>, None::<String>));
+    let panel = NodeRef::<leptos::html::Aside>::new();
+    let panel_focused = move || {
+        use wasm_bindgen::JsCast;
+        let Some(active) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.active_element())
+        else {
+            return false;
+        };
+        let Some(root) = panel.get_untracked() else {
+            return false;
+        };
+        let root: &web_sys::Node = root.unchecked_ref();
+        root.contains(Some(active.unchecked_ref()))
+    };
     let refresh = move || {
         revision.update_value(|value| *value = value.wrapping_add(1));
         let current = revision.get_value();
@@ -203,7 +218,11 @@ pub fn WorkspacePanel(
     });
     let timer = set_interval_with_handle(
         move || {
-            if open.get_untracked() && generating.get_untracked() && !loading.get_untracked() {
+            if open.get_untracked()
+                && generating.get_untracked()
+                && !loading.get_untracked()
+                && !panel_focused()
+            {
                 refresh();
             }
         },
@@ -258,9 +277,17 @@ pub fn WorkspacePanel(
         section.set(Section::Changes);
         selected.set(Some(path));
     };
+    let tasks_signal: Signal<Vec<TaskView>> = tasks.into();
+    let todos_signal: Signal<Vec<TodoItem>> = todos.into();
+    let usage_signal: Signal<Option<bh_types::ipc::RequestUsage>> = usage.into();
+    let session_signal: Signal<Option<String>> = session.into();
+    let settings_signal: Signal<Option<Settings>> = settings.into();
+    let path_signal = Signal::derive(move || {
+        overview.with(|data| data.as_ref().and_then(|data| data.path.clone()))
+    });
     view! {
         <Show when=move || open.get()>
-            <aside class="workspace-panel" aria-label="Project workspace">
+            <aside class="workspace-panel" aria-label="Project workspace" node_ref=panel>
                 <header class="workspace-header">
                     <div class="workspace-heading">
                         <span class="workspace-eyebrow">"WORKSPACE"</span>
@@ -300,15 +327,20 @@ pub fn WorkspacePanel(
                     {move || {
                         let current = section.get();
                         if current == Section::Activity {
-                            return activity_section(tasks.get(), todos.get(), usage.get().as_ref(), summary.get().as_ref());
+                            return activity_section(
+                                tasks_signal,
+                                todos_signal,
+                                usage_signal,
+                                summary,
+                            );
                         }
                         if current == Section::Session {
                             return session_section(
-                                settings.get(),
-                                overview.with(|data| data.as_ref().and_then(|data| data.path.clone())),
-                                usage.get().as_ref(),
-                                session.get(),
-                                summary.get().as_ref(),
+                                settings_signal,
+                                path_signal,
+                                usage_signal,
+                                session_signal,
+                                summary,
                             );
                         }
                         overview.with(|data| match data {
@@ -652,40 +684,80 @@ fn permission_label(mode: &str) -> String {
 }
 
 fn session_section(
-    settings: Option<Settings>,
-    path: Option<String>,
-    usage: Option<&bh_types::ipc::RequestUsage>,
-    session: Option<String>,
-    summary: Option<&ipc::SessionSummary>,
+    settings: Signal<Option<Settings>>,
+    path: Signal<Option<String>>,
+    usage: Signal<Option<bh_types::ipc::RequestUsage>>,
+    session: Signal<Option<String>>,
+    summary: Signal<Option<ipc::SessionSummary>>,
 ) -> AnyView {
-    let Some(settings) = settings else {
-        return view! { <p class="workspace-message">"Settings are still loading."</p> }.into_any();
+    let meter = Memo::new(move |_| measure(usage.get()));
+    let value = move |pick: fn(&Settings) -> String| {
+        settings
+            .get()
+            .map_or_else(|| "—".to_owned(), |settings| pick(&settings))
     };
-    let meter = measure(usage.cloned());
-    let path = path.unwrap_or_else(|| "No project selected".to_owned());
-    let session = session.unwrap_or_else(|| "New conversation".to_owned());
-    let provider = provider_label(&settings);
     view! {
         <div class="workspace-session">
             <dl class="workspace-facts">
-                <div><dt>"Project"</dt><dd>{path}</dd></div>
-                <div><dt>"Conversation"</dt><dd>{session}</dd></div>
-                <div><dt>"Provider"</dt><dd>{provider}</dd></div>
-                <div><dt>"Model"</dt><dd>{settings.model}</dd></div>
-                <div><dt>"Effort"</dt><dd>{settings.effort}</dd></div>
-                <div><dt>"Permissions"</dt><dd>{permission_label(&settings.permission_mode)}</dd></div>
-                <div><dt>"Shell"</dt><dd>{settings.shell}</dd></div>
-                <div><dt>"Auto deps"</dt><dd>{if settings.auto_update { "On" } else { "Off" }}</dd></div>
+                <div>
+                    <dt>"Project"</dt>
+                    <dd>
+                        {move || {
+                            path.get()
+                                .unwrap_or_else(|| "No project selected".to_owned())
+                        }}
+                    </dd>
+                </div>
+                <div>
+                    <dt>"Conversation"</dt>
+                    <dd>
+                        {move || {
+                            session.get().unwrap_or_else(|| "New conversation".to_owned())
+                        }}
+                    </dd>
+                </div>
+                <div><dt>"Provider"</dt><dd>{move || value(provider_label)}</dd></div>
+                <div><dt>"Model"</dt><dd>{move || value(|s| s.model.clone())}</dd></div>
+                <div><dt>"Effort"</dt><dd>{move || value(|s| s.effort.clone())}</dd></div>
+                <div>
+                    <dt>"Permissions"</dt>
+                    <dd>{move || value(|s| permission_label(&s.permission_mode))}</dd>
+                </div>
+                <div><dt>"Shell"</dt><dd>{move || value(|s| s.shell.clone())}</dd></div>
+                <div>
+                    <dt>"Auto deps"</dt>
+                    <dd>
+                        {move || {
+                            settings
+                                .get()
+                                .map_or_else(|| "—".to_owned(), |settings| {
+                                    if settings.auto_update { "On" } else { "Off" }.to_owned()
+                                })
+                        }}
+                    </dd>
+                </div>
             </dl>
             <h3>"Context"</h3>
-            {meter.map_or_else(
-                || view! { <p class="workspace-muted">"Usage appears after a response."</p> }.into_any(),
-                |meter| view! {
-                    <p class="workspace-context">{meter.tokens_label()}</p>
-                    {meter.percent_label().map(|label| view! { <span class="workspace-muted">{label}</span> })}
-                    <p class="workspace-muted">{meter.detail()}</p>
-                }.into_any(),
-            )}
+            <p class="workspace-context">
+                {move || {
+                    meter
+                        .get()
+                        .map_or_else(|| "Usage appears after a response.".to_owned(), |meter| {
+                            meter.tokens_label()
+                        })
+                }}
+            </p>
+            <span class="workspace-muted">
+                {move || {
+                    meter
+                        .get()
+                        .and_then(|meter| meter.percent_label())
+                        .unwrap_or_default()
+                }}
+            </span>
+            <p class="workspace-muted">
+                {move || meter.get().map_or_else(String::new, |meter| meter.detail())}
+            </p>
             {context_details(usage, summary)}
         </div>
     }
@@ -693,104 +765,208 @@ fn session_section(
 }
 
 fn activity_section(
-    tasks: Vec<TaskView>,
-    todos: Vec<TodoItem>,
-    usage: Option<&bh_types::ipc::RequestUsage>,
-    summary: Option<&ipc::SessionSummary>,
+    tasks: Signal<Vec<TaskView>>,
+    todos: Signal<Vec<TodoItem>>,
+    usage: Signal<Option<bh_types::ipc::RequestUsage>>,
+    summary: Signal<Option<ipc::SessionSummary>>,
 ) -> AnyView {
-    let meter = measure(usage.cloned());
-    let done = todos
-        .iter()
-        .filter(|todo| todo.status == TodoStatus::Completed)
-        .count();
-    let total = todos.len();
-    let running = tasks
-        .iter()
-        .filter(|task| matches!(task.state, TaskState::Running))
-        .count();
+    let meter = Memo::new(move |_| measure(usage.get()));
+    let done = move || {
+        todos.with(|todos| {
+            todos
+                .iter()
+                .filter(|todo| todo.status == TodoStatus::Completed)
+                .count()
+        })
+    };
+    let total = move || todos.with(Vec::len);
+    let running = move || {
+        tasks.with(|tasks| {
+            tasks
+                .iter()
+                .filter(|task| matches!(task.state, TaskState::Running))
+                .count()
+        })
+    };
     view! {
         <div class="workspace-activity">
             <div class="workspace-summary workspace-summary-small">
-                <div><strong>{format!("{done}/{total}")}</strong><span>"tasks"</span></div>
-                <div><strong>{running}</strong><span>"running"</span></div>
+                <div><strong>{move || format!("{}/{}", done(), total())}</strong><span>"tasks"</span></div>
+                <div><strong>{move || running().to_string()}</strong><span>"running"</span></div>
             </div>
             <h3>"Current work"</h3>
-            {todos.is_empty().then(|| view! { <p class="workspace-muted">"No tasks in this conversation yet."</p> })}
-            <ul>{todos.into_iter().map(|todo| { let state = match todo.status { TodoStatus::Pending => "To do", TodoStatus::InProgress => "In progress", TodoStatus::Completed => "Done" }; view! { <li><span>{todo.text}</span><span class="workspace-muted">{state}</span></li> } }).collect_view()}</ul>
+            <Show when=move || todos.with(Vec::is_empty)>
+                <p class="workspace-muted">"No tasks in this conversation yet."</p>
+            </Show>
+            <ul>
+                <For each=move || todos.get() key=|todo| (todo.text.clone(), todo.status as u8) let:todo>
+                    {let state = match todo.status { TodoStatus::Pending => "To do", TodoStatus::InProgress => "In progress", TodoStatus::Completed => "Done" }; view! { <li><span>{todo.text}</span><span class="workspace-muted">{state}</span></li> }}
+                </For>
+            </ul>
             <h3>"Commands"</h3>
-            {tasks.is_empty().then(|| view! { <p class="workspace-muted">"No background commands."</p> })}
-            <ul>{tasks.into_iter().map(|task| { let state = match task.state { TaskState::Running => "Running", TaskState::Exited { code: Some(0) } => "Done", TaskState::Exited { .. } => "Failed", TaskState::Stopped => "Stopped" }; view! { <li><span>{task.name}</span><span class="workspace-muted">{state}</span></li> } }).collect_view()}</ul>
+            <Show when=move || tasks.with(Vec::is_empty)>
+                <p class="workspace-muted">"No background commands."</p>
+            </Show>
+            <ul>
+                <For each=move || tasks.get() key=|task| task.id.clone() let:task>
+                    {let state = match task.state { TaskState::Running => "Running", TaskState::Exited { code: Some(0) } => "Done", TaskState::Exited { .. } => "Failed", TaskState::Stopped => "Stopped" }; view! { <li><span>{task.name}</span><span class="workspace-muted">{state}</span></li> }}
+                </For>
+            </ul>
             <h3>"Context"</h3>
-            {meter.map_or_else(|| view! { <p class="workspace-muted">"Usage appears after a response."</p> }.into_any(), |meter| view! { <p>{meter.tokens_label()}</p> }.into_any())}
+            <p>
+                {move || {
+                    meter.get().map_or_else(|| "Usage appears after a response.".to_owned(), |meter| {
+                        meter.tokens_label()
+                    })
+                }}
+            </p>
             {context_details(usage, summary)}
         </div>
     }
     .into_any()
 }
 
+#[allow(clippy::too_many_lines)]
 fn context_details(
-    usage: Option<&bh_types::ipc::RequestUsage>,
-    summary: Option<&ipc::SessionSummary>,
-) -> AnyView {
-    let tokens = usage.and_then(|request| request.usage);
-    let window = usage
-        .and_then(|request| request.context)
-        .and_then(|context| context.tokens)
-        .map(u64::from);
+    usage: Signal<Option<bh_types::ipc::RequestUsage>>,
+    summary: Signal<Option<ipc::SessionSummary>>,
+) -> impl IntoView {
+    let tokens = move || usage.get().and_then(|request| request.usage);
+    let window = move || {
+        usage
+            .get()
+            .and_then(|request| request.context)
+            .and_then(|context| context.tokens)
+            .map(u64::from)
+    };
     let total_tokens =
-        tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
-    let percent = match (total_tokens, window) {
+        move || tokens().map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
+    let percent = move || match (total_tokens(), window()) {
         (Some(total), Some(window)) if window > 0 => Some(total.saturating_mul(100) / window),
         _ => None,
     };
-    let input = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens));
-    let output = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens));
-    let reasoning = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.reasoning_tokens));
-    let cache = tokens.map_or_else(
-        || "—".to_owned(),
-        |tokens| {
-            format!(
-                "{} / {}",
-                number(tokens.cache_read_tokens),
-                number(
-                    tokens
-                        .cache_write_5m_tokens
-                        .saturating_add(tokens.cache_write_1h_tokens)
-                )
-            )
-        },
-    );
-    let messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.message_count as u64),
-    );
-    let user_messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.user_messages as u64),
-    );
-    let assistant_messages = summary.map_or_else(
-        || "—".to_owned(),
-        |summary| number(summary.assistant_messages as u64),
-    );
-    let created = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
-    let updated = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
     view! {
         <dl class="workspace-facts">
-            <div><dt>"Messages"</dt><dd>{messages}</dd></div>
-            <div><dt>"Context limit"</dt><dd>{window.map_or_else(|| "Unknown".to_owned(), number)}</dd></div>
-            <div><dt>"Total tokens"</dt><dd>{total_tokens.map_or_else(|| "—".to_owned(), number)}</dd></div>
-            <div><dt>"Usage"</dt><dd>{percent.map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"))}</dd></div>
-            <div><dt>"Input tokens"</dt><dd>{input}</dd></div>
-            <div><dt>"Output tokens"</dt><dd>{output}</dd></div>
-            <div><dt>"Reasoning tokens"</dt><dd>{reasoning}</dd></div>
-            <div><dt>"Cache tokens (read/write)"</dt><dd>{cache}</dd></div>
-            <div><dt>"User messages"</dt><dd>{user_messages}</dd></div>
-            <div><dt>"Assistant messages"</dt><dd>{assistant_messages}</dd></div>
-            <div><dt>"Session created"</dt><dd>{created}</dd></div>
-            <div><dt>"Last activity"</dt><dd>{updated}</dd></div>
+            <div>
+                <dt>"Messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.message_count as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Context limit"</dt>
+                <dd>{move || window().map_or_else(|| "Unknown".to_owned(), number)}</dd>
+            </div>
+            <div>
+                <dt>"Total tokens"</dt>
+                <dd>{move || total_tokens().map_or_else(|| "—".to_owned(), number)}</dd>
+            </div>
+            <div>
+                <dt>"Usage"</dt>
+                <dd>
+                    {move || {
+                        percent()
+                            .map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Input tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Output tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Reasoning tokens"</dt>
+                <dd>
+                    {move || {
+                        tokens()
+                            .map_or_else(|| "—".to_owned(), |tokens| {
+                                number(tokens.reasoning_tokens)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Cache tokens (read/write)"</dt>
+                <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_label)}</dd>
+            </div>
+            <div>
+                <dt>"User messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.user_messages as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Assistant messages"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| {
+                                number(summary.assistant_messages as u64)
+                            })
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Session created"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at))
+                    }}
+                </dd>
+            </div>
+            <div>
+                <dt>"Last activity"</dt>
+                <dd>
+                    {move || {
+                        summary
+                            .get()
+                            .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at))
+                    }}
+                </dd>
+            </div>
         </dl>
     }
-    .into_any()
+}
+
+fn cache_label(tokens: bh_types::Usage) -> String {
+    format!(
+        "{} / {}",
+        number(tokens.cache_read_tokens),
+        number(
+            tokens
+                .cache_write_5m_tokens
+                .saturating_add(tokens.cache_write_1h_tokens)
+        )
+    )
 }
 
 fn number(value: u64) -> String {

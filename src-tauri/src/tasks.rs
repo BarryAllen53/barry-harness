@@ -47,6 +47,7 @@ struct Task {
     dropped: usize,
     cancel: CancellationToken,
     retention: Retention,
+    input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl Task {
@@ -157,6 +158,7 @@ impl Registry {
                             dropped: 0,
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
+                            input: None,
                         },
                     ),
                 );
@@ -249,6 +251,7 @@ impl Registry {
                     dropped: 0,
                     cancel: cancel.clone(),
                     retention,
+                    input: None,
                 },
             ),
         );
@@ -297,6 +300,32 @@ impl Registry {
         drop(tasks);
         self.persist();
         true
+    }
+
+    pub fn is_running(&self, session: &str, id: &str) -> bool {
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks
+            .get(id)
+            .is_some_and(|(owner, task)| owner == session && task.state == TaskState::Running)
+    }
+
+    pub fn attach_input(&self, id: &str, sender: tokio::sync::mpsc::UnboundedSender<String>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, task)) = tasks.get_mut(id) {
+            task.input = Some(sender);
+        }
+    }
+
+    pub fn input(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<String>> {
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks
+            .get(id)
+            .filter(|(owner, _)| owner == session)
+            .and_then(|(_, task)| task.input.clone())
     }
 
     pub fn list(&self, session: &str) -> Vec<TaskView> {
@@ -367,12 +396,12 @@ impl Registry {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tasks_list(state: State<'_, AppState>, session: String) -> Vec<TaskView> {
     state.tasks().list(&session)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_output(
     state: State<'_, AppState>,
     session: String,
@@ -382,7 +411,7 @@ pub fn task_output(
     state.tasks().read(&session, &id, tail).ok()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_stop(state: State<'_, AppState>, session: String, id: String) -> bool {
     state.tasks().stop(&session, &id)
 }

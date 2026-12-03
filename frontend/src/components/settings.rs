@@ -256,6 +256,7 @@ pub fn SettingsView(
     let saved = StoredValue::new(initial.clone());
     let revision = StoredValue::new(0_u64);
     let in_flight = StoredValue::new(false);
+    let debounce = StoredValue::new(0_u64);
     Effect::new(move |_| {
         spawn_local(async move {
             if let Ok(current) = ipc::settings_revision().await {
@@ -265,14 +266,23 @@ pub fn SettingsView(
     });
     Effect::new(move |_| {
         draft.track();
-        persist(
-            draft,
-            settings,
-            message,
-            saved,
-            revision,
-            in_flight,
-            close_requested,
+        debounce.update_value(|generation| *generation += 1);
+        let generation = debounce.get_value();
+        leptos::prelude::set_timeout(
+            move || {
+                if debounce.try_get_value() == Some(generation) {
+                    persist(
+                        draft,
+                        settings,
+                        message,
+                        saved,
+                        revision,
+                        in_flight,
+                        close_requested,
+                    );
+                }
+            },
+            std::time::Duration::from_millis(350),
         );
     });
     Effect::new(move |_| {
@@ -460,6 +470,45 @@ pub fn SettingsView(
                     </label>
                     <p class="settings-note">
                         "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Tool rules and hooks"</legend>
+                    <label class="field">
+                        <span>"Tool rules (one per line)"</span>
+                        <textarea
+                            rows="3"
+                            prop:value=move || draft.get().tool_rules.join("\n")
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| {
+                                    current.tool_rules = value
+                                        .lines()
+                                        .map(str::trim)
+                                        .filter(|line| !line.is_empty())
+                                        .map(str::to_owned)
+                                        .collect();
+                                });
+                            }
+                        ></textarea>
+                    </label>
+                    <p class="settings-note">
+                        "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Start a rule with ! to refuse it. An allow rule runs without asking; a deny rule always wins."
+                    </p>
+                    <label class="field">
+                        <span>"Before a tool runs (command)"</span>
+                        <input
+                            type="text"
+                            autocomplete="off"
+                            prop:value=move || draft.get().tool_hook
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.tool_hook = value);
+                            }
+                        />
+                    </label>
+                    <p class="settings-note">
+                        "Runs before tools that change files or start commands. BH_TOOL and BH_TOOL_ARGS name the tool and its arguments; a non-zero exit refuses the tool."
                     </p>
                 </fieldset>
             </div>
@@ -1686,6 +1735,10 @@ pub fn SettingsView(
                     <p class="settings-note">
                         "Changes are saved automatically."
                     </p>
+                    <button type="button" class="button" on:click=move |_| on_close.run(())>
+                        <Icon name=IconName::ChevronLeft />
+                        <span>"Back to chat"</span>
+                    </button>
                 </div>
             </div>
         </section>
@@ -1695,7 +1748,10 @@ pub fn SettingsView(
 pub fn apply_font_scale(scale: f32) {
     if let Some(root) = leptos::prelude::document().document_element() {
         let percent = (scale.clamp(0.8, 1.6) * 100.0).round();
-        let _ = root.set_attribute("style", &format!("font-size: {percent}%"));
+        let style = format!("font-size: {percent}%");
+        if root.get_attribute("style").as_deref() != Some(style.as_str()) {
+            let _ = root.set_attribute("style", &style);
+        }
     }
 }
 
@@ -1736,14 +1792,16 @@ fn persist(
             Ok(stored) => {
                 saved.try_update_value(|last| last.clone_from(&stored));
                 apply_font_scale(stored.font_scale);
-                if draft.try_get_untracked().as_ref() == Some(&value) {
+                let unchanged = draft.get_untracked() == value;
+                if unchanged && draft.get_untracked() != stored {
                     draft.try_set(stored.clone());
                 }
-                settings.try_set(Some(stored));
+                if settings.get_untracked().as_ref() != Some(&stored) {
+                    settings.try_set(Some(stored));
+                }
                 if let Ok(next) = ipc::settings_revision().await {
                     revision.try_update_value(|last| *last = next);
                 }
-                message.try_set(Some("Settings saved.".to_owned()));
                 in_flight.try_set_value(false);
                 persist(
                     draft,

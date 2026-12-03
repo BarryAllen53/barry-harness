@@ -14,15 +14,19 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
 bh-process.workspace = true
 bh-types.workspace = true
 globset.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 regex.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 tokio-util.workspace = true
 walkdir.workspace = true
+xcap = "0.9.11"
 
 [lints]
 workspace = true

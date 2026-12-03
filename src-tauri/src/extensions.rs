@@ -248,7 +248,7 @@ fn catalog_unknown(id: &str) -> ErrorEnvelope {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn catalog_list(state: State<'_, AppState>) -> Vec<CatalogView> {
     let global = state.extensions().global().to_path_buf();
     bh_ext::catalog::entries()
@@ -269,7 +269,7 @@ pub async fn catalog_install(
     Ok(catalog_entry(entry, &global))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn catalog_remove(
     state: State<'_, AppState>,
     id: String,

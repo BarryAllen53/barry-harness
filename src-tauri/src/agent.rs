@@ -2,8 +2,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
 use bh_types::{
-    ContentBlock, JsonText, Message, Role, StopReason, TextBlock, ToolCallId, ToolResultBlock,
-    ToolResultPart, ToolSpec, ToolUseBlock,
+    ContentBlock, JsonText, Message, ProviderKind, Role, StopReason, TextBlock, ToolCallId,
+    ToolResultBlock, ToolResultPart, ToolSpec, ToolUseBlock,
     ipc::{
         CloseReason, CompletedBlock, QuestionPrompt, StreamFrame, ToolDecision, ToolPreview,
         ToolStream, UiEvent,
@@ -53,9 +53,16 @@ pub struct AgentStore {
     pub store: Arc<bh_store::Store>,
     pub session: String,
     pub title: String,
+    pub notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl AgentStore {
+    fn changed(&self) {
+        if let Some(notify) = &self.notify {
+            notify();
+        }
+    }
+
     pub fn record_user(&self, text: &str) -> Result<(), bh_store::StoreError> {
         self.store.append_message(
             &self.session,
@@ -65,7 +72,9 @@ impl AgentStore {
             Some(vec![ContentBlock::Text(TextBlock {
                 text: text.to_owned(),
             })]),
-        )
+        )?;
+        self.changed();
+        Ok(())
     }
 
     fn record(
@@ -75,7 +84,9 @@ impl AgentStore {
         blocks: Vec<ContentBlock>,
     ) -> Result<(), bh_store::StoreError> {
         self.store
-            .append_message(&self.session, &self.title, role, text, Some(blocks))
+            .append_message(&self.session, &self.title, role, text, Some(blocks))?;
+        self.changed();
+        Ok(())
     }
 
     fn extend_last(
@@ -83,7 +94,10 @@ impl AgentStore {
         role: &str,
         blocks: Vec<ContentBlock>,
     ) -> Result<(), bh_store::StoreError> {
-        self.store.extend_last_message(&self.session, role, blocks)
+        self.store
+            .extend_last_message(&self.session, role, blocks)?;
+        self.changed();
+        Ok(())
     }
 
     pub fn set_question(&self, call_id: &str, questions: &[QuestionPrompt]) {
@@ -152,7 +166,12 @@ fn runs_in_parallel(name: &str) -> bool {
         || (bh_tools::is_read_only(name)
             && !matches!(
                 name,
-                "project_check" | "todo_write" | "task_output" | "task_stop" | "question"
+                "project_check"
+                    | "todo_write"
+                    | "task_output"
+                    | "task_stop"
+                    | "task_wait"
+                    | "question"
             ))
 }
 
@@ -208,6 +227,7 @@ pub async fn run(
     }
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
+    let mut bridge: Vec<Message> = Vec::new();
     let mut retried_empty = false;
     let mut reported_input = None;
     let mut compacted = crate::context_compaction::cached_summary(agent.compaction_scope())
@@ -222,6 +242,7 @@ pub async fn run(
                 .iter()
                 .cloned()
                 .chain(messages.iter().cloned())
+                .chain(bridge.drain(..))
                 .collect(),
             ..request.clone()
         };
@@ -420,6 +441,22 @@ pub async fn run(
         } else {
             results
         };
+        let mut results = results;
+        if !agent.text_tools && needs_image_bridge(provider.kind()) {
+            let images = take_tool_images(&mut results);
+            if !images.is_empty() {
+                let mut blocks = Vec::with_capacity(images.len() + 1);
+                blocks.push(ContentBlock::Text(TextBlock {
+                    text: "The tools above returned the picture or pictures below. Look at them before you continue.".to_owned(),
+                }));
+                blocks.extend(images);
+                bridge.push(Message {
+                    role: Role::User,
+                    blocks,
+                    origin: None,
+                });
+            }
+        }
         let results = Message {
             role: Role::User,
             blocks: results,
@@ -721,8 +758,12 @@ async fn execute_call(
     if call.name == "send_message" {
         return crate::messaging::execute(agent, call);
     }
-    if call.name == "task_output" || call.name == "task_stop" {
-        return task_call(agent, index, call, sink);
+    if call.name == "task_output"
+        || call.name == "task_stop"
+        || call.name == "task_wait"
+        || call.name == "task_input"
+    {
+        return task_call(agent, index, call, sink).await;
     }
     if call.name == "todo_write" {
         return todo_call(agent, index, call, sink);
@@ -735,6 +776,12 @@ async fn execute_call(
     }
     if call.name == "question" {
         return question_call(agent, index, call, sink).await;
+    }
+    if call.name == "plan_ready" {
+        return plan_call(agent, index, call, sink).await;
+    }
+    if call.name == "list_mcp_resources" || call.name == "read_mcp_resource" {
+        return resources_call(agent, index, call, sink).await;
     }
     if !bh_tools::is_builtin(&call.name) {
         return CallOutcome::Result(result(
@@ -773,6 +820,7 @@ async fn execute_call(
         ToolDecision::Deny => bh_tools::ToolOutcome {
             content: "the operator denied this tool call".to_owned(),
             is_error: true,
+            media: Vec::new(),
         },
         ToolDecision::AllowSession => {
             agent.approvals.allow(agent.allowance_scope(), &call.name);
@@ -801,7 +849,7 @@ async fn execute_call(
     ) {
         return CallOutcome::Stopped;
     }
-    CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+    CallOutcome::Result(result_of(call, &outcome))
 }
 
 fn refuse_pure_read(
@@ -1036,6 +1084,16 @@ async fn run_tool(
     root: &Path,
     sink: &impl FrameSink,
 ) -> bh_tools::ToolOutcome {
+    if !bh_tools::is_read_only(&call.name)
+        && let Some(hook) = agent.approvals.hook()
+        && let Err(message) = run_tool_hook(agent, call, &hook).await
+    {
+        return bh_tools::ToolOutcome {
+            content: message,
+            is_error: true,
+            media: Vec::new(),
+        };
+    }
     if call.name == "task_background" {
         return start_background(agent, call, root);
     }
@@ -1094,7 +1152,16 @@ pub(crate) async fn decide(
     if agent.permission == PermissionMode::Deny {
         return Some(ToolDecision::Deny);
     }
+    match rule_verdict(&agent.approvals.rules(), call) {
+        Some(RuleVerdict::Deny) => return Some(ToolDecision::Deny),
+        Some(RuleVerdict::Allow) => return Some(ToolDecision::Allow),
+        None => {}
+    }
     if bh_tools::is_read_only(&call.name)
+        || matches!(
+            call.name.as_str(),
+            "list_mcp_resources" | "read_mcp_resource"
+        )
         || agent
             .extensions
             .is_some_and(|extensions| extensions.is_read_only(&call.name))
@@ -1132,11 +1199,103 @@ pub(crate) async fn decide(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleVerdict {
+    Allow,
+    Deny,
+}
+
+fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
+    let target = rule_target(call);
+    let mut allowed = None;
+    for rule in rules {
+        let rule = rule.trim();
+        if rule.is_empty() || rule.starts_with('#') {
+            continue;
+        }
+        let (deny, body) = match rule.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, rule),
+        };
+        let (name, pattern) = match body.split_once('(') {
+            Some((name, rest)) => (
+                name.trim(),
+                Some(rest.trim_end_matches(')').trim().to_owned()),
+            ),
+            None => (body, None),
+        };
+        if name != call.name {
+            continue;
+        }
+        let matched = pattern
+            .as_deref()
+            .is_none_or(|pattern| pattern_matches(pattern, &target));
+        if !matched {
+            continue;
+        }
+        if deny {
+            return Some(RuleVerdict::Deny);
+        }
+        allowed = Some(RuleVerdict::Allow);
+    }
+    allowed
+}
+
+fn rule_target(call: &ToolUseBlock) -> String {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    ["command", "path", "url", "pattern", "uri"]
+        .iter()
+        .find_map(|key| args.get(*key).and_then(serde_json::Value::as_str))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn pattern_matches(pattern: &str, target: &str) -> bool {
+    if pattern.is_empty() || pattern == "*" {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        return target.starts_with(prefix);
+    }
+    target == pattern
+}
+
 fn emit(sink: &impl FrameSink, event: UiEvent) -> bool {
     sink.send(StreamFrame::Batch {
         events: vec![event],
     })
     .is_ok()
+}
+
+async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Result<(), String> {
+    let (program, args) = agent
+        .shell
+        .resolve()
+        .spawn_args(hook)
+        .map_err(|error| format!("the tool hook could not start: {}", error.message))?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .env("BH_TOOL", &call.name)
+        .env("BH_TOOL_ARGS", call.arguments.as_str())
+        .stdin(std::process::Stdio::null());
+    if let Some(project) = agent.project {
+        command.current_dir(project);
+    }
+    let output = command
+        .output()
+        .await
+        .map_err(|error| format!("the tool hook could not start: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let note = String::from_utf8_lossy(&output.stderr);
+    let note = note.trim();
+    Err(if note.is_empty() {
+        format!("the tool hook refused {}", call.name)
+    } else {
+        format!("the tool hook refused {}: {note}", call.name)
+    })
 }
 
 fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_tools::ToolOutcome {
@@ -1150,6 +1309,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         return bh_tools::ToolOutcome {
             content: "a command is required".to_owned(),
             is_error: true,
+            media: Vec::new(),
         };
     }
     let timeout = args
@@ -1160,9 +1320,12 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         return bh_tools::ToolOutcome {
             content: "no task list is available in this window".to_owned(),
             is_error: true,
+            media: Vec::new(),
         };
     };
     let (id, cancel) = tasks.begin_background(agent.session);
+    let (input_sender, input_receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tasks.attach_input(&id, input_sender);
     let shell = agent.shell.resolve();
     let (program, args) = match shell.spawn_args(&command) {
         Ok(parts) => parts,
@@ -1172,6 +1335,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             return bh_tools::ToolOutcome {
                 content: error.message,
                 is_error: true,
+                media: Vec::new(),
             };
         }
     };
@@ -1181,9 +1345,14 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let runner = std::sync::Arc::clone(&tasks);
     let task_id = id.clone();
     tokio::spawn(async move {
-        let outcome = bh_tools::supervise::run(&spec, &cancel, |_stream, text| {
-            runner.output(&task_id, text);
-        })
+        let outcome = bh_tools::supervise::run(
+            &spec,
+            &cancel,
+            |_stream, text| {
+                runner.output(&task_id, text);
+            },
+            Some(input_receiver),
+        )
         .await;
         let (code, note): (Option<i32>, Option<String>) = match outcome {
             Ok((bh_tools::supervise::Finished::Exited, output)) => (output.code, None),
@@ -1204,6 +1373,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     bh_tools::ToolOutcome {
         content: format!("started {id}; read it with task_output and stop it with task_stop"),
         is_error: false,
+        media: Vec::new(),
     }
 }
 
@@ -1215,6 +1385,28 @@ pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> Content
         }],
         is_error,
     })
+}
+
+fn result_of(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome) -> ContentBlock {
+    let mut parts = Vec::new();
+    if !outcome.content.is_empty() {
+        parts.push(text_part(outcome.content.clone()));
+    }
+    for media in &outcome.media {
+        let block = bh_types::ImageBlock {
+            media_type: media.media_type.clone(),
+            data: media.data.clone(),
+        };
+        parts.push(if media.media_type.starts_with("image/") {
+            bh_types::ToolResultPart::Image(block)
+        } else {
+            bh_types::ToolResultPart::Media(block)
+        });
+    }
+    if parts.is_empty() {
+        parts.push(text_part(String::new()));
+    }
+    result_parts(call, parts, outcome.is_error)
 }
 
 fn result_parts(
@@ -1271,6 +1463,33 @@ fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl 
     };
 }
 
+fn needs_image_bridge(kind: ProviderKind) -> bool {
+    matches!(kind, ProviderKind::OpenAi | ProviderKind::Compatible)
+}
+
+fn take_tool_images(results: &mut [ContentBlock]) -> Vec<ContentBlock> {
+    let mut images = Vec::new();
+    for block in results.iter_mut() {
+        let ContentBlock::ToolResult(result) = block else {
+            continue;
+        };
+        let mut kept = Vec::with_capacity(result.content.len());
+        for part in std::mem::take(&mut result.content) {
+            match part {
+                ToolResultPart::Image(image) => images.push(ContentBlock::Image(image)),
+                other => kept.push(other),
+            }
+        }
+        result.content = kept;
+        if result.content.is_empty() {
+            result.content.push(ToolResultPart::Text {
+                text: "[the picture is in the next message]".to_owned(),
+            });
+        }
+    }
+    images
+}
+
 fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
     let entries: Vec<(String, bool, String)> = results
         .iter()
@@ -1284,6 +1503,7 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
                     .map(|part| match part {
                         ToolResultPart::Text { text } => text.as_str(),
                         ToolResultPart::Image(_) => "[image]",
+                        ToolResultPart::Media(_) => "[video]",
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -1592,7 +1812,7 @@ fn joined_text(parts: &[bh_types::ToolResultPart]) -> String {
         .iter()
         .filter_map(|part| match part {
             bh_types::ToolResultPart::Text { text } => Some(text.as_str()),
-            bh_types::ToolResultPart::Image(_) => None,
+            bh_types::ToolResultPart::Image(_) | bh_types::ToolResultPart::Media(_) => None,
         })
         .collect::<Vec<&str>>()
         .join("\n")
@@ -1611,10 +1831,12 @@ pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
     }
     let mut tools = bh_tools::builtins();
     tools.push(crate::messaging::spec());
+    tools.extend(bh_tools::resources());
     tools
 }
 
-fn task_call(
+#[allow(clippy::too_many_lines)]
+async fn task_call(
     agent: &Agent<'_>,
     index: u32,
     call: &ToolUseBlock,
@@ -1647,17 +1869,90 @@ fn task_call(
             .and_then(serde_json::Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(4_096);
+        if call.name == "task_wait"
+            && let Some(tasks) = agent.tasks.as_deref()
+            && !task.is_empty()
+        {
+            let timeout = args
+                .get("timeout_ms")
+                .and_then(serde_json::Value::as_u64)
+                .map_or(30_000, |value| value.clamp(1_000, 600_000));
+            let started = std::time::Instant::now();
+            while tasks.is_running(agent.session, task)
+                && started.elapsed() < Duration::from_millis(timeout)
+            {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }
+        if call.name == "task_input" {
+            let text = args
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let newline = args
+                .get("newline")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let outcome = match agent
+                .tasks
+                .as_deref()
+                .and_then(|tasks| tasks.input(agent.session, task))
+            {
+                Some(sender) => {
+                    let mut payload = text.to_owned();
+                    if newline {
+                        payload.push('\n');
+                    }
+                    if sender.send(payload).is_ok() {
+                        bh_tools::ToolOutcome {
+                            content: format!(
+                                "wrote {} characters to the standard input of task {task}",
+                                text.chars().count()
+                            ),
+                            is_error: false,
+                            media: Vec::new(),
+                        }
+                    } else {
+                        bh_tools::ToolOutcome {
+                            content: format!("task {task} is no longer accepting input"),
+                            is_error: true,
+                            media: Vec::new(),
+                        }
+                    }
+                }
+                None => bh_tools::ToolOutcome {
+                    content: "no task with that id is accepting input in this session".to_owned(),
+                    is_error: true,
+                    media: Vec::new(),
+                },
+            };
+            preview.note = Some(excerpt(&outcome.content, 1200));
+            if !emit(
+                sink,
+                UiEvent::ToolResult {
+                    call_id: call.call_id.as_str().to_owned(),
+                    name: call.name.clone(),
+                    ok: !outcome.is_error,
+                    preview,
+                },
+            ) {
+                return CallOutcome::Stopped;
+            }
+            return CallOutcome::Result(result_of(call, &outcome));
+        }
         let outcome = match agent.tasks.as_deref() {
             Some(tasks) if !task.is_empty() => {
-                if call.name == "task_output" {
+                if call.name == "task_output" || call.name == "task_wait" {
                     match tasks.read(agent.session, task, tail) {
                         Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
                             content: text,
                             is_error: false,
+                            media: Vec::new(),
                         },
                         Ok(_) => bh_tools::ToolOutcome {
                             content: "that task has no output yet".to_owned(),
                             is_error: false,
+                            media: Vec::new(),
                         },
                         Err(crate::tasks::ReadMiss::Cleared) => bh_tools::ToolOutcome {
                             content: format!(
@@ -1665,27 +1960,32 @@ fn task_call(
                                  tasks; rerun it if you still need it"
                             ),
                             is_error: true,
+                            media: Vec::new(),
                         },
                         Err(crate::tasks::ReadMiss::Unknown) => bh_tools::ToolOutcome {
                             content: "no task with that id belongs to this session".to_owned(),
                             is_error: true,
+                            media: Vec::new(),
                         },
                     }
                 } else if tasks.stop(agent.session, task) {
                     bh_tools::ToolOutcome {
                         content: format!("task {task} was stopped"),
                         is_error: false,
+                        media: Vec::new(),
                     }
                 } else {
                     bh_tools::ToolOutcome {
                         content: "no running task with that id belongs to this session".to_owned(),
                         is_error: true,
+                        media: Vec::new(),
                     }
                 }
             }
             _ => bh_tools::ToolOutcome {
                 content: "give the id of a task this session started".to_owned(),
                 is_error: true,
+                media: Vec::new(),
             },
         };
         if !outcome.content.trim().is_empty() {
@@ -1702,7 +2002,198 @@ fn task_call(
         ) {
             return CallOutcome::Stopped;
         }
-        CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+        CallOutcome::Result(result_of(call, &outcome))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn resources_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let mut preview = ToolPreview {
+        title: if call.name == "list_mcp_resources" {
+            "List MCP resources".to_owned()
+        } else {
+            "Read an MCP resource".to_owned()
+        },
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(extensions) = agent.extensions else {
+        return CallOutcome::Result(result(
+            call,
+            "no extension host is available in this window",
+            true,
+        ));
+    };
+    let mut parts = Vec::new();
+    let mut is_error = false;
+    if call.name == "list_mcp_resources" {
+        let server = args
+            .get("server")
+            .and_then(serde_json::Value::as_str)
+            .filter(|server| !server.trim().is_empty());
+        let found = extensions.mcp().list_resources(server).await;
+        if found.is_empty() {
+            parts.push(text_part(
+                "the connected servers listed no resources".to_owned(),
+            ));
+        } else {
+            let text = found
+                .iter()
+                .map(|resource| {
+                    let mime = resource
+                        .mime
+                        .as_deref()
+                        .map_or_else(String::new, |mime| format!(" · {mime}"));
+                    let title = resource
+                        .title
+                        .as_deref()
+                        .map_or_else(String::new, |title| format!(" · {title}"));
+                    format!(
+                        "{} · {} · {}{mime}{title}",
+                        resource.server, resource.uri, resource.name
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            parts.push(text_part(text));
+        }
+    } else {
+        let server = args
+            .get("server")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let uri = args
+            .get("uri")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if server.is_empty() || uri.is_empty() {
+            parts.push(text_part(
+                "give the server name and the resource uri".to_owned(),
+            ));
+            is_error = true;
+        } else {
+            match extensions.mcp().read_resource(server, uri).await {
+                Ok(contents) if contents.is_empty() => {
+                    parts.push(text_part(format!("{uri} came back empty from {server}")));
+                }
+                Ok(contents) => {
+                    for content in contents {
+                        match content {
+                            bh_ext::mcp::ResourceContent::Text { text, .. } => {
+                                parts.push(text_part(text));
+                            }
+                            bh_ext::mcp::ResourceContent::Blob { mime, data } => {
+                                if mime
+                                    .as_deref()
+                                    .is_some_and(|mime| mime.starts_with("image/"))
+                                {
+                                    parts.push(bh_types::ToolResultPart::Image(
+                                        bh_types::ImageBlock {
+                                            media_type: mime.unwrap_or_default(),
+                                            data,
+                                        },
+                                    ));
+                                } else {
+                                    parts.push(text_part(format!(
+                                        "[binary resource: {} ({} base64 characters)]",
+                                        mime.unwrap_or_else(|| "unknown type".to_owned()),
+                                        data.len()
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    parts.push(text_part(format!("{uri} could not be read: {error}")));
+                    is_error = true;
+                }
+            }
+        }
+    }
+    if !is_error && parts.is_empty() {
+        parts.push(text_part(String::new()));
+    }
+    let text = joined_text(&parts);
+    preview.note = Some(excerpt(&text, 1200));
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result_parts(call, parts, is_error))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn plan_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let plan = args
+        .get("plan")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let preview = bh_types::ipc::ToolPreview {
+        title: "Review the plan".to_owned(),
+        note: (!plan.is_empty()).then(|| excerpt(&plan, 2_000)),
+        ..bh_types::ipc::ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    if plan.is_empty() {
+        return CallOutcome::Result(result(call, "the plan text is empty", true));
+    }
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if matches!(decision, ToolDecision::Allow) {
+        CallOutcome::Result(result(
+            call,
+            "The plan is approved. Plan mode is switched off for the next message; make the changes the user asked for.",
+            false,
+        ))
+    } else {
+        CallOutcome::Result(result(
+            call,
+            "The plan was not approved. Stay in plan mode, ask what to change, then present the plan again.",
+            false,
+        ))
     }
 }
 
@@ -1733,15 +2224,18 @@ fn todo_call(
                 Ok(items) => bh_tools::ToolOutcome {
                     content: format!("the task list now holds {} items", items.len()),
                     is_error: false,
+                    media: Vec::new(),
                 },
                 Err(message) => bh_tools::ToolOutcome {
                     content: message,
                     is_error: true,
+                    media: Vec::new(),
                 },
             },
             None => bh_tools::ToolOutcome {
                 content: "no task list is available in this window".to_owned(),
                 is_error: true,
+                media: Vec::new(),
             },
         };
         if !outcome.content.trim().is_empty() {
@@ -1758,7 +2252,7 @@ fn todo_call(
         ) {
             return CallOutcome::Stopped;
         }
-        CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+        CallOutcome::Result(result_of(call, &outcome))
     }
 }
 
@@ -1790,15 +2284,18 @@ fn learning_call(
             Ok(record) => bh_tools::ToolOutcome {
                 content: recorded_learning(&record),
                 is_error: false,
+                media: Vec::new(),
             },
             Err(message) => bh_tools::ToolOutcome {
                 content: message,
                 is_error: true,
+                media: Vec::new(),
             },
         },
         None => bh_tools::ToolOutcome {
             content: "Project learnings are turned off for this turn.".to_owned(),
             is_error: true,
+            media: Vec::new(),
         },
     };
     if !outcome.content.trim().is_empty() {
@@ -1815,7 +2312,7 @@ fn learning_call(
     ) {
         return CallOutcome::Stopped;
     }
-    CallOutcome::Result(result(call, &outcome.content, outcome.is_error))
+    CallOutcome::Result(result_of(call, &outcome))
 }
 
 fn recorded_learning(record: &bh_router::LearningRecord) -> String {
@@ -1850,18 +2347,72 @@ mod tests {
         ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
     };
     use bh_types::{
-        ContentBlock, Effort, ProviderKind, StopReason, SystemPrompt, TextBlock, ToolCallId,
-        ToolUseBlock, Usage,
+        ContentBlock, Effort, ImageBlock, ProviderKind, StopReason, SystemPrompt, TextBlock,
+        ToolCallId, ToolResultBlock, ToolResultPart, ToolUseBlock, Usage,
         ipc::{CloseReason, CompletedBlock, StreamFrame, UiEvent},
     };
     use futures_util::{StreamExt, future::BoxFuture};
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Agent, AgentRun, CallOutcome, ExtensionKind, PermissionMode, Renew, extension_call, run,
+        Agent, AgentRun, CallOutcome, ExtensionKind, PermissionMode, Renew, extension_call,
+        needs_image_bridge, run, take_tool_images,
     };
     use crate::approvals::Approvals;
     use crate::turn::FrameSink;
+
+    #[test]
+    fn pictures_in_tool_results_move_to_the_next_message_for_routes_without_tool_vision() {
+        assert!(needs_image_bridge(ProviderKind::OpenAi));
+        assert!(needs_image_bridge(ProviderKind::Compatible));
+        assert!(!needs_image_bridge(ProviderKind::Anthropic));
+        assert!(!needs_image_bridge(ProviderKind::Gemini));
+        let mut results = vec![ContentBlock::ToolResult(ToolResultBlock {
+            call_id: ToolCallId::new("call-1"),
+            content: vec![
+                ToolResultPart::Text {
+                    text: "captured the screen".to_owned(),
+                },
+                ToolResultPart::Image(ImageBlock {
+                    media_type: "image/png".to_owned(),
+                    data: "AA==".to_owned(),
+                }),
+            ],
+            is_error: false,
+        })];
+        let images = take_tool_images(&mut results);
+        assert_eq!(images.len(), 1);
+        let ContentBlock::ToolResult(result) = &results[0] else {
+            panic!("a tool result is expected");
+        };
+        assert_eq!(result.content.len(), 1);
+        assert!(
+            matches!(&result.content[0], ToolResultPart::Text { text } if text.contains("captured"))
+        );
+        assert!(
+            matches!(&images[0], ContentBlock::Image(image) if image.media_type == "image/png")
+        );
+    }
+
+    #[test]
+    fn a_tool_result_that_was_only_a_picture_keeps_a_placeholder() {
+        let mut results = vec![ContentBlock::ToolResult(ToolResultBlock {
+            call_id: ToolCallId::new("call-1"),
+            content: vec![ToolResultPart::Image(ImageBlock {
+                media_type: "image/jpeg".to_owned(),
+                data: "AA==".to_owned(),
+            })],
+            is_error: false,
+        })];
+        let images = take_tool_images(&mut results);
+        assert_eq!(images.len(), 1);
+        let ContentBlock::ToolResult(result) = &results[0] else {
+            panic!("a tool result is expected");
+        };
+        assert!(
+            matches!(&result.content[0], ToolResultPart::Text { text } if text.contains("next message"))
+        );
+    }
 
     struct Scripted {
         calls: AtomicUsize,
@@ -2922,6 +3473,7 @@ mod tests {
             store: std::sync::Arc::clone(&store),
             session: "s-1".to_owned(),
             title: "go".to_owned(),
+            notify: None,
         };
         agent_store.record_user("go").unwrap();
         let provider = Scripted {
@@ -3045,6 +3597,7 @@ mod tests {
             store: std::sync::Arc::clone(&store),
             session: "s-1".to_owned(),
             title: "go".to_owned(),
+            notify: None,
         };
         agent_store.record_user("go").unwrap();
         let provider = Scripted {
@@ -3631,7 +4184,7 @@ mod tests {
             .iter()
             .map(|part| match part {
                 bh_types::ToolResultPart::Text { text } => text.as_str(),
-                bh_types::ToolResultPart::Image(_) => "",
+                bh_types::ToolResultPart::Image(_) | bh_types::ToolResultPart::Media(_) => "",
             })
             .collect();
         assert!(text.contains("Follow these steps."));

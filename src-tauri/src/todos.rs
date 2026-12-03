@@ -138,7 +138,7 @@ impl Todos {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn todos_list(state: State<'_, AppState>, session: String) -> Vec<TodoItem> {
     state.todos().list(&session)
 }

@@ -45,6 +45,12 @@ impl Conversations {
     pub fn any_running(&self) -> bool {
         self.lock().values().any(Conversation::is_running)
     }
+
+    pub fn is_running(&self, session: &str) -> bool {
+        self.lock()
+            .get(session)
+            .is_some_and(Conversation::is_running)
+    }
 }
 
 pub struct TurnGuard<S: FrameSink> {

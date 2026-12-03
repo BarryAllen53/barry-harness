@@ -113,6 +113,7 @@ fn main() -> ExitCode {
             commands::close_guard_ready,
             commands::finish_close,
             commands::cancel_turn,
+            commands::turn_running,
             commands::tool_decide,
             commands::question_answer,
             commands::question_dismiss,

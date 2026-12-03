@@ -29,15 +29,20 @@ pub(crate) async fn run(
     let sink = context.output;
     let mut stdout = String::new();
     let mut stderr = String::new();
-    let (finished, output) = supervise::run(&spec, &context.cancel, |stream, text| {
-        match stream {
-            supervise::Stream::Stdout => stdout.push_str(text),
-            supervise::Stream::Stderr => stderr.push_str(text),
-        }
-        if let Some(sink) = sink {
-            sink.output(stream, text);
-        }
-    })
+    let (finished, output) = supervise::run(
+        &spec,
+        &context.cancel,
+        |stream, text| {
+            match stream {
+                supervise::Stream::Stdout => stdout.push_str(text),
+                supervise::Stream::Stderr => stderr.push_str(text),
+            }
+            if let Some(sink) = sink {
+                sink.output(stream, text);
+            }
+        },
+        None,
+    )
     .await
     .map_err(|error| Failure::Start(error.message))?;
     if let Some(sink) = sink {

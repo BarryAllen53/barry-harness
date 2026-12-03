@@ -188,7 +188,7 @@ fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
         reasoning_display,
         tools: false,
         parallel_tool_calls: false,
-        vision_input: false,
+        vision_input: true,
         cache: CacheCapabilities {
             mode: CacheMode::ExplicitBreakpoints,
             max_breakpoints: 0,

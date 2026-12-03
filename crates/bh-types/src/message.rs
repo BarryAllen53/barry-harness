@@ -95,6 +95,7 @@ pub struct ImageBlock {
 pub enum ToolResultPart {
     Text { text: String },
     Image(ImageBlock),
+    Media(ImageBlock),
 }
 
 #[cfg(test)]

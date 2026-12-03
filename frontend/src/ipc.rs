@@ -194,6 +194,10 @@ pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {
     invoke("cancel_turn", &serde_json::json!({ "session": session })).await
 }
 
+pub async fn turn_running(session: &str) -> Result<bool, ErrorEnvelope> {
+    invoke_value("turn_running", &serde_json::json!({ "session": session })).await
+}
+
 pub async fn compact_session(
     session: &str,
 ) -> Result<bh_types::ipc::CompactOutcome, ErrorEnvelope> {
@@ -541,6 +545,12 @@ pub struct Settings {
     #[serde(default)]
     pub elevated_shell: bool,
     #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
+    pub tool_rules: Vec<String>,
+    #[serde(default)]
+    pub tool_hook: String,
+    #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "enabled_by_default")]
     pub auto_check_updates: bool,
@@ -746,6 +756,9 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: "auto".to_owned(),
             elevated_shell: false,
+            plan_mode: false,
+            tool_rules: Vec::new(),
+            tool_hook: String::new(),
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,

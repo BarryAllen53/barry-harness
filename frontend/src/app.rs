@@ -63,15 +63,22 @@ struct Chat {
     throughput: RwSignal<Option<Throughput>>,
     queued: RwSignal<Vec<QueuedMessage>>,
     compacting: RwSignal<bool>,
+    stopping: RwSignal<bool>,
+    plan_approved: RwSignal<bool>,
     inbox: RwSignal<Vec<bh_types::ipc::AgentMessage>>,
     restored: RwSignal<Option<QuestionCard>>,
     session: StoredValue<Option<String>>,
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
+    owner: StoredValue<Owner, LocalStorage>,
     announcements: Announcements,
 }
 
 impl Chat {
+    fn in_app_scope<T>(self, create: impl FnOnce() -> T) -> T {
+        self.owner.with_value(|owner| owner.with(create))
+    }
+
     fn allocate_id(self) -> u64 {
         self.next_id.update_value(|id| *id += 1);
         self.next_id.get_value()
@@ -112,6 +119,7 @@ impl Chat {
         if self.generating.get_untracked()
             || self.loading.get_untracked()
             || self.compacting.get_untracked()
+            || self.stopping.get_untracked()
         {
             return false;
         }
@@ -121,7 +129,7 @@ impl Chat {
         self.session.set_value(Some(session.clone()));
         self.restored.set(None);
         self.inbox.set(Vec::new());
-        let state = RwSignal::new(AssistantState::default());
+        let state = self.in_app_scope(|| RwSignal::new(AssistantState::default()));
         let user = Entry::User {
             id: self.allocate_id(),
             stamp: Stamp::now(),
@@ -146,7 +154,7 @@ impl Chat {
             .say("Generating response", Urgency::Lifecycle);
         spawn_local(async move {
             let result = ipc::send_prompt(session, text, attachments, move |frames| {
-                self.apply_batch(state, frames, turn);
+                self.apply_batch(state, &frames, turn);
             })
             .await;
             if let Err(error) = result {
@@ -161,12 +169,25 @@ impl Chat {
         true
     }
 
-    fn apply_batch(self, state: RwSignal<AssistantState>, frames: Vec<TimedFrame>, turn: u64) {
+    fn apply_batch(self, state: RwSignal<AssistantState>, frames: &[TimedFrame], turn: u64) {
         let applied = state.try_update(|current| {
             let mut closed = false;
             let mut spoken = Vec::new();
+            let mut plan_ready = false;
             for (frame, received_ms) in frames {
-                closed |= current.view.apply_at(frame, Some(received_ms)).closed;
+                if let bh_types::ipc::StreamFrame::Batch { events } = frame {
+                    plan_ready |= events.iter().any(|event| {
+                        matches!(
+                            event,
+                            bh_types::ipc::UiEvent::ToolResult { name, ok: true, .. }
+                                if name == "plan_ready"
+                        )
+                    });
+                }
+                closed |= current
+                    .view
+                    .apply_at(frame.clone(), Some(*received_ms))
+                    .closed;
                 if let Some(words) = self
                     .spoken
                     .try_update_value(|tracker| tracker.observe(&current.view))
@@ -179,14 +200,18 @@ impl Chat {
                 current.view.usage(),
                 current.view.throughput(),
                 spoken,
+                plan_ready,
             )
         });
-        let Some((closed, usage, throughput, spoken)) = applied else {
+        let Some((closed, usage, throughput, spoken, plan_ready)) = applied else {
             if self.turn.get_value() == turn {
                 self.generating.set(false);
             }
             return;
         };
+        if plan_ready {
+            self.plan_approved.set(true);
+        }
         if self.turn.get_value() == turn {
             self.usage.set(usage);
             self.throughput.set(throughput);
@@ -244,14 +269,16 @@ impl Chat {
     }
 
     fn stop(self, session: String) {
-        if !self.generating.get_untracked() {
+        if !self.generating.get_untracked() || self.stopping.get_untracked() {
             return;
         }
+        self.stopping.set(true);
         let announcements = self.announcements;
         spawn_local(async move {
             if let Err(error) = ipc::cancel_turn(session).await {
                 announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
             }
+            self.stopping.set(false);
         });
     }
 }
@@ -290,9 +317,11 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                 Entry::Assistant {
                     id: chat.allocate_id(),
                     stamp: Stamp::now(),
-                    state: RwSignal::new(AssistantState {
-                        view: *view,
-                        final_message,
+                    state: chat.in_app_scope(|| {
+                        RwSignal::new(AssistantState {
+                            view: *view,
+                            final_message,
+                        })
                     }),
                 }
             }
@@ -317,11 +346,14 @@ pub fn App() -> impl IntoView {
         throughput: RwSignal::new(None),
         queued: RwSignal::new(Vec::new()),
         compacting,
+        stopping: RwSignal::new(false),
+        plan_approved: RwSignal::new(false),
         inbox: RwSignal::new(Vec::new()),
         restored: RwSignal::new(None),
         session: StoredValue::new(None),
         spoken: StoredValue::new(Spoken::default()),
         last: StoredValue::new(None),
+        owner: StoredValue::new_local(Owner::current().expect("the app runs inside an owner")),
         announcements: Announcements::default(),
     };
     let updates = Updates::new(chat.generating.into(), chat.announcements);
@@ -358,10 +390,16 @@ pub fn App() -> impl IntoView {
             let _ = chat.send(active.get_untracked(), text, files);
         }
     });
+    let queue_nudge = RwSignal::new(0_u64);
     Effect::new(move |_| {
-        if chat.generating.get() || chat.loading.get() || chat.compacting.get() {
+        if chat.generating.get()
+            || chat.loading.get()
+            || chat.compacting.get()
+            || chat.stopping.get()
+        {
             return;
         }
+        let _ = queue_nudge.get();
         let Some(session) = active.get() else {
             return;
         };
@@ -369,9 +407,18 @@ pub fn App() -> impl IntoView {
             return;
         };
         let id = message.id;
-        if chat.send(Some(session), message.text, message.attachments) {
-            chat.remove_queued(id);
-        }
+        spawn_local(async move {
+            if ipc::turn_running(&session).await.unwrap_or(false) {
+                leptos::prelude::set_timeout(
+                    move || queue_nudge.update(|tick| *tick += 1),
+                    std::time::Duration::from_millis(400),
+                );
+                return;
+            }
+            if chat.send(Some(session), message.text, message.attachments) {
+                chat.remove_queued(id);
+            }
+        });
     });
     let draft_key = StoredValue::new(String::new());
     let files_by_session = StoredValue::new(std::collections::HashMap::<
@@ -421,6 +468,26 @@ pub fn App() -> impl IntoView {
     });
     catalog.reload();
     catalog.follow_changes();
+    Effect::new(move |_| {
+        if !chat.plan_approved.get() {
+            return;
+        }
+        chat.plan_approved.set(false);
+        let Some(current) = settings.get_untracked() else {
+            return;
+        };
+        if !current.plan_mode {
+            return;
+        }
+        let mut next = current;
+        next.plan_mode = false;
+        settings.set(Some(next.clone()));
+        chat.announcements
+            .say("Plan approved. Plan mode is off.", Urgency::Terminal);
+        spawn_local(async move {
+            let _ = ipc::settings_set(&next, None).await;
+        });
+    });
     let session_list_generation = RwSignal::new(0_u64);
     let refresh_sessions = move || {
         let generation = session_list_generation.get_untracked() + 1;
@@ -444,7 +511,29 @@ pub fn App() -> impl IntoView {
     };
     refresh_sessions();
     StoredValue::new_local(ipc::listen_sessions_changed(refresh_sessions));
+    let session_tick = set_interval_with_handle(
+        move || {
+            if chat.generating.get_untracked() {
+                refresh_sessions();
+            }
+        },
+        std::time::Duration::from_secs(3),
+    )
+    .ok();
+    on_cleanup(move || {
+        if let Some(tick) = session_tick {
+            tick.clear();
+        }
+    });
     StoredValue::new_local(ipc::listen_agent_message(move |message| {
+        let current = active.get_untracked();
+        let belongs_here = current.as_ref().is_some_and(|session| {
+            message.to == format!("session:{session}")
+                || (message.to.starts_with("run:") && message.from_session == *session)
+        });
+        if !belongs_here {
+            return;
+        }
         chat.inbox.update(|list| {
             if !list.iter().any(|known| known.id == message.id) {
                 list.push(message);
@@ -541,6 +630,10 @@ pub fn App() -> impl IntoView {
                                     call_id: pending.call_id,
                                     questions: pending.questions,
                                 }));
+                            leptos::prelude::set_timeout(
+                                refresh_sessions,
+                                std::time::Duration::from_millis(0),
+                            );
                         }
                         Err(error) => {
                             leptos::logging::warn!(

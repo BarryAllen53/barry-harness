@@ -255,7 +255,7 @@ fn decide(
         .map_err(|error| envelope(error.message()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn learning_list(
     state: State<'_, AppState>,
     project: String,
@@ -263,7 +263,7 @@ pub fn learning_list(
     list(&state.settings().projects, &project)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn learning_decide(
     state: State<'_, AppState>,
     project: String,

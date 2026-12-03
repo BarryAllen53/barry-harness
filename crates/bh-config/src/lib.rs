@@ -45,6 +45,16 @@ pub struct Settings {
     #[serde(default)]
     pub elevated_shell: bool,
     #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tool_rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_hook: String,
+    #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "auto_check_updates_by_default")]
     pub auto_check_updates: bool,
@@ -189,6 +199,9 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: default_shell(),
             elevated_shell: false,
+            plan_mode: false,
+            tool_rules: Vec::new(),
+            tool_hook: String::new(),
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,

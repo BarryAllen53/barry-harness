@@ -115,6 +115,9 @@ pub fn ComposerToolbar(
                 .map_or_else(String::new, |settings| settings.permission_mode.clone())
         })
     };
+    let plan_mode = move || {
+        settings.with(|current| current.as_ref().is_some_and(|settings| settings.plan_mode))
+    };
     let shell = move || {
         settings.with(|current| {
             current
@@ -211,6 +214,20 @@ pub fn ComposerToolbar(
                         .map(|(value, label)| view! { <option value=value>{label}</option> })
                         .collect_view()}
                 </select>
+            </label>
+            <label
+                class="toolbar-field toolbar-check"
+                title="Plan mode: read and plan first; no file or command changes until you approve the plan"
+            >
+                <input
+                    type="checkbox"
+                    prop:checked=plan_mode
+                    on:change=move |event| {
+                        let value = event_target_checked(&event);
+                        persist(settings, notice, move |current| current.plan_mode = value);
+                    }
+                />
+                <span>"Plan"</span>
             </label>
             <details class="toolbar-more">
                 <summary class="toolbar-more-summary">"More"</summary>

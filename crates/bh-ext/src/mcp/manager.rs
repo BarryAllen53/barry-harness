@@ -61,6 +61,21 @@ enum Kind {
     Http(Http),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceInfo {
+    pub server: String,
+    pub uri: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub mime: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResourceContent {
+    Text { mime: Option<String>, text: String },
+    Blob { mime: Option<String>, data: String },
+}
+
 #[derive(Clone, Debug)]
 pub struct ServerStatus {
     pub id: String,
@@ -320,6 +335,125 @@ impl Manager {
             diff: None,
             note: Some(arguments.chars().take(PREVIEW_CHARS).collect()),
         })
+    }
+
+    pub async fn list_resources(&self, server: Option<&str>) -> Vec<ResourceInfo> {
+        let targets: Vec<(String, Arc<Connection>, Duration)> = {
+            let inner = self.inner.lock().await;
+            inner
+                .running
+                .iter()
+                .filter(|(id, _)| server.is_none_or(|wanted| wanted == *id))
+                .map(|(id, running)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&running.client),
+                        Duration::from_millis(running.spec.timeout_ms),
+                    )
+                })
+                .collect()
+        };
+        let mut found = Vec::new();
+        for (id, client, timeout) in targets {
+            if let Ok(result) = client.request("resources/list", json!({}), timeout).await {
+                for item in result
+                    .get("resources")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice)
+                {
+                    let Some(uri) = item.get("uri").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    found.push(ResourceInfo {
+                        server: id.clone(),
+                        uri: uri.to_owned(),
+                        name: item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(uri)
+                            .to_owned(),
+                        title: item.get("title").and_then(Value::as_str).map(str::to_owned),
+                        mime: item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    });
+                }
+                if let Ok(result) = client
+                    .request("resources/templates/list", json!({}), timeout)
+                    .await
+                {
+                    for item in result
+                        .get("resourceTemplates")
+                        .and_then(Value::as_array)
+                        .map_or(&[][..], Vec::as_slice)
+                    {
+                        let Some(template) = item.get("uriTemplate").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        found.push(ResourceInfo {
+                            server: id.clone(),
+                            uri: template.to_owned(),
+                            name: item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(template)
+                                .to_owned(),
+                            title: Some("template".to_owned()),
+                            mime: item
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        });
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    pub async fn read_resource(
+        &self,
+        server: &str,
+        uri: &str,
+    ) -> Result<Vec<ResourceContent>, ExtError> {
+        let (client, timeout) = {
+            let inner = self.inner.lock().await;
+            let running = inner
+                .running
+                .get(server)
+                .ok_or_else(|| ExtError::Protocol(format!("the {server} server is not running")))?;
+            (
+                Arc::clone(&running.client),
+                Duration::from_millis(running.spec.timeout_ms),
+            )
+        };
+        let result = client
+            .request("resources/read", json!({ "uri": uri }), timeout)
+            .await?;
+        let mut contents = Vec::new();
+        for item in result
+            .get("contents")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let mime = item
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(text) = item.get("text").and_then(Value::as_str) {
+                contents.push(ResourceContent::Text {
+                    mime,
+                    text: text.to_owned(),
+                });
+            } else if let Some(data) = item.get("blob").and_then(Value::as_str) {
+                contents.push(ResourceContent::Blob {
+                    mime,
+                    data: data.to_owned(),
+                });
+            }
+        }
+        Ok(contents)
     }
 
     pub async fn status(&self, specs: &[McpServerSpec]) -> Vec<ServerStatus> {

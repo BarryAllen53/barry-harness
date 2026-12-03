@@ -22,6 +22,9 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "run_shell" | "task_background" => shell(&args),
         "project_check" => check(&args, root),
         "deps_update" => update(root),
+        "apply_patch" => patch(&args),
+        "plan_ready" => plan(&args),
+        "screenshot" => screenshot(&args),
         git if git.starts_with("git_") => git_preview(git, &args),
         gh if gh.starts_with("gh_") => gh_preview(gh, &args),
         _ => simple(name, &args, root),
@@ -51,6 +54,73 @@ fn update(root: &Path) -> ToolPreview {
             .ok()
             .map(|argv| argv.join(" ")),
         diff: None,
+        note: None,
+    }
+}
+
+fn screenshot(args: &Value) -> ToolPreview {
+    let window = args
+        .get("window")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("screen");
+    let title = if target == "window" {
+        format!("Capture the window \"{window}\"")
+    } else {
+        "Capture the screen".to_owned()
+    };
+    let note = args
+        .get("region")
+        .map(|region| serde_json::to_string(region).unwrap_or_default());
+    ToolPreview {
+        title,
+        path: None,
+        command: None,
+        diff: None,
+        note,
+    }
+}
+
+fn plan(args: &Value) -> ToolPreview {
+    ToolPreview {
+        title: "Review the plan".to_owned(),
+        path: None,
+        command: None,
+        diff: None,
+        note: args
+            .get("plan")
+            .and_then(Value::as_str)
+            .map(|plan| plan.chars().take(4_000).collect()),
+    }
+}
+
+fn patch(args: &Value) -> ToolPreview {
+    let text = args
+        .get("patch")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let files: Vec<&str> = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            ["*** Add File:", "*** Update File:", "*** Delete File:"]
+                .iter()
+                .find_map(|marker| line.strip_prefix(marker))
+                .map(str::trim)
+        })
+        .collect();
+    ToolPreview {
+        title: match files.first() {
+            Some(first) if files.len() == 1 => format!("Apply a patch to {first}"),
+            Some(_) => format!("Apply a patch to {} files", files.len()),
+            None => "Apply a patch".to_owned(),
+        },
+        path: files.first().map(|path| (*path).to_owned()),
+        command: None,
+        diff: Some(text.chars().take(20_000).collect()),
         note: None,
     }
 }

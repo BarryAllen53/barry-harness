@@ -111,6 +111,7 @@ fn block_characters(block: &ContentBlock) -> u64 {
             .map(|part| match part {
                 ToolResultPart::Text { text } => count(text),
                 ToolResultPart::Image(_) => 6_400,
+                ToolResultPart::Media(_) => 20_000,
             })
             .sum(),
         ContentBlock::Image(_) => 6_400,

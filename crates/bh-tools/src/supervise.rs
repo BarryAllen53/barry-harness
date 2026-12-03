@@ -10,7 +10,7 @@ use std::{
 
 use bh_types::ErrorCode;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::mpsc,
     time::Instant,
@@ -92,7 +92,7 @@ impl Tally {
     }
 }
 
-fn spawn(spec: &Spec) -> Result<Child, ToolError> {
+fn spawn(spec: &Spec, piped_stdin: bool) -> Result<Child, ToolError> {
     let mut command = Command::new(&spec.program);
     bh_process::quiet(&mut command)
         .envs(
@@ -104,7 +104,11 @@ fn spawn(spec: &Spec) -> Result<Child, ToolError> {
         .current_dir(&spec.cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(Stdio::null())
+        .stdin(if piped_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
@@ -115,13 +119,27 @@ fn spawn(spec: &Spec) -> Result<Child, ToolError> {
         })
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn run(
     spec: &Spec,
     cancel: &CancellationToken,
     mut sink: impl FnMut(Stream, &str),
+    input: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
 ) -> Result<(Finished, Output), ToolError> {
     let started = Instant::now();
-    let mut child = spawn(spec)?;
+    let mut child = spawn(spec, input.is_some())?;
+    let mut writer = None;
+    if let Some(mut input) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        writer = Some(tokio::spawn(async move {
+            while let Some(text) = input.recv().await {
+                if stdin.write_all(text.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
     let tally = Arc::new(Tally::new());
     let (sender, mut receiver) = mpsc::channel::<(Stream, Vec<u8>)>(CHANNEL_DEPTH);
     let mut readers = Vec::new();
@@ -193,6 +211,9 @@ pub async fn run(
     };
     for reader in readers {
         reader.abort();
+    }
+    if let Some(writer) = writer {
+        writer.abort();
     }
     for text in stdout_decoder.finish() {
         sink(Stream::Stdout, &text);
@@ -366,6 +387,7 @@ mod tests {
                 assert_eq!(stream, Stream::Stdout);
                 seen.push(text.to_owned());
             },
+            None,
         )
         .await
         .unwrap();
@@ -389,6 +411,7 @@ mod tests {
                     errors.push_str(text);
                 }
             },
+            None,
         )
         .await
         .unwrap();
@@ -404,9 +427,14 @@ mod tests {
         let mut spec = script("Write-Output ('x' * 4000)");
         spec.limit = 16;
         let mut emitted = 0_usize;
-        let (finished, output) = run(&spec, &CancellationToken::new(), |_, text| {
-            emitted += text.len();
-        })
+        let (finished, output) = run(
+            &spec,
+            &CancellationToken::new(),
+            |_, text| {
+                emitted += text.len();
+            },
+            None,
+        )
         .await
         .unwrap();
         assert_eq!(finished, Finished::Exited);
@@ -420,7 +448,7 @@ mod tests {
     async fn a_command_that_runs_past_its_deadline_is_stopped() {
         let mut spec = script("Start-Sleep -Seconds 30");
         spec.deadline = Duration::from_millis(300);
-        let (finished, _) = run(&spec, &CancellationToken::new(), |_, _| {})
+        let (finished, _) = run(&spec, &CancellationToken::new(), |_, _| {}, None)
             .await
             .unwrap();
         assert_eq!(finished, Finished::TimedOut);
@@ -437,7 +465,7 @@ mod tests {
         });
         let mut spec = script("Start-Sleep -Seconds 30");
         spec.deadline = Duration::from_secs(30);
-        let (finished, _) = run(&spec, &cancel, |_, _| {}).await.unwrap();
+        let (finished, _) = run(&spec, &cancel, |_, _| {}, None).await.unwrap();
         assert_eq!(finished, Finished::Cancelled);
     }
 }

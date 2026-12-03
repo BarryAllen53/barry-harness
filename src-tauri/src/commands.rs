@@ -12,7 +12,7 @@ use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
     ipc::{Attachment, CompactOutcome, ErrorEnvelope, StreamFrame, ToolDecision},
 };
-use tauri::{Manager, Window, ipc::Channel};
+use tauri::{Emitter, Manager, Window, ipc::Channel};
 
 use crate::{
     agent::{self, Agent, AgentStore, PermissionMode, Renew},
@@ -347,6 +347,7 @@ fn project_context(state: &AppState, session: &str) -> ProjectContext {
     })
 }
 
+#[allow(clippy::too_many_lines)]
 async fn turn_tools(
     state: &AppState,
     settings: &Settings,
@@ -378,6 +379,14 @@ async fn turn_tools(
             tools.push(crate::learning::spec());
         }
         tools.extend(extensions.mcp().tools().await);
+        if settings.plan_mode {
+            tools.retain(|tool| {
+                matches!(tool.origin, bh_types::ToolOrigin::Builtin)
+                    && (bh_tools::is_read_only(&tool.name)
+                        || matches!(tool.name.as_str(), "web_fetch" | "screenshot"))
+            });
+            tools.push(bh_tools::planning());
+        }
         tools
     };
     let tools = if permission == PermissionMode::Deny || !native {
@@ -387,6 +396,12 @@ async fn turn_tools(
     };
     let text_tools = tools.is_empty() && permission != PermissionMode::Deny && project.is_some();
     let mut extra = extensions.system_segments(project);
+    if settings.plan_mode {
+        extra.push(SystemSegment {
+            text: "Plan mode is on. Investigate and read only: change no files, install nothing and run no command that modifies the machine. When you have a concrete plan, call plan_ready with the full plan (files, steps, verification). Do not start the work before the plan is approved.".to_owned(),
+            stability: Stability::Static,
+        });
+    }
     if permission != PermissionMode::Deny
         && let Some(project) = project
         && project.join("graphify-out").join("graph.json").is_file()
@@ -472,6 +487,9 @@ pub async fn send_prompt(
     }
     let user_text = prompt.clone();
     let settings = state.settings();
+    state
+        .approvals()
+        .set_policy(&settings.tool_rules, &settings.tool_hook);
     bh_tools::set_enabled(settings.elevated_shell);
     if let Some(store) = state.history() {
         let _ = store.set_pending_question(&session, None);
@@ -521,10 +539,7 @@ pub async fn send_prompt(
     let context_limit = state
         .catalog()
         .context_limit(&settings.provider, &settings.model);
-    let attachment_blocks = attachments::resolve(
-        attachments,
-        capabilities.vision_input && provider.kind() == bh_types::ProviderKind::Anthropic,
-    )?;
+    let attachment_blocks = attachments::resolve(attachments, capabilities.vision_input)?;
     let history = with_attachments(ticket.history, attachment_blocks);
     let cache = bh_anthropic::plan_cache(&tools, &system, &history, &capabilities.cache);
     let delegation_settings = settings.clone();
@@ -549,6 +564,7 @@ pub async fn send_prompt(
         store: Arc::clone(store),
         session: session.clone(),
         title: user_text.chars().take(60).collect(),
+        notify: Some(session_changes(window.clone(), session.clone())),
     });
     let first_exchange = store
         .as_ref()
@@ -907,13 +923,36 @@ pub fn question_dismiss(
     state.approvals().answer_question(&session, &call_id, None)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_turn(state: tauri::State<'_, AppState>, session: String) {
     if let Some(conversation) = state.conversations.lock().get(&session) {
         conversation.cancel();
     }
     state.approvals().forget(&session);
     state.messages().forget_session(&session);
+}
+
+#[tauri::command(async)]
+pub fn turn_running(state: tauri::State<'_, AppState>, session: String) -> bool {
+    state.conversations.is_running(&session)
+}
+
+fn session_changes(window: Window, session: String) -> Arc<dyn Fn() + Send + Sync> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let last = Arc::new(AtomicU64::new(0));
+    Arc::new(move || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            });
+        if now.saturating_sub(last.load(Ordering::Relaxed)) < 350 {
+            return;
+        }
+        last.store(now, Ordering::Relaxed);
+        let _ = window.emit("sessions-changed", session.clone());
+    })
 }
 
 fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {

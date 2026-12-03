@@ -14,11 +14,34 @@ pub struct Approvals {
     pending: Mutex<HashMap<(String, String), oneshot::Sender<ToolDecision>>>,
     questions: PendingQuestions,
     allowed: Mutex<HashMap<String, HashSet<String>>>,
+    rules: Mutex<Vec<String>>,
+    hook: Mutex<Option<String>>,
 }
 
 type PendingQuestions = Mutex<HashMap<(String, String), oneshot::Sender<Option<Vec<Vec<String>>>>>>;
 
 impl Approvals {
+    pub fn set_policy(&self, rules: &[String], hook: &str) {
+        *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = rules.to_vec();
+        let hook = hook.trim();
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) =
+            (!hook.is_empty()).then(|| hook.to_owned());
+    }
+
+    pub fn rules(&self) -> Vec<String> {
+        self.rules
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn hook(&self) -> Option<String> {
+        self.hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn request(&self, session: &str, call_id: &str) -> oneshot::Receiver<ToolDecision> {
         let (sender, receiver) = oneshot::channel();
         self.pending

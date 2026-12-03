@@ -72,17 +72,17 @@ async fn store_tokens(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, ErrorEnvelope> {
     state.readable_settings()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_revision(state: State<'_, AppState>) -> u64 {
     state.settings_revision()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_set(
     state: State<'_, AppState>,
     mut settings: Settings,
@@ -98,7 +98,7 @@ pub fn settings_set(
     Ok(saved)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn credential_state(state: State<'_, AppState>) -> Result<Vec<SignInStatus>, ErrorEnvelope> {
     [
         ProviderId::Anthropic,
@@ -110,7 +110,7 @@ pub fn credential_state(state: State<'_, AppState>) -> Result<Vec<SignInStatus>,
     .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn credential_set(
     state: State<'_, AppState>,
     provider: String,
@@ -181,7 +181,7 @@ fn compatible_status(spec: &ProviderSpec, has_api_key: bool) -> SignInStatus {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn credential_delete(
     state: State<'_, AppState>,
     provider: String,

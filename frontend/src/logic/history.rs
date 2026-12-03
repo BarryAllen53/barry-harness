@@ -179,6 +179,7 @@ fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
             bh_types::ToolResultPart::Image(_) => "[image]",
+            bh_types::ToolResultPart::Media(_) => "[video]",
         })
         .collect::<Vec<_>>()
         .join("\n")

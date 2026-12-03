@@ -630,7 +630,7 @@ fn add_project(settings: &mut Settings, directory: &std::path::Path) -> ProjectE
     picked
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn project_remove(
     state: State<'_, AppState>,
     id: String,
@@ -644,7 +644,7 @@ pub fn project_remove(
     Ok(state.settings().projects)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn project_rename(
     state: State<'_, AppState>,
     id: String,
@@ -673,7 +673,7 @@ pub fn project_rename(
     Ok(state.settings().projects)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn projects_list(state: State<'_, AppState>) -> Vec<ProjectEntry> {
     state.settings().projects
 }
