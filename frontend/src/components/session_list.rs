@@ -38,7 +38,6 @@ fn SessionRow(
             .unwrap_or_default()
     });
     let editing = RwSignal::new(false);
-    let confirm_delete = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
     view! {
         <li class="session-item">
@@ -67,13 +66,8 @@ fn SessionRow(
                     <button
                         type="button"
                         class="session-remove"
-                        aria-label=move || format!("{} session {}", if confirm_delete.get() { "Confirm delete" } else { "Delete" }, title.get())
+                        aria-label=move || format!("Delete session {}", title.get())
                         on:click=move |_| {
-                            if !confirm_delete.get_untracked() {
-                                confirm_delete.set(true);
-                                return;
-                            }
-                            confirm_delete.set(false);
                             let remove = id.get_value();
                             spawn_local(async move {
                                 match ipc::session_delete(&remove).await {
@@ -93,13 +87,8 @@ fn SessionRow(
                             });
                         }
                     >
-                        {move || if confirm_delete.get() { "Delete?" } else { "x" }}
+                        "x"
                     </button>
-                    <Show when=move || confirm_delete.get()>
-                        <button type="button" class="session-rename-open" on:click=move |_| confirm_delete.set(false)>
-                            "Cancel"
-                        </button>
-                    </Show>
                 }
             >
                 <div class="session-rename">

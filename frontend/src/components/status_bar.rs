@@ -44,7 +44,6 @@ pub fn StatusBar(
                                 role="status"
                                 aria-live="polite"
                                 aria-atomic="true"
-                                title=detail(meter)
                             >
                                 <span class="status-tokens">{meter.tokens_label()}</span>
                                 {meter

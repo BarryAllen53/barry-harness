@@ -365,7 +365,8 @@ impl Runtime {
             },
             max_output_tokens: resolved
                 .output_limit
-                .min(capabilities.max_output_tokens),
+                .min(capabilities.max_output_tokens)
+                .min(8192),
             reasoning: ReasoningConfig {
                 effort,
                 display: ReasoningDisplay::Summarized,
