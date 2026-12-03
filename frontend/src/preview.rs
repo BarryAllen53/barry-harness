@@ -32,6 +32,12 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
             serde_json::to_value(session_view(id))
         }
         "session_new" => serde_json::to_value(session_view("preview-new")),
+        "compact_session" => Ok(serde_json::json!({
+            "compacted": true,
+            "message": "Context compacted. Your next message will use the summary instead of the older messages.",
+            "bytes_before": 48000,
+            "bytes_after": 9000
+        })),
         "todos_list" => serde_json::to_value(todos()),
         "tasks_list" => serde_json::to_value(tasks()),
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),

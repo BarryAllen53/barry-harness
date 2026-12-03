@@ -1,13 +1,15 @@
 use std::{
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use bh_router::AgentRole;
 use tokio::time::Instant;
+
+const MAX_RECORDED_USAGES: usize = 50;
 
 pub struct RunContext {
     pub id: String,
@@ -17,7 +19,9 @@ pub struct RunContext {
     pub clock: ActiveClock,
     pub delegates: Option<Arc<crate::subagents::Runtime>>,
     pub learning: Option<Arc<crate::learning::Recorder>>,
-    pub context_limit: Option<u32>,
+    context_limit: AtomicU32,
+    pub compact_tokens: Option<u32>,
+    pub tool_access: bh_router::ToolAccess,
     iterations: AtomicUsize,
     calls: AtomicUsize,
     usage: Mutex<Vec<bh_types::ipc::RequestUsage>>,
@@ -33,7 +37,9 @@ impl RunContext {
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,
-            context_limit: None,
+            context_limit: AtomicU32::new(0),
+            compact_tokens: None,
+            tool_access: bh_router::ToolAccess::Role,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -45,6 +51,18 @@ impl RunContext {
             return Err("Child agents cannot start another agent.");
         }
         Ok(StartClaim { parent: self, role })
+    }
+
+    pub fn context_limit(&self) -> Option<u32> {
+        match self.context_limit.load(Ordering::Acquire) {
+            0 => None,
+            limit => Some(limit),
+        }
+    }
+
+    pub fn set_context_limit(&self, limit: Option<u32>) {
+        self.context_limit
+            .store(limit.unwrap_or(0), Ordering::Release);
     }
 
     pub fn note_iteration(&self) {
@@ -64,9 +82,10 @@ impl RunContext {
 
     pub fn note_usage(&self, usage: bh_types::ipc::RequestUsage) {
         let mut requests = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        if requests.len() < 50 {
-            requests.push(usage);
+        if requests.len() >= MAX_RECORDED_USAGES {
+            requests.remove(0);
         }
+        requests.push(usage);
     }
 
     pub fn usages(&self) -> Vec<bh_types::ipc::RequestUsage> {
@@ -74,14 +93,6 @@ impl RunContext {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    pub fn last_usage(&self) -> Option<bh_types::ipc::RequestUsage> {
-        self.usage
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last()
-            .cloned()
     }
 
     pub fn approval_id(&self, call_id: &str) -> String {
@@ -116,7 +127,9 @@ impl StartClaim<'_> {
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,
-            context_limit: None,
+            context_limit: AtomicU32::new(0),
+            compact_tokens: self.parent.compact_tokens,
+            tool_access: self.parent.tool_access,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -225,6 +238,36 @@ mod tests {
                 .child(format!("child-{index}"), "call".to_owned());
         }
         assert!(parent.claim_start(AgentRole::Reviewer).is_ok());
+    }
+
+    #[test]
+    fn usage_keeps_the_latest_requests_when_the_history_is_full() {
+        let context = RunContext::root("usage".to_owned());
+        for index in 0..60_u64 {
+            context.note_usage(bh_types::ipc::RequestUsage {
+                usage: Some(bh_types::Usage {
+                    input_tokens: index,
+                    ..bh_types::Usage::default()
+                }),
+                context: None,
+            });
+        }
+        let usages = context.usages();
+        assert_eq!(usages.len(), 50);
+        assert_eq!(
+            usages
+                .first()
+                .and_then(|usage| usage.usage)
+                .map(|usage| usage.input_tokens),
+            Some(10)
+        );
+        assert_eq!(
+            usages
+                .last()
+                .and_then(|usage| usage.usage)
+                .map(|usage| usage.input_tokens),
+            Some(59)
+        );
     }
 
     #[test]

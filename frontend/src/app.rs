@@ -62,6 +62,7 @@ struct Chat {
     usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
     throughput: RwSignal<Option<Throughput>>,
     queued: RwSignal<Vec<QueuedMessage>>,
+    compacting: RwSignal<bool>,
     restored: RwSignal<Option<QuestionCard>>,
     session: StoredValue<Option<String>>,
     spoken: StoredValue<Spoken>,
@@ -107,7 +108,10 @@ impl Chat {
     }
 
     fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
-        if self.generating.get_untracked() || self.loading.get_untracked() {
+        if self.generating.get_untracked()
+            || self.loading.get_untracked()
+            || self.compacting.get_untracked()
+        {
             return false;
         }
         let Some(session) = session else {
@@ -175,8 +179,12 @@ impl Chat {
                 spoken,
             )
         });
-        let (closed, usage, throughput, spoken) =
-            applied.unwrap_or((false, None, None, Vec::new()));
+        let Some((closed, usage, throughput, spoken)) = applied else {
+            if self.turn.get_value() == turn {
+                self.generating.set(false);
+            }
+            return;
+        };
         if self.turn.get_value() == turn {
             self.usage.set(usage);
             self.throughput.set(throughput);
@@ -293,6 +301,7 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
 pub fn App() -> impl IntoView {
     let route = RwSignal::new(router::parse(&router::current_path()));
     router::listen(route);
+    let compacting = RwSignal::new(false);
     let chat = Chat {
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
@@ -303,6 +312,7 @@ pub fn App() -> impl IntoView {
         usage: RwSignal::new(None),
         throughput: RwSignal::new(None),
         queued: RwSignal::new(Vec::new()),
+        compacting,
         restored: RwSignal::new(None),
         session: StoredValue::new(None),
         spoken: StoredValue::new(Spoken::default()),
@@ -344,7 +354,7 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        if chat.generating.get() || chat.loading.get() {
+        if chat.generating.get() || chat.loading.get() || chat.compacting.get() {
             return;
         }
         let Some(session) = active.get() else {
@@ -604,9 +614,38 @@ pub fn App() -> impl IntoView {
         });
         focus_input();
     };
+    let compact = Callback::new(move |()| {
+        if compacting.get_untracked() {
+            return;
+        }
+        let Some(session) = active.get_untracked() else {
+            chat.announcements
+                .say("Open a conversation first.", Urgency::Terminal);
+            return;
+        };
+        if chat.generating.get_untracked() {
+            chat.announcements.say(
+                "Wait for the current response to finish before compacting.",
+                Urgency::Terminal,
+            );
+            return;
+        }
+        compacting.set(true);
+        let announcements = chat.announcements;
+        spawn_local(async move {
+            match ipc::compact_session(&session).await {
+                Ok(outcome) => announcements.say(outcome.message, Urgency::Terminal),
+                Err(error) => {
+                    announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
+                }
+            }
+            compacting.set(false);
+        });
+    });
     StoredValue::new_local(ipc::listen_menu(move |action| match action.as_str() {
         "settings" => open_settings(),
         "new_chat" => new_chat(),
+        "compact" => compact.run(()),
         "about" => chat.announcements.say(
             concat!("Barry Harness, version ", env!("CARGO_PKG_VERSION")),
             Urgency::Terminal,
@@ -928,7 +967,7 @@ pub fn App() -> impl IntoView {
                                     catalog=catalog
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
-                                <StatusBar usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() />
+                                <StatusBar usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() compacting=compacting.into() on_compact=compact />
                                 <TodoPanel todos=todos />
                                 <TasksPanel tasks=tasks session=active />
                             </Show>

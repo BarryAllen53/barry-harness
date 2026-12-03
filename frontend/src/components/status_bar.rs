@@ -13,6 +13,8 @@ pub fn StatusBar(
     throughput: RwSignal<Option<Throughput>>,
     settings: RwSignal<Option<Settings>>,
     summary: Signal<Option<SessionSummary>>,
+    compacting: Signal<bool>,
+    on_compact: Callback<()>,
 ) -> impl IntoView {
     let details = RwSignal::new(true);
     move || {
@@ -89,6 +91,15 @@ pub fn StatusBar(
                                 "Context details"
                             }
                         }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button button-quiet status-compact"
+                        prop:disabled=move || compacting.get()
+                        title="Summarize older messages so the next request uses less context"
+                        on:click=move |_| on_compact.run(())
+                    >
+                        {move || if compacting.get() { "Compacting…" } else { "Compact context" }}
                     </button>
                     {move || {
                         details

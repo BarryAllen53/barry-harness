@@ -10,6 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 pub const VERSION: u32 = 1;
 pub const MIN_FONT_SCALE: f32 = 0.8;
 pub const MAX_FONT_SCALE: f32 = 1.6;
+pub const MIN_COMPACT_TOKENS: u32 = 4_000;
+pub const MAX_COMPACT_TOKENS: u32 = 2_000_000;
 
 const DEFAULT_PROVIDER: &str = "anthropic";
 const BUILT_IN_PROVIDERS: [&str; 4] = ["anthropic", "openai", "gemini", "antigravity"];
@@ -48,6 +50,8 @@ pub struct Settings {
     pub auto_check_updates: bool,
     #[serde(default = "graphify_auto_by_default")]
     pub graphify_auto: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_tokens: Option<u32>,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
@@ -90,6 +94,7 @@ pub struct TrioSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct TrioAgentSettings {
     pub enabled: bool,
+    pub tool_access: String,
     pub models: std::collections::BTreeMap<String, RoleModel>,
 }
 
@@ -104,6 +109,7 @@ impl Default for TrioAgentSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            tool_access: "role".to_owned(),
             models: std::collections::BTreeMap::new(),
         }
     }
@@ -167,6 +173,7 @@ impl Default for TrioSettings {
 }
 
 const TRIO_LEVELS: [&str; 2] = ["suggest", "auto"];
+const TRIO_TOOL_ACCESS: [&str; 3] = ["role", "write", "read_only"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -185,6 +192,7 @@ impl Default for Settings {
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,
+            compact_tokens: None,
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),
@@ -211,6 +219,16 @@ impl Settings {
             tracing::warn!("the trio automation level is unknown, falling back to suggest");
             "suggest".clone_into(&mut self.trio.automation_level);
         }
+        if !TRIO_TOOL_ACCESS.contains(&self.trio.agents.tool_access.as_str()) {
+            tracing::warn!("the trio assistant tool access is unknown, falling back to role");
+            "role".clone_into(&mut self.trio.agents.tool_access);
+        }
+        self.compact_tokens = self.compact_tokens.and_then(|tokens| {
+            if tokens == 0 {
+                return None;
+            }
+            Some(tokens.clamp(MIN_COMPACT_TOKENS, MAX_COMPACT_TOKENS))
+        });
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
@@ -730,6 +748,32 @@ mod tests {
     }
 
     #[test]
+    fn the_assistant_tool_access_survives_a_save_and_rejects_unknown_values() {
+        let directory = scratch("trio-tool-access");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        let mut settings = Settings::default();
+        settings.trio.agents.tool_access = "write".to_owned();
+        config.replace(settings).unwrap();
+        assert_eq!(
+            Config::open_at(path.clone())
+                .settings()
+                .trio
+                .agents
+                .tool_access,
+            "write"
+        );
+        let mut settings = Settings::default();
+        settings.trio.agents.tool_access = "everything".to_owned();
+        config.replace(settings).unwrap();
+        assert_eq!(
+            Config::open_at(path).settings().trio.agents.tool_access,
+            "role"
+        );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
     fn an_unknown_trio_level_falls_back_to_suggest() {
         let directory = scratch("trio-level");
         let path = directory.join("settings.json");
@@ -756,6 +800,34 @@ mod tests {
             .unwrap();
         let older: Settings = serde_json::from_value(value).unwrap();
         assert!(older.auto_check_updates);
+    }
+
+    #[test]
+    fn a_compact_token_budget_is_saved_and_clamped() {
+        let directory = scratch("compact-tokens");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        config
+            .replace(Settings {
+                compact_tokens: Some(120_000),
+                ..Settings::default()
+            })
+            .unwrap();
+        assert_eq!(
+            Config::open_at(path.clone()).settings().compact_tokens,
+            Some(120_000)
+        );
+        config
+            .replace(Settings {
+                compact_tokens: Some(1),
+                ..Settings::default()
+            })
+            .unwrap();
+        assert_eq!(
+            Config::open_at(path).settings().compact_tokens,
+            Some(super::MIN_COMPACT_TOKENS)
+        );
+        std::fs::remove_dir_all(directory).ok();
     }
 
     #[test]

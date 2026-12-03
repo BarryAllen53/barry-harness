@@ -11,6 +11,10 @@ use crate::{
 
 pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
+    let lock = crate::file_lock(&path);
+    let _lock = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = string_arg(args, "content")?;
     let name = relative(context.root, &path);
     if path.is_dir() {
@@ -26,7 +30,7 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
                 format!("{name} is not UTF-8 text"),
             )
         })?;
-        if !was_read(context.session, &path, &existing) {
+        if !was_read(context.scope, &path, &existing) {
             return Err(ToolError::new(
                 ErrorCode::PolicyDenied,
                 format!("{name} changed since it was read; read it again before writing"),
@@ -41,7 +45,7 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
             format!("{name} cannot be written: {error}"),
         )
     })?;
-    note_read(context.session, &path, &text);
+    note_read(context.scope, &path, &text);
     crate::cache::invalidate(&path);
     Ok(format!("wrote {} bytes to {name}", text.len()))
 }
@@ -160,7 +164,7 @@ fn read_for_edit(context: &ToolContext<'_>, path: &Path, name: &str) -> Result<S
             format!("{name} cannot be read: {error}"),
         )
     })?;
-    if !was_read(context.session, path, &original) {
+    if !was_read(context.scope, path, &original) {
         return Err(ToolError::new(
             ErrorCode::PolicyDenied,
             format!("{name} changed since it was read; read it again before editing"),
@@ -182,13 +186,17 @@ fn store_edit(
             format!("{name} cannot be written: {error}"),
         )
     })?;
-    note_read(context.session, path, edited);
+    note_read(context.scope, path, edited);
     crate::cache::invalidate(path);
     Ok(())
 }
 
 pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
+    let lock = crate::file_lock(&path);
+    let _lock = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let replacement = Replacement::from_args(args)?;
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;
@@ -199,6 +207,10 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 
 pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
+    let lock = crate::file_lock(&path);
+    let _lock = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let replacements = parse_replacements(args)?;
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;

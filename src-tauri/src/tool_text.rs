@@ -2,7 +2,6 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-pub const OPEN: &str = "```tool";
 pub const CLOSE: &str = "```";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,16 +52,21 @@ pub fn parse(text: &str) -> Parsed {
     let mut body = String::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed == OPEN {
+        if opens_block(trimmed) {
             if inside {
-                parsed.malformed.push(buffer.trim().to_owned());
-                buffer.clear();
+                let raw = buffer.clone();
+                if !push_call(&mut parsed, &mut buffer) {
+                    keep_malformed(&mut body, &raw);
+                }
             }
             inside = true;
             continue;
         }
-        if inside && trimmed == CLOSE {
-            push_call(&mut parsed, &mut buffer);
+        if inside && closes_block(trimmed) {
+            let raw = buffer.clone();
+            if !push_call(&mut parsed, &mut buffer) {
+                keep_malformed(&mut body, &raw);
+            }
             inside = false;
             continue;
         }
@@ -75,25 +79,55 @@ pub fn parse(text: &str) -> Parsed {
         }
     }
     if inside {
-        push_call(&mut parsed, &mut buffer);
+        let raw = buffer.clone();
+        if !push_call(&mut parsed, &mut buffer) {
+            keep_malformed(&mut body, &raw);
+        }
     }
     body.trim_end().clone_into(&mut parsed.text);
     parsed
 }
 
-fn push_call(parsed: &mut Parsed, buffer: &mut String) {
+fn opens_block(trimmed: &str) -> bool {
+    let backticks = trimmed
+        .chars()
+        .take_while(|character| *character == '`')
+        .count();
+    if backticks < CLOSE.len() {
+        return false;
+    }
+    trimmed[backticks..]
+        .strip_prefix("tool")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+fn closes_block(trimmed: &str) -> bool {
+    trimmed.len() >= CLOSE.len() && trimmed.chars().all(|character| character == '`')
+}
+
+fn keep_malformed(body: &mut String, buffer: &str) {
+    let raw = buffer.trim();
+    if !raw.is_empty() {
+        body.push_str("[This tool block was not valid JSON and did not run.]\n");
+        body.push_str(raw);
+        body.push('\n');
+    }
+}
+
+fn push_call(parsed: &mut Parsed, buffer: &mut String) -> bool {
     let raw = buffer.trim().to_owned();
     buffer.clear();
     if raw.is_empty() {
-        return;
+        return true;
     }
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+    let repaired = bh_types::repaired_tool_arguments(&raw).unwrap_or_else(|| raw.clone());
+    let Ok(value) = serde_json::from_str::<Value>(&repaired) else {
         parsed.malformed.push(raw);
-        return;
+        return false;
     };
     let Some(name) = value.get("name").and_then(Value::as_str) else {
         parsed.malformed.push(raw);
-        return;
+        return false;
     };
     let arguments = value
         .get("arguments")
@@ -101,12 +135,13 @@ fn push_call(parsed: &mut Parsed, buffer: &mut String) {
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     if !arguments.is_object() {
         parsed.malformed.push(raw);
-        return;
+        return false;
     }
     parsed.calls.push(ParsedCall {
         name: name.to_owned(),
         arguments: arguments.to_string(),
     });
+    true
 }
 
 #[cfg(test)]
@@ -159,6 +194,36 @@ mod tests {
         let parsed = parse("before\n```tool\n{\"name\":\"a\",\"arguments\":{}}\n");
         assert_eq!(parsed.calls.len(), 1);
         assert_eq!(parsed.text, "before");
+    }
+
+    #[test]
+    fn a_fence_with_a_language_and_extra_backticks_still_opens() {
+        for text in [
+            "```tool json\n{\"name\":\"a\",\"arguments\":{}}\n```",
+            "````tool\n{\"name\":\"a\",\"arguments\":{}}\n````",
+        ] {
+            let parsed = parse(text);
+            assert_eq!(parsed.calls.len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn malformed_unclosed_text_is_kept_in_the_answer() {
+        let parsed = parse("before\n```tool\n{\"name\":\"a\",\"arguments\":\n");
+        assert_eq!(parsed.calls.len(), 0);
+        assert!(parsed.text.contains("before"));
+        assert!(parsed.text.contains("did not run"));
+    }
+
+    #[test]
+    fn triple_quotes_and_raw_newlines_are_repaired() {
+        let parsed = parse(
+            "```tool\n{\"name\":\"write_file\",\"arguments\":{\"path\":\"a.py\",\"content\":\"print(\"\"\"hi\"\"\")\"}}\n```",
+        );
+        assert_eq!(parsed.calls.len(), 1);
+        let arguments: serde_json::Value =
+            serde_json::from_str(&parsed.calls[0].arguments).unwrap();
+        assert_eq!(arguments["content"], "print(\"\"\"hi\"\"\")");
     }
 
     #[test]

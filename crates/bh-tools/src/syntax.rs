@@ -21,6 +21,7 @@ fn extension(path: &Path) -> Option<String> {
 }
 
 fn check_json(content: &str) -> Result<(), ToolError> {
+    let content = content.trim_start_matches('\u{feff}');
     if serde_json::from_str::<serde_json::Value>(content).is_ok() {
         return Ok(());
     }
@@ -133,13 +134,17 @@ enum Mode {
     SingleString,
     Template,
     Raw,
+    Regex,
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct Rules {
     single_string: bool,
     template: bool,
     backtick_raw: bool,
+    regex: bool,
+    cpp_raw: bool,
 }
 
 impl Rules {
@@ -149,14 +154,19 @@ impl Rules {
             Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "css" | "scss" | "php")
         );
         let template = matches!(extension, Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx"));
+        let regex = matches!(extension, Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx"));
+        let cpp_raw = matches!(extension, Some("c" | "h" | "cc" | "cpp" | "hpp"));
         Self {
             single_string: script,
             template,
             backtick_raw: extension == Some("go"),
+            regex,
+            cpp_raw,
         }
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
     let chars: Vec<char> = content.chars().collect();
     let mut stack: Vec<(char, usize)> = Vec::new();
@@ -195,13 +205,21 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
                     } else if rules.backtick_raw {
                         mode = Mode::Raw;
                     }
-                } else if matches!(current, 'r' | 'b') {
-                    if is_raw_string_start(&chars, index) {
-                        match raw_string_end(&chars, index) {
-                            Some(next) => index = next,
-                            None => return Err(unterminated_string(line)),
-                        }
+                } else if let Some(prefix) = raw_prefix_len(&chars, index) {
+                    match raw_string_end(&chars, index, prefix) {
+                        Some(next) => index = next,
+                        None => return Err(unterminated_string(line)),
                     }
+                } else if (current == 'b' || current == 'c') && chars.get(index + 1) == Some(&'"') {
+                    mode = Mode::String;
+                    index += 1;
+                } else if rules.cpp_raw && current == 'R' && chars.get(index + 1) == Some(&'"') {
+                    match cpp_raw_string_end(&chars, index) {
+                        Some(next) => index = next,
+                        None => return Err(unterminated_string(line)),
+                    }
+                } else if rules.regex && current == '/' && regex_allowed(&chars, index) {
+                    mode = Mode::Regex;
                 } else if matches!(current, '(' | '[' | '{') {
                     stack.push((current, line));
                 } else if matches!(current, ')' | ']' | '}') {
@@ -229,9 +247,12 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
             }
             Mode::String | Mode::SingleString | Mode::Template => {
                 if current == '\\' {
+                    if chars.get(index + 1) == Some(&'\n') {
+                        line += 1;
+                    }
                     index += 1;
                 } else if (mode == Mode::String && current == '"')
-                    || (mode == Mode::SingleString && current == '\'')
+                    || (mode == Mode::SingleString && matches!(current, '\'' | '\n'))
                     || (mode == Mode::Template && current == '`')
                 {
                     mode = Mode::Normal;
@@ -240,6 +261,15 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
             Mode::Raw => {
                 if current == '`' {
                     mode = Mode::Normal;
+                }
+            }
+            Mode::Regex => {
+                if current == '\\' {
+                    index += 1;
+                } else if current == '/' {
+                    mode = Mode::Normal;
+                } else if current == '\n' {
+                    return Err(unterminated_string(line));
                 }
             }
         }
@@ -251,7 +281,12 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
 fn check_closed(mode: Mode, stack: &mut Vec<(char, usize)>, line: usize) -> Result<(), ToolError> {
     if matches!(
         mode,
-        Mode::String | Mode::SingleString | Mode::Template | Mode::Raw | Mode::BlockComment
+        Mode::String
+            | Mode::SingleString
+            | Mode::Template
+            | Mode::Raw
+            | Mode::Regex
+            | Mode::BlockComment
     ) {
         return Err(unterminated_string(line));
     }
@@ -297,17 +332,24 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
     (chars.get(start + 2) == Some(&'\'')).then_some(start + 2)
 }
 
-fn is_raw_string_start(chars: &[char], start: usize) -> bool {
-    let mut cursor = start + 1;
-    while chars.get(cursor) == Some(&'#') {
-        cursor += 1;
+fn raw_prefix_len(chars: &[char], start: usize) -> Option<usize> {
+    match (chars.get(start), chars.get(start + 1)) {
+        (Some('r'), _) => Some(1),
+        (Some('b' | 'c'), Some('r')) => Some(2),
+        _ => None,
     }
-    chars.get(cursor) == Some(&'"')
+    .filter(|prefix| {
+        let mut cursor = start + prefix;
+        while chars.get(cursor) == Some(&'#') {
+            cursor += 1;
+        }
+        chars.get(cursor) == Some(&'"')
+    })
 }
 
-fn raw_string_end(chars: &[char], start: usize) -> Option<usize> {
+fn raw_string_end(chars: &[char], start: usize, prefix: usize) -> Option<usize> {
     let mut hashes = 0_usize;
-    let mut cursor = start + 1;
+    let mut cursor = start + prefix;
     while chars.get(cursor) == Some(&'#') {
         hashes += 1;
         cursor += 1;
@@ -331,6 +373,101 @@ fn raw_string_end(chars: &[char], start: usize) -> Option<usize> {
         cursor += 1;
     }
     None
+}
+
+fn cpp_raw_string_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut cursor = start + 2;
+    let delimiter_start = cursor;
+    while cursor < chars.len() && chars[cursor] != '(' {
+        if chars[cursor].is_whitespace() || chars[cursor] == '\\' || chars[cursor] == ')' {
+            return None;
+        }
+        cursor += 1;
+    }
+    if chars.get(cursor) != Some(&'(') {
+        return None;
+    }
+    let delimiter = &chars[delimiter_start..cursor];
+    cursor += 1;
+    while cursor < chars.len() {
+        if chars[cursor] == ')' {
+            let mut probe = cursor + 1;
+            let mut matched = true;
+            for expected in delimiter {
+                if chars.get(probe) != Some(expected) {
+                    matched = false;
+                    break;
+                }
+                probe += 1;
+            }
+            if matched && chars.get(probe) == Some(&'"') {
+                return Some(probe);
+            }
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn regex_allowed(chars: &[char], start: usize) -> bool {
+    let mut cursor = start;
+    while cursor > 0 {
+        cursor -= 1;
+        let character = chars[cursor];
+        if character.is_whitespace() {
+            continue;
+        }
+        if character.is_alphanumeric() || character == '_' || character == '$' {
+            let end = cursor + 1;
+            while cursor > 0
+                && (chars[cursor - 1].is_alphanumeric()
+                    || chars[cursor - 1] == '_'
+                    || chars[cursor - 1] == '$')
+            {
+                cursor -= 1;
+            }
+            let word: String = chars[cursor..end].iter().collect();
+            return matches!(
+                word.as_str(),
+                "return"
+                    | "case"
+                    | "typeof"
+                    | "instanceof"
+                    | "in"
+                    | "of"
+                    | "new"
+                    | "delete"
+                    | "void"
+                    | "throw"
+                    | "else"
+                    | "do"
+                    | "yield"
+                    | "await"
+            );
+        }
+        return matches!(
+            character,
+            '=' | '('
+                | '['
+                | '{'
+                | ','
+                | ':'
+                | ';'
+                | '!'
+                | '&'
+                | '|'
+                | '?'
+                | '+'
+                | '-'
+                | '*'
+                | '%'
+                | '<'
+                | '>'
+                | '~'
+                | '^'
+        );
+    }
+    true
 }
 
 #[cfg(test)]
@@ -395,6 +532,37 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn byte_strings_with_escaped_quotes_are_not_raw_strings() {
+        assert!(run("a.rs", "fn main() { let s = b\"\\\"\"; }").is_ok());
+        assert!(run("a.rs", "fn main() { let s = b\"{\\\"}\"; }").is_ok());
+        assert!(run("a.rs", "fn main() { let s = br#\"{ raw }\"#; }").is_ok());
+    }
+
+    #[test]
+    fn javascript_regex_literals_hide_their_brackets() {
+        assert!(run("a.js", "const re = /\\{/;").is_ok());
+        assert!(run("a.ts", "const re = /\\}/;").is_ok());
+        assert!(run("a.tsx", "const re = /[{}]/;").is_ok());
+    }
+
+    #[test]
+    fn an_apostrophe_in_jsx_or_php_text_is_not_a_string() {
+        assert!(run("a.tsx", "const x = <p>Don't</p>;\n").is_ok());
+        assert!(run("a.php", "<p>Don't</p>\n<?php echo 1; ?>").is_ok());
+    }
+
+    #[test]
+    fn cpp_raw_strings_hide_their_brackets() {
+        assert!(run("a.cpp", "auto s = R\"({ not code })\";").is_ok());
+        assert!(run("a.cpp", "auto s = R\"tag({ not code })tag\";").is_ok());
+    }
+
+    #[test]
+    fn a_json_file_with_a_byte_order_mark_is_accepted() {
+        assert!(run("a.json", "\u{feff}{\"a\":1}").is_ok());
     }
 
     #[test]

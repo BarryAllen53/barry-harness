@@ -12,6 +12,9 @@ The main changes in each version are listed below. For the latest download, visi
 - The assistant can ask one or more questions with single or multiple choices or a free-form answer. The card steps through the questions, supports Back and Skip, Select all for multiple choice, and the Next button becomes Send once every question is visited.
 - Pending questions and the last token usage are kept when a conversation is closed or the app is restarted.
 - The status bar and the Session and Activity panels show the provider's real usage: message counts, context limit, total, input, output, reasoning and cache tokens, usage percent, and the session's first and last activity.
+- Settings > Instructions has a context budget field, so compaction can start at a chosen token count instead of the automatic 80 percent of the model window.
+- A Compact context button in the context details, and an item in the File menu, summarize older messages whenever you ask.
+- Trio settings can let every assistant edit files and run commands, keep the per-role limits, or make every assistant read-only.
 
 ### Improved
 
@@ -24,6 +27,10 @@ The main changes in each version are listed below. For the latest download, visi
 - The conversation area's accessible name follows the generated title instead of staying "New chat".
 - The in-window shortcuts work without the native menu, and AltGr is left to the keyboard layout instead of being treated as a shortcut.
 - The standalone executable opens its bundled interface, and the default window fits smaller screens.
+- Independent delegate calls issued in one response now run at the same time instead of one after another.
+- Child agents use the model's real output and context limits, keep working when a reply reaches the output limit, and always return a diagnostic instead of an empty report.
+- Tool arguments that arrive with raw newlines, Windows paths, inner quotes or triple quotes are repaired before a tool runs.
+- File tools serialize writes per path, so parallel assistants cannot silently overwrite each other's changes.
 
 ### Fixed
 
@@ -35,6 +42,9 @@ The main changes in each version are listed below. For the latest download, visi
 - Background commands are shown in the approval card, are no longer stopped after two minutes, and report a failed start.
 - File tools match CRLF line endings, edit JSONC files, and accept quoted strings in script files.
 - Search results no longer hide skipped files, and dead MCP servers are restarted on the next sync.
+- The context meter keeps the last real usage instead of being cleared by a context-only frame, and providers that report usage only when a message stops are counted.
+- A delayed or dropped stream packet no longer holds back every later token and usage update for the rest of the turn.
+- Long sessions stay responsive: session commands run off the main thread, the store keeps one backup copy instead of writing the file twice, and usage is no longer saved after every model request.
 
 ## [0.4.0] - 2026-12-03
 

@@ -543,7 +543,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
         tools: known,
-        parallel_tool_calls: false,
+        parallel_tool_calls: true,
         vision_input: known,
         cache: CacheCapabilities {
             mode: CacheMode::AutomaticPrefixWithKey,

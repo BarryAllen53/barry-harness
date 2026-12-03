@@ -117,7 +117,11 @@ pub struct ReportedInput {
     pub payload_bytes: usize,
 }
 
-pub fn trigger_tokens(context_window: Option<u64>) -> u64 {
+pub fn trigger_tokens(context_window: Option<u64>, configured: Option<u32>) -> u64 {
+    if let Some(tokens) = configured.filter(|tokens| *tokens > 0) {
+        let tokens = u64::from(tokens);
+        return context_window.map_or(tokens, |window| tokens.min(window.saturating_mul(4) / 5));
+    }
     context_window.map_or(UNKNOWN_WINDOW_TRIGGER_TOKENS, |window| {
         window.saturating_mul(4) / 5
     })
@@ -142,6 +146,24 @@ pub fn estimated_tokens(payload_bytes: usize, reported: Option<ReportedInput>) -
     }
 }
 
+pub const OUTPUT_RESERVE_TOKENS: u32 = 1_024;
+
+pub fn available_output_tokens(
+    window: u64,
+    payload_bytes: usize,
+    reported: Option<ReportedInput>,
+    requested: u32,
+) -> u32 {
+    let input = estimated_tokens(payload_bytes, reported);
+    let available = window
+        .saturating_sub(input)
+        .saturating_sub(u64::from(OUTPUT_RESERVE_TOKENS));
+    u32::try_from(available)
+        .unwrap_or(u32::MAX)
+        .max(OUTPUT_RESERVE_TOKENS)
+        .min(requested)
+}
+
 pub fn summary_output_tokens(prefix_bytes: usize, model_max_output_tokens: u32) -> u32 {
     let share = u64::try_from(prefix_bytes / BYTES_PER_TOKEN).unwrap_or(u64::MAX)
         / SUMMARY_OUTPUT_SHARE_DIVISOR;
@@ -155,6 +177,13 @@ pub fn plan(messages: &[Message], trigger_tokens: u64, estimated_tokens: u64) ->
         || messages.len() <= KEEP_RECENT_MESSAGES
         || estimated_tokens < trigger_tokens
     {
+        return None;
+    }
+    forced_plan(messages)
+}
+
+pub fn forced_plan(messages: &[Message]) -> Option<Plan> {
+    if messages.len() <= KEEP_RECENT_MESSAGES {
         return None;
     }
     let earliest = messages.len().saturating_sub(KEEP_RECENT_MESSAGES);
@@ -178,7 +207,17 @@ pub fn prefix_digest(messages: &[Message], cut: usize) -> [u8; 32] {
         let _ = writeln!(shape, "{:?}", message.role);
         for block in &message.blocks {
             let _ = match block {
-                ContentBlock::Text(text) => writeln!(shape, "t {}", text.text),
+                ContentBlock::Text(text) => {
+                    if let Some(results) = crate::context_reduction::parse_text_results(&text.text)
+                    {
+                        for (id, ok, _) in results {
+                            let _ = writeln!(shape, "t-result {id} {ok}");
+                        }
+                        Ok(())
+                    } else {
+                        writeln!(shape, "t {}", text.text)
+                    }
+                }
                 ContentBlock::ToolUse(call) => writeln!(
                     shape,
                     "u {} {} {}",
@@ -282,16 +321,17 @@ pub fn project(plan: &Plan, summary: &str, messages: &mut Vec<Message>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::{
-        Plan, ReportedInput, UNKNOWN_WINDOW_TRIGGER_TOKENS, estimated_tokens,
-        failure_backoff_active, forget_summary, payload_bytes, plan, project, remember_failure,
-        summary_output_tokens, summary_timeout, trigger_tokens,
+        OUTPUT_RESERVE_TOKENS, Plan, ReportedInput, UNKNOWN_WINDOW_TRIGGER_TOKENS,
+        available_output_tokens, estimated_tokens, failure_backoff_active, forced_plan,
+        forget_summary, payload_bytes, plan, project, remember_failure, summary_output_tokens,
+        summary_timeout, trigger_tokens,
     };
     use bh_types::{ContentBlock, Message, Role, TextBlock};
 
     fn planned(messages: &[Message], window: Option<u64>) -> Option<Plan> {
         plan(
             messages,
-            trigger_tokens(window),
+            trigger_tokens(window, None),
             estimated_tokens(payload_bytes(messages, 0).unwrap(), None),
         )
     }
@@ -367,12 +407,27 @@ mod tests {
 
     #[test]
     fn the_trigger_is_four_fifths_of_the_known_window_and_a_fallback_only_without_one() {
-        assert_eq!(trigger_tokens(Some(100_000)), 80_000);
-        assert_eq!(trigger_tokens(Some(200_000)), 160_000);
-        assert_eq!(trigger_tokens(Some(1_000_000)), 800_000);
-        assert_eq!(trigger_tokens(Some(u64::MAX)), u64::MAX / 5);
-        assert_eq!(trigger_tokens(None), UNKNOWN_WINDOW_TRIGGER_TOKENS);
-        assert_eq!(trigger_tokens(Some(0)), 0);
+        assert_eq!(trigger_tokens(Some(100_000), None), 80_000);
+        assert_eq!(trigger_tokens(Some(200_000), None), 160_000);
+        assert_eq!(trigger_tokens(Some(1_000_000), None), 800_000);
+        assert_eq!(trigger_tokens(Some(u64::MAX), None), u64::MAX / 5);
+        assert_eq!(trigger_tokens(None, None), UNKNOWN_WINDOW_TRIGGER_TOKENS);
+        assert_eq!(trigger_tokens(Some(0), None), 0);
+        assert_eq!(trigger_tokens(Some(200_000), Some(60_000)), 60_000);
+        assert_eq!(trigger_tokens(None, Some(60_000)), 60_000);
+        assert_eq!(trigger_tokens(Some(200_000), Some(0)), 160_000);
+        assert_eq!(trigger_tokens(Some(50_000), Some(60_000)), 40_000);
+        assert_eq!(trigger_tokens(Some(200_000), Some(200_000)), 160_000);
+    }
+
+    #[test]
+    fn a_forced_plan_ignores_the_pressure_threshold() {
+        let mut messages = history();
+        assert!(planned(&messages, Some(10_000_000)).is_none());
+        let plan = forced_plan(&messages).unwrap();
+        assert_eq!(plan.cut, 10);
+        let summary = "## Decisions\nSome decisions were recorded.\n## Changes\nSome files were updated.\n## Open work\nFinish tests.\n## Evidence\nTests need rerunning.";
+        assert!(project(&plan, summary, &mut messages));
     }
 
     fn large_history() -> Vec<Message> {
@@ -427,10 +482,24 @@ mod tests {
             tokens: 1_000,
             payload_bytes: bytes,
         };
-        let trigger = trigger_tokens(Some(100_000));
+        let trigger = trigger_tokens(Some(100_000), None);
         assert!(plan(&messages, trigger, estimated_tokens(bytes, Some(heavy))).is_some());
         assert!(plan(&messages, trigger, estimated_tokens(bytes, Some(light))).is_none());
         assert!(plan(&messages, trigger, estimated_tokens(bytes, None)).is_none());
+    }
+
+    #[test]
+    fn the_output_budget_leaves_room_for_the_request_and_keeps_a_floor() {
+        assert_eq!(available_output_tokens(200_000, 0, None, 64_000), 64_000);
+        assert_eq!(
+            available_output_tokens(200_000, 300_000, None, 64_000),
+            64_000
+        );
+        assert_eq!(
+            available_output_tokens(200_000, 600_000, None, 64_000),
+            OUTPUT_RESERVE_TOKENS
+        );
+        assert_eq!(available_output_tokens(200_000, 600_000, None, 500), 500);
     }
 
     #[test]

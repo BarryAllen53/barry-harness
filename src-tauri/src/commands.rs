@@ -10,7 +10,7 @@ use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
-    ipc::{Attachment, ErrorEnvelope, StreamFrame, ToolDecision},
+    ipc::{Attachment, CompactOutcome, ErrorEnvelope, StreamFrame, ToolDecision},
 };
 use tauri::{Manager, Window, ipc::Channel};
 
@@ -31,7 +31,7 @@ const PROJECT_PATH_MAX: usize = 400;
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading or listing files through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir and glob. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. When making several changes to one file, use multi_edit.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading or listing files through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir and glob. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. Independent delegate calls issued in one response run at the same time; give each child one task instead of delegating one after another. When making several changes to one file, use multi_edit.";
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
@@ -581,7 +581,10 @@ pub async fn send_prompt(
         };
         let mut run_context =
             crate::run_context::RunContext::root(guard.correlation_id().to_owned());
-        run_context.context_limit = context_limit;
+        run_context.set_context_limit(context_limit);
+        run_context.compact_tokens = delegation_settings.compact_tokens;
+        run_context.tool_access =
+            bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);
         run_context.learning = learning.clone();
         if delegation_settings.trio.enabled
             && delegation_settings.trio.agents.enabled
@@ -618,9 +621,13 @@ pub async fn send_prompt(
                         &chosen.model,
                         &resolved.provider.capabilities(&chosen.model).efforts,
                     );
+                    let context_limit = state
+                        .catalog()
+                        .context_limit(&chosen.provider, &chosen.model);
                     Ok(crate::subagents::ResolvedChild {
                         provider: resolved.provider,
                         output_limit,
+                        context_limit,
                         efforts,
                         renew: renewal(app.clone(), resolved.signed_in),
                     })
@@ -682,6 +689,134 @@ pub async fn send_prompt(
         crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
     });
     Ok(())
+}
+
+fn manual_compaction_messages(
+    stored: &[bh_store::StoredMessage],
+    text_tools: bool,
+) -> Option<(Vec<bh_types::Message>, crate::context_compaction::Plan)> {
+    let mut messages = crate::session::messages_from(stored);
+    messages.push(bh_types::Message {
+        role: bh_types::Role::User,
+        blocks: vec![bh_types::ContentBlock::Text(bh_types::TextBlock {
+            text: "Continue.".to_owned(),
+        })],
+        origin: None,
+    });
+    crate::context_reduction::trim_history(&mut messages, text_tools);
+    messages.pop();
+    let plan = crate::context_compaction::forced_plan(&messages)?;
+    Some((messages, plan))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_lines)]
+pub async fn compact_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    session: String,
+) -> Result<CompactOutcome, ErrorEnvelope> {
+    if state
+        .conversations
+        .lock()
+        .get(&session)
+        .is_some_and(crate::session::Conversation::is_running)
+    {
+        return Err(busy());
+    }
+    let store = state.history().cloned().ok_or_else(|| {
+        errors::invalid_request(
+            "The session store is unavailable. Restart the app and check the session file.",
+            "session",
+        )
+    })?;
+    let stored = store.messages(&session).map_err(|error| {
+        errors::invalid_request(
+            &format!("The conversation could not be read: {error}"),
+            "session",
+        )
+    })?;
+    if stored.is_empty() {
+        return Ok(CompactOutcome {
+            compacted: false,
+            message: "There is no saved conversation to compact yet.".to_owned(),
+            bytes_before: None,
+            bytes_after: None,
+        });
+    }
+    let settings = state.settings();
+    let resolved = providers::resolve(&state, &settings, &session).await?;
+    let capabilities = resolved.provider.capabilities(&settings.model);
+    let Some((messages, plan)) = manual_compaction_messages(&stored, !capabilities.tools) else {
+        return Ok(CompactOutcome {
+            compacted: false,
+            message: "There is not enough compactable older conversation yet. Keep working and try again later.".to_owned(),
+            bytes_before: None,
+            bytes_after: None,
+        });
+    };
+    let max_output_tokens = state
+        .catalog()
+        .output_limit(&settings.provider, &settings.model)
+        .unwrap_or(capabilities.max_output_tokens);
+    let request = ProviderRequest {
+        model: settings.model.clone(),
+        system: SystemPrompt::default(),
+        messages,
+        tools: Vec::new(),
+        max_output_tokens,
+        reasoning: ReasoningConfig {
+            effort: Effort::None.clamp_to(&capabilities.efforts),
+            display: ReasoningDisplay::Summarized,
+        },
+        cache: bh_provider::CachePlan::default(),
+    };
+    let bytes_before = serde_json::to_string(&request.messages)
+        .ok()
+        .map(|text| text.len());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let renew = renewal(app, resolved.signed_in);
+    let correlation = format!("compact-{session}");
+    let summary = agent::summarize(
+        resolved.provider.as_ref(),
+        &request,
+        &plan,
+        &cancel,
+        &correlation,
+        None,
+        &renew,
+    )
+    .await;
+    let Some(summary) = summary else {
+        return Ok(CompactOutcome {
+            compacted: false,
+            message: "The context could not be compacted right now. Try again in a moment."
+                .to_owned(),
+            bytes_before,
+            bytes_after: None,
+        });
+    };
+    let digest = crate::context_compaction::prefix_digest(&request.messages, plan.cut);
+    let mut projected = request.messages.clone();
+    if !crate::context_compaction::project(&plan, &summary, &mut projected) {
+        return Ok(CompactOutcome {
+            compacted: false,
+            message: "The summary did not cover enough of the older conversation, so the history was left as it is.".to_owned(),
+            bytes_before,
+            bytes_after: None,
+        });
+    }
+    let bytes_after = serde_json::to_string(&projected)
+        .ok()
+        .map(|text| text.len());
+    crate::context_compaction::forget_failure(&session);
+    crate::context_compaction::remember_summary(&session, digest, plan.cut, &summary);
+    Ok(CompactOutcome {
+        compacted: true,
+        message: "Context compacted. Your next message will use the summary instead of the older messages.".to_owned(),
+        bytes_before,
+        bytes_after,
+    })
 }
 
 fn busy() -> ErrorEnvelope {
@@ -779,6 +914,59 @@ mod tests {
 
     use super::{PROJECT_NAME_MAX, TOOL_GUIDANCE, turn_system, turn_system_for};
     use crate::sessions::ProjectContext;
+
+    #[test]
+    fn a_manual_plan_survives_the_next_turn_trim() {
+        use bh_types::{
+            ContentBlock, JsonText, Message, Role, TextBlock, ToolCallId, ToolUseBlock,
+        };
+        let mut stored = Vec::new();
+        for index in 0..200 {
+            stored.push(bh_store::StoredMessage {
+                role: "assistant".to_owned(),
+                text: String::new(),
+                blocks: Some(vec![ContentBlock::ToolUse(ToolUseBlock {
+                    call_id: ToolCallId::new(format!("call-{index}")),
+                    name: "read_file".to_owned(),
+                    arguments: JsonText::new(r#"{"path":"a.txt"}"#.to_owned()).unwrap(),
+                    provider_item_id: None,
+                })]),
+            });
+            stored.push(bh_store::StoredMessage {
+                role: "user".to_owned(),
+                text: String::new(),
+                blocks: Some(vec![ContentBlock::Text(TextBlock {
+                    text: crate::tool_text::result_text(&[(
+                        format!("call-{index}"),
+                        true,
+                        "line\n".repeat(500),
+                    )]),
+                })]),
+            });
+        }
+        let (messages, plan) =
+            super::manual_compaction_messages(&stored, true).expect("a manual plan");
+        let digest = crate::context_compaction::prefix_digest(&messages, plan.cut);
+        let mut next = messages.clone();
+        next.push(Message {
+            role: Role::User,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: "next".to_owned(),
+            })],
+            origin: None,
+        });
+        crate::context_reduction::trim_history(&mut next, true);
+        assert_eq!(
+            crate::context_compaction::prefix_digest(&next, plan.cut),
+            digest
+        );
+        let next_plan =
+            crate::context_compaction::prefix_plan(&next, plan.cut).expect("the prefix survives");
+        let summary = "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.";
+        assert!(crate::context_compaction::project(
+            &next_plan, summary, &mut next
+        ));
+    }
 
     fn open() -> ProjectContext {
         ProjectContext::Open(ProjectEntry {

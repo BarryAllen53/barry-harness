@@ -34,25 +34,65 @@ impl AgentRole {
     }
 
     pub fn permits_tool(self, name: &str) -> bool {
-        let read_only = matches!(
-            name,
-            "read_file"
-                | "list_dir"
-                | "glob"
-                | "grep"
-                | "skill"
-                | "git_status"
-                | "git_diff"
-                | "git_log"
-                | "project_check"
-        );
-        read_only
-            || (matches!(self, Self::Implementer | Self::Tester)
-                && matches!(
-                    name,
-                    "write_file" | "edit_file" | "multi_edit" | "run_shell"
-                ))
+        permits_read_tool(name)
+            || (matches!(self, Self::Implementer | Self::Tester) && permits_write_tool(name))
     }
+
+    pub fn permits_tool_with(self, name: &str, access: ToolAccess) -> bool {
+        match access {
+            ToolAccess::Role => self.permits_tool(name),
+            ToolAccess::ReadOnly => permits_read_tool(name),
+            ToolAccess::Write => permits_read_tool(name) || permits_write_tool(name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolAccess {
+    #[default]
+    Role,
+    Write,
+    ReadOnly,
+}
+
+impl ToolAccess {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "write" => Self::Write,
+            "read_only" => Self::ReadOnly,
+            _ => Self::Role,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Write => "write",
+            Self::ReadOnly => "read_only",
+        }
+    }
+}
+
+fn permits_read_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "glob"
+            | "grep"
+            | "skill"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "project_check"
+    )
+}
+
+fn permits_write_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "write_file" | "edit_file" | "multi_edit" | "run_shell"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

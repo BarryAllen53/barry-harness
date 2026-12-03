@@ -1,5 +1,6 @@
-pub const APP_COMMANDS: [&str; 56] = [
+pub const APP_COMMANDS: [&str; 57] = [
     "send_prompt",
+    "compact_session",
     "close_guard_ready",
     "finish_close",
     "cancel_turn",

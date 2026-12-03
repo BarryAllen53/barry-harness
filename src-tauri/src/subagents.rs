@@ -13,7 +13,7 @@ pub struct RunSink<'a> {
 impl FrameSink for RunSink<'_> {
     fn send(&self, mut frame: StreamFrame) -> Result<(), String> {
         if let StreamFrame::Usage(usage) = &mut frame {
-            if let Some(tokens) = self.context.context_limit {
+            if let Some(tokens) = self.context.context_limit() {
                 usage.context = Some(bh_types::ipc::ContextLimit {
                     tokens: Some(tokens),
                     source: bh_types::ipc::LimitSource::Provider,

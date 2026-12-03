@@ -28,7 +28,7 @@ const UNSAVED_UNSTARTED_CALL: &str =
 const TURN_ENDED_UNSTARTED_CALL: &str =
     "The turn ended before this tool call could run, so it was not executed.";
 const EMPTY_RESPONSE: &str = "Barry did not send an answer. Press Try again.";
-const MAX_PARALLEL_READS: usize = 8;
+const MAX_PARALLEL_CALLS: usize = 8;
 
 pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
 
@@ -86,12 +86,6 @@ impl AgentStore {
         self.store.extend_last_message(&self.session, role, blocks)
     }
 
-    pub fn save_usage(&self, usage: bh_types::ipc::RequestUsage) {
-        if let Err(error) = self.store.save_usage(&self.session, usage) {
-            tracing::warn!(%error, "the last usage could not be saved");
-        }
-    }
-
     pub fn set_question(&self, call_id: &str, questions: &[QuestionPrompt]) {
         let pending = bh_store::PendingQuestion {
             call_id: call_id.to_owned(),
@@ -137,6 +131,12 @@ impl Agent<'_> {
     fn conversation_scope(&self) -> &str {
         self.run.map_or(self.session, |run| run.id.as_str())
     }
+
+    fn compaction_scope(&self) -> &str {
+        self.run
+            .filter(|run| run.role.is_some())
+            .map_or(self.session, |run| run.id.as_str())
+    }
 }
 
 struct ScopeGuard(String);
@@ -147,12 +147,13 @@ impl Drop for ScopeGuard {
     }
 }
 
-fn reads_in_parallel(name: &str) -> bool {
-    bh_tools::is_read_only(name)
-        && !matches!(
-            name,
-            "project_check" | "todo_write" | "task_output" | "task_stop" | "question"
-        )
+fn runs_in_parallel(name: &str) -> bool {
+    name == "delegate"
+        || (bh_tools::is_read_only(name)
+            && !matches!(
+                name,
+                "project_check" | "todo_write" | "task_output" | "task_stop" | "question"
+            ))
 }
 
 fn call_groups<'a>(
@@ -160,13 +161,13 @@ fn call_groups<'a>(
     malformed: &[ToolCallId],
 ) -> Vec<&'a [(u32, ToolUseBlock)]> {
     let parallel =
-        |call: &ToolUseBlock| reads_in_parallel(&call.name) && !malformed.contains(&call.call_id);
+        |call: &ToolUseBlock| runs_in_parallel(&call.name) && !malformed.contains(&call.call_id);
     let mut groups = Vec::new();
     let mut rest = uses;
     while let Some((_, first)) = rest.first() {
         let span = if parallel(first) {
             rest.iter()
-                .take(MAX_PARALLEL_READS)
+                .take(MAX_PARALLEL_CALLS)
                 .take_while(|(_, call)| parallel(call))
                 .count()
         } else {
@@ -198,15 +199,18 @@ pub async fn run(
     renew: &Renew,
 ) -> AgentRun {
     let mut request = request;
-    if let Some(role) = agent.run.and_then(|run| run.role) {
-        request.tools.retain(|tool| role.permits_tool(&tool.name));
-        request.max_output_tokens = request.max_output_tokens.min(8192);
+    if let Some(run) = agent.run
+        && let Some(role) = run.role
+    {
+        request
+            .tools
+            .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
     let mut retried_empty = false;
     let mut reported_input = None;
-    let mut compacted = crate::context_compaction::cached_summary(agent.session)
+    let mut compacted = crate::context_compaction::cached_summary(agent.compaction_scope())
         .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
     loop {
         if let Some(run) = agent.run {
@@ -251,6 +255,23 @@ pub async fn run(
             &iteration.messages,
             request_overhead_bytes(&iteration),
         );
+        if let Some(payload_bytes) = sent_bytes {
+            let capabilities = provider.capabilities(&iteration.model);
+            let window = agent
+                .run
+                .and_then(|run| run.context_limit().map(u64::from))
+                .into_iter()
+                .chain(capabilities.context_window)
+                .min();
+            if let Some(window) = window {
+                iteration.max_output_tokens = crate::context_compaction::available_output_tokens(
+                    window,
+                    payload_bytes,
+                    reported_input,
+                    iteration.max_output_tokens,
+                );
+            }
+        }
         let outcome = turn::drive(
             provider,
             iteration,
@@ -270,11 +291,6 @@ pub async fn run(
             });
         }
         apply_text_tools(agent, &mut outcome, sink);
-        if let (Some(store), Some(run)) = (agent.store, agent.run)
-            && let Some(usage) = run.last_usage()
-        {
-            store.save_usage(usage);
-        }
         match outcome.close {
             CloseReason::Cancelled | CloseReason::Failed { .. } if is_blank(&outcome.blocks) => {
                 return AgentRun {
@@ -417,7 +433,7 @@ pub async fn run(
     }
 }
 
-struct CompactionSink<'a>(Option<&'a crate::run_context::RunContext>);
+pub(crate) struct CompactionSink<'a>(pub(crate) Option<&'a crate::run_context::RunContext>);
 
 impl FrameSink for CompactionSink<'_> {
     fn send(&self, frame: StreamFrame) -> Result<(), String> {
@@ -441,10 +457,11 @@ async fn compact_if_needed(
     let trigger = crate::context_compaction::trigger_tokens(
         agent
             .run
-            .and_then(|run| run.context_limit.map(u64::from))
+            .and_then(|run| run.context_limit().map(u64::from))
             .into_iter()
             .chain(capabilities.context_window)
             .min(),
+        agent.run.and_then(|run| run.compact_tokens),
     );
     let overhead = request_overhead_bytes(request);
     if let Some((known, cut, summary)) = cache {
@@ -480,7 +497,8 @@ async fn compact_if_needed(
     else {
         return;
     };
-    if crate::context_compaction::failure_backoff_active(agent.session, payload_bytes) {
+    let scope = agent.compaction_scope();
+    if crate::context_compaction::failure_backoff_active(scope, payload_bytes) {
         return;
     }
     let digest = crate::context_compaction::prefix_digest(&request.messages, plan.cut);
@@ -491,6 +509,61 @@ async fn compact_if_needed(
     if let Some(run) = agent.run {
         run.note_iteration();
     }
+    let summary = summarize(
+        provider,
+        request,
+        &plan,
+        &agent.cancel,
+        agent.correlation,
+        agent.run,
+        renew,
+    )
+    .await;
+    if let Some(summary) = &summary
+        && crate::context_compaction::project(&plan, summary, &mut request.messages)
+    {
+        crate::context_reduction::retire_stubs(&mut request.messages, agent.text_tools);
+        bh_tools::forget_scope(agent.conversation_scope());
+        let bytes_after = serde_json::to_string(&request.messages).map_or(0, |value| value.len());
+        if bytes_after.saturating_mul(10) > bytes_before.saturating_mul(9) {
+            tracing::warn!(
+                correlation_id = agent.correlation,
+                "context compaction did not shrink the request; it will not be tried again this turn"
+            );
+            crate::context_compaction::remember_failure(scope, payload_bytes);
+            *cache = Some((digest, plan.cut, None));
+            return;
+        }
+        crate::context_compaction::forget_failure(scope);
+        tracing::info!(
+            correlation_id = agent.correlation,
+            "older context compacted; stored history preserved"
+        );
+        crate::context_compaction::remember_summary(scope, digest, plan.cut, summary);
+        *cache = Some((digest, plan.cut, Some(summary.clone())));
+        return;
+    }
+    tracing::warn!(
+        correlation_id = agent.correlation,
+        "context compaction failed; using the original history"
+    );
+    if !agent.cancel.is_cancelled() {
+        crate::context_compaction::remember_failure(scope, payload_bytes);
+    }
+    *cache = Some((digest, plan.cut, None));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn summarize(
+    provider: &dyn Provider,
+    request: &ProviderRequest,
+    plan: &crate::context_compaction::Plan,
+    cancel: &CancellationToken,
+    correlation: &str,
+    run: Option<&crate::run_context::RunContext>,
+    renew: &Renew,
+) -> Option<String> {
+    let capabilities = provider.capabilities(&request.model);
     let mut summary_request = request.clone();
     summary_request.system = bh_types::SystemPrompt {
         segments: vec![bh_types::SystemSegment {
@@ -515,14 +588,14 @@ async fn compact_if_needed(
                 capabilities.max_output_tokens,
             ));
     summary_request.reasoning.effort = bh_types::Effort::None.clamp_to(&capabilities.efforts);
-    let summary = tokio::time::timeout(
+    tokio::time::timeout(
         crate::context_compaction::summary_timeout(plan.prefix.len()),
         turn::drive(
             provider,
             summary_request,
-            agent.cancel.clone(),
-            agent.correlation,
-            &CompactionSink(agent.run),
+            cancel.clone(),
+            correlation,
+            &CompactionSink(run),
             async || renew().await,
         ),
     )
@@ -548,39 +621,7 @@ async fn compact_if_needed(
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
-    });
-    if let Some(summary) = &summary
-        && crate::context_compaction::project(&plan, summary, &mut request.messages)
-    {
-        crate::context_reduction::retire_stubs(&mut request.messages, agent.text_tools);
-        bh_tools::forget_scope(agent.conversation_scope());
-        let bytes_after = serde_json::to_string(&request.messages).map_or(0, |value| value.len());
-        if bytes_after.saturating_mul(10) > bytes_before.saturating_mul(9) {
-            tracing::warn!(
-                correlation_id = agent.correlation,
-                "context compaction did not shrink the request; it will not be tried again this turn"
-            );
-            crate::context_compaction::remember_failure(agent.session, payload_bytes);
-            *cache = Some((digest, plan.cut, None));
-            return;
-        }
-        crate::context_compaction::forget_failure(agent.session);
-        tracing::info!(
-            correlation_id = agent.correlation,
-            "older context compacted; stored history preserved"
-        );
-        crate::context_compaction::remember_summary(agent.session, digest, plan.cut, summary);
-        *cache = Some((digest, plan.cut, Some(summary.clone())));
-        return;
-    }
-    tracing::warn!(
-        correlation_id = agent.correlation,
-        "context compaction failed; using the original history"
-    );
-    if !agent.cancel.is_cancelled() {
-        crate::context_compaction::remember_failure(agent.session, payload_bytes);
-    }
-    *cache = Some((digest, plan.cut, None));
+    })
 }
 
 fn request_overhead_bytes(request: &ProviderRequest) -> usize {
@@ -643,11 +684,10 @@ async fn execute_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
-    if agent
-        .run
-        .and_then(|run| run.role)
-        .is_some_and(|role| !role.permits_tool(&call.name))
-    {
+    if agent.run.is_some_and(|run| {
+        run.role
+            .is_some_and(|role| !role.permits_tool_with(&call.name, run.tool_access))
+    }) {
         let message = "This tool is not available to this agent role.";
         if !emit(
             sink,
@@ -1197,7 +1237,7 @@ fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl 
         return;
     }
     let mut rewritten = Vec::new();
-    let calls = take_text_calls(&mut outcome.blocks, &mut outcome.malformed, &mut rewritten);
+    let calls = take_text_calls(&mut outcome.blocks, &mut rewritten);
     for (index, text) in rewritten {
         let _ = emit(
             sink,
@@ -1275,7 +1315,6 @@ fn flatten_text_calls(messages: &mut [Message]) {
 
 fn take_text_calls(
     blocks: &mut [ContentBlock],
-    malformed: &mut Vec<ToolCallId>,
     rewritten: &mut Vec<(u32, String)>,
 ) -> Vec<ToolUseBlock> {
     let mut calls = Vec::new();
@@ -1297,20 +1336,6 @@ fn take_text_calls(
             calls.push(ToolUseBlock {
                 call_id: ToolCallId::new(format!("text-{next}")),
                 name: call.name,
-                arguments,
-                provider_item_id: None,
-            });
-        }
-        for _ in parsed.malformed {
-            next = next.saturating_add(1);
-            let Ok(arguments) = JsonText::new("{}".to_owned()) else {
-                continue;
-            };
-            let call_id = ToolCallId::new(format!("text-{next}"));
-            malformed.push(call_id.clone());
-            calls.push(ToolUseBlock {
-                call_id,
-                name: "invalid_json".to_owned(),
                 arguments,
                 provider_item_id: None,
             });
@@ -1798,14 +1823,21 @@ fn recorded_learning(record: &bh_router::LearningRecord) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use bh_provider::{
         CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError, ProviderEvent,
         ProviderRequest, ProviderStream, ReasoningConfig, ReasoningDisplay,
     };
     use bh_types::{
-        ContentBlock, Effort, ProviderKind, SystemPrompt, TextBlock, ToolCallId, ToolUseBlock,
+        ContentBlock, Effort, ProviderKind, StopReason, SystemPrompt, TextBlock, ToolCallId,
+        ToolUseBlock, Usage,
         ipc::{CloseReason, CompletedBlock, StreamFrame, UiEvent},
     };
     use futures_util::{StreamExt, future::BoxFuture};
@@ -1855,6 +1887,65 @@ mod tests {
             let index = self.calls.fetch_add(1, Ordering::SeqCst);
             let events = (self.script)(index);
             Box::pin(async move { Ok(futures_util::stream::iter(events).boxed()) })
+        }
+    }
+
+    struct BarrierChild {
+        barrier: Arc<tokio::sync::Barrier>,
+    }
+
+    impl Provider for BarrierChild {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Anthropic
+        }
+
+        fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+            ProviderCapabilities {
+                context_window: Some(200_000),
+                max_output_tokens: 8_000,
+                efforts: Vec::new(),
+                reasoning_display: Vec::new(),
+                tools: true,
+                parallel_tool_calls: true,
+                vision_input: false,
+                cache: CacheCapabilities {
+                    mode: CacheMode::ExplicitBreakpoints,
+                    max_breakpoints: 0,
+                    min_prefix_tokens: 0,
+                    ttls: Vec::new(),
+                    lookback_blocks: 0,
+                },
+                streaming_tool_args: false,
+            }
+        }
+
+        fn stream(
+            &self,
+            _request: ProviderRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+            let barrier = Arc::clone(&self.barrier);
+            Box::pin(async move {
+                tokio::time::timeout(Duration::from_secs(2), barrier.wait())
+                    .await
+                    .map_err(|_| ProviderError::Transport {
+                        message: "the two children did not run at the same time".to_owned(),
+                    })?;
+                Ok(futures_util::stream::iter(vec![
+                    Ok(ProviderEvent::BlockDone {
+                        index: 0,
+                        block: ContentBlock::Text(TextBlock {
+                            text: "child report".to_owned(),
+                        }),
+                    }),
+                    Ok(ProviderEvent::MessageStop {
+                        stop_reason: StopReason::EndTurn,
+                        raw_stop: None,
+                        usage: Usage::default(),
+                    }),
+                ])
+                .boxed())
+            })
         }
     }
 
@@ -2114,6 +2205,104 @@ mod tests {
             serde_json::to_string(&second.messages).unwrap()
         );
         crate::context_compaction::forget_summary(agent.session);
+    }
+
+    #[tokio::test]
+    async fn a_root_compaction_summary_is_reused_by_the_next_turn() {
+        use bh_types::{Message, Role};
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|_| {
+                vec![
+                    Ok(text_event(
+                        0,
+                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                    )),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ]
+            }),
+        };
+        let approvals = Approvals::default();
+        let cancel = CancellationToken::new();
+        let first_context = crate::run_context::RunContext::root("turn-1".to_owned());
+        let first = Agent {
+            session: "compaction-scope-test",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: cancel.clone(),
+            correlation: "turn-1",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&first_context),
+        };
+        let mut original = request();
+        for index in 0..30 {
+            original.messages.push(Message {
+                role: if index % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: if index % 2 == 0 {
+                        format!("Requirement {index}")
+                    } else {
+                        "large output ".repeat(3500)
+                    },
+                })],
+            });
+        }
+        let mut first_request = original.clone();
+        let mut cache = None;
+        super::compact_if_needed(
+            &provider,
+            &mut first_request,
+            &first,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let cached = crate::context_compaction::cached_summary("compaction-scope-test")
+            .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
+        assert!(cached.is_some(), "the summary is stored under the session");
+        let second_context = crate::run_context::RunContext::root("turn-2".to_owned());
+        let second = Agent {
+            session: "compaction-scope-test",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel,
+            correlation: "turn-2",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&second_context),
+        };
+        let mut second_request = original.clone();
+        let mut cache = cached;
+        super::compact_if_needed(
+            &provider,
+            &mut second_request,
+            &second,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(second_request.messages.len() < original.messages.len());
+        crate::context_compaction::forget_summary("compaction-scope-test");
     }
 
     #[tokio::test]
@@ -3450,11 +3639,13 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_reads_form_one_group_and_everything_else_stays_alone() {
+    fn consecutive_reads_and_delegations_form_one_group_and_everything_else_stays_alone() {
         let uses: Vec<_> = [
             "read_file",
             "grep",
             "write_file",
+            "delegate",
+            "delegate",
             "read_file",
             "glob",
             "project_check",
@@ -3470,13 +3661,13 @@ mod tests {
             .iter()
             .map(|group| group.len())
             .collect();
-        assert_eq!(sizes, [2, 1, 2, 1, 1, 1, 1]);
+        assert_eq!(sizes, [2, 1, 4, 1, 1, 1, 1]);
         let flattened: Vec<u32> = super::call_groups(&uses, &[])
             .into_iter()
             .flatten()
             .map(|(index, _)| *index)
             .collect();
-        assert_eq!(flattened, (0..9).collect::<Vec<_>>());
+        assert_eq!(flattened, (0..11).collect::<Vec<_>>());
     }
 
     #[test]
@@ -3602,6 +3793,85 @@ mod tests {
         assert_eq!(order[..3], ["call:call-0", "call:call-1", "call:call-2"]);
         assert!(order[3..].iter().all(|entry| entry.starts_with("result:")));
         assert_eq!(order.len(), 6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_delegations_in_one_response_run_at_the_same_time() {
+        let root = scratch();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let resolve: crate::subagents::RoleResolver = {
+            let barrier = Arc::clone(&barrier);
+            Arc::new(move |_, _| {
+                let provider = Arc::new(BarrierChild {
+                    barrier: Arc::clone(&barrier),
+                });
+                Box::pin(async move {
+                    Ok(crate::subagents::ResolvedChild {
+                        provider,
+                        renew: Box::new(|| Box::pin(async { None })),
+                        output_limit: 8_000,
+                        context_limit: Some(200_000),
+                        efforts: Vec::new(),
+                    })
+                })
+            })
+        };
+        let mut context = crate::run_context::RunContext::root("parallel-delegates".to_owned());
+        context.delegates = Some(Arc::new(crate::subagents::Runtime {
+            settings: bh_config::Settings::default(),
+            resolve,
+            learning: None,
+        }));
+        let tasks = Arc::new(crate::tasks::Registry::default());
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                if index == 0 {
+                    vec![
+                        Ok(tool_event(
+                            0,
+                            "delegate",
+                            r#"{"role":"researcher","task":"one"}"#,
+                        )),
+                        Ok(tool_event(
+                            1,
+                            "delegate",
+                            r#"{"role":"architect","task":"two"}"#,
+                        )),
+                        Ok(stop(StopReason::ToolUse)),
+                    ]
+                } else {
+                    vec![Ok(text_event(0, "done")), Ok(stop(StopReason::EndTurn))]
+                }
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "parallel-delegates",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: Some(tasks),
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let recording = Recording::new();
+        let run = run(&provider, request(), &agent, &recording, &renew()).await;
+        let answers = result_ids_and_texts(&run);
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        assert!(
+            answers
+                .iter()
+                .all(|(_, text)| text.contains("child report")),
+            "{answers:?}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -257,12 +257,19 @@ impl Store {
             .map_err(|error| StoreError::Query(error.to_string()))?;
         let temporary = beside(&self.path, ".tmp");
         std::fs::write(&temporary, text).map_err(|error| StoreError::Query(error.to_string()))?;
+        let backup = beside(&self.path, ".bak");
         if self.path.exists() {
-            std::fs::copy(&self.path, beside(&self.path, ".bak"))
+            if backup.exists() {
+                std::fs::remove_file(&backup)
+                    .map_err(|error| StoreError::Query(error.to_string()))?;
+            }
+            std::fs::rename(&self.path, &backup)
                 .map_err(|error| StoreError::Query(error.to_string()))?;
         }
-        std::fs::rename(&temporary, &self.path)
-            .map_err(|error| StoreError::Query(error.to_string()))
+        std::fs::rename(&temporary, &self.path).map_err(|error| {
+            let _ = std::fs::rename(&backup, &self.path);
+            StoreError::Query(error.to_string())
+        })
     }
 
     fn commit(&self, data: &mut Data, previous: Data) -> Result<(), StoreError> {
@@ -415,17 +422,6 @@ impl Store {
         };
         entry.change = change;
         entry.pending_question = question;
-        self.commit(&mut data, previous)
-    }
-
-    pub fn save_usage(&self, session: &str, usage: RequestUsage) -> Result<(), StoreError> {
-        let mut data = self.lock();
-        data.ensure_writable()?;
-        let previous = data.clone();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
-            return Ok(());
-        };
-        entry.usage = Some(usage);
         self.commit(&mut data, previous)
     }
 
@@ -1266,7 +1262,6 @@ mod tests {
             }),
             context: None,
         };
-        store.save_usage("s-meter", usage.clone()).unwrap();
         store
             .set_meter(
                 "s-meter",

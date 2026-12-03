@@ -12,7 +12,7 @@ mod usage;
 
 pub use error::{ErrorCode, UserAction};
 pub use ids::ToolCallId;
-pub use json_text::{InvalidJson, JsonText};
+pub use json_text::{InvalidJson, JsonText, repaired_tool_arguments};
 pub use mcp::{
     DEFAULT_TIMEOUT_MS, MAX_MCP_SERVERS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, McpServerSpec,
     McpTransport, McpVar, is_server_id, sanitized_mcp_servers,

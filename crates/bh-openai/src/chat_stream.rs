@@ -405,8 +405,8 @@ pub(crate) fn tool_arguments(
     } else {
         arguments
     };
-    if serde_json::from_str::<Value>(&arguments).is_ok_and(|value| value.is_object()) {
-        return JsonText::new(arguments.clone()).map_err(|_| malformed(call_id, arguments));
+    if let Some(repaired) = bh_types::repaired_tool_arguments(&arguments) {
+        return JsonText::new(repaired).map_err(|_| malformed(call_id, arguments));
     }
     Err(malformed(call_id, arguments))
 }

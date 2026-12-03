@@ -34,6 +34,10 @@ pub(super) enum Mode {
         name: &'static str,
         arguments: &'static str,
     },
+    MaxTokens {
+        text: &'static str,
+        always: bool,
+    },
 }
 
 pub(super) struct Answering {
@@ -109,7 +113,24 @@ impl Provider for Answering {
                     .boxed())
                 });
             }
-            Mode::Answer | Mode::Call { .. } => {}
+            Mode::MaxTokens { text, always } if *always || iteration == 0 => {
+                let mut events = Vec::new();
+                if !text.is_empty() {
+                    events.push(Ok(ProviderEvent::BlockDone {
+                        index: 0,
+                        block: ContentBlock::Text(TextBlock {
+                            text: (*text).to_owned(),
+                        }),
+                    }));
+                }
+                events.push(Ok(ProviderEvent::MessageStop {
+                    stop_reason: StopReason::MaxTokens,
+                    raw_stop: None,
+                    usage: Usage::default(),
+                }));
+                return Box::pin(async move { Ok(futures_util::stream::iter(events).boxed()) });
+            }
+            Mode::Answer | Mode::Call { .. } | Mode::MaxTokens { .. } => {}
         }
         Box::pin(async {
             Ok(futures_util::stream::iter(vec![
@@ -167,6 +188,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
+                    context_limit: Some(200_000),
                     efforts: Vec::new(),
                 })
             })
@@ -248,7 +270,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
                 .iter()
                 .all(|tool| bh_router::AgentRole::Reviewer.permits_tool(&tool.name))
         );
-        assert_eq!(request.max_output_tokens, 8192);
+        assert_eq!(request.max_output_tokens, 16_000);
     }
     assert_eq!(tasks.list("session-models").len(), 2);
     std::fs::remove_dir_all(root).unwrap();
@@ -268,6 +290,7 @@ async fn a_started_event_with_the_bounded_task_precedes_the_first_child_frame() 
                 provider,
                 renew: Box::new(|| Box::pin(async { None })),
                 output_limit: 16_000,
+                context_limit: Some(200_000),
                 efforts: Vec::new(),
             })
         })
@@ -486,6 +509,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
+                    context_limit: Some(200_000),
                     efforts: Vec::new(),
                 })
             })

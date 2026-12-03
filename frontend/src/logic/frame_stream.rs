@@ -22,7 +22,7 @@ impl FrameStream {
     pub fn accept(&mut self, index: u64, packet: Packet<StreamFrame>) -> StreamStep {
         let delivery = self.order.accept(index, packet);
         let mut step = self.deliver(delivery);
-        step.wait_for_gap = self.order.end_is_waiting();
+        step.wait_for_gap = self.order.has_gap();
         step
     }
 
@@ -32,11 +32,10 @@ impl FrameStream {
     }
 
     pub fn gap_expired(&mut self) -> StreamStep {
-        if !self.order.end_is_waiting() {
-            return StreamStep::default();
-        }
-        let delivery = self.order.flush_past_gaps();
-        self.deliver(delivery)
+        let delivery = self.order.skip_gap();
+        let mut step = self.deliver(delivery);
+        step.wait_for_gap = self.order.has_gap();
+        step
     }
 
     fn deliver(&mut self, delivery: Delivery<StreamFrame>) -> StreamStep {

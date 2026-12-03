@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use bh_types::{ErrorCode, ToolOrigin, ToolSpec};
@@ -30,6 +30,7 @@ mod write;
 type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;
 
 static READS: OnceLock<ReadMap> = OnceLock::new();
+static FILE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
 pub struct ToolContext<'a> {
     pub session: &'a str,
@@ -68,30 +69,40 @@ fn reads() -> &'static Mutex<HashMap<(String, PathBuf), [u8; 32]>> {
     READS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn note_read(session: &str, path: &Path, content: &str) {
-    note_digest(session, path, content_digest(content));
+pub fn note_read(scope: &str, path: &Path, content: &str) {
+    note_digest(scope, path, content_digest(content));
 }
 
-pub(crate) fn note_digest(session: &str, path: &Path, digest: [u8; 32]) {
+pub(crate) fn note_digest(scope: &str, path: &Path, digest: [u8; 32]) {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert((session.to_owned(), path.to_path_buf()), digest);
+        .insert((scope.to_owned(), path.to_path_buf()), digest);
 }
 
-pub(crate) fn was_read(session: &str, path: &Path, content: &str) -> bool {
+pub(crate) fn was_read(scope: &str, path: &Path, content: &str) -> bool {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&(session.to_owned(), path.to_path_buf()))
+        .get(&(scope.to_owned(), path.to_path_buf()))
         .is_some_and(|known| *known == content_digest(content))
 }
 
-pub fn reset_session(session: &str) {
+pub(crate) fn file_lock(path: &Path) -> Arc<Mutex<()>> {
+    FILE_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+pub fn reset_session(scope: &str) {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(known, _), _| known != session);
+        .retain(|(known, _), _| known != scope);
 }
 
 pub fn content_digest(content: &str) -> [u8; 32] {
@@ -813,6 +824,36 @@ mod tests {
         .await;
         assert!(outcome.is_error);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn two_concurrent_writers_cannot_overwrite_each_other_silently() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let mut first = context(&root);
+        first.scope = "child-one";
+        let mut second = context(&root);
+        second.scope = "child-two";
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &first).await;
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &second).await;
+        let (left, right) = tokio::join!(
+            execute("write_file", r#"{"path":"a.txt","content":"left"}"#, &first),
+            execute(
+                "write_file",
+                r#"{"path":"a.txt","content":"right"}"#,
+                &second
+            )
+        );
+        let succeeded = [&left, &right]
+            .iter()
+            .filter(|outcome| !outcome.is_error)
+            .count();
+        assert_eq!(succeeded, 1, "{} / {}", left.content, right.content);
+        assert!(
+            left.content.contains("changed since it was read")
+                || right.content.contains("changed since it was read")
+        );
         clean(&root);
     }
 

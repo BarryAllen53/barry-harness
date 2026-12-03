@@ -26,15 +26,29 @@ pub type RoleResolver = Arc<
 >;
 
 const TASK_PREVIEW_CHARS: usize = 300;
+const MAX_REPORT_CONTINUATIONS: usize = 2;
+const CONTINUATION_PROMPT: &str = "Your previous response ended at the output limit before a final report. Continue from where you stopped. Do not repeat work that is already done. Finish with a concise final report naming changed files, findings and test evidence.";
 const INTERNAL_CHILD_FAILURE: &str = "The child agent stopped with an internal error.";
 
+fn close_label(close: &CloseReason) -> String {
+    match close {
+        CloseReason::Completed { stop_reason } => format!("stop reason {stop_reason:?}"),
+        CloseReason::Cancelled => "cancelled".to_owned(),
+        CloseReason::Failed { .. } => "failed".to_owned(),
+    }
+}
+
 fn report_of(run: &AgentRun) -> String {
-    run.messages
+    report_of_messages(&run.messages)
+}
+
+fn report_of_messages(messages: &[Message]) -> String {
+    messages
         .iter()
         .rev()
-        .find(|message| message.role == Role::Assistant)
-        .map_or_default(|message| {
-            message
+        .filter(|message| message.role == Role::Assistant)
+        .find_map(|message| {
+            let text = message
                 .blocks
                 .iter()
                 .filter_map(|block| match block {
@@ -42,14 +56,17 @@ fn report_of(run: &AgentRun) -> String {
                     _ => None,
                 })
                 .collect::<Vec<_>>()
-                .join("\n")
+                .join("\n");
+            (!text.trim().is_empty()).then_some(text)
         })
+        .unwrap_or_default()
 }
 
 pub struct ResolvedChild {
     pub provider: Arc<dyn Provider>,
     pub renew: Renew,
     pub output_limit: u32,
+    pub context_limit: Option<u32>,
     pub efforts: Vec<Effort>,
 }
 
@@ -70,7 +87,7 @@ pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
-        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Calls run one at a time, not in parallel: give each call one task, expect to wait, and prefer a few focused tasks. Verify the report before relying on it.".to_owned(),
+        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent task and issue them together when the tasks do not depend on each other. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
         input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"]},"task":{"type":"string","minLength":1}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }
@@ -251,6 +268,15 @@ async fn perform(
             (close, message)
         }
     };
+    let (iterations, calls) = child.counts();
+    let report = if report.trim().is_empty() {
+        format!(
+            "The child agent stopped before writing a report ({}). It made {iterations} model calls and {calls} tool calls. Check its activity and try again with a narrower task.",
+            close_label(&close)
+        )
+    } else {
+        report
+    };
     let completed = matches!(
         close,
         CloseReason::Completed {
@@ -267,7 +293,6 @@ async fn perform(
         reason: close.clone(),
     });
     parent.approvals.forget_run(parent.session, &child.id);
-    let (iterations, calls) = child.counts();
     let active_ms = u64::try_from(child.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
     if let Some(learning) = &runtime.learning {
         learning.run(learning.summary(crate::learning::Facts {
@@ -285,6 +310,7 @@ async fn perform(
         "runId": child.id, "parentRunId": child.parent_id, "role": role.name(),
         "provider": settings.provider, "model": settings.model, "outcome": close,
         "report": report.chars().take(12000).collect::<String>(), "truncated": report.chars().count() > 12000,
+        "limited": matches!(close, CloseReason::Completed { stop_reason: StopReason::MaxTokens }),
         "iterations": iterations, "toolCalls": calls, "activeMs": active_ms,
         "requests": child.usages(),
     }).to_string();
@@ -292,7 +318,7 @@ async fn perform(
 }
 
 impl Runtime {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn run_child(
         &self,
         parent: &Agent<'_>,
@@ -308,12 +334,13 @@ impl Runtime {
             () = cancel.cancelled() => return Err("The child agent was cancelled.".to_owned()),
         };
         let role = context.role.ok_or("The child run has no role.")?;
+        context.set_context_limit(resolved.context_limit);
         let capabilities = resolved.provider.capabilities(&settings.model);
         let mut tools = agent::tools_for(true);
         if let Some(extensions) = parent.extensions {
             tools.push(extensions.skill_spec());
         }
-        tools.retain(|tool| role.permits_tool(&tool.name));
+        tools.retain(|tool| role.permits_tool_with(&tool.name, context.tool_access));
         let mut system = SystemPrompt {
             segments: vec![SystemSegment {
                 text: format!(
@@ -348,31 +375,22 @@ impl Runtime {
         }
         let requested_effort = crate::commands::parse_effort(&settings.effort);
         let effort = requested_effort.clamp_to(&resolved.efforts);
-        let request = ProviderRequest {
-            model: settings.model,
-            system,
-            messages: vec![Message {
-                role: Role::User,
-                blocks: vec![ContentBlock::Text(TextBlock {
-                    text: task.to_owned(),
-                })],
-                origin: None,
-            }],
-            tools: if capabilities.tools {
-                tools
-            } else {
-                Vec::new()
-            },
-            max_output_tokens: resolved
-                .output_limit
-                .min(capabilities.max_output_tokens)
-                .min(8192),
-            reasoning: ReasoningConfig {
-                effort,
-                display: ReasoningDisplay::Summarized,
-            },
-            cache: CachePlan::default(),
+        let tools = if capabilities.tools {
+            tools
+        } else {
+            Vec::new()
         };
+        let max_output_tokens = resolved.output_limit.min(capabilities.max_output_tokens);
+        let mut current_system = system;
+        let mut current_tools = tools;
+        let mut history = vec![Message {
+            role: Role::User,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: task.to_owned(),
+            })],
+            origin: None,
+        }];
+        let mut transcript = Vec::new();
         let child = Agent {
             session: parent.session,
             project: Some(project),
@@ -388,14 +406,56 @@ impl Runtime {
             text_tools: !capabilities.tools,
             run: Some(context),
         };
-        Ok(Box::pin(agent::run(
-            resolved.provider.as_ref(),
-            request,
-            &child,
-            sink,
-            &resolved.renew,
-        ))
-        .await)
+        for attempt in 0..=MAX_REPORT_CONTINUATIONS {
+            let request = ProviderRequest {
+                model: settings.model.clone(),
+                system: current_system.clone(),
+                messages: history.clone(),
+                tools: current_tools.clone(),
+                max_output_tokens,
+                reasoning: ReasoningConfig {
+                    effort,
+                    display: ReasoningDisplay::Summarized,
+                },
+                cache: CachePlan::default(),
+            };
+            let run = Box::pin(agent::run(
+                resolved.provider.as_ref(),
+                request,
+                &child,
+                sink,
+                &resolved.renew,
+            ))
+            .await;
+            let close = run.close.clone();
+            transcript.extend(run.messages.iter().cloned());
+            history.extend(run.messages);
+            let limited = matches!(
+                close,
+                CloseReason::Completed {
+                    stop_reason: StopReason::MaxTokens
+                }
+            );
+            if !limited || attempt == MAX_REPORT_CONTINUATIONS {
+                return Ok(AgentRun {
+                    messages: transcript,
+                    close,
+                });
+            }
+            current_tools.clear();
+            current_system.segments.push(SystemSegment {
+                text: "This is the final report attempt. Do not call tools. Summarize the work already done in a concise report naming changed files, findings and test evidence.".to_owned(),
+                stability: Stability::Session,
+            });
+            history.push(Message {
+                role: Role::User,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: CONTINUATION_PROMPT.to_owned(),
+                })],
+                origin: None,
+            });
+        }
+        Err(INTERNAL_CHILD_FAILURE.to_owned())
     }
 }
 

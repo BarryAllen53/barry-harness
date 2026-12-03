@@ -20,7 +20,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::logic::{
     channel_order::Packet,
     frame_batch::{FrameBatch, TimedFrame},
-    frame_stream::{FrameStream, StreamStep},
+    frame_stream::FrameStream,
 };
 
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -70,6 +70,7 @@ struct FrameRelay {
 }
 
 const FLUSH_FALLBACK: Duration = Duration::from_millis(80);
+const GAP_TIMEOUT: Duration = Duration::from_secs(4);
 
 impl FrameRelay {
     fn new(sink: impl FnMut(Vec<TimedFrame>) + 'static) -> Rc<Self> {
@@ -109,37 +110,55 @@ pub async fn send_prompt(
         return Ok(());
     }
     let slot: Rc<RefCell<Option<Subscription>>> = Rc::default();
+    let stream = Rc::new(RefCell::new(FrameStream::default()));
+    let gap_timer = Rc::new(Cell::new(false));
     let callback_slot = Rc::clone(&slot);
     let callback_relay = Rc::clone(&relay);
-    let mut stream = FrameStream::default();
+    let callback_stream = Rc::clone(&stream);
+    let callback_gap = Rc::clone(&gap_timer);
     let callback = Closure::<dyn FnMut(JsValue)>::new(move |raw: JsValue| {
-        let mut step = match serde_wasm_bindgen::from_value::<ChannelPacket>(raw) {
-            Ok(ChannelPacket {
-                index,
-                message: Some(frame),
-                end: false,
-            }) => stream.accept(index, Packet::Message(frame)),
-            Ok(ChannelPacket {
-                index, end: true, ..
-            }) => stream.accept(index, Packet::End),
-            Ok(ChannelPacket { index, .. }) => {
-                logging::error!("stream packet {index} carried no frame");
-                stream.malformed()
-            }
-            Err(error) => {
-                logging::error!("malformed stream frame: {error}");
-                stream.malformed()
+        let step = {
+            let mut stream = callback_stream.borrow_mut();
+            match serde_wasm_bindgen::from_value::<ChannelPacket>(raw) {
+                Ok(ChannelPacket {
+                    index,
+                    message: Some(frame),
+                    end: false,
+                }) => stream.accept(index, Packet::Message(frame)),
+                Ok(ChannelPacket {
+                    index, end: true, ..
+                }) => stream.accept(index, Packet::End),
+                Ok(ChannelPacket { index, .. }) => {
+                    logging::error!("stream packet {index} carried no frame");
+                    stream.malformed()
+                }
+                Err(error) => {
+                    logging::error!("malformed stream frame: {error}");
+                    stream.malformed()
+                }
             }
         };
-        if step.wait_for_gap {
-            let flushed = stream.gap_expired();
-            step = StreamStep {
-                frames: step.frames.into_iter().chain(flushed.frames).collect(),
-                ended: step.ended || flushed.ended,
-                wait_for_gap: false,
-            };
-        }
         callback_relay.enqueue(step.frames);
+        if step.wait_for_gap && !callback_gap.get() {
+            callback_gap.set(true);
+            let timer_stream = Rc::clone(&callback_stream);
+            let timer_relay = Rc::clone(&callback_relay);
+            let timer_slot = Rc::clone(&callback_slot);
+            let timer_gap = Rc::clone(&callback_gap);
+            set_timeout(
+                move || {
+                    timer_gap.set(false);
+                    let step = timer_stream.borrow_mut().gap_expired();
+                    timer_relay.enqueue(step.frames);
+                    if step.ended
+                        && let Some(subscription) = timer_slot.borrow_mut().take()
+                    {
+                        drop(subscription);
+                    }
+                },
+                GAP_TIMEOUT,
+            );
+        }
         if step.ended
             && let Some(subscription) = callback_slot.borrow_mut().take()
         {
@@ -173,6 +192,16 @@ fn now_ms() -> u64 {
 
 pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {
     invoke("cancel_turn", &serde_json::json!({ "session": session })).await
+}
+
+pub async fn compact_session(
+    session: &str,
+) -> Result<bh_types::ipc::CompactOutcome, ErrorEnvelope> {
+    invoke_value(
+        "compact_session",
+        &serde_json::json!({ "session": session }),
+    )
+    .await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -516,6 +545,8 @@ pub struct Settings {
     #[serde(default = "enabled_by_default")]
     pub graphify_auto: bool,
     #[serde(default)]
+    pub compact_tokens: Option<u32>,
+    #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
@@ -543,6 +574,7 @@ pub struct TrioSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct TrioAgentSettings {
     pub enabled: bool,
+    pub tool_access: String,
     pub models: std::collections::BTreeMap<String, RoleModel>,
 }
 
@@ -557,6 +589,7 @@ impl Default for TrioAgentSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            tool_access: "role".to_owned(),
             models: std::collections::BTreeMap::new(),
         }
     }
@@ -714,6 +747,7 @@ impl Default for Settings {
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,
+            compact_tokens: None,
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),

@@ -1,4 +1,4 @@
-#![allow(clippy::needless_pass_by_value)]
+#![allow(clippy::needless_pass_by_value, clippy::unused_async)]
 
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,7 @@ fn adopt(store: &Store, settings: &Settings, session: &str) {
 }
 
 #[tauri::command]
-pub fn session_new(
+pub async fn session_new(
     state: State<'_, AppState>,
     project: Option<String>,
 ) -> Result<SessionView, ErrorEnvelope> {
@@ -68,7 +68,10 @@ pub fn session_new(
 }
 
 #[tauri::command]
-pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionView, ErrorEnvelope> {
+pub async fn session_load(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<SessionView, ErrorEnvelope> {
     let store = open(&state)?;
     adopt(&store, &state.settings(), &id);
     let view = load(&store, &id)?;
@@ -77,7 +80,7 @@ pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionVie
 }
 
 #[tauri::command]
-pub fn session_meter_set(
+pub async fn session_meter_set(
     state: State<'_, AppState>,
     session: String,
     usage: Option<bh_types::ipc::RequestUsage>,
@@ -89,7 +92,7 @@ pub fn session_meter_set(
 }
 
 #[tauri::command]
-pub fn session_question_clear(
+pub async fn session_question_clear(
     state: State<'_, AppState>,
     session: String,
 ) -> Result<(), ErrorEnvelope> {
@@ -99,13 +102,15 @@ pub fn session_question_clear(
 }
 
 #[tauri::command]
-pub fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+pub async fn session_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
     list(&store, u32::MAX)
 }
 
 #[tauri::command]
-pub fn session_deleted_list(
+pub async fn session_deleted_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     open(&state)?
@@ -114,7 +119,7 @@ pub fn session_deleted_list(
 }
 
 #[tauri::command]
-pub fn session_restore(
+pub async fn session_restore(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
@@ -124,7 +129,7 @@ pub fn session_restore(
 }
 
 #[tauri::command]
-pub fn session_delete(
+pub async fn session_delete(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
@@ -136,7 +141,7 @@ pub fn session_delete(
 }
 
 #[tauri::command]
-pub fn session_set_project(
+pub async fn session_set_project(
     state: State<'_, AppState>,
     id: String,
     project: Option<String>,
@@ -146,7 +151,7 @@ pub fn session_set_project(
 }
 
 #[tauri::command]
-pub fn session_rename(
+pub async fn session_rename(
     state: State<'_, AppState>,
     id: String,
     title: String,

@@ -186,22 +186,31 @@ fn close_unanswered_calls(messages: Vec<Message>) -> Vec<Message> {
 }
 
 fn unanswered_calls(message: &Message, next: Option<&Message>) -> Vec<ToolCallId> {
-    let answered: Vec<&str> = next
+    let mut answered: Vec<String> = Vec::new();
+    for block in next
         .filter(|next| next.role == Role::User)
         .into_iter()
         .flat_map(|next| &next.blocks)
-        .filter_map(|block| match block {
-            ContentBlock::ToolResult(result) => Some(result.call_id.as_str()),
-            _ => None,
-        })
-        .collect();
+    {
+        match block {
+            ContentBlock::ToolResult(result) => {
+                answered.push(result.call_id.as_str().to_owned());
+            }
+            ContentBlock::Text(text) => {
+                if let Some(entries) = crate::context_reduction::parse_text_results(&text.text) {
+                    answered.extend(entries.into_iter().map(|(id, _, _)| id));
+                }
+            }
+            _ => {}
+        }
+    }
     message
         .blocks
         .iter()
         .filter_map(|block| match block {
             ContentBlock::ToolUse(call)
                 if !call.call_id.as_str().starts_with(TEXT_CALL_PREFIX)
-                    && !answered.contains(&call.call_id.as_str()) =>
+                    && !answered.iter().any(|id| id == call.call_id.as_str()) =>
             {
                 Some(call.call_id.clone())
             }
@@ -398,6 +407,18 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[1].blocks.len(), 1);
         assert_paired(&messages);
+    }
+
+    #[test]
+    fn a_text_tool_result_answers_its_call_without_a_fake_error_result() {
+        let result =
+            crate::tool_text::result_text(&[("call-1".to_owned(), true, "done".to_owned())]);
+        let messages = persisted(&[
+            ("assistant", vec![call("call-1")]),
+            ("user", vec![text(&result)]),
+        ]);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].blocks.len(), 1);
     }
 
     #[test]

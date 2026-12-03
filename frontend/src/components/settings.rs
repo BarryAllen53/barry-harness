@@ -431,6 +431,37 @@ pub fn SettingsView(
                         ></textarea>
                     </label>
                 </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Context"</legend>
+                    <label class="field">
+                        <span>"Compact after this many tokens"</span>
+                        <input
+                            type="number"
+                            min="4000"
+                            max="2000000"
+                            step="1000"
+                            placeholder="Automatic (80% of the context window)"
+                            prop:value=move || {
+                                draft
+                                    .get()
+                                    .compact_tokens
+                                    .map_or_default(|tokens| tokens.to_string())
+                            }
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                let parsed = value
+                                    .trim()
+                                    .parse::<u32>()
+                                    .ok()
+                                    .filter(|tokens| *tokens > 0);
+                                draft.update(|current| current.compact_tokens = parsed);
+                            }
+                        />
+                    </label>
+                    <p class="settings-note">
+                        "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
+                    </p>
+                </fieldset>
             </div>
 
             <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
@@ -1371,7 +1402,25 @@ pub fn SettingsView(
                         <span>"Use assistants for different roles"</span>
                     </label>
                     <p class="settings-note">
-                        "Assistants use the chat model unless you choose another one. Only assistants assigned to make changes can edit files."
+                        "Assistants use the chat model unless you choose another one."
+                    </p>
+                    <label class="field">
+                        <span>"Assistant tools"</span>
+                        <select
+                            prop:value=move || draft.get().trio.agents.tool_access
+                            prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.trio.agents.tool_access = value);
+                            }
+                        >
+                            <option value="role" selected=move || draft.get().trio.agents.tool_access == "role">"Follow each role"</option>
+                            <option value="write" selected=move || draft.get().trio.agents.tool_access == "write">"Allow file changes and commands"</option>
+                            <option value="read_only" selected=move || draft.get().trio.agents.tool_access == "read_only">"Read only"</option>
+                        </select>
+                    </label>
+                    <p class="settings-note">
+                        "Follow each role keeps researchers and reviewers read-only. Allow file changes lets every assistant edit files and run commands. Read only blocks edits for every assistant."
                     </p>
                     <div class="role-models">
                         <For each=move || ROLES key=|role| *role let:role>

@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use bh_provider::{BlockKind, ProviderError, ProviderEvent, SseEvent};
 use bh_types::{
     ContentBlock, JsonText, ProviderKind, ReasoningBlock, StopReason, TextBlock, ToolCallId,
-    ToolUseBlock, Usage,
+    ToolUseBlock, Usage, repaired_tool_arguments,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
 pub(crate) type StreamItem = Result<ProviderEvent, ProviderError>;
 
@@ -60,6 +60,8 @@ struct ThinkingStart {
 struct ToolUseStart {
     id: String,
     name: String,
+    #[serde(default)]
+    input: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +203,7 @@ enum PartialBlock {
         call_id: ToolCallId,
         name: String,
         arguments: String,
+        seeded: bool,
     },
     Ignored,
 }
@@ -359,11 +362,17 @@ impl Assembler {
                     return Err(protocol("the provider returned duplicate tool call ids"));
                 }
                 let call_id = ToolCallId::new(start.id);
+                let (arguments, seeded) = match start.input {
+                    Some(Value::Object(fields)) => (Value::Object(fields).to_string(), true),
+                    Some(Value::Null) | None => (String::new(), false),
+                    Some(other) => (other.to_string(), true),
+                };
                 (
                     PartialBlock::ToolUse {
                         call_id: call_id.clone(),
                         name: start.name.clone(),
-                        arguments: String::new(),
+                        arguments,
+                        seeded,
                     },
                     Some(BlockKind::ToolUse {
                         call_id,
@@ -421,9 +430,15 @@ impl Assembler {
                 None
             }
             (
-                PartialBlock::ToolUse { arguments, .. },
+                PartialBlock::ToolUse {
+                    arguments, seeded, ..
+                },
                 WireDelta::InputJsonDelta { partial_json },
             ) => {
+                if *seeded {
+                    arguments.clear();
+                    *seeded = false;
+                }
                 arguments.push_str(&partial_json);
                 Some(ProviderEvent::ToolArgumentsDelta {
                     index,
@@ -470,6 +485,7 @@ impl Assembler {
                 call_id,
                 name,
                 arguments,
+                ..
             } => match tool_use_block(call_id, name, arguments) {
                 Ok(block) => block,
                 Err(error) => {
@@ -563,7 +579,10 @@ fn tool_use_block(
     } else {
         compact_json(&arguments)
     };
-    match JsonText::new(compact) {
+    let repaired = repaired_tool_arguments(&compact)
+        .or_else(|| repaired_tool_arguments(&arguments))
+        .unwrap_or(compact);
+    match JsonText::new(repaired) {
         Ok(json) if json.as_str().starts_with('{') => Ok(ContentBlock::ToolUse(ToolUseBlock {
             call_id,
             name,

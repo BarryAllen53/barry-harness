@@ -196,7 +196,13 @@ impl TurnView {
                 if let Some(usage) = &request.usage {
                     self.settle_request(usage.output_tokens, now_ms);
                 }
-                self.usage = Some(request);
+                if request.usage.is_none()
+                    && let Some(known) = &mut self.usage
+                {
+                    known.context = request.context;
+                } else {
+                    self.usage = Some(request);
+                }
             }
             StreamFrame::Closed { reason } => {
                 self.outcome = Some(reason);
@@ -1411,6 +1417,22 @@ mod tests {
             }),
             context: None,
         })
+    }
+
+    #[test]
+    fn a_context_only_frame_keeps_the_usage_that_was_already_known() {
+        let mut view = TurnView::default();
+        view.apply(usage_frame(10));
+        view.apply(StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            usage: None,
+            context: Some(bh_types::ipc::ContextLimit {
+                tokens: Some(500),
+                source: bh_types::ipc::LimitSource::Assumed,
+            }),
+        }));
+        let usage = view.usage().expect("the meter is kept");
+        assert_eq!(usage.usage.map(|usage| usage.output_tokens), Some(10));
+        assert_eq!(usage.context.and_then(|context| context.tokens), Some(500));
     }
 
     #[test]

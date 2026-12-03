@@ -77,7 +77,14 @@ impl BlockCollector {
                 self.done.insert(*index, block);
             }
             ProviderEvent::UsageUpdate { usage } => self.usage = Some(*usage),
-            ProviderEvent::MessageStop { raw_stop, .. } => self.raw_stop.clone_from(raw_stop),
+            ProviderEvent::MessageStop {
+                raw_stop, usage, ..
+            } => {
+                if usage.total_input().saturating_add(usage.output_tokens) > 0 {
+                    self.usage = Some(*usage);
+                }
+                self.raw_stop.clone_from(raw_stop);
+            }
             _ => {}
         }
     }
@@ -638,6 +645,23 @@ mod tests {
             panic!("expected a reasoning block");
         };
         assert_eq!(reasoning.summary.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn usage_reported_only_when_the_message_stops_is_kept() {
+        let mut collector = super::BlockCollector::default();
+        collector.observe(&ProviderEvent::MessageStop {
+            stop_reason: StopReason::EndTurn,
+            raw_stop: None,
+            usage: Usage {
+                input_tokens: 30,
+                output_tokens: 4,
+                ..Usage::default()
+            },
+        });
+        let usage = collector.usage.expect("the stop usage is recorded");
+        assert_eq!(usage.total_input(), 30);
+        assert_eq!(usage.output_tokens, 4);
     }
 
     #[tokio::test]

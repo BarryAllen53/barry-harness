@@ -100,6 +100,7 @@ fn main() -> ExitCode {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
+            commands::compact_session,
             commands::close_guard_ready,
             commands::finish_close,
             commands::cancel_turn,

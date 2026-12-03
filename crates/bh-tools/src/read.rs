@@ -72,7 +72,7 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         let end = offset.saturating_add(limit - 1).min(total);
         match cache::lookup(context.scope, &path, digest, offset, end) {
             Lookup::Known => {
-                note_digest(context.session, &path, digest);
+                note_digest(context.scope, &path, digest);
                 return Ok(format!(
                     "{name} lines {offset}-{end} are unchanged since you read them earlier in this conversation; that earlier output is still current, so use it instead of reading again."
                 ));
@@ -90,11 +90,11 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let rendered = render(context, &path, digest, &text, &window, char_offset)?;
     match rendered {
         Some(rendered) => {
-            note_digest(context.session, &path, digest);
+            note_digest(context.scope, &path, digest);
             Ok(rendered)
         }
         None if total == 0 => {
-            note_digest(context.session, &path, digest);
+            note_digest(context.scope, &path, digest);
             Ok(format!("{name} is empty"))
         }
         None => Ok(format!(

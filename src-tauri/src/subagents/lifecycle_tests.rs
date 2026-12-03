@@ -49,6 +49,7 @@ impl Fixture {
                     Ok(ResolvedChild {
                         provider,
                         output_limit: 16_000,
+                        context_limit: Some(200_000),
                         efforts: Vec::new(),
                         renew: Box::new(|| Box::pin(async { None })),
                     })
@@ -142,6 +143,139 @@ fn report(outcome: CallOutcome) -> serde_json::Value {
         "the parent received a successful child result: {report}"
     );
     report
+}
+
+#[tokio::test]
+async fn the_tool_access_setting_changes_the_child_tool_list() {
+    for (access, writes) in [
+        (bh_router::ToolAccess::ReadOnly, false),
+        (bh_router::ToolAccess::Write, true),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Answering {
+            seen: Arc::clone(&seen),
+            mode: Mode::Answer,
+        });
+        let mut fixture = Fixture::with(
+            "tool-access",
+            Arc::new(move |_, _| {
+                let provider = Arc::clone(&provider);
+                Box::pin(async move {
+                    Ok(ResolvedChild {
+                        provider,
+                        output_limit: 16_000,
+                        context_limit: Some(200_000),
+                        efforts: Vec::new(),
+                        renew: Box::new(|| Box::pin(async { None })),
+                    })
+                })
+            }),
+        );
+        fixture.context.tool_access = access;
+        let sink = super::tests::Recording::default();
+        let outcome = super::execute(
+            &fixture.agent(),
+            0,
+            &super::runtime_tests::call("researcher"),
+            &sink,
+        )
+        .await;
+        completed_report(outcome);
+        let request = seen
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("a child request");
+        let has_writes = request.tools.iter().any(|tool| {
+            matches!(
+                tool.name.as_str(),
+                "write_file" | "edit_file" | "multi_edit" | "run_shell"
+            )
+        });
+        assert_eq!(has_writes, writes, "{access:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_child_at_the_output_limit_continues_to_a_report() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(Answering {
+        seen: Arc::clone(&seen),
+        mode: Mode::MaxTokens {
+            text: "",
+            always: false,
+        },
+    });
+    let fixture = Fixture::with(
+        "max-tokens-once",
+        Arc::new(move |_, _| {
+            let provider = Arc::clone(&provider);
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    output_limit: 16_000,
+                    context_limit: Some(200_000),
+                    efforts: Vec::new(),
+                    renew: Box::new(|| Box::pin(async { None })),
+                })
+            })
+        }),
+    );
+    let sink = super::tests::Recording::default();
+    let outcome = super::execute(
+        &fixture.agent(),
+        0,
+        &super::runtime_tests::call("researcher"),
+        &sink,
+    )
+    .await;
+    let report = completed_report(outcome);
+    assert_eq!(report["report"], "child report");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_child_that_never_writes_a_report_returns_a_diagnostic() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(Answering {
+        seen: Arc::clone(&seen),
+        mode: Mode::MaxTokens {
+            text: "",
+            always: true,
+        },
+    });
+    let fixture = Fixture::with(
+        "max-tokens-always",
+        Arc::new(move |_, _| {
+            let provider = Arc::clone(&provider);
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    output_limit: 16_000,
+                    context_limit: Some(200_000),
+                    efforts: Vec::new(),
+                    renew: Box::new(|| Box::pin(async { None })),
+                })
+            })
+        }),
+    );
+    let sink = super::tests::Recording::default();
+    let outcome = super::execute(
+        &fixture.agent(),
+        0,
+        &super::runtime_tests::call("researcher"),
+        &sink,
+    )
+    .await;
+    let report = report(outcome);
+    assert!(
+        report["report"]
+            .as_str()
+            .is_some_and(|text| text.contains("stopped before writing a report")),
+        "{report}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
 }
 
 fn completed_report(outcome: CallOutcome) -> serde_json::Value {

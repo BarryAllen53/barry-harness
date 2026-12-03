@@ -18,4 +18,4 @@ pub use state::{
     Artifacts, Phase, PhaseState, advance, approve_phase, current_phase, detect_artifacts,
     gsd_project, load_state, open_phase, record_test_result, save_state, verified,
 };
-pub use step::{AgentRole, Collection, Step};
+pub use step::{AgentRole, Collection, Step, ToolAccess};

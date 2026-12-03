@@ -1,4 +1,4 @@
-use bh_router::AgentRole;
+use bh_router::{AgentRole, ToolAccess};
 
 #[test]
 fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
@@ -58,6 +58,19 @@ fn code_roles_have_no_implicit_task_mcp_or_child_privileges() {
             assert!(!role.permits_tool(name));
         }
     }
+}
+
+#[test]
+fn the_tool_access_setting_can_open_or_close_child_writes() {
+    assert!(AgentRole::Researcher.permits_tool_with("write_file", ToolAccess::Write));
+    assert!(AgentRole::Reviewer.permits_tool_with("run_shell", ToolAccess::Write));
+    assert!(!AgentRole::Researcher.permits_tool_with("write_file", ToolAccess::ReadOnly));
+    assert!(!AgentRole::Implementer.permits_tool_with("write_file", ToolAccess::ReadOnly));
+    assert!(!AgentRole::Implementer.permits_tool_with("delegate", ToolAccess::Write));
+    assert!(!AgentRole::Implementer.permits_tool_with("mcp__server__tool", ToolAccess::Write));
+    assert_eq!(ToolAccess::parse("write"), ToolAccess::Write);
+    assert_eq!(ToolAccess::parse("read_only"), ToolAccess::ReadOnly);
+    assert_eq!(ToolAccess::parse("other"), ToolAccess::Role);
 }
 
 #[test]
