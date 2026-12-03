@@ -73,9 +73,7 @@ fn strip_jsonc(content: &str) -> String {
         }
         if current == '/' && chars.get(index + 1) == Some(&'*') {
             index += 2;
-            while index + 1 < chars.len()
-                && !(chars[index] == '*' && chars[index + 1] == '/')
-            {
+            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
                 index += 1;
             }
             index = (index + 2).min(chars.len());
@@ -148,21 +146,9 @@ impl Rules {
     fn for_extension(extension: Option<&str>) -> Self {
         let script = matches!(
             extension,
-            Some(
-                "js" | "jsx"
-                    | "mjs"
-                    | "cjs"
-                    | "ts"
-                    | "tsx"
-                    | "css"
-                    | "scss"
-                    | "php"
-            )
+            Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "css" | "scss" | "php")
         );
-        let template = matches!(
-            extension,
-            Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx")
-        );
+        let template = matches!(extension, Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx"));
         Self {
             single_string: script,
             template,
@@ -259,6 +245,10 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
         }
         index += 1;
     }
+    check_closed(mode, &mut stack, line)
+}
+
+fn check_closed(mode: Mode, stack: &mut Vec<(char, usize)>, line: usize) -> Result<(), ToolError> {
     if matches!(
         mode,
         Mode::String | Mode::SingleString | Mode::Template | Mode::Raw | Mode::BlockComment

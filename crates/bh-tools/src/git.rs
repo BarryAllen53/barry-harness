@@ -50,13 +50,10 @@ async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(),
     )
     .await
     .map_err(|error| match error {
-        crate::exec::Failure::Start(message) => {
-            ToolError::new(ErrorCode::ToolFailed, message)
+        crate::exec::Failure::Start(message) => ToolError::new(ErrorCode::ToolFailed, message),
+        crate::exec::Failure::Stopped => {
+            ToolError::new(ErrorCode::Cancelled, "the git command was stopped")
         }
-        crate::exec::Failure::Stopped => ToolError::new(
-            ErrorCode::Cancelled,
-            "the git command was stopped",
-        ),
         crate::exec::Failure::TimedOut => ToolError::new(
             ErrorCode::ToolTimeout,
             "git ran longer than 180 seconds and was stopped",
@@ -209,15 +206,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
 }
 
 async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
-    let captured = match crate::exec::run(
-        context,
-        "git",
-        argv,
-        GIT_ENV,
-        TIMEOUT,
-    )
-    .await
-    {
+    let captured = match crate::exec::run(context, "git", argv, GIT_ENV, TIMEOUT).await {
         Ok(captured) => captured,
         Err(crate::exec::Failure::Start(message)) => {
             return Err(ToolError::new(ErrorCode::ToolFailed, message));

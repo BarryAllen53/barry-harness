@@ -548,11 +548,7 @@ impl Store {
             .filter(|entry| entry.deleted_at.is_none())
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
-        Ok(entries
-            .into_iter()
-            .take(limit)
-            .map(summarize)
-            .collect())
+        Ok(entries.into_iter().take(limit).map(summarize).collect())
     }
 
     pub fn list_deleted(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
@@ -563,11 +559,7 @@ impl Store {
             .filter(|entry| entry.deleted_at.is_some())
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_at));
-        Ok(entries
-            .into_iter()
-            .take(limit)
-            .map(summarize)
-            .collect())
+        Ok(entries.into_iter().take(limit).map(summarize).collect())
     }
 
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {

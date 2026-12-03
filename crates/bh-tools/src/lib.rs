@@ -526,10 +526,16 @@ pub(crate) fn flag_arg(args: &Value, key: &str) -> bool {
 pub(crate) fn relative(root: &Path, path: &Path) -> String {
     let path = crate::guard::plain(path);
     let root = crate::guard::plain(root);
-    path.strip_prefix(&root).map_or_else(
-        |_| path.display().to_string().replace('\\', "/"),
-        |relative| relative.to_string_lossy().replace('\\', "/"),
-    )
+    path.strip_prefix(&root)
+        .or_else(|error| {
+            root.canonicalize()
+                .map(|canonical| crate::guard::plain(&canonical))
+                .map_or(Err(error), |canonical| path.strip_prefix(canonical))
+        })
+        .map_or_else(
+            |_| path.display().to_string().replace('\\', "/"),
+            |relative| relative.to_string_lossy().replace('\\', "/"),
+        )
 }
 
 pub fn refuse_before_approval(

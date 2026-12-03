@@ -35,10 +35,7 @@ fn supported(advertised: Option<&[String]>) -> Vec<Effort> {
 }
 
 pub fn has_levels(advertised: Option<&[String]>) -> bool {
-    advertised.is_some_and(|list| {
-        list.iter()
-            .any(|name| Effort::from_name(name).is_some())
-    })
+    advertised.is_some_and(|list| list.iter().any(|name| Effort::from_name(name).is_some()))
 }
 
 pub fn choose(stored: &str, advertised: Option<&[String]>) -> EffortChoice {

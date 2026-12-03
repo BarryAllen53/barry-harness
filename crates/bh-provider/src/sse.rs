@@ -57,7 +57,8 @@ impl SseDecoder {
         }
     }
 
-    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {        let mut events = Vec::new();
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {
+        let mut events = Vec::new();
         let mut rest = chunk;
         if self.skip_line_feed && !rest.is_empty() {
             self.skip_line_feed = false;
@@ -173,7 +174,7 @@ mod tests {
     #[test]
     fn a_final_event_without_a_blank_line_is_flushed() {
         let mut decoder = SseDecoder::new();
-        assert!(decoder.feed(b"data: {\"a\":1}\n").unwrap().is_empty());
+        assert_eq!(decoder.feed(b"data: {\"a\":1}\n").unwrap().len(), 0);
         let events = decoder.finish().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "{\"a\":1}");
@@ -183,6 +184,6 @@ mod tests {
     fn a_finished_stream_is_not_flushed_twice() {
         let mut decoder = SseDecoder::new();
         decoder.feed(b"data: one\n\n").unwrap();
-        assert!(decoder.finish().unwrap().is_empty());
+        assert_eq!(decoder.finish().unwrap().len(), 0);
     }
 }

@@ -92,7 +92,7 @@ where
                 Ok(None) => {
                     self.finished = true;
                     match self.decoder.finish() {
-                        Ok(events) => self.absorb(events),
+                        Ok(events) => self.absorb(&events),
                         Err(error) => {
                             return Some(self.finish_with(ProviderError::Protocol {
                                 message: error.to_string(),
@@ -124,11 +124,11 @@ where
             self.received_event = true;
             self.deadline = deadline_after(self.idle);
         }
-        self.absorb(events);
+        self.absorb(&events);
     }
 
-    fn absorb(&mut self, events: Vec<SseEvent>) {
-        for event in &events {
+    fn absorb(&mut self, events: &[SseEvent]) {
+        for event in events {
             if self.assembler.push(event, &mut self.pending) == Flow::Done {
                 self.finished = true;
                 return;

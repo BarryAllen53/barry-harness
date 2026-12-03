@@ -168,9 +168,7 @@ impl Manager {
                 .iter()
                 .filter(|(id, running)| {
                     !wanted.iter().any(|spec| {
-                        spec.id == **id
-                            && spec == &running.spec
-                            && running.cwd.as_deref() == cwd
+                        spec.id == **id && spec == &running.spec && running.cwd.as_deref() == cwd
                     }) || !running.client.is_alive()
                 })
                 .map(|(id, _)| id.clone())

@@ -18,6 +18,10 @@ mod tests {
             title: title.to_owned(),
             project: None,
             updated_at: 0,
+            created_at: 0,
+            message_count: 0,
+            user_messages: 0,
+            assistant_messages: 0,
         }
     }
 

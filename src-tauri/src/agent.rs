@@ -1138,10 +1138,9 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
                 None,
                 Some("the background command reached its timeout and was stopped".to_owned()),
             ),
-            Ok((bh_tools::supervise::Finished::Cancelled, _)) => (
-                None,
-                Some("the background command was stopped".to_owned()),
-            ),
+            Ok((bh_tools::supervise::Finished::Cancelled, _)) => {
+                (None, Some("the background command was stopped".to_owned()))
+            }
             Err(error) => (Some(1), Some(error.message)),
         };
         if let Some(note) = note {
@@ -1247,7 +1246,10 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
 const TEXT_CALL_PREFIX: &str = "text-";
 
 fn flatten_text_calls(messages: &mut [Message]) {
-    for message in messages.iter_mut().filter(|message| message.role == Role::Assistant) {
+    for message in messages
+        .iter_mut()
+        .filter(|message| message.role == Role::Assistant)
+    {
         let mut fences = Vec::new();
         message.blocks.retain(|block| {
             let ContentBlock::ToolUse(call) = block else {
@@ -1533,10 +1535,7 @@ async fn run_extension(
                     bh_ext::ExtError::Cancelled => bh_types::ErrorCode::Cancelled,
                     _ => bh_types::ErrorCode::McpUnavailable,
                 };
-                (
-                    vec![text_part(format!("{}: {error}", code.as_str()))],
-                    true,
-                )
+                (vec![text_part(format!("{}: {error}", code.as_str()))], true)
             }
             None => (
                 vec![text_part("that server tool is no longer available")],

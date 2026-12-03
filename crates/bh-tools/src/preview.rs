@@ -19,8 +19,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
         "multi_edit" => multi_edit(&args, root),
-        "run_shell" => shell(&args),
-        "task_background" => shell(&args),
+        "run_shell" | "task_background" => shell(&args),
         "project_check" => check(&args, root),
         "deps_update" => update(root),
         git if git.starts_with("git_") => git_preview(git, &args),
@@ -69,7 +68,8 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
         "gh_pr_create" => {
             let mut command = format!("gh pr create --title {}", argument("title"));
             if !argument("base").is_empty() {
-                command.push_str(&format!(" --base {}", argument("base")));
+                command.push_str(" --base ");
+                command.push_str(argument("base"));
             }
             if args.get("draft").and_then(Value::as_bool) == Some(true) {
                 command.push_str(" --draft");
@@ -115,7 +115,10 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
         command.push_str(&number.unwrap_or_default().to_string());
     }
     ToolPreview {
-        title: format!("Run gh {}", name.trim_start_matches("gh_").replace('_', " ")),
+        title: format!(
+            "Run gh {}",
+            name.trim_start_matches("gh_").replace('_', " ")
+        ),
         path: None,
         command: Some(command),
         diff: None,

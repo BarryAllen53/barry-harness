@@ -88,9 +88,8 @@ pub fn ComposerToolbar(
         });
         advertised.with(|list| effort::choose(&stored, list.as_deref()))
     });
-    let has_effort = Memo::new(move |_| {
-        advertised.with(|list| effort::has_levels(list.as_deref()))
-    });
+    let has_effort =
+        Memo::new(move |_| advertised.with(|list| effort::has_levels(list.as_deref())));
     Effect::new(move |_| {
         let Some(current) = settings.get() else {
             return;

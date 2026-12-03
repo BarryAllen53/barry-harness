@@ -138,7 +138,9 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         if include.as_ref().is_some_and(|filter| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            !filter.is_match(&path) && !filter.is_match(&under_base) && !filter.is_match(name.as_ref())
+            !filter.is_match(&path)
+                && !filter.is_match(&under_base)
+                && !filter.is_match(name.as_ref())
         }) {
             continue;
         }
@@ -181,9 +183,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     }
     if hits == 0 {
         let skipped_note = if skipped > 0 {
-            format!(
-                " ({skipped} files were skipped: not UTF-8 or larger than 2 MB)"
-            )
+            format!(" ({skipped} files were skipped: not UTF-8 or larger than 2 MB)")
         } else {
             String::new()
         };

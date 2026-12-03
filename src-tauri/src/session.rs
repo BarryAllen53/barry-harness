@@ -111,10 +111,12 @@ impl Conversation {
             .iter()
             .any(|message| has_visible_text(&message.blocks));
         let tool_activity = messages.iter().any(|message| {
-            message
-                .blocks
-                .iter()
-                .any(|block| matches!(block, ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_)))
+            message.blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_)
+                )
+            })
         });
         if !visible && !tool_activity {
             return Commit::Discarded;

@@ -92,14 +92,9 @@ impl Tally {
     }
 }
 
-pub async fn run(
-    spec: &Spec,
-    cancel: &CancellationToken,
-    mut sink: impl FnMut(Stream, &str),
-) -> Result<(Finished, Output), ToolError> {
-    let started = Instant::now();
+fn spawn(spec: &Spec) -> Result<Child, ToolError> {
     let mut command = Command::new(&spec.program);
-    let mut child = bh_process::quiet(&mut command)
+    bh_process::quiet(&mut command)
         .envs(
             spec.env
                 .iter()
@@ -117,7 +112,16 @@ pub async fn run(
                 ErrorCode::ToolFailed,
                 format!("{} could not start: {error}", spec.program),
             )
-        })?;
+        })
+}
+
+pub async fn run(
+    spec: &Spec,
+    cancel: &CancellationToken,
+    mut sink: impl FnMut(Stream, &str),
+) -> Result<(Finished, Output), ToolError> {
+    let started = Instant::now();
+    let mut child = spawn(spec)?;
     let tally = Arc::new(Tally::new());
     let (sender, mut receiver) = mpsc::channel::<(Stream, Vec<u8>)>(CHANNEL_DEPTH);
     let mut readers = Vec::new();
