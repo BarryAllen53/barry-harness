@@ -52,7 +52,8 @@ fn focus_message_box() {
 }
 
 #[derive(Clone, Copy)]
-struct Chat {    entries: RwSignal<Vec<Entry>>,
+struct Chat {
+    entries: RwSignal<Vec<Entry>>,
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
     next_queue_id: StoredValue<u64>,
@@ -420,10 +421,7 @@ pub fn App() -> impl IntoView {
                 Err(error) => {
                     if session_list_generation.get_untracked() == generation {
                         session_error.set(Some(error.message.clone()));
-                        leptos::logging::warn!(
-                            "sessions could not be listed: {}",
-                            error.message
-                        );
+                        leptos::logging::warn!("sessions could not be listed: {}", error.message);
                     }
                 }
             }
@@ -535,22 +533,10 @@ pub fn App() -> impl IntoView {
         let generating = chat.generating.get();
         refresh_sessions();
         if !generating {
-            leptos::prelude::set_timeout(
-                refresh_sessions,
-                std::time::Duration::from_millis(1_500),
-            );
-            leptos::prelude::set_timeout(
-                refresh_sessions,
-                std::time::Duration::from_millis(6_000),
-            );
-            leptos::prelude::set_timeout(
-                refresh_sessions,
-                std::time::Duration::from_millis(15_000),
-            );
-            leptos::prelude::set_timeout(
-                refresh_sessions,
-                std::time::Duration::from_millis(22_000),
-            );
+            leptos::prelude::set_timeout(refresh_sessions, std::time::Duration::from_millis(1_500));
+            leptos::prelude::set_timeout(refresh_sessions, std::time::Duration::from_secs(6));
+            leptos::prelude::set_timeout(refresh_sessions, std::time::Duration::from_secs(15));
+            leptos::prelude::set_timeout(refresh_sessions, std::time::Duration::from_secs(22));
         }
     });
     let session_title = move || {
@@ -592,10 +578,7 @@ pub fn App() -> impl IntoView {
     };
     Effect::new(move |_| {
         if matches!(route.get(), Route::Conversation(_)) && !chat.loading.get() {
-            leptos::prelude::set_timeout(
-                focus_message_box,
-                std::time::Duration::from_millis(80),
-            );
+            leptos::prelude::set_timeout(focus_message_box, std::time::Duration::from_millis(80));
         }
     });
     let stop = move || {

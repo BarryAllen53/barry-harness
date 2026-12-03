@@ -93,7 +93,13 @@ pub fn StatusBar(
                     {move || {
                         details
                             .get()
-                            .then(|| context_facts(&usage.get(), &settings.get(), &summary.get()))
+                            .then(|| {
+                                context_facts(
+                                    usage.get().as_ref(),
+                                    settings.get().as_ref(),
+                                    summary.get().as_ref(),
+                                )
+                            })
                     }}
                 </div>
             </div>
@@ -102,27 +108,23 @@ pub fn StatusBar(
 }
 
 fn context_facts(
-    usage: &Option<RequestUsage>,
-    settings: &Option<Settings>,
-    summary: &Option<SessionSummary>,
+    usage: Option<&RequestUsage>,
+    settings: Option<&Settings>,
+    summary: Option<&SessionSummary>,
 ) -> AnyView {
-    let tokens = usage.as_ref().and_then(|request| request.usage);
+    let tokens = usage.and_then(|request| request.usage);
     let window = usage
-        .as_ref()
         .and_then(|request| request.context)
         .and_then(|context| context.tokens)
         .map(u64::from);
-    let total_tokens = tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
+    let total_tokens =
+        tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
     let percent = match (total_tokens, window) {
         (Some(total), Some(window)) if window > 0 => Some(total.saturating_mul(100) / window),
         _ => None,
     };
-    let provider = settings
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |settings| settings.provider.clone());
-    let model = settings
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |settings| settings.model.clone());
+    let provider = settings.map_or_else(|| "—".to_owned(), |settings| settings.provider.clone());
+    let model = settings.map_or_else(|| "—".to_owned(), |settings| settings.model.clone());
     let input = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens));
     let output = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens));
     let reasoning = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.reasoning_tokens));
@@ -140,21 +142,20 @@ fn context_facts(
             )
         },
     );
-    let messages = summary
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |summary| number(summary.message_count as u64));
-    let user_messages = summary
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |summary| number(summary.user_messages as u64));
-    let assistant_messages = summary
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |summary| number(summary.assistant_messages as u64));
-    let created = summary
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
-    let updated = summary
-        .as_ref()
-        .map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
+    let messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.message_count as u64),
+    );
+    let user_messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.user_messages as u64),
+    );
+    let assistant_messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.assistant_messages as u64),
+    );
+    let created = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
+    let updated = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
     view! {
         <dl class="status-facts">
             <div><dt>"Messages"</dt><dd>{messages}</dd></div>
@@ -192,7 +193,10 @@ fn timestamp(seconds: i64) -> String {
     if seconds <= 0 {
         return "—".to_owned();
     }
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.0));
+    let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
+        f64::from(seconds) * 1000.0,
+    ));
     format!(
         "{} {}",
         date.to_date_string().as_string().unwrap_or_default(),

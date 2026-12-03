@@ -300,15 +300,15 @@ pub fn WorkspacePanel(
                     {move || {
                         let current = section.get();
                         if current == Section::Activity {
-                            return activity_section(tasks.get(), todos.get(), usage.get(), summary.get());
+                            return activity_section(tasks.get(), todos.get(), usage.get().as_ref(), summary.get().as_ref());
                         }
                         if current == Section::Session {
                             return session_section(
                                 settings.get(),
                                 overview.with(|data| data.as_ref().and_then(|data| data.path.clone())),
-                                usage.get(),
+                                usage.get().as_ref(),
                                 session.get(),
-                                summary.get(),
+                                summary.get().as_ref(),
                             );
                         }
                         overview.with(|data| match data {
@@ -654,14 +654,14 @@ fn permission_label(mode: &str) -> String {
 fn session_section(
     settings: Option<Settings>,
     path: Option<String>,
-    usage: Option<bh_types::ipc::RequestUsage>,
+    usage: Option<&bh_types::ipc::RequestUsage>,
     session: Option<String>,
-    summary: Option<ipc::SessionSummary>,
+    summary: Option<&ipc::SessionSummary>,
 ) -> AnyView {
     let Some(settings) = settings else {
         return view! { <p class="workspace-message">"Settings are still loading."</p> }.into_any();
     };
-    let meter = measure(usage.clone());
+    let meter = measure(usage.cloned());
     let path = path.unwrap_or_else(|| "No project selected".to_owned());
     let session = session.unwrap_or_else(|| "New conversation".to_owned());
     let provider = provider_label(&settings);
@@ -686,7 +686,7 @@ fn session_section(
                     <p class="workspace-muted">{meter.detail()}</p>
                 }.into_any(),
             )}
-            {context_details(usage.as_ref(), summary.as_ref())}
+            {context_details(usage, summary)}
         </div>
     }
     .into_any()
@@ -695,10 +695,10 @@ fn session_section(
 fn activity_section(
     tasks: Vec<TaskView>,
     todos: Vec<TodoItem>,
-    usage: Option<bh_types::ipc::RequestUsage>,
-    summary: Option<ipc::SessionSummary>,
+    usage: Option<&bh_types::ipc::RequestUsage>,
+    summary: Option<&ipc::SessionSummary>,
 ) -> AnyView {
-    let meter = measure(usage.clone());
+    let meter = measure(usage.cloned());
     let done = todos
         .iter()
         .filter(|todo| todo.status == TodoStatus::Completed)
@@ -722,7 +722,7 @@ fn activity_section(
             <ul>{tasks.into_iter().map(|task| { let state = match task.state { TaskState::Running => "Running", TaskState::Exited { code: Some(0) } => "Done", TaskState::Exited { .. } => "Failed", TaskState::Stopped => "Stopped" }; view! { <li><span>{task.name}</span><span class="workspace-muted">{state}</span></li> } }).collect_view()}</ul>
             <h3>"Context"</h3>
             {meter.map_or_else(|| view! { <p class="workspace-muted">"Usage appears after a response."</p> }.into_any(), |meter| view! { <p>{meter.tokens_label()}</p> }.into_any())}
-            {context_details(usage.as_ref(), summary.as_ref())}
+            {context_details(usage, summary)}
         </div>
     }
     .into_any()
@@ -737,7 +737,8 @@ fn context_details(
         .and_then(|request| request.context)
         .and_then(|context| context.tokens)
         .map(u64::from);
-    let total_tokens = tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
+    let total_tokens =
+        tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
     let percent = match (total_tokens, window) {
         (Some(total), Some(window)) if window > 0 => Some(total.saturating_mul(100) / window),
         _ => None,
@@ -759,10 +760,18 @@ fn context_details(
             )
         },
     );
-    let messages = summary.map_or_else(|| "—".to_owned(), |summary| number(summary.message_count as u64));
-    let user_messages = summary.map_or_else(|| "—".to_owned(), |summary| number(summary.user_messages as u64));
-    let assistant_messages =
-        summary.map_or_else(|| "—".to_owned(), |summary| number(summary.assistant_messages as u64));
+    let messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.message_count as u64),
+    );
+    let user_messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.user_messages as u64),
+    );
+    let assistant_messages = summary.map_or_else(
+        || "—".to_owned(),
+        |summary| number(summary.assistant_messages as u64),
+    );
     let created = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
     let updated = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
     view! {
@@ -800,7 +809,10 @@ fn timestamp(seconds: i64) -> String {
     if seconds <= 0 {
         return "—".to_owned();
     }
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.0));
+    let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
+        f64::from(seconds) * 1000.0,
+    ));
     format!(
         "{} {}",
         date.to_date_string().as_string().unwrap_or_default(),

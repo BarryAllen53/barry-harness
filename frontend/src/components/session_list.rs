@@ -126,6 +126,73 @@ fn SessionRow(
     }
 }
 
+fn refresh_deleted(
+    deleted: RwSignal<Vec<ipc::SessionSummary>>,
+    session_error: RwSignal<Option<String>>,
+) {
+    spawn_local(async move {
+        match ipc::session_deleted_list().await {
+            Ok(list) => {
+                deleted.set(list);
+                session_error.set(None);
+            }
+            Err(error) => session_error.set(Some(error.message)),
+        }
+    });
+}
+
+fn restore_session(
+    id: String,
+    sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    deleted: RwSignal<Vec<ipc::SessionSummary>>,
+    route: RwSignal<Route>,
+    session_error: RwSignal<Option<String>>,
+) {
+    spawn_local(async move {
+        match ipc::session_restore(&id).await {
+            Ok(list) => {
+                sessions.set(list);
+                deleted.update(|entries| entries.retain(|entry| entry.id != id));
+                session_error.set(None);
+                navigate(route, Route::Conversation(id));
+            }
+            Err(error) => session_error.set(Some(error.message)),
+        }
+    });
+}
+
+#[component]
+fn DeletedSessions(
+    deleted: RwSignal<Vec<ipc::SessionSummary>>,
+    show_deleted: RwSignal<bool>,
+    sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    route: RwSignal<Route>,
+    session_error: RwSignal<Option<String>>,
+) -> impl IntoView {
+    view! {
+        <Show when=move || show_deleted.get()>
+            <div class="session-trash">
+                <p>"Deleted sessions are kept for 30 days."</p>
+                <button type="button" class="button button-quiet" on:click=move |_| refresh_deleted(deleted, session_error)>"Refresh"</button>
+                <Show when=move || !deleted.get().is_empty() fallback=|| view! { <p>"No deleted sessions."</p> }>
+                    <ul>
+                        <For each=move || deleted.get() key=|item| item.id.clone() let:item>
+                            {let id = item.id.clone(); view! {
+                                <li>
+                                    <span>{item.title}</span>
+                                    <button type="button" class="button" on:click=move |_| {
+                                        restore_session(id.clone(), sessions, deleted, route, session_error);
+                                    }>"Restore"</button>
+                                </li>
+                            }}
+                        </For>
+                    </ul>
+                </Show>
+            </div>
+        </Show>
+    }
+}
+
 #[component]
 pub fn SessionRail(
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
@@ -144,22 +211,10 @@ pub fn SessionRail(
             .into_iter()
             .filter(|session| {
                 session.project == project
-                    && (needle.is_empty()
-                        || session.title.to_lowercase().contains(&needle))
+                    && (needle.is_empty() || session.title.to_lowercase().contains(&needle))
             })
             .collect::<Vec<_>>()
     });
-    let refresh_deleted = move || {
-        spawn_local(async move {
-            match ipc::session_deleted_list().await {
-                Ok(list) => {
-                    deleted.set(list);
-                    session_error.set(None);
-                }
-                Err(error) => session_error.set(Some(error.message)),
-            }
-        });
-    };
     let new_session = move |_| {
         spawn_local(async move {
             match ipc::session_new(None).await {
@@ -213,41 +268,11 @@ pub fn SessionRail(
                 on:click=move |_| {
                     let open = !show_deleted.get_untracked();
                     show_deleted.set(open);
-                    if open { refresh_deleted(); }
+                    if open { refresh_deleted(deleted, session_error); }
                 }>
                 "Deleted sessions"
             </button>
-            <Show when=move || show_deleted.get()>
-                <div class="session-trash">
-                    <p>"Deleted sessions are kept for 30 days."</p>
-                    <button type="button" class="button button-quiet" on:click=move |_| refresh_deleted()>"Refresh"</button>
-                    <Show when=move || !deleted.get().is_empty() fallback=|| view! { <p>"No deleted sessions."</p> }>
-                        <ul>
-                            <For each=move || deleted.get() key=|item| item.id.clone() let:item>
-                                {let id = item.id.clone(); view! {
-                                    <li>
-                                        <span>{item.title}</span>
-                                        <button type="button" class="button" on:click=move |_| {
-                                            let id = id.clone();
-                                            spawn_local(async move {
-                                                match ipc::session_restore(&id).await {
-                                                    Ok(list) => {
-                                                        sessions.set(list);
-                                                        deleted.update(|entries| entries.retain(|entry| entry.id != id));
-                                                        session_error.set(None);
-                                                        navigate(route, Route::Conversation(id));
-                                                    }
-                                                    Err(error) => session_error.set(Some(error.message)),
-                                                }
-                                            });
-                                        }>"Restore"</button>
-                                    </li>
-                                }}
-                            </For>
-                        </ul>
-                    </Show>
-                </div>
-            </Show>
+            <DeletedSessions deleted=deleted show_deleted=show_deleted sessions=sessions route=route session_error=session_error />
         </aside>
     }
 }
