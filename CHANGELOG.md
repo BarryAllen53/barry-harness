@@ -2,7 +2,11 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [0.5.0] - 2026-12-03
+## [Unreleased]
+
+Changes for the next release will be listed here.
+
+## [0.5.0] - 2026-12-04
 
 ### Added
 
@@ -48,6 +52,9 @@ The main changes in each version are listed below. For the latest download, visi
 - Stored messages tell the window to refresh the session list at once, so the context details and conversation list follow a turn without polling.
 - The token rate measures decode speed the same way as the desktop harness: output tokens over the span from the first streamed token to the end of the request, with a lower bound so a very short reply cannot show an absurd number.
 - Settings writes are batched, so typing a long instruction no longer saves the whole file and re-renders the app on every key.
+- Context compaction waits before retrying after a failure, scales its summary size and time limit to the model and the amount of text, starts from the input tokens the provider reports against the model's real context window, and asks for the lowest reasoning effort the model supports.
+- The first message of a conversation no longer waits for slow services: connected MCP servers start syncing when the app opens, a turn waits for them at most 1.5 seconds, and the Graphify project context is limited to 1 second.
+- Streamed updates are applied once per screen refresh and finished tool output is no longer copied again, so long replies keep the window smooth.
 
 ### Fixed
 
@@ -71,6 +78,8 @@ The main changes in each version are listed below. For the latest download, visi
 - A queued message now starts as soon as the reply you stopped has really finished, so stopping a reply no longer leaves the next one unsent.
 - Images attached to a message or returned by a tool are now shown to the OpenAI and Gemini routes instead of being dropped.
 - A large screenshot is reduced and re-encoded before it is sent, and every provider that accepts images receives attachments instead of only one route.
+- Reasoning now closes before the answer text or the first tool call on the OpenAI, compatible, Gemini and Antigravity routes, so it no longer stays open while the reply is being written.
+- Each tool result is saved as soon as its call finishes, stopped and closed turns record an accurate message, and running turns are cancelled when the app is closed.
 
 ## [0.4.0] - 2026-12-03
 
@@ -187,6 +196,7 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
 [0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0
