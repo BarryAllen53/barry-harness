@@ -45,6 +45,7 @@ The main changes in each version are listed below. For the latest download, visi
 - The context meter keeps the last real usage instead of being cleared by a context-only frame, and providers that report usage only when a message stops are counted.
 - A delayed or dropped stream packet no longer holds back every later token and usage update for the rest of the turn.
 - Long sessions stay responsive: session commands run off the main thread, the store keeps one backup copy instead of writing the file twice, and usage is no longer saved after every model request.
+- Long command, git and GitHub output keeps both its start and its end instead of losing the tail, and an overlong GitHub body or read limit is refused instead of being cut silently.
 
 ## [0.4.0] - 2026-12-03
 

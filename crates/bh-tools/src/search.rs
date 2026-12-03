@@ -167,12 +167,15 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
                 continue;
             }
             let number = index + 1;
-            let line = line
-                .trim_end()
-                .chars()
-                .take(MAX_LINE_CHARS)
-                .collect::<String>();
-            writeln!(out, "{path}:{number}: {line}").expect("a string write cannot fail");
+            let trimmed = line.trim_end();
+            let truncated = trimmed.chars().count() > MAX_LINE_CHARS;
+            let line = trimmed.chars().take(MAX_LINE_CHARS).collect::<String>();
+            if truncated {
+                writeln!(out, "{path}:{number}: {line} [line truncated]")
+                    .expect("a string write cannot fail");
+            } else {
+                writeln!(out, "{path}:{number}: {line}").expect("a string write cannot fail");
+            }
             hits += 1;
             if hits >= MAX_GREP {
                 writeln!(out, "[stopped at {MAX_GREP} matches]")

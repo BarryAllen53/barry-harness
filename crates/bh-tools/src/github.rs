@@ -6,7 +6,6 @@ use serde_json::Value;
 use crate::{ToolContext, flag_arg, guard::ToolError, number_arg, optional_string, string_arg};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
-const MAX_OUTPUT_CHARS: usize = 30_000;
 
 pub fn is_read_only(name: &str) -> bool {
     matches!(
@@ -63,7 +62,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                 "--title".to_owned(),
                 title(input)?,
                 "--body".to_owned(),
-                body(input),
+                body(input)?,
             ];
             if let Some(base) = optional_string(input, "base")? {
                 argv.push("--base".to_owned());
@@ -118,8 +117,14 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                 }
             });
             if let Some(body) = optional_string(input, "body")? {
+                if body.chars().count() > 60_000 {
+                    return Err(ToolError::new(
+                        ErrorCode::ToolInvalidInput,
+                        "the review body is longer than 60000 characters",
+                    ));
+                }
                 argv.push("--body".to_owned());
-                argv.push(body.chars().take(60_000).collect());
+                argv.push(body);
             }
             argv
         }
@@ -137,7 +142,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "--title".to_owned(),
             title(input)?,
             "--body".to_owned(),
-            body(input),
+            body(input)?,
         ],
         "gh_run_list" => vec![
             "run".to_owned(),
@@ -164,7 +169,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                 argv.push(title);
             }
             argv.push("--notes".to_owned());
-            argv.push(body(input));
+            argv.push(body(input)?);
             if flag_arg(input, "draft") {
                 argv.push("--draft".to_owned());
             }
@@ -216,12 +221,15 @@ fn title(input: &Value) -> Result<String, ToolError> {
     Ok(value)
 }
 
-fn body(input: &Value) -> String {
-    let value = optional_string(input, "body")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    value.chars().take(60_000).collect()
+fn body(input: &Value) -> Result<String, ToolError> {
+    let value = optional_string(input, "body")?.unwrap_or_default();
+    if value.chars().count() > 60_000 {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "the body is longer than 60000 characters",
+        ));
+    }
+    Ok(value)
 }
 
 fn safe_ref(value: &str) -> Result<String, ToolError> {
@@ -275,7 +283,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
             ));
         }
     };
-    let text = truncate(&captured.text);
+    let text = crate::truncate::middle(&captured.text);
     let code = captured.code.unwrap_or(-1);
     let head = format!("gh {}", argv.join(" "));
     let checks_query = argv.first().is_some_and(|part| part == "pr")
@@ -293,14 +301,6 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
-fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(MAX_OUTPUT_CHARS).collect();
-    format!("{kept}\n[output truncated at {MAX_OUTPUT_CHARS} characters]")
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;

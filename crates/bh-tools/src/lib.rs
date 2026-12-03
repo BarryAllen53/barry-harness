@@ -25,6 +25,7 @@ mod shell;
 mod shell_reads;
 pub mod supervise;
 mod syntax;
+mod truncate;
 mod write;
 
 type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;

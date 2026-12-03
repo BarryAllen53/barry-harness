@@ -52,7 +52,14 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let digest = content_digest(&text);
     let offset = number_arg(args, "offset")?.unwrap_or(1).max(1);
     let char_offset = number_arg(args, "char_offset")?.unwrap_or(0);
-    let limit = number_arg(args, "limit")?
+    let requested_limit = number_arg(args, "limit")?;
+    if requested_limit.is_some_and(|limit| limit > MAX_LINES) {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("limit must be at most {MAX_LINES}"),
+        ));
+    }
+    let limit = requested_limit
         .unwrap_or(if char_offset > 0 { 1 } else { DEFAULT_LINES })
         .clamp(1, MAX_LINES);
     if char_offset > 0 && limit != 1 {

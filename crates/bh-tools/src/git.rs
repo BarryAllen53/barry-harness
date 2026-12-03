@@ -10,7 +10,6 @@ use crate::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(180);
-const MAX_OUTPUT_CHARS: usize = 30_000;
 const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_PAGER", "cat"),
@@ -224,7 +223,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
             ));
         }
     };
-    let text = truncate(&captured.text);
+    let text = crate::truncate::middle(&captured.text);
     let code = captured.code.unwrap_or(-1);
     if code == 0 {
         let head = format!(
@@ -270,14 +269,6 @@ fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {
             format!("{what} is not a name git can use"),
         ))
     }
-}
-
-fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(MAX_OUTPUT_CHARS).collect();
-    format!("{kept}\n[output truncated at {MAX_OUTPUT_CHARS} characters]")
 }
 
 #[cfg(test)]

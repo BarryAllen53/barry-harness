@@ -7,7 +7,6 @@ use crate::{ToolContext, guard::ToolError, number_arg, string_arg};
 
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
-const MAX_OUTPUT_CHARS: usize = 30_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
@@ -119,15 +118,13 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         if let Some(sink) = sink {
             sink.output(stream, text);
         }
-        if collected.chars().count() < MAX_OUTPUT_CHARS {
-            collected.push_str(text);
-        }
+        collected.push_str(text);
     })
     .await?;
     if let Some(sink) = sink {
         sink.exit(output.code, output.duration, output.truncated);
     }
-    let mut text = truncate(&collected);
+    let mut text = crate::truncate::middle(&collected);
     if output.truncated {
         text.push_str("\n[the rest of the output was not kept]");
     }
@@ -159,14 +156,6 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
             format!("exit {code}\n{text}"),
         ))
     }
-}
-
-fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(MAX_OUTPUT_CHARS).collect();
-    format!("{kept}\n[output truncated at {MAX_OUTPUT_CHARS} characters]")
 }
 
 #[cfg(test)]
