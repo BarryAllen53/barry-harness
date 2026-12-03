@@ -63,6 +63,7 @@ struct Chat {
     throughput: RwSignal<Option<Throughput>>,
     queued: RwSignal<Vec<QueuedMessage>>,
     compacting: RwSignal<bool>,
+    inbox: RwSignal<Vec<bh_types::ipc::AgentMessage>>,
     restored: RwSignal<Option<QuestionCard>>,
     session: StoredValue<Option<String>>,
     spoken: StoredValue<Spoken>,
@@ -119,6 +120,7 @@ impl Chat {
         };
         self.session.set_value(Some(session.clone()));
         self.restored.set(None);
+        self.inbox.set(Vec::new());
         let state = RwSignal::new(AssistantState::default());
         let user = Entry::User {
             id: self.allocate_id(),
@@ -236,6 +238,7 @@ impl Chat {
         self.throughput.set(None);
         self.queued.set(Vec::new());
         self.spoken.set_value(Spoken::default());
+        self.inbox.set(Vec::new());
         self.restored.set(None);
         self.session.set_value(None);
     }
@@ -272,6 +275,7 @@ fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String 
     )
 }
 
+#[allow(clippy::large_types_passed_by_value)]
 fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     let entries = replay(messages)
         .into_iter()
@@ -313,6 +317,7 @@ pub fn App() -> impl IntoView {
         throughput: RwSignal::new(None),
         queued: RwSignal::new(Vec::new()),
         compacting,
+        inbox: RwSignal::new(Vec::new()),
         restored: RwSignal::new(None),
         session: StoredValue::new(None),
         spoken: StoredValue::new(Spoken::default()),
@@ -514,6 +519,7 @@ pub fn App() -> impl IntoView {
                             hydrate(chat, &view.messages);
                             chat.session.set_value(Some(id.clone()));
                             chat.usage.set(view.usage);
+                            chat.inbox.set(view.inbox);
                             chat.throughput
                                 .set(view.throughput.map(|throughput| Throughput {
                                     tokens: throughput.tokens,
@@ -919,6 +925,37 @@ pub fn App() -> impl IntoView {
                                                         on_dismiss=Some(dismiss)
                                                     />
                                                 </div>
+                                            }
+                                        })
+                                }}
+                                {move || {
+                                    let inbox = chat.inbox.get();
+                                    (!inbox.is_empty())
+                                        .then(|| {
+                                            view! {
+                                                <section class="agent-inbox" aria-label="Agent messages">
+                                                    <h2 class="screen-title">"Agent messages"</h2>
+                                                    <ul>
+                                                        {inbox
+                                                            .iter()
+                                                            .map(|message| {
+                                                                let sender = message
+                                                                    .from_role
+                                                                    .clone()
+                                                                    .unwrap_or_else(|| "agent".to_owned());
+                                                                view! {
+                                                                    <li>
+                                                                        <p class="message-meta">
+                                                                            <span class="sender">{sender}</span>
+                                                                            <span>{format!(" from {}", message.from_session)}</span>
+                                                                        </p>
+                                                                        <p>{message.text.clone()}</p>
+                                                                    </li>
+                                                                }
+                                                            })
+                                                            .collect_view()}
+                                                    </ul>
+                                                </section>
                                             }
                                         })
                                 }}

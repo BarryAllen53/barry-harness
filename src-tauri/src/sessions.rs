@@ -137,6 +137,7 @@ pub async fn session_delete(
     let sessions = delete(&store, &id)?;
     crate::context_compaction::forget_summary(&id);
     crate::graphify::forget_session(&id);
+    state.messages().forget_session(&id);
     Ok(sessions)
 }
 

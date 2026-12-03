@@ -225,6 +225,16 @@ pub async fn run(
                 .collect(),
             ..request.clone()
         };
+        if let Some(run) = agent.run
+            && let Some(bus) = &run.bus
+        {
+            for message in bus.drain(&run.id) {
+                let injected = crate::messaging::message_for_model(&message);
+                let _ = record(agent, &injected);
+                messages.push(injected.clone());
+                iteration.messages.push(injected);
+            }
+        }
         let trimmed_bytes =
             crate::context_reduction::trim_history(&mut iteration.messages, agent.text_tools);
         compact_if_needed(
@@ -707,6 +717,9 @@ async fn execute_call(
     }
     if call.name == "delegate" {
         return crate::subagents::execute(agent, index, call, sink).await;
+    }
+    if call.name == "send_message" {
+        return crate::messaging::execute(agent, call);
     }
     if call.name == "task_output" || call.name == "task_stop" {
         return task_call(agent, index, call, sink);
@@ -1593,11 +1606,12 @@ fn role_name(role: Role) -> &'static str {
 }
 
 pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
-    if capabilities_tools {
-        bh_tools::builtins()
-    } else {
-        Vec::new()
+    if !capabilities_tools {
+        return Vec::new();
     }
+    let mut tools = bh_tools::builtins();
+    tools.push(crate::messaging::spec());
+    tools
 }
 
 fn task_call(

@@ -233,6 +233,8 @@ pub struct SessionView {
     pub throughput: Option<StoredThroughput>,
     #[serde(default)]
     pub pending_question: Option<PendingQuestion>,
+    #[serde(default)]
+    pub inbox: Vec<bh_types::ipc::AgentMessage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

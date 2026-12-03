@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use bh_types::{
     ContentBlock,
-    ipc::{QuestionPrompt, RequestUsage},
+    ipc::{AgentMessage, QuestionPrompt, RequestUsage},
 };
+
+const MAX_INBOX_MESSAGES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingQuestion {
@@ -61,6 +63,8 @@ pub struct SessionView {
     pub throughput: Option<StoredThroughput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_question: Option<PendingQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbox: Vec<AgentMessage>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +98,8 @@ struct Session {
     throughput: Option<StoredThroughput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_question: Option<PendingQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inbox: Vec<AgentMessage>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -314,6 +320,7 @@ impl Store {
             usage: None,
             throughput: None,
             pending_question: None,
+            inbox: Vec::new(),
         });
         self.commit(&mut data, previous)
     }
@@ -403,6 +410,61 @@ impl Store {
         entry.project = project.map(str::to_owned);
         entry.detached = project.is_none();
         entry.updated_at = now();
+        self.commit(&mut data, previous)
+    }
+
+    pub fn push_inbox(&self, session: &str, message: AgentMessage) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let Some(entry) = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Ok(());
+        };
+        if entry.inbox.len() >= MAX_INBOX_MESSAGES {
+            entry.inbox.remove(0);
+        }
+        entry.inbox.push(message);
+        self.commit(&mut data, previous)
+    }
+
+    pub fn take_inbox(&self, session: &str) -> Result<Vec<AgentMessage>, StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let Some(entry) = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Ok(Vec::new());
+        };
+        if entry.inbox.is_empty() {
+            return Ok(Vec::new());
+        }
+        let taken = std::mem::take(&mut entry.inbox);
+        self.commit(&mut data, previous)?;
+        Ok(taken)
+    }
+
+    pub fn clear_inbox(&self, session: &str) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let Some(entry) = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Ok(());
+        };
+        if entry.inbox.is_empty() {
+            return Ok(());
+        }
+        entry.inbox.clear();
         self.commit(&mut data, previous)
     }
 
@@ -532,6 +594,7 @@ impl Store {
                 usage: entry.usage.clone(),
                 throughput: entry.throughput,
                 pending_question: entry.pending_question.clone(),
+                inbox: entry.inbox.clone(),
             }))
     }
 
@@ -661,6 +724,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         usage: None,
         throughput: None,
         pending_question: None,
+        inbox: Vec::new(),
     });
     data.sessions.len() - 1
 }
@@ -1233,6 +1297,40 @@ mod tests {
         assert!(store.restore("s-old").is_err());
         store.restore("s-recent").unwrap();
         assert_eq!(store.list(10).unwrap().len(), 2);
+        drop(store);
+        discard(&path);
+    }
+
+    fn agent_message(index: usize) -> bh_types::ipc::AgentMessage {
+        bh_types::ipc::AgentMessage {
+            id: format!("m-{index}"),
+            from_session: "s-inbox".to_owned(),
+            from_run: "run-1".to_owned(),
+            from_role: Some("researcher".to_owned()),
+            to: "session".to_owned(),
+            kind: "note".to_owned(),
+            text: format!("m{index}"),
+            created_at: i64::try_from(index).unwrap_or(0),
+        }
+    }
+
+    #[test]
+    fn agent_messages_round_trip_and_the_oldest_is_dropped_at_the_cap() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-inbox", "Inbox", None).unwrap();
+        for index in 0..40 {
+            store.push_inbox("s-inbox", agent_message(index)).unwrap();
+        }
+        let view = store.view("s-inbox").unwrap().unwrap();
+        assert_eq!(view.inbox.len(), 32);
+        assert_eq!(view.inbox[0].text, "m8");
+        let taken = store.take_inbox("s-inbox").unwrap();
+        assert_eq!(taken.len(), 32);
+        assert_eq!(
+            store.view("s-inbox").unwrap().unwrap().inbox,
+            Vec::<bh_types::ipc::AgentMessage>::new()
+        );
         drop(store);
         discard(&path);
     }

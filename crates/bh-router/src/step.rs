@@ -85,6 +85,7 @@ fn permits_read_tool(name: &str) -> bool {
             | "git_diff"
             | "git_log"
             | "project_check"
+            | "send_message"
     )
 }
 

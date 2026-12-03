@@ -52,6 +52,7 @@ pub struct AppState {
     pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
     history_error: Option<String>,
+    messages: Arc<crate::messaging::AgentBus>,
 }
 
 impl AppState {
@@ -60,6 +61,7 @@ impl AppState {
             Ok(store) => (Some(store), None),
             Err(error) => (None, Some(error)),
         };
+        let messages = Arc::new(crate::messaging::AgentBus::new(history.clone()));
         Self {
             close_guard_ready: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
@@ -75,6 +77,7 @@ impl AppState {
             pending: tokio::sync::Mutex::new(None),
             history,
             history_error,
+            messages,
         }
     }
 
@@ -88,6 +91,10 @@ impl AppState {
 
     pub fn history(&self) -> Option<&Arc<bh_store::Store>> {
         self.history.as_ref()
+    }
+
+    pub fn messages(&self) -> &Arc<crate::messaging::AgentBus> {
+        &self.messages
     }
 
     pub fn history_error(&self) -> Option<&str> {
@@ -110,6 +117,7 @@ impl AppState {
     async fn stop_turns_before_closing(&self, limit: Duration) {
         for session in self.conversations.cancel_running() {
             self.approvals.forget(&session);
+            self.messages.forget_session(&session);
         }
         let deadline = tokio::time::Instant::now() + limit;
         while self.conversations.any_running() && tokio::time::Instant::now() < deadline {
@@ -557,6 +565,8 @@ pub async fn send_prompt(
     let renew = renewal(app.clone(), resolved.signed_in);
     tauri::async_runtime::spawn(async move {
         let managed = app.state::<AppState>();
+        let bus = Arc::clone(managed.messages());
+        let _bus_guard = bus.open(&session, guard.correlation_id(), ticket.cancel.clone());
         let mut request = request;
         if permission != PermissionMode::Deny
             && let Some(root) = project.as_deref()
@@ -585,7 +595,15 @@ pub async fn send_prompt(
         run_context.compact_tokens = delegation_settings.compact_tokens;
         run_context.tool_access =
             bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);
+        run_context.bus = Some(Arc::clone(&bus));
         run_context.learning = learning.clone();
+        if let Some(store) = managed.history()
+            && let Ok(inbox) = store.take_inbox(&session)
+        {
+            request
+                .messages
+                .extend(inbox.iter().map(crate::messaging::message_for_model));
+        }
         if delegation_settings.trio.enabled
             && delegation_settings.trio.agents.enabled
             && project.is_some()
@@ -895,6 +913,7 @@ pub fn cancel_turn(state: tauri::State<'_, AppState>, session: String) {
         conversation.cancel();
     }
     state.approvals().forget(&session);
+    state.messages().forget_session(&session);
 }
 
 fn validate_prompt(prompt: String) -> Result<String, ErrorEnvelope> {

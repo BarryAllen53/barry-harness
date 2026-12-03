@@ -214,6 +214,10 @@ async fn perform(
     });
     let _parent_wait = context.clock.pause();
     let cancel = parent.cancel.child_token();
+    let _bus_guard = context
+        .bus
+        .as_ref()
+        .map(|bus| bus.open(parent.session, &child.id, cancel.clone()));
     let child_sink = RunSink {
         target: sink,
         context: &child,

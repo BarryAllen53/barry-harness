@@ -51,6 +51,24 @@ impl From<ReceivedRequestUsage> for RequestUsage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub id: String,
+    pub from_session: String,
+    pub from_run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_role: Option<String>,
+    pub to: String,
+    #[serde(default = "default_message_kind")]
+    pub kind: String,
+    pub text: String,
+    pub created_at: i64,
+}
+
+fn default_message_kind() -> String {
+    "note".to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactOutcome {
     pub compacted: bool,
     pub message: String,

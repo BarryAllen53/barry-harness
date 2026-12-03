@@ -408,6 +408,10 @@ fn session_view(id: &str) -> SessionView {
         id: id.to_owned(),
         project: Some("preview-project".to_owned()),
         messages,
+        usage: None,
+        throughput: None,
+        pending_question: None,
+        inbox: Vec::new(),
     }
 }
 

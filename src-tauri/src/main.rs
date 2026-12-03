@@ -22,6 +22,7 @@ mod learning;
 mod logging;
 mod maintenance;
 mod menu;
+mod messaging;
 mod navigation;
 mod providers;
 mod run_context;
