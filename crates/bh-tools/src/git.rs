@@ -11,6 +11,11 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_OUTPUT_CHARS: usize = 30_000;
+const GIT_ENV: &[(&str, &str)] = &[
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_ASKPASS", "echo"),
+];
 
 pub fn is_read_only(name: &str) -> bool {
     matches!(name, "git_status" | "git_diff" | "git_log" | "git_remote")
@@ -21,8 +26,50 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
         let staged = argv("git_add", context, &serde_json::json!({ "all": true }))?;
         execute(context, &staged).await?;
     }
+    if name == "git_checkout" && !flag_arg(args, "create") {
+        verify_checkout(context, args).await?;
+    }
     let built = argv(name, context, args)?;
     execute(context, &built).await
+}
+
+async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(), ToolError> {
+    let branch = safe_name(&string_arg(input, "branch")?, "branch")?;
+    let revision = format!("{branch}^{{commit}}");
+    let captured = crate::exec::run(
+        context,
+        "git",
+        &[
+            "rev-parse".to_owned(),
+            "--verify".to_owned(),
+            "--quiet".to_owned(),
+            revision,
+        ],
+        GIT_ENV,
+        TIMEOUT,
+    )
+    .await
+    .map_err(|error| match error {
+        crate::exec::Failure::Start(message) => {
+            ToolError::new(ErrorCode::ToolFailed, message)
+        }
+        crate::exec::Failure::Stopped => ToolError::new(
+            ErrorCode::Cancelled,
+            "the git command was stopped",
+        ),
+        crate::exec::Failure::TimedOut => ToolError::new(
+            ErrorCode::ToolTimeout,
+            "git ran longer than 180 seconds and was stopped",
+        ),
+    })?;
+    if captured.code == Some(0) {
+        Ok(())
+    } else {
+        Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("there is no branch or commit named {branch}"),
+        ))
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -44,7 +91,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
             }
             if let Some(path) = optional_string(input, "path")? {
                 built.push("--".to_owned());
-                built.push(relative(context.root, &resolve(context.root, &path)?));
+                built.push(pathspec(context, &path)?);
             }
         }
         "git_log" => {
@@ -56,7 +103,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
             ];
             if let Some(path) = optional_string(input, "path")? {
                 built.push("--".to_owned());
-                built.push(relative(context.root, &resolve(context.root, &path)?));
+                built.push(pathspec(context, &path)?);
             }
         }
         "git_add" => {
@@ -78,7 +125,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
                     let raw = path.as_str().ok_or_else(|| {
                         ToolError::new(ErrorCode::ToolInvalidInput, "a path must be a string")
                     })?;
-                    built.push(relative(context.root, &resolve(context.root, raw)?));
+                    built.push(pathspec(context, raw)?);
                 }
             }
         }
@@ -104,10 +151,13 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
         }
         "git_pull" => {
             built = vec!["pull".to_owned()];
-            if let Some(remote) = optional_string(input, "remote")? {
+            let remote = optional_string(input, "remote")?;
+            let branch = optional_string(input, "branch")?;
+            if remote.is_some() || branch.is_some() {
+                let remote = remote.unwrap_or_else(|| "origin".to_owned());
                 built.push(safe_name(&remote, "remote")?);
             }
-            if let Some(branch) = optional_string(input, "branch")? {
+            if let Some(branch) = branch {
                 built.push(safe_name(&branch, "branch")?);
             }
         }
@@ -163,11 +213,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         context,
         "git",
         argv,
-        &[
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_PAGER", "cat"),
-            ("GIT_ASKPASS", "echo"),
-        ],
+        GIT_ENV,
         TIMEOUT,
     )
     .await
@@ -211,6 +257,15 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
+fn pathspec(context: &ToolContext<'_>, raw: &str) -> Result<String, ToolError> {
+    let shown = relative(context.root, &resolve(context.root, raw)?);
+    Ok(if shown.is_empty() {
+        ".".to_owned()
+    } else {
+        shown
+    })
+}
+
 fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {
     let valid = !value.is_empty()
         && value.len() <= 200
@@ -267,6 +322,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("not a name git can use"));
+    }
+
+    #[test]
+    fn a_root_path_is_the_whole_tree() {
+        let root = std::env::temp_dir();
+        let built = argv("git_add", &context(&root), &json!({ "paths": ["."] })).unwrap();
+        assert_eq!(built, ["add", "--", "."]);
+    }
+
+    #[test]
+    fn pull_with_only_a_branch_uses_origin() {
+        let root = std::env::temp_dir();
+        let built = argv("git_pull", &context(&root), &json!({ "branch": "main" })).unwrap();
+        assert_eq!(built, ["pull", "origin", "main"]);
     }
 
     #[test]

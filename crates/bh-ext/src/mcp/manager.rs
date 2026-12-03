@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -36,6 +36,7 @@ struct Inner {
 
 struct Running {
     spec: McpServerSpec,
+    cwd: Option<PathBuf>,
     client: Arc<Connection>,
     tools: Vec<ToolSpec>,
     instructions: Option<String>,
@@ -44,6 +45,15 @@ struct Running {
 struct Connection {
     kind: Kind,
     modern: AtomicBool,
+}
+
+impl Connection {
+    fn is_alive(&self) -> bool {
+        match &self.kind {
+            Kind::Stdio(stdio) => stdio.is_alive(),
+            Kind::Http(_) => true,
+        }
+    }
 }
 
 enum Kind {
@@ -157,9 +167,11 @@ impl Manager {
                 .running
                 .iter()
                 .filter(|(id, running)| {
-                    !wanted
-                        .iter()
-                        .any(|spec| spec.id == **id && spec == &running.spec)
+                    !wanted.iter().any(|spec| {
+                        spec.id == **id
+                            && spec == &running.spec
+                            && running.cwd.as_deref() == cwd
+                    }) || !running.client.is_alive()
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -217,6 +229,7 @@ impl Manager {
                         spec.id.clone(),
                         Running {
                             spec: spec.clone(),
+                            cwd: cwd.map(Path::to_path_buf),
                             client: Arc::new(connection),
                             tools: specs_for_server,
                             instructions,
@@ -316,7 +329,10 @@ impl Manager {
         specs
             .iter()
             .map(|spec| {
-                let running = inner.running.get(&spec.id);
+                let running = inner
+                    .running
+                    .get(&spec.id)
+                    .filter(|running| running.client.is_alive());
                 ServerStatus {
                     id: spec.id.clone(),
                     name: if spec.name.is_empty() {

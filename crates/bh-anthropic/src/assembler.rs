@@ -230,6 +230,7 @@ pub(crate) struct Assembler {
     reasoning_origin: ReasoningOrigin,
     open_blocks: BTreeMap<u32, PartialBlock>,
     started: HashSet<u32>,
+    call_ids: HashSet<String>,
     usage: WireUsage,
     stop_reason: Option<String>,
     warned: HashSet<String>,
@@ -243,6 +244,7 @@ impl Assembler {
             reasoning_origin,
             open_blocks: BTreeMap::new(),
             started: HashSet::new(),
+            call_ids: HashSet::new(),
             usage: WireUsage::default(),
             stop_reason: None,
             warned: HashSet::new(),
@@ -353,6 +355,9 @@ impl Assembler {
             ),
             "tool_use" => {
                 let start: ToolUseStart = parse(raw, tag.kind)?;
+                if !self.call_ids.insert(start.id.clone()) {
+                    return Err(protocol("the provider returned duplicate tool call ids"));
+                }
                 let call_id = ToolCallId::new(start.id);
                 (
                     PartialBlock::ToolUse {

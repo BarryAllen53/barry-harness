@@ -71,7 +71,9 @@ impl Replacement {
     }
 
     fn apply(&self, text: &str, name: &str) -> Result<(String, usize), ToolError> {
-        let count = text.matches(&self.old).count();
+        let old = match_line_endings(text, &self.old);
+        let new = match_line_endings(text, &self.new);
+        let count = text.matches(&old).count();
         if count == 0 {
             return Err(ToolError::new(
                 ErrorCode::ToolInvalidInput,
@@ -87,11 +89,19 @@ impl Replacement {
             ));
         }
         let edited = if self.replace_all {
-            text.replace(&self.old, &self.new)
+            text.replace(&old, &new)
         } else {
-            text.replacen(&self.old, &self.new, 1)
+            text.replacen(&old, &new, 1)
         };
         Ok((edited, count))
+    }
+}
+
+fn match_line_endings(text: &str, value: &str) -> String {
+    if text.contains("\r\n") {
+        value.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        value.replace("\r\n", "\n")
     }
 }
 

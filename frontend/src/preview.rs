@@ -309,12 +309,20 @@ fn sessions() -> Vec<SessionSummary> {
             title: "Preview conversation".to_owned(),
             project: Some("preview-project".to_owned()),
             updated_at: 1,
+            created_at: 1,
+            message_count: 2,
+            user_messages: 1,
+            assistant_messages: 1,
         },
         SessionSummary {
             id: "preview-2".to_owned(),
             title: "Second preview".to_owned(),
             project: None,
             updated_at: 0,
+            created_at: 0,
+            message_count: 0,
+            user_messages: 0,
+            assistant_messages: 0,
         },
     ]
 }

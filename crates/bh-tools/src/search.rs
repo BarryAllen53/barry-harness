@@ -84,7 +84,8 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             continue;
         }
         let path = relative(context.root, entry.path());
-        if !matcher.is_match(&path) {
+        let under_base = relative(&base, entry.path());
+        if !matcher.is_match(&path) && !matcher.is_match(&under_base) {
             continue;
         }
         let modified = entry
@@ -120,33 +121,40 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         )
     })?;
     let include = optional_string(args, "include")?
+        .filter(|filter| !filter.is_empty())
         .map(|filter| compile(&filter))
         .transpose()?;
     let base = base_of(context, args)?;
     let mut out = String::new();
     let mut hits = 0;
+    let mut skipped = 0_usize;
     'files: for entry in walk(&base) {
         check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
         }
         let path = relative(context.root, entry.path());
-        if include
-            .as_ref()
-            .is_some_and(|filter| !filter.is_match(&path))
-        {
+        let under_base = relative(&base, entry.path());
+        if include.as_ref().is_some_and(|filter| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !filter.is_match(&path) && !filter.is_match(&under_base) && !filter.is_match(name.as_ref())
+        }) {
             continue;
         }
         if entry
             .metadata()
             .is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES)
         {
+            skipped += 1;
             continue;
         }
         let Ok(bytes) = std::fs::read(entry.path()) else {
+            skipped += 1;
             continue;
         };
         let Ok(text) = String::from_utf8(bytes) else {
+            skipped += 1;
             continue;
         };
         for (index, line) in text.lines().enumerate() {
@@ -172,7 +180,21 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         }
     }
     if hits == 0 {
-        return Ok(format!("no matches for {pattern}"));
+        let skipped_note = if skipped > 0 {
+            format!(
+                " ({skipped} files were skipped: not UTF-8 or larger than 2 MB)"
+            )
+        } else {
+            String::new()
+        };
+        return Ok(format!("no matches for {pattern}{skipped_note}"));
+    }
+    if skipped > 0 {
+        writeln!(
+            out,
+            "[{skipped} files were skipped: not UTF-8 or larger than 2 MB]"
+        )
+        .expect("a string write cannot fail");
     }
     Ok(out)
 }
@@ -199,7 +221,7 @@ fn compile(pattern: &str) -> Result<GlobMatcher, ToolError> {
 }
 
 fn base_of(context: &ToolContext<'_>, args: &Value) -> Result<std::path::PathBuf, ToolError> {
-    match optional_string(args, "path")? {
+    match optional_string(args, "path")?.filter(|raw| !raw.is_empty()) {
         Some(raw) => resolve(context.root, &raw),
         None => resolve(context.root, "."),
     }

@@ -20,6 +20,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "edit_file" => edit(&args, root),
         "multi_edit" => multi_edit(&args, root),
         "run_shell" => shell(&args),
+        "task_background" => shell(&args),
         "project_check" => check(&args, root),
         "deps_update" => update(root),
         git if git.starts_with("git_") => git_preview(git, &args),
@@ -56,18 +57,65 @@ fn update(root: &Path) -> ToolPreview {
 }
 
 fn gh_preview(name: &str, args: &Value) -> ToolPreview {
-    let subcommand = name.trim_start_matches("gh_").replace('_', " ");
-    let mut command = format!("gh {subcommand}");
-    if let Some(title) = args.get("title").and_then(Value::as_str) {
-        command.push_str(" --title ");
-        command.push_str(title);
-    }
-    if let Some(number) = args.get("number").and_then(Value::as_u64) {
+    let number = args.get("number").and_then(Value::as_u64);
+    let argument = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+    let mut command = match name {
+        "gh_status" => "gh auth status".to_owned(),
+        "gh_pr_list" => {
+            format!("gh pr list --state {}", argument("state"))
+        }
+        "gh_pr_view" => format!("gh pr view {}", number.unwrap_or_default()),
+        "gh_pr_checks" => format!("gh pr checks {}", number.unwrap_or_default()),
+        "gh_pr_create" => {
+            let mut command = format!("gh pr create --title {}", argument("title"));
+            if !argument("base").is_empty() {
+                command.push_str(&format!(" --base {}", argument("base")));
+            }
+            if args.get("draft").and_then(Value::as_bool) == Some(true) {
+                command.push_str(" --draft");
+            }
+            command
+        }
+        "gh_pr_merge" => {
+            let method = if argument("method").is_empty() {
+                "squash"
+            } else {
+                argument("method")
+            };
+            let mut command = format!("gh pr merge {} --{method}", number.unwrap_or_default());
+            if args.get("delete_branch").and_then(Value::as_bool) == Some(true) {
+                command.push_str(" --delete-branch");
+            }
+            command
+        }
+        "gh_pr_review" => format!(
+            "gh pr review {} --{}",
+            number.unwrap_or_default(),
+            argument("action")
+        ),
+        "gh_issue_list" => format!("gh issue list --state {}", argument("state")),
+        "gh_issue_create" => format!("gh issue create --title {}", argument("title")),
+        "gh_run_list" => "gh run list".to_owned(),
+        "gh_run_view" => format!(
+            "gh run view {}",
+            args.get("id").and_then(Value::as_u64).unwrap_or_default()
+        ),
+        "gh_repo_view" => "gh repo view".to_owned(),
+        "gh_release_list" => "gh release list".to_owned(),
+        "gh_release_create" => format!("gh release create {}", argument("tag")),
+        other => format!("gh {}", other.trim_start_matches("gh_").replace('_', " ")),
+    };
+    if number.is_some()
+        && !matches!(
+            name,
+            "gh_pr_view" | "gh_pr_checks" | "gh_pr_merge" | "gh_pr_review"
+        )
+    {
         command.push(' ');
-        command.push_str(&number.to_string());
+        command.push_str(&number.unwrap_or_default().to_string());
     }
     ToolPreview {
-        title: format!("Run gh {subcommand}"),
+        title: format!("Run gh {}", name.trim_start_matches("gh_").replace('_', " ")),
         path: None,
         command: Some(command),
         diff: None,
@@ -82,6 +130,12 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
         command.push_str(" -m ");
         command.push_str(message);
     }
+    if name == "git_diff" && args.get("staged").and_then(Value::as_bool) == Some(true) {
+        command.push_str(" --staged");
+    }
+    if name == "git_checkout" && args.get("create").and_then(Value::as_bool) == Some(true) {
+        command.push_str(" -b");
+    }
     for key in ["branch", "remote", "path", "action"] {
         if let Some(value) = args.get(key).and_then(Value::as_str) {
             command.push(' ');
@@ -90,6 +144,21 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
     }
     if args.get("all").and_then(Value::as_bool) == Some(true) {
         command.push_str(" --all");
+    }
+    if name == "git_add"
+        && let Some(paths) = args.get("paths").and_then(Value::as_array)
+    {
+        command.push_str(" --");
+        for path in paths.iter().filter_map(Value::as_str).take(8) {
+            command.push(' ');
+            command.push_str(path);
+        }
+        if paths.len() > 8 {
+            command.push_str(" …");
+        }
+    }
+    if name == "git_commit" && args.get("add_all").and_then(Value::as_bool) == Some(true) {
+        command.push_str(" (stages every change first)");
     }
     ToolPreview {
         title: format!("Run git {subcommand}"),
@@ -157,11 +226,13 @@ fn edit(args: &Value, root: &Path) -> ToolPreview {
     let title = path
         .as_ref()
         .map_or_else(|| "Edit a file".to_owned(), |path| format!("Edit {path}"));
+    let header = path.as_deref().unwrap_or("edit");
+    let diff = Some(unified(header, old, new));
     ToolPreview {
         title,
         path,
         command: None,
-        diff: Some(unified("edit", old, new)),
+        diff,
         note: replace_all.then(|| "Every occurrence is replaced.".to_owned()),
     }
 }

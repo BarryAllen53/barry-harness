@@ -15,8 +15,8 @@ fn zoom_now() -> f64 {
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let new_chat = MenuItem::with_id(app, "new_chat", "New chat", true, Some("CmdOrCtrl+N"))?;
-    let settings = MenuItem::with_id(app, "settings", "Settings", true, Some("CmdOrCtrl+,"))?;
+    let new_chat = MenuItem::with_id(app, "new_chat", "New chat", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
     let quit = PredefinedMenuItem::quit(app, Some("Quit"))?;
     let file = Submenu::with_items(
         app,

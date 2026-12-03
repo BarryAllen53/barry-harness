@@ -50,10 +50,6 @@ impl Shortcut {
             _ => None,
         }
     }
-
-    pub fn handled_by_menu(self) -> bool {
-        matches!(self, Self::NewSession | Self::Settings)
-    }
 }
 
 #[cfg(test)]
@@ -129,15 +125,5 @@ mod tests {
         let mut composing = ctrl("KeyK", "k");
         composing.composing = true;
         assert_eq!(Shortcut::resolve(composing), None);
-    }
-
-    #[test]
-    fn only_new_session_and_settings_come_from_the_menu() {
-        assert!(Shortcut::NewSession.handled_by_menu());
-        assert!(Shortcut::Settings.handled_by_menu());
-        assert!(!Shortcut::Skills.handled_by_menu());
-        assert!(!Shortcut::Subagents.handled_by_menu());
-        assert!(!Shortcut::SessionRail.handled_by_menu());
-        assert!(!Shortcut::StopGenerating.handled_by_menu());
     }
 }

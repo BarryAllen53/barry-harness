@@ -2,6 +2,7 @@
 
 use bh_types::ipc::Attachment;
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
+use wasm_bindgen::JsCast;
 
 use crate::{
     components::{
@@ -40,9 +41,18 @@ use crate::{
     router::{self, Route, navigate},
 };
 
+fn focus_message_box() {
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("composer-input"))
+        && let Ok(input) = element.dyn_into::<web_sys::HtmlTextAreaElement>()
+    {
+        let _ = input.focus();
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Chat {
-    entries: RwSignal<Vec<Entry>>,
+struct Chat {    entries: RwSignal<Vec<Entry>>,
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
     next_queue_id: StoredValue<u64>,
@@ -395,16 +405,26 @@ pub fn App() -> impl IntoView {
     });
     catalog.reload();
     catalog.follow_changes();
+    let session_list_generation = RwSignal::new(0_u64);
     let refresh_sessions = move || {
+        let generation = session_list_generation.get_untracked() + 1;
+        session_list_generation.set(generation);
         spawn_local(async move {
             match ipc::session_list().await {
                 Ok(list) => {
-                    sessions.set(list);
-                    session_error.set(None);
+                    if session_list_generation.get_untracked() == generation {
+                        sessions.set(list);
+                        session_error.set(None);
+                    }
                 }
                 Err(error) => {
-                    session_error.set(Some(error.message.clone()));
-                    leptos::logging::warn!("sessions could not be listed: {}", error.message);
+                    if session_list_generation.get_untracked() == generation {
+                        session_error.set(Some(error.message.clone()));
+                        leptos::logging::warn!(
+                            "sessions could not be listed: {}",
+                            error.message
+                        );
+                    }
                 }
             }
         });
@@ -512,8 +532,26 @@ pub fn App() -> impl IntoView {
         Route::Projects | Route::Skills | Route::Plugins | Route::Mcps | Route::Settings => {}
     });
     Effect::new(move || {
-        chat.generating.track();
+        let generating = chat.generating.get();
         refresh_sessions();
+        if !generating {
+            leptos::prelude::set_timeout(
+                refresh_sessions,
+                std::time::Duration::from_millis(1_500),
+            );
+            leptos::prelude::set_timeout(
+                refresh_sessions,
+                std::time::Duration::from_millis(6_000),
+            );
+            leptos::prelude::set_timeout(
+                refresh_sessions,
+                std::time::Duration::from_millis(15_000),
+            );
+            leptos::prelude::set_timeout(
+                refresh_sessions,
+                std::time::Duration::from_millis(22_000),
+            );
+        }
     });
     let session_title = move || {
         active
@@ -528,6 +566,22 @@ pub fn App() -> impl IntoView {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| "New chat".to_owned())
     };
+    let session_summary = Memo::new(move |_| {
+        active
+            .get()
+            .and_then(|id| sessions.get().into_iter().find(|session| session.id == id))
+    });
+    let list_project = Memo::new(move |_| {
+        if active.get().is_some() {
+            session_project.get()
+        } else {
+            settings.with(|current| {
+                current
+                    .as_ref()
+                    .and_then(|settings| settings.active_project.clone())
+            })
+        }
+    });
     let input = NodeRef::<Textarea>::new();
     let focus_input = move || {
         if let Some(element) = input.get_untracked()
@@ -536,6 +590,14 @@ pub fn App() -> impl IntoView {
             leptos::logging::warn!("could not focus the message box: {error:?}");
         }
     };
+    Effect::new(move |_| {
+        if matches!(route.get(), Route::Conversation(_)) && !chat.loading.get() {
+            leptos::prelude::set_timeout(
+                focus_message_box,
+                std::time::Duration::from_millis(80),
+            );
+        }
+    });
     let stop = move || {
         if let Some(session) = active.get_untracked() {
             chat.stop(session);
@@ -572,8 +634,10 @@ pub fn App() -> impl IntoView {
         navigate(route, router::chat_route(active.get_untracked()));
         focus_input();
     });
-    let browser_only = ipc::in_browser_only();
     let shortcut = window_event_listener(ev::keydown, move |event| {
+        if event.alt_key() || event.meta_key() || event.get_modifier_state("AltGraph") {
+            return;
+        }
         let code = event.code();
         let key = event.key();
         let resolved = Shortcut::resolve(Chord {
@@ -586,9 +650,7 @@ pub fn App() -> impl IntoView {
             ),
             composing: event.is_composing(),
         });
-        if let Some(action) = resolved
-            && (browser_only || !action.handled_by_menu())
-        {
+        if let Some(action) = resolved {
             event.prevent_default();
             if event.repeat() {
                 return;
@@ -633,7 +695,7 @@ pub fn App() -> impl IntoView {
             "Skip to message box"
         </a>
         <div class="app-shell" class:rail-hidden=move || !rail.get()>
-            <SessionRail sessions=sessions route=route session_error=session_error />
+            <SessionRail sessions=sessions route=route session_error=session_error project=list_project.into() />
             <div class="app-main">
                 <UpdateBanner updates=updates />
                 {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}
@@ -783,6 +845,7 @@ pub fn App() -> impl IntoView {
                                 <ConversationView
                                     entries=chat.entries
                                     session=active
+                                    title=Signal::derive(session_title)
                                     retry=retry
                                     generating=chat.generating.into()
                                 />
@@ -882,12 +945,12 @@ pub fn App() -> impl IntoView {
                                     catalog=catalog
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
-                                <StatusBar usage=chat.usage throughput=chat.throughput />
+                                <StatusBar usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() />
                                 <TodoPanel todos=todos />
                                 <TasksPanel tasks=tasks session=active />
                             </Show>
                         </main>
-                        <WorkspacePanel session=active project=session_project generating=chat.generating.into() open=workspace_open settings=settings tasks=tasks todos=todos usage=chat.usage />
+                        <WorkspacePanel session=active project=session_project generating=chat.generating.into() open=workspace_open settings=settings tasks=tasks todos=todos usage=chat.usage summary=session_summary.into() />
                         </div>
                         }
                     }

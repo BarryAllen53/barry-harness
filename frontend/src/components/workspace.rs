@@ -144,6 +144,7 @@ pub fn WorkspacePanel(
     tasks: RwSignal<Vec<TaskView>>,
     todos: RwSignal<Vec<TodoItem>>,
     usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
+    summary: Signal<Option<ipc::SessionSummary>>,
 ) -> impl IntoView {
     let section = RwSignal::new(Section::Overview);
     let filter = RwSignal::new(Filter::All);
@@ -299,7 +300,7 @@ pub fn WorkspacePanel(
                     {move || {
                         let current = section.get();
                         if current == Section::Activity {
-                            return activity_section(tasks.get(), todos.get(), usage.get());
+                            return activity_section(tasks.get(), todos.get(), usage.get(), summary.get());
                         }
                         if current == Section::Session {
                             return session_section(
@@ -307,6 +308,7 @@ pub fn WorkspacePanel(
                                 overview.with(|data| data.as_ref().and_then(|data| data.path.clone())),
                                 usage.get(),
                                 session.get(),
+                                summary.get(),
                             );
                         }
                         overview.with(|data| match data {
@@ -654,19 +656,21 @@ fn session_section(
     path: Option<String>,
     usage: Option<bh_types::ipc::RequestUsage>,
     session: Option<String>,
+    summary: Option<ipc::SessionSummary>,
 ) -> AnyView {
     let Some(settings) = settings else {
         return view! { <p class="workspace-message">"Settings are still loading."</p> }.into_any();
     };
-    let meter = measure(usage);
+    let meter = measure(usage.clone());
     let path = path.unwrap_or_else(|| "No project selected".to_owned());
     let session = session.unwrap_or_else(|| "New conversation".to_owned());
+    let provider = provider_label(&settings);
     view! {
         <div class="workspace-session">
             <dl class="workspace-facts">
                 <div><dt>"Project"</dt><dd>{path}</dd></div>
                 <div><dt>"Conversation"</dt><dd>{session}</dd></div>
-                <div><dt>"Provider"</dt><dd>{settings.provider}</dd></div>
+                <div><dt>"Provider"</dt><dd>{provider}</dd></div>
                 <div><dt>"Model"</dt><dd>{settings.model}</dd></div>
                 <div><dt>"Effort"</dt><dd>{settings.effort}</dd></div>
                 <div><dt>"Permissions"</dt><dd>{permission_label(&settings.permission_mode)}</dd></div>
@@ -682,6 +686,7 @@ fn session_section(
                     <p class="workspace-muted">{meter.detail()}</p>
                 }.into_any(),
             )}
+            {context_details(usage.as_ref(), summary.as_ref())}
         </div>
     }
     .into_any()
@@ -691,8 +696,9 @@ fn activity_section(
     tasks: Vec<TaskView>,
     todos: Vec<TodoItem>,
     usage: Option<bh_types::ipc::RequestUsage>,
+    summary: Option<ipc::SessionSummary>,
 ) -> AnyView {
-    let meter = measure(usage);
+    let meter = measure(usage.clone());
     let done = todos
         .iter()
         .filter(|todo| todo.status == TodoStatus::Completed)
@@ -714,11 +720,113 @@ fn activity_section(
             <h3>"Commands"</h3>
             {tasks.is_empty().then(|| view! { <p class="workspace-muted">"No background commands."</p> })}
             <ul>{tasks.into_iter().map(|task| { let state = match task.state { TaskState::Running => "Running", TaskState::Exited { code: Some(0) } => "Done", TaskState::Exited { .. } => "Failed", TaskState::Stopped => "Stopped" }; view! { <li><span>{task.name}</span><span class="workspace-muted">{state}</span></li> } }).collect_view()}</ul>
-            <h3>"Conversation context"</h3>
+            <h3>"Context"</h3>
             {meter.map_or_else(|| view! { <p class="workspace-muted">"Usage appears after a response."</p> }.into_any(), |meter| view! { <p>{meter.tokens_label()}</p> }.into_any())}
+            {context_details(usage.as_ref(), summary.as_ref())}
         </div>
     }
     .into_any()
+}
+
+fn context_details(
+    usage: Option<&bh_types::ipc::RequestUsage>,
+    summary: Option<&ipc::SessionSummary>,
+) -> AnyView {
+    let tokens = usage.and_then(|request| request.usage);
+    let window = usage
+        .and_then(|request| request.context)
+        .and_then(|context| context.tokens)
+        .map(u64::from);
+    let total_tokens = tokens.map(|tokens| tokens.total_input().saturating_add(tokens.output_tokens));
+    let percent = match (total_tokens, window) {
+        (Some(total), Some(window)) if window > 0 => Some(total.saturating_mul(100) / window),
+        _ => None,
+    };
+    let input = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens));
+    let output = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.output_tokens));
+    let reasoning = tokens.map_or_else(|| "—".to_owned(), |tokens| number(tokens.reasoning_tokens));
+    let cache = tokens.map_or_else(
+        || "—".to_owned(),
+        |tokens| {
+            format!(
+                "{} / {}",
+                number(tokens.cache_read_tokens),
+                number(
+                    tokens
+                        .cache_write_5m_tokens
+                        .saturating_add(tokens.cache_write_1h_tokens)
+                )
+            )
+        },
+    );
+    let messages = summary.map_or_else(|| "—".to_owned(), |summary| number(summary.message_count as u64));
+    let user_messages = summary.map_or_else(|| "—".to_owned(), |summary| number(summary.user_messages as u64));
+    let assistant_messages =
+        summary.map_or_else(|| "—".to_owned(), |summary| number(summary.assistant_messages as u64));
+    let created = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.created_at));
+    let updated = summary.map_or_else(|| "—".to_owned(), |summary| timestamp(summary.updated_at));
+    view! {
+        <dl class="workspace-facts">
+            <div><dt>"Messages"</dt><dd>{messages}</dd></div>
+            <div><dt>"Context limit"</dt><dd>{window.map_or_else(|| "Unknown".to_owned(), number)}</dd></div>
+            <div><dt>"Total tokens"</dt><dd>{total_tokens.map_or_else(|| "—".to_owned(), number)}</dd></div>
+            <div><dt>"Usage"</dt><dd>{percent.map_or_else(|| "—".to_owned(), |percent| format!("{percent}%"))}</dd></div>
+            <div><dt>"Input tokens"</dt><dd>{input}</dd></div>
+            <div><dt>"Output tokens"</dt><dd>{output}</dd></div>
+            <div><dt>"Reasoning tokens"</dt><dd>{reasoning}</dd></div>
+            <div><dt>"Cache tokens (read/write)"</dt><dd>{cache}</dd></div>
+            <div><dt>"User messages"</dt><dd>{user_messages}</dd></div>
+            <div><dt>"Assistant messages"</dt><dd>{assistant_messages}</dd></div>
+            <div><dt>"Session created"</dt><dd>{created}</dd></div>
+            <div><dt>"Last activity"</dt><dd>{updated}</dd></div>
+        </dl>
+    }
+    .into_any()
+}
+
+fn number(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out.chars().rev().collect()
+}
+
+fn timestamp(seconds: i64) -> String {
+    if seconds <= 0 {
+        return "—".to_owned();
+    }
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(seconds as f64 * 1000.0));
+    format!(
+        "{} {}",
+        date.to_date_string().as_string().unwrap_or_default(),
+        date.to_time_string().as_string().unwrap_or_default()
+    )
+}
+
+fn provider_label(settings: &Settings) -> String {
+    for provider in &settings.custom_providers {
+        if provider.get("id").and_then(serde_json::Value::as_str)
+            == Some(settings.provider.as_str())
+            && let Some(name) = provider
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.is_empty())
+        {
+            return name.to_owned();
+        }
+    }
+    match settings.provider.as_str() {
+        "anthropic" => "Anthropic".to_owned(),
+        "openai" => "OpenAI".to_owned(),
+        "gemini" => "Google".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 fn commit_row(commit: &WorkspaceCommit) -> AnyView {

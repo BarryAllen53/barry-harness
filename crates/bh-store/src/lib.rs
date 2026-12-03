@@ -28,6 +28,14 @@ pub struct SessionSummary {
     pub id: String,
     pub title: String,
     pub updated_at: i64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub user_messages: usize,
+    #[serde(default)]
+    pub assistant_messages: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 }
@@ -543,12 +551,7 @@ impl Store {
         Ok(entries
             .into_iter()
             .take(limit)
-            .map(|entry| SessionSummary {
-                id: entry.id.clone(),
-                title: entry.title.clone(),
-                updated_at: entry.updated_at,
-                project: entry.project.clone(),
-            })
+            .map(summarize)
             .collect())
     }
 
@@ -563,12 +566,7 @@ impl Store {
         Ok(entries
             .into_iter()
             .take(limit)
-            .map(|entry| SessionSummary {
-                id: entry.id.clone(),
-                title: entry.title.clone(),
-                updated_at: entry.updated_at,
-                project: entry.project.clone(),
-            })
+            .map(summarize)
             .collect())
     }
 
@@ -618,6 +616,37 @@ fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<(), StoreError> {
         "the session file could not be read and was set aside"
     );
     Ok(())
+}
+
+fn summarize(entry: &Session) -> SessionSummary {
+    let mut user_messages = 0;
+    let mut assistant_messages = 0;
+    for message in &entry.messages {
+        match message.role.as_str() {
+            "assistant" => assistant_messages += 1,
+            "user" if !is_tool_result(message) => user_messages += 1,
+            _ => {}
+        }
+    }
+    SessionSummary {
+        id: entry.id.clone(),
+        title: entry.title.clone(),
+        updated_at: entry.updated_at,
+        created_at: entry.created_at,
+        message_count: entry.messages.len(),
+        user_messages,
+        assistant_messages,
+        project: entry.project.clone(),
+    }
+}
+
+fn is_tool_result(message: &StoredMessage) -> bool {
+    message.blocks.as_ref().is_some_and(|blocks| {
+        !blocks.is_empty()
+            && blocks
+                .iter()
+                .all(|block| matches!(block, ContentBlock::ToolResult(_)))
+    })
 }
 
 fn now() -> i64 {
@@ -947,6 +976,36 @@ mod tests {
         assert_eq!(reopened.list(10).unwrap()[0].id, "s-new");
         drop(reopened);
         discard(&path);
+    }
+
+    #[test]
+    fn a_summary_counts_messages_and_separates_user_prompts() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "Title", None).unwrap();
+        store
+            .append_message("s-1", "Title", "user", "hello", None)
+            .unwrap();
+        store
+            .append_message("s-1", "Title", "assistant", "hi", None)
+            .unwrap();
+        let result = bh_types::ContentBlock::ToolResult(bh_types::ToolResultBlock {
+            call_id: bh_types::ToolCallId::new("call-1"),
+            content: vec![bh_types::ToolResultPart::Text {
+                text: "output".to_owned(),
+            }],
+            is_error: false,
+        });
+        store
+            .append_message("s-1", "Title", "user", "", Some(vec![result]))
+            .unwrap();
+        let summary = &store.list(10).unwrap()[0];
+        assert_eq!(summary.message_count, 3);
+        assert_eq!(summary.user_messages, 1);
+        assert_eq!(summary.assistant_messages, 1);
+        assert!(summary.created_at > 0);
+        assert!(summary.updated_at >= summary.created_at);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

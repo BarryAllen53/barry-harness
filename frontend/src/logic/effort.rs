@@ -34,6 +34,13 @@ fn supported(advertised: Option<&[String]>) -> Vec<Effort> {
     }
 }
 
+pub fn has_levels(advertised: Option<&[String]>) -> bool {
+    advertised.is_some_and(|list| {
+        list.iter()
+            .any(|name| Effort::from_name(name).is_some())
+    })
+}
+
 pub fn choose(stored: &str, advertised: Option<&[String]>) -> EffortChoice {
     let allowed = supported(advertised);
     let requested = Effort::from_name(stored).unwrap_or(Effort::None);
@@ -104,5 +111,13 @@ mod tests {
         assert_eq!(without_off.selected, "max");
         let with_off = choose(stored, Some(&list(&["none", "high"])));
         assert_eq!(with_off.selected, "none");
+    }
+
+    #[test]
+    fn a_level_selector_is_hidden_without_an_advertised_model_list() {
+        assert!(!super::has_levels(None));
+        assert!(!super::has_levels(Some(&[])));
+        assert!(!super::has_levels(Some(&list(&["unknown"]))));
+        assert!(super::has_levels(Some(&list(&["low"]))));
     }
 }

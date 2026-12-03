@@ -105,6 +105,14 @@ where
                 Err(_) => return Some(self.fail(ProviderError::Timeout { phase })),
                 Ok(None) => {
                     self.finished = true;
+                    match self.decoder.finish() {
+                        Ok(events) => self.absorb(events),
+                        Err(error) => {
+                            self.pending.push_back(Err(ProviderError::Protocol {
+                                message: error.to_string(),
+                            }));
+                        }
+                    }
                     self.pending.extend(self.events.end_of_stream());
                     if !self.pending.is_empty() {
                         continue;
@@ -134,6 +142,10 @@ where
                 return;
             }
         };
+        self.absorb(events);
+    }
+
+    fn absorb(&mut self, events: Vec<SseEvent>) {
         if events.is_empty() {
             return;
         }

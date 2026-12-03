@@ -152,6 +152,10 @@ impl Stdio {
         self.request_or_cancel(method, params, timeout, None).await
     }
 
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
     pub async fn request_cancellable(
         &self,
         method: &str,

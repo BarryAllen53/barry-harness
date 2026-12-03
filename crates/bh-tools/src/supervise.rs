@@ -171,7 +171,22 @@ pub async fn run(
     if finished != Finished::Exited {
         kill_tree(&mut child).await;
     }
-    let status = child.wait().await.ok().and_then(|status| status.code());
+    let status = if finished == Finished::Exited {
+        tokio::select! {
+            biased;
+            status = child.wait() => status.ok().and_then(|status| status.code()),
+            () = cancel.cancelled() => {
+                kill_tree(&mut child).await;
+                child.wait().await.ok().and_then(|status| status.code())
+            }
+            () = &mut waited => {
+                kill_tree(&mut child).await;
+                child.wait().await.ok().and_then(|status| status.code())
+            }
+        }
+    } else {
+        child.wait().await.ok().and_then(|status| status.code())
+    };
     for reader in readers {
         reader.abort();
     }

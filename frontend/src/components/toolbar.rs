@@ -88,6 +88,27 @@ pub fn ComposerToolbar(
         });
         advertised.with(|list| effort::choose(&stored, list.as_deref()))
     });
+    let has_effort = Memo::new(move |_| {
+        advertised.with(|list| effort::has_levels(list.as_deref()))
+    });
+    Effect::new(move |_| {
+        let Some(current) = settings.get() else {
+            return;
+        };
+        let Some(efforts) = advertised.get() else {
+            return;
+        };
+        let selected = if efforts.is_empty() {
+            "none".to_owned()
+        } else {
+            effort::choose(&current.effort, Some(&efforts))
+                .selected
+                .to_owned()
+        };
+        if selected != current.effort {
+            persist(settings, notice, move |settings| settings.effort = selected);
+        }
+    });
     let permission = move || {
         settings.with(|current| {
             current
@@ -122,38 +143,60 @@ pub fn ComposerToolbar(
                 settings=settings
                 catalog=catalog
                 on_select=Callback::new(move |(provider, model): (String, String)| {
+                    let efforts = models.with(|list| {
+                        list.iter()
+                            .find(|entry| entry.provider == provider && entry.id == model)
+                            .map(|entry| entry.efforts.clone())
+                    });
                     persist(settings, notice, move |current| {
                         current.provider = provider;
                         current.model = model;
+                        if let Some(efforts) = efforts {
+                            current.effort = if efforts.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                effort::choose(&current.effort, Some(&efforts))
+                                    .selected
+                                    .to_owned()
+                            };
+                        }
                     });
                 })
                 on_open_settings=on_open_settings
             />
-            <label class="toolbar-field">
-                <span>"Effort"</span>
-                <select
-                    prop:value=move || choice.get().selected
-                    on:change=move |event| {
-                        let value = event_target_value(&event);
-                        persist(settings, notice, move |current| current.effort = value);
-                    }
-                >
-                    {move || {
-                        let EffortChoice { options, selected } = choice.get();
-                        options
-                            .into_iter()
-                            .map(|(value, label)| {
-                                let chosen = value == selected;
-                                view! {
-                                    <option value=value selected=chosen>
-                                        {label}
-                                    </option>
-                                }
-                            })
-                            .collect_view()
-                    }}
-                </select>
-            </label>
+            {move || {
+                has_effort
+                    .get()
+                    .then(|| {
+                        view! {
+                            <label class="toolbar-field">
+                                <span>"Effort"</span>
+                                <select
+                                    prop:value=move || choice.get().selected
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        persist(settings, notice, move |current| current.effort = value);
+                                    }
+                                >
+                                    {move || {
+                                        let EffortChoice { options, selected } = choice.get();
+                                        options
+                                            .into_iter()
+                                            .map(|(value, label)| {
+                                                let chosen = value == selected;
+                                                view! {
+                                                    <option value=value selected=chosen>
+                                                        {label}
+                                                    </option>
+                                                }
+                                            })
+                                            .collect_view()
+                                    }}
+                                </select>
+                            </label>
+                        }
+                    })
+            }}
             <label class="toolbar-field">
                 <span>"Permissions"</span>
                 <select

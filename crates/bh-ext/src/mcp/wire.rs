@@ -132,7 +132,8 @@ pub fn render_call(result: &Value) -> RenderedCall {
                     .to_owned(),
                 Some("image") => image_piece(block, &mut images),
                 Some("audio") => "[audio omitted]".to_owned(),
-                Some("resource") => resource_label(block),
+                Some("resource") => resource_piece(block),
+                Some("resource_link") => resource_link_piece(block),
                 Some(other) => format!("[{other} block]"),
                 None => String::new(),
             };
@@ -202,13 +203,35 @@ fn image_of(block: &Value) -> Result<(String, String), &'static str> {
     Ok((media_type.to_owned(), data.to_owned()))
 }
 
-fn resource_label(block: &Value) -> String {
-    let uri = block
+fn resource_piece(block: &Value) -> String {
+    if let Some(text) = block.pointer("/resource/text").and_then(Value::as_str) {
+        return text.to_owned();
+    }
+    if let Some(blob) = block.pointer("/resource/blob").and_then(Value::as_str) {
+        return format!(
+            "[resource: {} ({} bytes of base64 data)]",
+            resource_uri(block),
+            blob.len()
+        );
+    }
+    format!("[resource: {}]", resource_uri(block))
+}
+
+fn resource_link_piece(block: &Value) -> String {
+    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+    let uri = block.get("uri").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty() {
+        format!("[resource link: {uri}]")
+    } else {
+        format!("[resource link: {name} ({uri})]")
+    }
+}
+
+fn resource_uri(block: &Value) -> &str {
+    block
         .pointer("/resource/uri")
         .and_then(Value::as_str)
-        .or_else(|| block.get("uri").and_then(Value::as_str))
-        .unwrap_or_default();
-    format!("[resource: {uri}]")
+        .unwrap_or("")
 }
 
 pub fn error_of(response: &Value) -> Option<(i64, String, Option<Value>)> {
@@ -322,6 +345,25 @@ mod tests {
         }));
         assert_eq!(rendered.images.len(), 0);
         assert!(rendered.text.contains("image omitted"));
+    }
+
+    #[test]
+    fn a_resource_with_text_is_rendered_as_its_text() {
+        let rendered = render_call(&json!({
+            "content": [{"type": "resource", "resource": {
+                "uri": "file:///a.txt", "text": "hello"
+            }}]
+        }));
+        assert_eq!(rendered.text, "hello");
+    }
+
+    #[test]
+    fn a_resource_link_names_its_target() {
+        let rendered = render_call(&json!({
+            "content": [{"type": "resource_link", "name": "notes", "uri": "file:///notes.txt"}]
+        }));
+        assert!(rendered.text.contains("notes"));
+        assert!(rendered.text.contains("file:///notes.txt"));
     }
 
     #[test]

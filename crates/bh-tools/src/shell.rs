@@ -127,24 +127,24 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     if let Some(sink) = sink {
         sink.exit(output.code, output.duration, output.truncated);
     }
+    let mut text = truncate(&collected);
+    if output.truncated {
+        text.push_str("\n[the rest of the output was not kept]");
+    }
     match finished {
         crate::supervise::Finished::Cancelled => {
             return Err(ToolError::new(
                 ErrorCode::Cancelled,
-                "the command was stopped",
+                format!("the command was stopped\n{text}"),
             ));
         }
         crate::supervise::Finished::TimedOut => {
             return Err(ToolError::new(
                 ErrorCode::ToolTimeout,
-                format!("the command ran longer than {timeout} ms and was stopped"),
+                format!("the command ran longer than {timeout} ms and was stopped\n{text}"),
             ));
         }
         crate::supervise::Finished::Exited => {}
-    }
-    let mut text = truncate(&collected);
-    if output.truncated {
-        text.push_str("\n[the rest of the output was not kept]");
     }
     let code = output.code.unwrap_or(-1);
     if output.code == Some(0) {

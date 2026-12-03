@@ -117,6 +117,53 @@ pub(crate) fn which(program: &str) -> bool {
     false
 }
 
+pub fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "write_file"
+            | "edit_file"
+            | "multi_edit"
+            | "list_dir"
+            | "glob"
+            | "grep"
+            | "run_shell"
+            | "question"
+            | "git_init"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_add"
+            | "git_commit"
+            | "git_push"
+            | "git_pull"
+            | "git_fetch"
+            | "git_checkout"
+            | "git_stash"
+            | "git_remote"
+            | "gh_status"
+            | "gh_pr_list"
+            | "gh_pr_view"
+            | "gh_pr_create"
+            | "gh_issue_list"
+            | "gh_issue_create"
+            | "gh_run_list"
+            | "gh_repo_view"
+            | "gh_pr_checks"
+            | "gh_pr_merge"
+            | "gh_pr_review"
+            | "gh_run_view"
+            | "gh_release_list"
+            | "gh_release_create"
+            | "task_background"
+            | "task_output"
+            | "task_stop"
+            | "todo_write"
+            | "project_check"
+            | "deps_update"
+    )
+}
+
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
@@ -467,7 +514,13 @@ pub(crate) fn number_arg(args: &Value, key: &str) -> Result<Option<u64>, ToolErr
 }
 
 pub(crate) fn flag_arg(args: &Value, key: &str) -> bool {
-    args.get(key).and_then(Value::as_bool) == Some(true)
+    args.get(key).is_some_and(|value| {
+        value.as_bool() == Some(true)
+            || value
+                .as_str()
+                .is_some_and(|text| text.eq_ignore_ascii_case("true"))
+            || value.as_u64() == Some(1)
+    })
 }
 
 pub(crate) fn relative(root: &Path, path: &Path) -> String {
@@ -485,7 +538,7 @@ pub fn refuse_before_approval(
     root: &Path,
     shell: Shell,
 ) -> Option<String> {
-    if name != "run_shell" {
+    if name != "run_shell" && name != "task_background" {
         return None;
     }
     let value: Value = serde_json::from_str(arguments).ok()?;
@@ -754,6 +807,25 @@ mod tests {
         .await;
         assert!(outcome.is_error);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn edit_matches_crlf_line_endings() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\r\ntwo\r\n").unwrap();
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        let outcome = execute(
+            "edit_file",
+            r#"{"path":"a.txt","old_string":"one\ntwo","new_string":"three"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "three\r\n"
+        );
         clean(&root);
     }
 

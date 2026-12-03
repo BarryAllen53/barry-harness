@@ -70,6 +70,7 @@ const FOLLOW_THRESHOLD_PX: i32 = 32;
 pub fn Conversation(
     entries: RwSignal<Vec<Entry>>,
     session: RwSignal<Option<String>>,
+    title: Signal<String>,
     retry: Callback<()>,
     generating: Signal<bool>,
 ) -> impl IntoView {
@@ -107,7 +108,7 @@ pub fn Conversation(
             id="conversation"
             role="log"
             aria-live="off"
-            aria-label="Conversation: New chat"
+            aria-label=move || format!("Conversation: {}", title.get())
             tabindex="-1"
             node_ref=log
             on:scroll=on_scroll

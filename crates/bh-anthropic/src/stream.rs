@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, pin::Pin, time::Duration};
 
-use bh_provider::{ProviderError, ProviderStream, SseDecoder, TimeoutPhase};
+use bh_provider::{ProviderError, ProviderStream, SseDecoder, SseEvent, TimeoutPhase};
 use futures_util::{Stream, StreamExt, stream};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -91,6 +91,14 @@ where
                 Err(_) => return Some(self.finish_with(ProviderError::Timeout { phase })),
                 Ok(None) => {
                     self.finished = true;
+                    match self.decoder.finish() {
+                        Ok(events) => self.absorb(events),
+                        Err(error) => {
+                            return Some(self.finish_with(ProviderError::Protocol {
+                                message: error.to_string(),
+                            }));
+                        }
+                    }
                     if !self.assembler.is_complete() {
                         return Some(Err(ProviderError::TruncatedStream));
                     }
@@ -116,6 +124,10 @@ where
             self.received_event = true;
             self.deadline = deadline_after(self.idle);
         }
+        self.absorb(events);
+    }
+
+    fn absorb(&mut self, events: Vec<SseEvent>) {
         for event in &events {
             if self.assembler.push(event, &mut self.pending) == Flow::Done {
                 self.finished = true;

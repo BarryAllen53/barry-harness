@@ -48,7 +48,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "--state".to_owned(),
             state(input, &["open", "closed", "merged", "all"])?,
             "--limit".to_owned(),
-            limit(input),
+            limit(input)?,
         ],
         "gh_pr_view" => vec!["pr".to_owned(), "view".to_owned(), number(input, "number")?],
         "gh_pr_checks" => vec![
@@ -129,7 +129,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "--state".to_owned(),
             state(input, &["open", "closed", "all"])?,
             "--limit".to_owned(),
-            limit(input),
+            limit(input)?,
         ],
         "gh_issue_create" => vec![
             "issue".to_owned(),
@@ -143,7 +143,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "run".to_owned(),
             "list".to_owned(),
             "--limit".to_owned(),
-            limit(input),
+            limit(input)?,
         ],
         "gh_run_view" => vec!["run".to_owned(), "view".to_owned(), number(input, "id")?],
         "gh_repo_view" => vec!["repo".to_owned(), "view".to_owned()],
@@ -151,7 +151,7 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "release".to_owned(),
             "list".to_owned(),
             "--limit".to_owned(),
-            limit(input),
+            limit(input)?,
         ],
         "gh_release_create" => {
             let mut argv = vec![
@@ -192,13 +192,11 @@ fn state(input: &Value, allowed: &[&str]) -> Result<String, ToolError> {
     }
 }
 
-fn limit(input: &Value) -> String {
-    number_arg(input, "limit")
-        .ok()
-        .flatten()
+fn limit(input: &Value) -> Result<String, ToolError> {
+    Ok(number_arg(input, "limit")?
         .unwrap_or(20)
         .clamp(1, 100)
-        .to_string()
+        .to_string())
 }
 
 fn number(input: &Value, key: &str) -> Result<String, ToolError> {
@@ -209,7 +207,7 @@ fn number(input: &Value, key: &str) -> Result<String, ToolError> {
 
 fn title(input: &Value) -> Result<String, ToolError> {
     let value = string_arg(input, "title")?;
-    if value.trim().is_empty() || value.len() > 200 {
+    if value.trim().is_empty() || value.chars().count() > 200 {
         return Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             "the title must be between 1 and 200 characters",
@@ -244,13 +242,13 @@ fn safe_ref(value: &str) -> Result<String, ToolError> {
 }
 
 async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
-    let Some((program, rest)) = argv.split_first() else {
+    if argv.is_empty() {
         return Err(ToolError::new(ErrorCode::ToolFailed, "empty command"));
-    };
+    }
     let captured = match crate::exec::run(
         context,
-        program,
-        rest,
+        "gh",
+        argv,
         &[
             ("GH_PROMPT_DISABLED", "1"),
             ("GH_NO_UPDATE_NOTIFIER", "1"),
@@ -279,8 +277,10 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
     };
     let text = truncate(&captured.text);
     let code = captured.code.unwrap_or(-1);
-    let head = format!("gh {}", rest.join(" "));
-    if code == 0 {
+    let head = format!("gh {}", argv.join(" "));
+    let checks_query = argv.first().is_some_and(|part| part == "pr")
+        && argv.get(1).is_some_and(|part| part == "checks");
+    if code == 0 || (checks_query && matches!(code, 1 | 8)) {
         Ok(if text.trim().is_empty() {
             format!("{head}: exit {code}, no output")
         } else {
@@ -305,7 +305,7 @@ fn truncate(text: &str) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{argv, is_read_only};
+    use super::{argv, is_read_only, limit, title};
 
     #[test]
     fn creating_and_merging_need_approval() {
@@ -362,5 +362,19 @@ mod tests {
     #[test]
     fn an_unknown_review_action_is_refused() {
         assert!(argv("gh_pr_review", &json!({ "number": 1, "action": "shrug" })).is_err());
+    }
+
+    #[test]
+    fn a_limit_is_checked_and_clamped() {
+        assert_eq!(limit(&json!({ "limit": 500 })).unwrap(), "100");
+        assert_eq!(limit(&json!({ "limit": 0 })).unwrap(), "1");
+        assert!(limit(&json!({ "limit": "50" })).is_err());
+        assert!(limit(&json!({ "limit": -5 })).is_err());
+    }
+
+    #[test]
+    fn a_title_limit_counts_characters_not_bytes() {
+        let text = "ğ".repeat(120);
+        assert!(title(&json!({ "title": text })).is_ok());
     }
 }

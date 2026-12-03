@@ -163,6 +163,9 @@ impl ChatDecoder {
                 .and_then(Value::as_u64)
                 .filter(|index| *index < MAX_CALLS)
                 .and_then(|index| u32::try_from(index).ok())
+                .or_else(|| {
+                    (self.calls.len() == 1).then(|| *self.calls.keys().next().unwrap_or(&0))
+                })
                 .ok_or_else(|| {
                     protocol("a tool call has an invalid index or exceeds the call limit")
                 })?;
@@ -174,12 +177,12 @@ impl ChatDecoder {
                 ));
             }
             let call = self.calls.entry(index).or_default();
-            set_identifier(&mut call.id, tool.get("id"))?;
+            set_identifier(&mut call.id, tool.get("id"), false)?;
             if let Some(function) = tool.get("function").filter(|value| !value.is_null()) {
                 if !function.is_object() {
                     return Err(protocol("a tool call function must be an object"));
                 }
-                set_identifier(&mut call.name, function.get("name"))?;
+                set_identifier(&mut call.name, function.get("name"), true)?;
                 if let Some(arguments) = function.get("arguments").filter(|value| !value.is_null())
                 {
                     let fragment = arguments
@@ -347,6 +350,9 @@ impl Decode for ChatDecoder {
             self.completed = true;
             return items;
         }
+        if event.data.trim().is_empty() {
+            return Vec::new();
+        }
         let Ok(data) = serde_json::from_str::<Value>(&event.data) else {
             if !self.calls.is_empty() {
                 self.completed = true;
@@ -415,6 +421,7 @@ fn malformed(call_id: &ToolCallId, raw: String) -> ProviderError {
 fn set_identifier(
     current: &mut Option<String>,
     value: Option<&Value>,
+    allow_prefix: bool,
 ) -> Result<(), ProviderError> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(());
@@ -430,14 +437,19 @@ fn set_identifier(
             "a tool identifier is too long or contains control characters",
         ));
     }
-    if current.as_deref().is_some_and(|known| known != value) {
+    if let Some(known) = current.as_deref() {
+        if known == value {
+            return Ok(());
+        }
+        if allow_prefix && value.starts_with(known) {
+            *current = Some(value.to_owned());
+            return Ok(());
+        }
         return Err(protocol(
             "a tool call changed its identifier within one response",
         ));
     }
-    if current.is_none() {
-        *current = Some(value.to_owned());
-    }
+    *current = Some(value.to_owned());
     Ok(())
 }
 

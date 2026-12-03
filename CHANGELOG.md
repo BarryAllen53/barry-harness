@@ -2,18 +2,6 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
-
-### Added
-
-- The assistant can ask one or more questions with single or multiple choices or a free-form answer. The card steps through the questions, supports Back and Skip, Select all for multiple choice, and the Next button becomes Send once every question is visited.
-- Pending questions and the last token usage are kept when a conversation is closed or the app is restarted.
-
-### Improved
-
-- Status changes such as thinking, running a command and approvals are announced for screen readers.
-- The standalone executable opens its bundled interface, and the default window fits smaller screens.
-
 ## [0.5.0] - 2026-12-03
 
 ### Added
@@ -21,16 +9,32 @@ The main changes in each version are listed below. For the latest download, visi
 - A token rate indicator next to the context bar shows tokens per second while a reply is streaming and the average for the turn once it finishes.
 - Messages can be queued while a reply is running. The send button becomes Queue, queued messages can be edited or removed before they are read, and each one starts the next turn automatically.
 - An optional administrator mode runs shell commands through the system elevation helper (gsudo or sudo). It is off by default.
+- The assistant can ask one or more questions with single or multiple choices or a free-form answer. The card steps through the questions, supports Back and Skip, Select all for multiple choice, and the Next button becomes Send once every question is visited.
+- Pending questions and the last token usage are kept when a conversation is closed or the app is restarted.
+- The status bar and the Session and Activity panels show the provider's real usage: message counts, context limit, total, input, output, reasoning and cache tokens, usage percent, and the session's first and last activity.
 
 ### Improved
 
 - Shell commands start hidden, so a PowerShell window no longer flashes while the agent works.
 - The remaining Turkish interface text and documentation examples are now in English.
+- Status changes such as thinking, running a command and approvals are announced for screen readers.
+- The thinking level selector now follows the selected model and is hidden when the model advertises no levels or no model is selected.
+- Opening a conversation, or creating a new one, focuses the message box.
+- The session list shows only the selected project's conversations, has a search field, and picks up a new AI title without restarting the app.
+- The conversation area's accessible name follows the generated title instead of staying "New chat".
+- The in-window shortcuts work without the native menu, and AltGr is left to the keyboard layout instead of being treated as a shortcut.
+- The standalone executable opens its bundled interface, and the default window fits smaller screens.
 
 ### Fixed
 
 - The standalone executable opens its bundled interface without asking for a local server.
 - Commands that need administrator rights now report a clear message when no elevation helper is available instead of failing with an access error.
+- GitHub tools now run the real `gh` command, and git add, pull and checkout handle their arguments correctly.
+- A turn that ends before a tool call runs now records a result for it, so the conversation can continue without reopening.
+- Routes without native tool support keep their fenced tool history as text instead of sending invalid native tool calls back.
+- Background commands are shown in the approval card, are no longer stopped after two minutes, and report a failed start.
+- File tools match CRLF line endings, edit JSONC files, and accept quoted strings in script files.
+- Search results no longer hide skipped files, and dead MCP servers are restarted on the next sync.
 
 ## [0.4.0] - 2026-12-03
 
@@ -147,7 +151,6 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
 [0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0

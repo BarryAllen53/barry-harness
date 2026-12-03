@@ -107,10 +107,16 @@ impl Conversation {
                 return Commit::Stale;
             }
         };
-        if !messages
+        let visible = messages
             .iter()
-            .any(|message| has_visible_text(&message.blocks))
-        {
+            .any(|message| has_visible_text(&message.blocks));
+        let tool_activity = messages.iter().any(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse(_) | ContentBlock::ToolResult(_)))
+        });
+        if !visible && !tool_activity {
             return Commit::Discarded;
         }
         for message in &mut messages {

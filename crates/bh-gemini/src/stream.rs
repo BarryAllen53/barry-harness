@@ -1,7 +1,8 @@
 use std::{collections::VecDeque, pin::Pin, time::Duration};
 
 use bh_provider::{
-    ProviderError, ProviderEvent, ProviderStream, SseDecoder, TimeoutPhase, redact_secrets,
+    BlockKind, ProviderError, ProviderEvent, ProviderStream, SseDecoder, SseEvent, TimeoutPhase,
+    redact_secrets,
 };
 use bh_types::{
     ContentBlock, JsonText, ProviderKind, ReasoningBlock, StopReason, TextBlock, ToolCallId,
@@ -128,6 +129,14 @@ where
                 Err(_) => return Some(Err(ProviderError::Timeout { phase })),
                 Ok(None) => {
                     self.finished = true;
+                    match self.decoder.finish() {
+                        Ok(events) => self.absorb(events),
+                        Err(error) => {
+                            return Some(Err(ProviderError::Protocol {
+                                message: error.to_string(),
+                            }));
+                        }
+                    }
                     if !self.pending.is_empty() {
                         continue;
                     }
@@ -155,6 +164,10 @@ where
         }
         self.received_event = true;
         self.deadline = deadline_after(self.idle);
+        self.absorb(events);
+    }
+
+    fn absorb(&mut self, events: Vec<SseEvent>) {
         for event in events {
             let Ok(data) = serde_json::from_str::<Value>(&event.data) else {
                 self.pending.push_back(Ok(ProviderEvent::Warning {
@@ -202,6 +215,19 @@ where
             self.pending.push_back(Ok(ProviderEvent::UsageUpdate {
                 usage: usage_of(usage),
             }));
+        }
+        if let Some(reason) = data
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+        {
+            self.flush_answer();
+            self.pending.push_back(Ok(ProviderEvent::MessageStop {
+                stop_reason: StopReason::Refusal,
+                raw_stop: Some(reason.to_owned()),
+                usage: data.get("usageMetadata").map_or(Usage::default(), usage_of),
+            }));
+            self.finished = true;
+            return;
         }
         let Some(candidate) = data
             .get("candidates")
@@ -316,6 +342,15 @@ where
         self.close_reasoning();
         let call_id = ToolCallId::new(format!("gemini-call-{}", self.calls));
         self.calls += 1;
+        let index = self.next_index;
+        self.next_index += 1;
+        self.pending.push_back(Ok(ProviderEvent::BlockStart {
+            index,
+            kind: BlockKind::ToolUse {
+                call_id: call_id.clone(),
+                name: name.to_owned(),
+            },
+        }));
         let arguments = match call.get("args") {
             None | Some(Value::Null) => "{}".to_owned(),
             Some(Value::Object(fields)) => Value::Object(fields.clone()).to_string(),
@@ -331,8 +366,6 @@ where
         let Ok(arguments) = JsonText::new(arguments) else {
             return;
         };
-        let index = self.next_index;
-        self.next_index += 1;
         self.pending.push_back(Ok(ProviderEvent::BlockDone {
             index,
             block: ContentBlock::ToolUse(ToolUseBlock {

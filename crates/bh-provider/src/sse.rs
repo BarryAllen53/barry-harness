@@ -57,8 +57,7 @@ impl SseDecoder {
         }
     }
 
-    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {
-        let mut events = Vec::new();
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, SseError> {        let mut events = Vec::new();
         let mut rest = chunk;
         if self.skip_line_feed && !rest.is_empty() {
             self.skip_line_feed = false;
@@ -87,6 +86,16 @@ impl SseDecoder {
         }
         self.ensure_fits(rest.len())?;
         self.partial_line.extend_from_slice(rest);
+        Ok(events)
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<SseEvent>, SseError> {
+        let mut events = Vec::new();
+        if !self.partial_line.is_empty() {
+            let line = mem::take(&mut self.partial_line);
+            self.process_line(&line, &mut events)?;
+        }
+        self.dispatch(&mut events);
         Ok(events)
     }
 
@@ -154,5 +163,26 @@ impl SseDecoder {
             },
             data: mem::take(&mut self.data),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SseDecoder;
+
+    #[test]
+    fn a_final_event_without_a_blank_line_is_flushed() {
+        let mut decoder = SseDecoder::new();
+        assert!(decoder.feed(b"data: {\"a\":1}\n").unwrap().is_empty());
+        let events = decoder.finish().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "{\"a\":1}");
+    }
+
+    #[test]
+    fn a_finished_stream_is_not_flushed_twice() {
+        let mut decoder = SseDecoder::new();
+        decoder.feed(b"data: one\n\n").unwrap();
+        assert!(decoder.finish().unwrap().is_empty());
     }
 }

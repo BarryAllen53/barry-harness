@@ -131,9 +131,24 @@ pub fn SessionRail(
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     route: RwSignal<Route>,
     session_error: RwSignal<Option<String>>,
+    project: Signal<Option<String>>,
 ) -> impl IntoView {
     let deleted = RwSignal::new(Vec::<ipc::SessionSummary>::new());
     let show_deleted = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    let filtered = Memo::new(move |_| {
+        let needle = query.get().trim().to_lowercase();
+        let project = project.get();
+        sessions
+            .get()
+            .into_iter()
+            .filter(|session| {
+                session.project == project
+                    && (needle.is_empty()
+                        || session.title.to_lowercase().contains(&needle))
+            })
+            .collect::<Vec<_>>()
+    });
     let refresh_deleted = move || {
         spawn_local(async move {
             match ipc::session_deleted_list().await {
@@ -148,7 +163,12 @@ pub fn SessionRail(
     let new_session = move |_| {
         spawn_local(async move {
             match ipc::session_new(None).await {
-                Ok(view) => navigate(route, Route::Conversation(view.id)),
+                Ok(view) => {
+                    navigate(route, Route::Conversation(view.id));
+                    if let Ok(list) = ipc::session_list().await {
+                        sessions.set(list);
+                    }
+                }
                 Err(error) => {
                     session_error.set(Some(error.message.clone()));
                     leptos::logging::warn!("session could not be created: {}", error.message);
@@ -167,11 +187,25 @@ pub fn SessionRail(
             >
                 "New session"
             </button>
+            <input
+                class="input session-search"
+                type="search"
+                placeholder="Search sessions"
+                aria-label="Search sessions"
+                prop:value=move || query.get()
+                on:input=move |event| query.set(event_target_value(&event))
+            />
+            {move || (filtered.get().is_empty() && !query.get().trim().is_empty()).then(|| view! {
+                <p class="session-empty">"No sessions match."</p>
+            })}
+            {move || (filtered.get().is_empty() && query.get().trim().is_empty()).then(|| view! {
+                <p class="session-empty">"No sessions in this project."</p>
+            })}
             {move || session_error.get().map(|message| view! {
                 <p class="session-error" role="alert">{message}</p>
             })}
             <ul class="session-list">
-                <For each=move || sessions.get() key=|session| session.id.clone() let:session>
+                <For each=move || filtered.get() key=|session| session.id.clone() let:session>
                     <SessionRow id=session.id sessions=sessions route=route />
                 </For>
             </ul>

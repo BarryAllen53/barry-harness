@@ -25,6 +25,8 @@ const CANCELLED_UNSTARTED_CALL: &str =
     "The turn was cancelled before this tool call started, so it did not run.";
 const UNSAVED_UNSTARTED_CALL: &str =
     "This tool call did not run because the conversation could not be saved.";
+const TURN_ENDED_UNSTARTED_CALL: &str =
+    "The turn ended before this tool call could run, so it was not executed.";
 const EMPTY_RESPONSE: &str = "Barry did not send an answer. Press Try again.";
 const MAX_PARALLEL_READS: usize = 8;
 
@@ -149,7 +151,7 @@ fn reads_in_parallel(name: &str) -> bool {
     bh_tools::is_read_only(name)
         && !matches!(
             name,
-            "project_check" | "todo_write" | "task_output" | "task_stop"
+            "project_check" | "todo_write" | "task_output" | "task_stop" | "question"
         )
 }
 
@@ -234,6 +236,9 @@ pub async fn run(
             &mut iteration.messages,
             agent.text_tools,
         );
+        if agent.text_tools {
+            flatten_text_calls(&mut iteration.messages);
+        }
         if saved_bytes + trimmed_bytes > 0 {
             tracing::debug!(
                 saved_bytes,
@@ -316,6 +321,21 @@ pub async fn run(
             );
         }
         if finished {
+            if !uses.is_empty() {
+                let unstarted: Vec<ContentBlock> = uses
+                    .iter()
+                    .map(|(_, call)| result(call, TURN_ENDED_UNSTARTED_CALL, true))
+                    .collect();
+                let message = Message {
+                    role: Role::User,
+                    blocks: unstarted,
+                    origin: None,
+                };
+                if let Err(error) = record(agent, &message) {
+                    tracing::warn!(%error, "the unstarted tool results were not saved");
+                }
+                messages.push(message);
+            }
             return AgentRun {
                 messages,
                 close: outcome.close,
@@ -441,6 +461,7 @@ async fn compact_if_needed(
                     < trigger.saturating_mul(9) / 8
                 {
                     request.messages = projected;
+                    bh_tools::forget_scope(agent.conversation_scope());
                     return;
                 }
             }
@@ -661,6 +682,13 @@ async fn execute_call(
     }
     if call.name == "question" {
         return question_call(agent, index, call, sink).await;
+    }
+    if !bh_tools::is_builtin(&call.name) {
+        return CallOutcome::Result(result(
+            call,
+            &format!("there is no tool named {}", call.name),
+            true,
+        ));
     }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
@@ -963,18 +991,19 @@ async fn run_tool(
         .as_deref()
         .map(|tasks| tasks.begin(agent.session, &call.name));
     let task_id = task.as_ref().map(|(id, _)| id.clone());
+    let mut watcher = None;
     let cancel = match &task {
         Some((_, token)) => {
             let combined = CancellationToken::new();
             let turn = agent.cancel.clone();
             let own = token.clone();
             let target = combined.clone();
-            tokio::spawn(async move {
+            watcher = Some(tokio::spawn(async move {
                 tokio::select! {
                     () = turn.cancelled() => target.cancel(),
                     () = own.cancelled() => target.cancel(),
                 }
-            });
+            }));
             combined
         }
         None => agent.cancel.clone(),
@@ -994,6 +1023,9 @@ async fn run_tool(
         output: Some(&output),
     };
     let outcome = bh_tools::execute(&call.name, call.arguments.as_str(), &context).await;
+    if let Some(watcher) = watcher {
+        watcher.abort();
+    }
     if let (Some(tasks), Some(id)) = (agent.tasks.as_deref(), task_id.as_deref()) {
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
     }
@@ -1070,7 +1102,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let timeout = args
         .get("timeout_ms")
         .and_then(serde_json::Value::as_u64)
-        .map_or(120_000, |value| value.clamp(1_000, 600_000));
+        .map_or(0, |value| value.clamp(1_000, 600_000));
     let Some(tasks) = agent.tasks.clone() else {
         return bh_tools::ToolOutcome {
             content: "no task list is available in this window".to_owned(),
@@ -1082,6 +1114,8 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let (program, args) = match shell.spawn_args(&command) {
         Ok(parts) => parts,
         Err(error) => {
+            tasks.output(&id, &format!("{}\n", error.message));
+            tasks.exit(&id, Some(1));
             return bh_tools::ToolOutcome {
                 content: error.message,
                 is_error: true,
@@ -1098,10 +1132,21 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             runner.output(&task_id, text);
         })
         .await;
-        let code = match outcome {
-            Ok((bh_tools::supervise::Finished::Exited, output)) => output.code,
-            _ => None,
+        let (code, note): (Option<i32>, Option<String>) = match outcome {
+            Ok((bh_tools::supervise::Finished::Exited, output)) => (output.code, None),
+            Ok((bh_tools::supervise::Finished::TimedOut, _)) => (
+                None,
+                Some("the background command reached its timeout and was stopped".to_owned()),
+            ),
+            Ok((bh_tools::supervise::Finished::Cancelled, _)) => (
+                None,
+                Some("the background command was stopped".to_owned()),
+            ),
+            Err(error) => (Some(1), Some(error.message)),
         };
+        if let Some(note) = note {
+            runner.output(&task_id, &format!("{note}\n"));
+        }
         runner.exit(&task_id, code);
     });
     bh_tools::ToolOutcome {
@@ -1199,13 +1244,40 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
     })]
 }
 
+const TEXT_CALL_PREFIX: &str = "text-";
+
+fn flatten_text_calls(messages: &mut [Message]) {
+    for message in messages.iter_mut().filter(|message| message.role == Role::Assistant) {
+        let mut fences = Vec::new();
+        message.blocks.retain(|block| {
+            let ContentBlock::ToolUse(call) = block else {
+                return true;
+            };
+            if !call.call_id.as_str().starts_with(TEXT_CALL_PREFIX) {
+                return true;
+            }
+            let name = serde_json::Value::String(call.name.clone());
+            fences.push(format!(
+                "```tool\n{{\"name\":{name},\"arguments\":{}}}\n```",
+                call.arguments.as_str()
+            ));
+            false
+        });
+        if !fences.is_empty() {
+            message.blocks.push(ContentBlock::Text(TextBlock {
+                text: fences.join("\n\n"),
+            }));
+        }
+    }
+}
+
 fn take_text_calls(
     blocks: &mut [ContentBlock],
     malformed: &mut Vec<ToolCallId>,
     rewritten: &mut Vec<(u32, String)>,
 ) -> Vec<ToolUseBlock> {
     let mut calls = Vec::new();
-    let mut next = 0_u8;
+    let mut next = 0_u32;
     for (index, block) in blocks.iter_mut().enumerate() {
         let ContentBlock::Text(text) = block else {
             continue;
@@ -1454,13 +1526,18 @@ async fn run_extension(
                 }
                 (parts, rendered.is_error)
             }
-            Some(Err(error)) => (
-                vec![text_part(format!(
-                    "{}: {error}",
-                    bh_types::ErrorCode::McpUnavailable.as_str()
-                ))],
-                true,
-            ),
+            Some(Err(error)) => {
+                let code = match &error {
+                    bh_ext::ExtError::Rpc { .. } => bh_types::ErrorCode::ToolFailed,
+                    bh_ext::ExtError::Timeout(_) => bh_types::ErrorCode::ToolTimeout,
+                    bh_ext::ExtError::Cancelled => bh_types::ErrorCode::Cancelled,
+                    _ => bh_types::ErrorCode::McpUnavailable,
+                };
+                (
+                    vec![text_part(format!("{}: {error}", code.as_str()))],
+                    true,
+                )
+            }
             None => (
                 vec![text_part("that server tool is no longer available")],
                 true,
@@ -1506,7 +1583,7 @@ fn task_call(
     sink: &impl FrameSink,
 ) -> CallOutcome {
     {
-        let preview = ToolPreview {
+        let mut preview = ToolPreview {
             title: format!("{} task", call.name.trim_start_matches("task_")),
             ..ToolPreview::default()
         };
@@ -1573,6 +1650,9 @@ fn task_call(
                 is_error: true,
             },
         };
+        if !outcome.content.trim().is_empty() {
+            preview.note = Some(excerpt(&outcome.content, 1200));
+        }
         if !emit(
             sink,
             UiEvent::ToolResult {
@@ -1595,7 +1675,7 @@ fn todo_call(
     sink: &impl FrameSink,
 ) -> CallOutcome {
     {
-        let preview = ToolPreview {
+        let mut preview = ToolPreview {
             title: "Update the task list".to_owned(),
             ..ToolPreview::default()
         };
@@ -1626,6 +1706,9 @@ fn todo_call(
                 is_error: true,
             },
         };
+        if !outcome.content.trim().is_empty() {
+            preview.note = Some(excerpt(&outcome.content, 1200));
+        }
         if !emit(
             sink,
             UiEvent::ToolResult {
@@ -1647,7 +1730,7 @@ fn learning_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
-    let preview = ToolPreview {
+    let mut preview = ToolPreview {
         title: "Offer a project learning".to_owned(),
         ..ToolPreview::default()
     };
@@ -1680,6 +1763,9 @@ fn learning_call(
             is_error: true,
         },
     };
+    if !outcome.content.trim().is_empty() {
+        preview.note = Some(excerpt(&outcome.content, 1200));
+    }
     if !emit(
         sink,
         UiEvent::ToolResult {
@@ -2469,7 +2555,15 @@ mod tests {
         assert!(second.contains("```tool_result"), "{second}");
         assert!(second.contains("\"ok\": true"), "{second}");
         assert!(second.contains("one"), "{second}");
-        assert!(!second.contains("```tool\n"), "{second}");
+        assert!(second.contains("```tool\n"), "{second}");
+        assert!(
+            seen[1]
+                .messages
+                .iter()
+                .flat_map(|message| message.blocks.iter())
+                .all(|block| !matches!(block, bh_types::ContentBlock::ToolUse(_))),
+            "a text call is replayed as text, not as a native tool call"
+        );
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -3056,6 +3150,33 @@ mod tests {
                 summary: Some("thinking".to_owned()),
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_left_by_a_cut_off_turn_gets_an_error_result() {
+        let (run, calls, root) = run_with(|_| {
+            vec![
+                text_event(0, "checking"),
+                tool_event(1, "read_file", r#"{"path":"a.txt"}"#),
+                stop(bh_types::StopReason::MaxTokens),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 1);
+        assert!(matches!(
+            run.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::MaxTokens
+            }
+        ));
+        let last = run.messages.last().expect("the turn has messages");
+        assert_eq!(last.role, bh_types::Role::User);
+        assert!(matches!(
+            &last.blocks[0],
+            bh_types::ContentBlock::ToolResult(result) if result.is_error
+        ));
+        assert_eq!(run.messages.len(), 2);
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]

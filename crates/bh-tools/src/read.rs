@@ -88,8 +88,19 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         }
     }
     let rendered = render(context, &path, digest, &text, &window, char_offset)?;
-    note_digest(context.session, &path, digest);
-    Ok(rendered.unwrap_or_else(|| format!("{name} has no lines at offset {offset}")))
+    match rendered {
+        Some(rendered) => {
+            note_digest(context.session, &path, digest);
+            Ok(rendered)
+        }
+        None if total == 0 => {
+            note_digest(context.session, &path, digest);
+            Ok(format!("{name} is empty"))
+        }
+        None => Ok(format!(
+            "{name} has {total} lines; offset {offset} is past the end"
+        )),
+    }
 }
 
 fn render(

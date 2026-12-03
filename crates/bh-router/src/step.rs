@@ -44,7 +44,7 @@ impl AgentRole {
                 | "git_status"
                 | "git_diff"
                 | "git_log"
-                | "git_show"
+                | "project_check"
         );
         read_only
             || (matches!(self, Self::Implementer | Self::Tester)

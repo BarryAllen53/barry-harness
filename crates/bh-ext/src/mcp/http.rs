@@ -100,7 +100,9 @@ impl Http {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         {
-            request = request.header(SESSION_HEADER, session);
+            request = request
+                .header(SESSION_HEADER, session)
+                .header("mcp-protocol-version", wire::PROTOCOL_VERSION);
         }
         let response = request.send().await.map_err(|error| {
             ExtError::Transport(format!(

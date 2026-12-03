@@ -182,6 +182,14 @@ pub struct SessionSummary {
     #[serde(default)]
     pub project: Option<String>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub user_messages: usize,
+    #[serde(default)]
+    pub assistant_messages: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
