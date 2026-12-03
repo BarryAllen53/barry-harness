@@ -6,6 +6,7 @@ pub mod icon;
 pub mod marketplace;
 pub mod model_picker;
 pub mod projects;
+pub mod question;
 pub mod session_list;
 pub mod settings;
 pub mod status_bar;

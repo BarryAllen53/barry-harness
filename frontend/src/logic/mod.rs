@@ -1,9 +1,11 @@
+pub mod activity;
 pub mod announcer;
 pub mod channel_order;
 pub mod effort;
 pub mod frame_stream;
 pub mod history;
 pub mod markdown;
+pub mod queue;
 pub mod reducer;
 pub mod session_title;
 pub mod shortcuts;

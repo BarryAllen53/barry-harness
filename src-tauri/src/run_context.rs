@@ -76,6 +76,14 @@ impl RunContext {
             .clone()
     }
 
+    pub fn last_usage(&self) -> Option<bh_types::ipc::RequestUsage> {
+        self.usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .cloned()
+    }
+
     pub fn approval_id(&self, call_id: &str) -> String {
         if self.role.is_some() {
             format!("{}:{call_id}", self.id)

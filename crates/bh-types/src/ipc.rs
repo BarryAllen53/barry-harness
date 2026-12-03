@@ -61,6 +61,21 @@ pub struct ErrorEnvelope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionPrompt {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiple: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamFrame {
     Batch {
@@ -73,6 +88,10 @@ pub enum StreamFrame {
         call_id: String,
         name: String,
         preview: ToolPreview,
+    },
+    Question {
+        call_id: String,
+        questions: Vec<QuestionPrompt>,
     },
     Usage(RequestUsage),
 }

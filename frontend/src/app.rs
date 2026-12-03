@@ -12,6 +12,7 @@ use crate::{
         icon::{Icon, IconName},
         marketplace::{CatalogScreen, Kind as MarketplaceKind},
         projects::ProjectsView,
+        question::QuestionCardView,
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
         status_bar::StatusBar,
@@ -25,10 +26,14 @@ use crate::{
     },
     ipc,
     logic::{
+        activity::Spoken,
         announcer::Urgency,
         history::{Replayed, replay},
+        queue::QueuedMessage,
+        reducer::QuestionCard,
         shortcuts::{Chord, Modifiers, Shortcut},
         transcript::FinalMessage,
+        usage::Throughput,
     },
     router::{self, Route, navigate},
 };
@@ -38,9 +43,15 @@ struct Chat {
     entries: RwSignal<Vec<Entry>>,
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
+    next_queue_id: StoredValue<u64>,
     turn: StoredValue<u64>,
     loading: RwSignal<bool>,
     usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
+    throughput: RwSignal<Option<Throughput>>,
+    queued: RwSignal<Vec<QueuedMessage>>,
+    restored: RwSignal<Option<QuestionCard>>,
+    session: StoredValue<Option<String>>,
+    spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
     announcements: Announcements,
 }
@@ -51,6 +62,37 @@ impl Chat {
         self.next_id.get_value()
     }
 
+    fn queue(self, text: String, attachments: Vec<Attachment>) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.next_queue_id.update_value(|id| *id += 1);
+        let id = self.next_queue_id.get_value();
+        self.queued.update(|list| {
+            list.push(QueuedMessage {
+                id,
+                text,
+                attachments,
+            });
+        });
+        true
+    }
+
+    fn take_queued(self, id: u64) -> Option<QueuedMessage> {
+        let mut taken = None;
+        self.queued.update(|list| {
+            if let Some(index) = list.iter().position(|message| message.id == id) {
+                taken = Some(list.remove(index));
+            }
+        });
+        taken
+    }
+
+    fn remove_queued(self, id: u64) {
+        self.queued
+            .update(|list| list.retain(|message| message.id != id));
+    }
+
     fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
         if self.generating.get_untracked() || self.loading.get_untracked() {
             return false;
@@ -58,6 +100,8 @@ impl Chat {
         let Some(session) = session else {
             return false;
         };
+        self.session.set_value(Some(session.clone()));
+        self.restored.set(None);
         let state = RwSignal::new(AssistantState::default());
         let user = Entry::User {
             id: self.allocate_id(),
@@ -74,6 +118,8 @@ impl Chat {
         self.entries
             .update(|entries| entries.extend([user, assistant]));
         self.usage.set(None);
+        self.throughput.set(None);
+        self.spoken.set_value(Spoken::default());
         self.turn.update_value(|turn| *turn += 1);
         let turn = self.turn.get_value();
         self.generating.set(true);
@@ -100,11 +146,26 @@ impl Chat {
         let now = now_ms();
         let applied = state.try_update(|current| {
             let applied = current.view.apply_at(frame, Some(now));
-            (applied.closed, current.view.usage())
+            let spoken = self
+                .spoken
+                .try_update_value(|spoken| spoken.observe(&current.view))
+                .unwrap_or_default();
+            (
+                applied.closed,
+                current.view.usage(),
+                current.view.throughput(),
+                spoken,
+            )
         });
-        let (closed, usage) = applied.unwrap_or((false, None));
+        let (closed, usage, throughput, spoken) =
+            applied.unwrap_or((false, None, None, Vec::new()));
         if self.turn.get_value() == turn {
             self.usage.set(usage);
+            self.throughput.set(throughput);
+            if !spoken.is_empty() {
+                self.announcements
+                    .say(spoken.join(". "), Urgency::Lifecycle);
+            }
         }
         if closed {
             self.finish(state, turn);
@@ -122,6 +183,17 @@ impl Chat {
             return;
         }
         self.generating.set(false);
+        if let Some(session) = self.session.get_value() {
+            let (usage, throughput) =
+                state.with(|current| (current.view.usage(), current.view.throughput()));
+            let stored = throughput.map(|throughput| ipc::StoredThroughput {
+                tokens: throughput.tokens,
+                elapsed_ms: throughput.elapsed_ms,
+            });
+            spawn_local(async move {
+                let _ = ipc::session_meter_set(&session, usage, stored).await;
+            });
+        }
         if let Some(message) = message {
             let text = message.announcement();
             let announcements = self.announcements;
@@ -134,6 +206,12 @@ impl Chat {
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
         self.generating.set(false);
+        self.usage.set(None);
+        self.throughput.set(None);
+        self.queued.set(Vec::new());
+        self.spoken.set_value(Spoken::default());
+        self.restored.set(None);
+        self.session.set_value(None);
     }
 
     fn stop(self, session: String) {
@@ -152,6 +230,25 @@ impl Chat {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn now_ms() -> u64 {
     js_sys::Date::now().max(0.0) as u64
+}
+
+fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String {
+    let parts = card
+        .questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| {
+            let answer = answers
+                .get(index)
+                .filter(|answer| !answer.is_empty())
+                .map_or_else(|| "Unanswered".to_owned(), |answer| answer.join(", "));
+            format!("{:?}={:?}", question.question, answer)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "User has answered your questions: {parts}. You can now continue with the user's answers in mind."
+    )
 }
 
 fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
@@ -187,9 +284,15 @@ pub fn App() -> impl IntoView {
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
         next_id: StoredValue::new(0),
+        next_queue_id: StoredValue::new(0),
         turn: StoredValue::new(0),
         loading: RwSignal::new(false),
         usage: RwSignal::new(None),
+        throughput: RwSignal::new(None),
+        queued: RwSignal::new(Vec::new()),
+        restored: RwSignal::new(None),
+        session: StoredValue::new(None),
+        spoken: StoredValue::new(Spoken::default()),
         last: StoredValue::new(None),
         announcements: Announcements::default(),
     };
@@ -225,6 +328,21 @@ pub fn App() -> impl IntoView {
     let retry = Callback::new(move |()| {
         if let Some((text, files)) = chat.last.get_value() {
             let _ = chat.send(active.get_untracked(), text, files);
+        }
+    });
+    Effect::new(move |_| {
+        if chat.generating.get() || chat.loading.get() {
+            return;
+        }
+        let Some(session) = active.get() else {
+            return;
+        };
+        let Some(message) = chat.queued.with(|list| list.first().cloned()) else {
+            return;
+        };
+        let id = message.id;
+        if chat.send(Some(session), message.text, message.attachments) {
+            chat.remove_queued(id);
         }
     });
     let draft_key = StoredValue::new(String::new());
@@ -359,6 +477,19 @@ pub fn App() -> impl IntoView {
                             missing.set(None);
                             session_project.set(view.project.clone());
                             hydrate(chat, &view.messages);
+                            chat.session.set_value(Some(id.clone()));
+                            chat.usage.set(view.usage);
+                            chat.throughput
+                                .set(view.throughput.map(|throughput| Throughput {
+                                    tokens: throughput.tokens,
+                                    elapsed_ms: throughput.elapsed_ms,
+                                    live: false,
+                                }));
+                            chat.restored
+                                .set(view.pending_question.map(|pending| QuestionCard {
+                                    call_id: pending.call_id,
+                                    questions: pending.questions,
+                                }));
                         }
                         Err(error) => {
                             leptos::logging::warn!(
@@ -648,6 +779,57 @@ pub fn App() -> impl IntoView {
                                     retry=retry
                                     generating=chat.generating.into()
                                 />
+                                {move || {
+                                    chat.restored
+                                        .get()
+                                        .map(|card| {
+                                            let answer_card = card.clone();
+                                            let answer = Callback::new(
+                                                move |answers: Vec<Vec<String>>| {
+                                                    let Some(session) = active.get_untracked() else {
+                                                        return;
+                                                    };
+                                                    let text = restored_answer_text(
+                                                        &answer_card,
+                                                        &answers,
+                                                    );
+                                                    chat.restored.set(None);
+                                                    let clear = session.clone();
+                                                    spawn_local(async move {
+                                                        let _ =
+                                                            ipc::session_question_clear(&clear)
+                                                                .await;
+                                                    });
+                                                    chat.send(
+                                                        Some(session),
+                                                        text,
+                                                        Vec::new(),
+                                                    );
+                                                },
+                                            );
+                                            let dismiss = Callback::new(move |()| {
+                                                let Some(session) = active.get_untracked() else {
+                                                    return;
+                                                };
+                                                chat.restored.set(None);
+                                                spawn_local(async move {
+                                                    let _ = ipc::session_question_clear(&session)
+                                                        .await;
+                                                });
+                                            });
+                                            view! {
+                                                <div class="restored-question">
+                                                    <QuestionCardView
+                                                        state=None
+                                                        session=active
+                                                        card=card
+                                                        on_answer=Some(answer)
+                                                        on_dismiss=Some(dismiss)
+                                                    />
+                                                </div>
+                                            }
+                                        })
+                                }}
                                 <Composer
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
@@ -664,23 +846,36 @@ pub fn App() -> impl IntoView {
                                         }
                                         accepted
                                     })
+                                    on_queue=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        let accepted = chat.queue(text, attachments);
+                                        if accepted {
+                                            chat.announcements.say(
+                                                "Message queued for the next turn.",
+                                                Urgency::Lifecycle,
+                                            );
+                                            focus_input();
+                                        }
+                                        accepted
+                                    })
+                                    on_edit_queued=Callback::new(move |id: u64| {
+                                        if let Some(message) = chat.take_queued(id) {
+                                            draft.set(message.text);
+                                            files.set(message.attachments);
+                                        }
+                                        focus_input();
+                                    })
+                                    on_remove_queued=Callback::new(move |id: u64| chat.remove_queued(id))
+                                    queued=chat.queued
                                     on_stop=Callback::new(move |()| stop())
                                     draft=draft
                                     files=files
-                                    on_blocked=Callback::new(move |()| {
-                                        chat.announcements.say(
-                                            "Still generating. Press Control+Period to stop.",
-                                            Urgency::Terminal,
-                                        );
-                                        focus_input();
-                                    })
                                 />
                                 <ComposerToolbar
                                     settings=settings
                                     catalog=catalog
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
-                                <StatusBar usage=chat.usage />
+                                <StatusBar usage=chat.usage throughput=chat.throughput />
                                 <TodoPanel todos=todos />
                                 <TasksPanel tasks=tasks session=active />
                             </Show>

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Barry Harness",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "identifier": "com.barryharness.desktop",
   "build": {
     "beforeDevCommand": "trunk serve",
@@ -15,10 +15,12 @@
       {
         "label": "main",
         "title": "Barry Harness",
-        "width": 1100,
-        "height": 760,
+        "width": 900,
+        "height": 520,
         "minWidth": 320,
         "minHeight": 400,
+        "center": true,
+        "maximized": true,
         "zoomHotkeysEnabled": true
       }
     ],

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-question-dismiss"
+description = "Enables the question_dismiss command without any pre-configured scope."
+commands.allow = ["question_dismiss"]
+
+[[permission]]
+identifier = "deny-question-dismiss"
+description = "Denies the question_dismiss command without any pre-configured scope."
+commands.deny = ["question_dismiss"]

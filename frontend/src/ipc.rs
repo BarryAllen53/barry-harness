@@ -147,6 +147,24 @@ pub struct SessionView {
     #[serde(default)]
     pub project: Option<String>,
     pub messages: Vec<StoredMessage>,
+    #[serde(default)]
+    pub usage: Option<bh_types::ipc::RequestUsage>,
+    #[serde(default)]
+    pub throughput: Option<StoredThroughput>,
+    #[serde(default)]
+    pub pending_question: Option<PendingQuestion>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct StoredThroughput {
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PendingQuestion {
+    pub call_id: String,
+    pub questions: Vec<bh_types::ipc::QuestionPrompt>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -243,6 +261,30 @@ pub async fn session_load(id: &str) -> Result<SessionView, ErrorEnvelope> {
     invoke_value("session_load", &serde_json::json!({ "id": id })).await
 }
 
+pub async fn session_meter_set(
+    session: &str,
+    usage: Option<bh_types::ipc::RequestUsage>,
+    throughput: Option<StoredThroughput>,
+) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "session_meter_set",
+        &serde_json::json!({
+            "session": session,
+            "usage": usage,
+            "throughput": throughput,
+        }),
+    )
+    .await
+}
+
+pub async fn session_question_clear(session: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "session_question_clear",
+        &serde_json::json!({ "session": session }),
+    )
+    .await
+}
+
 pub async fn session_list() -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value("session_list", &()).await
 }
@@ -336,6 +378,26 @@ pub async fn tool_decide(
     .await
 }
 
+pub async fn question_answer(
+    session: &str,
+    call_id: &str,
+    answers: Vec<Vec<String>>,
+) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "question_answer",
+        &serde_json::json!({ "session": session, "callId": call_id, "answers": answers }),
+    )
+    .await
+}
+
+pub async fn question_dismiss(session: &str, call_id: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "question_dismiss",
+        &serde_json::json!({ "session": session, "callId": call_id }),
+    )
+    .await
+}
+
 async fn invoke(command: &str, args: &impl Serialize) -> Result<(), ErrorEnvelope> {
     if in_browser_only() {
         return Err(needs_desktop(command));
@@ -380,6 +442,7 @@ fn unreadable_reply(detail: &str) -> ErrorEnvelope {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     pub version: u32,
     pub provider: String,
@@ -393,6 +456,8 @@ pub struct Settings {
     pub trio: TrioSettings,
     #[serde(default)]
     pub shell: String,
+    #[serde(default)]
+    pub elevated_shell: bool,
     #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "enabled_by_default")]
@@ -594,6 +659,7 @@ impl Default for Settings {
             permission_mode: "ask".to_owned(),
             trio: TrioSettings::default(),
             shell: "auto".to_owned(),
+            elevated_shell: false,
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,

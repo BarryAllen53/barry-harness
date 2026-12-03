@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bh_types::ipc::{
-    CloseReason, CompletedBlock, ErrorEnvelope, RequestUsage, StreamFrame, ToolDecision,
-    ToolPreview, ToolStream, UiEvent,
+    CloseReason, CompletedBlock, ErrorEnvelope, QuestionPrompt, RequestUsage, StreamFrame,
+    ToolDecision, ToolPreview, ToolStream, UiEvent,
 };
+
+use crate::logic::usage::Throughput;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockKind {
@@ -93,6 +95,12 @@ pub struct ApprovalCard {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionCard {
+    pub call_id: String,
+    pub questions: Vec<QuestionPrompt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentView {
     pub run_id: String,
     pub parent_call_id: String,
@@ -135,9 +143,14 @@ pub struct TurnView {
     next_seq: u64,
     open: BTreeMap<(BlockKind, u32), u64>,
     approvals: Vec<ApprovalCard>,
+    questions: Vec<QuestionCard>,
     outcome: Option<CloseReason>,
     usage: Option<RequestUsage>,
     subagents: BTreeMap<String, SubagentView>,
+    streamed_chars: u64,
+    reported_output_tokens: u64,
+    first_token_ms: Option<u64>,
+    last_event_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,6 +165,9 @@ impl TurnView {
 
     pub fn apply_at(&mut self, frame: StreamFrame, now_ms: Option<u64>) -> Applied {
         let mut applied = Applied::default();
+        if let Some(now) = now_ms {
+            self.last_event_ms = Some(now);
+        }
         if self.outcome.is_some() {
             return applied;
         }
@@ -161,9 +177,22 @@ impl TurnView {
                     self.apply_event(event, now_ms);
                 }
             }
-            StreamFrame::Usage(request) => self.usage = Some(request),
+            StreamFrame::Usage(request) => {
+                if let Some(usage) = &request.usage
+                    && usage.output_tokens > 0
+                {
+                    self.reported_output_tokens = self
+                        .reported_output_tokens
+                        .saturating_add(usage.output_tokens);
+                    if let Some(now) = now_ms {
+                        self.first_token_ms.get_or_insert(now);
+                    }
+                }
+                self.usage = Some(request);
+            }
             StreamFrame::Closed { reason } => {
                 self.outcome = Some(reason);
+                self.questions.clear();
                 applied.closed = true;
             }
             StreamFrame::Approval {
@@ -177,6 +206,11 @@ impl TurnView {
                         name,
                         preview,
                     });
+                }
+            }
+            StreamFrame::Question { call_id, questions } => {
+                if !self.questions.iter().any(|card| card.call_id == call_id) {
+                    self.questions.push(QuestionCard { call_id, questions });
                 }
             }
         }
@@ -197,6 +231,22 @@ impl TurnView {
 
     pub fn usage(&self) -> Option<RequestUsage> {
         self.usage.clone()
+    }
+
+    pub fn throughput(&self) -> Option<Throughput> {
+        let first = self.first_token_ms?;
+        let last = self.last_event_ms.unwrap_or(first);
+        let elapsed_ms = last.saturating_sub(first).max(250);
+        let estimated = self.streamed_chars.div_ceil(4);
+        let tokens = self.reported_output_tokens.max(estimated);
+        if tokens == 0 {
+            return None;
+        }
+        Some(Throughput {
+            tokens,
+            elapsed_ms,
+            live: self.outcome.is_none(),
+        })
     }
 
     pub fn answer_text(&self) -> String {
@@ -226,6 +276,17 @@ impl TurnView {
             .filter(|card| !self.tools.values().any(|line| line.call_id == card.call_id))
             .cloned()
             .collect()
+    }
+
+    pub fn questions(&self) -> Vec<QuestionCard> {
+        self.questions.clone()
+    }
+
+    pub fn resolve_question(&mut self, call_id: &str) {
+        for child in self.subagents.values_mut() {
+            child.view.resolve_question(call_id);
+        }
+        self.questions.retain(|card| card.call_id != call_id);
     }
 
     pub fn subagents(&self, parent_call_id: &str) -> Vec<SubagentView> {
@@ -343,6 +404,18 @@ impl TurnView {
     fn take_seq(&mut self) -> u64 {
         self.next_seq = self.next_seq.saturating_add(1);
         self.next_seq
+    }
+
+    fn note_output(&mut self, chars: usize, now_ms: Option<u64>) {
+        if chars == 0 {
+            return;
+        }
+        self.streamed_chars = self
+            .streamed_chars
+            .saturating_add(u64::try_from(chars).unwrap_or(u64::MAX));
+        if let Some(now) = now_ms {
+            self.first_token_ms.get_or_insert(now);
+        }
     }
 
     fn running_line(&self, index: u32, call_id: &str) -> Option<String> {
@@ -507,9 +580,11 @@ impl TurnView {
                 }
             }
             UiEvent::TextDelta { index, text } => {
+                self.note_output(text.chars().count(), now_ms);
                 self.append(index, BlockKind::Text, &text, now_ms);
             }
             UiEvent::ReasoningDelta { index, text } => {
+                self.note_output(text.chars().count(), now_ms);
                 self.append(index, BlockKind::Reasoning, &text, now_ms);
             }
             UiEvent::BlockDone { index, block } => match block {
@@ -599,6 +674,11 @@ impl TurnView {
     }
 
     fn insert_block(&mut self, index: u32, kind: BlockKind, mut text: String, now_ms: Option<u64>) {
+        if !text.is_empty()
+            && let Some(now) = now_ms
+        {
+            self.first_token_ms.get_or_insert(now);
+        }
         let seq = self
             .open
             .remove(&(kind, index))
@@ -1248,5 +1328,82 @@ mod tests {
             Some(9_000),
         );
         assert_eq!(view.reasoning_at(1).expect("a block").elapsed_ms, None);
+    }
+
+    #[test]
+    fn throughput_reports_a_live_rate_and_the_turn_average_after_close() {
+        let mut view = TurnView::default();
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![UiEvent::TextDelta {
+                    index: 0,
+                    text: "abcdefghijkl".to_owned(),
+                }],
+            },
+            Some(1_000),
+        );
+        view.apply_at(
+            StreamFrame::Batch {
+                events: vec![UiEvent::TextDelta {
+                    index: 0,
+                    text: "mnop".to_owned(),
+                }],
+            },
+            Some(3_000),
+        );
+        let live = view.throughput().expect("a live rate");
+        assert!(live.live);
+        assert_eq!(live.tokens, 4);
+        assert_eq!(live.elapsed_ms, 2_000);
+        assert_eq!(live.label(), "2.0 tok/s");
+        view.apply_at(
+            StreamFrame::Closed {
+                reason: bh_types::ipc::CloseReason::Cancelled,
+            },
+            Some(5_000),
+        );
+        let finished = view.throughput().expect("a finished rate");
+        assert!(!finished.live);
+        assert_eq!(finished.elapsed_ms, 4_000);
+        assert_eq!(finished.label(), "avg 1.0 tok/s");
+    }
+
+    #[test]
+    fn reported_output_tokens_fill_in_when_no_text_deltas_arrive() {
+        let mut view = TurnView::default();
+        view.apply_at(
+            StreamFrame::Usage(bh_types::ipc::RequestUsage {
+                usage: Some(bh_types::Usage {
+                    output_tokens: 100,
+                    ..bh_types::Usage::default()
+                }),
+                context: None,
+            }),
+            Some(1_000),
+        );
+        let throughput = view.throughput().expect("a reported rate");
+        assert_eq!(throughput.tokens, 100);
+        assert!(throughput.live);
+    }
+
+    #[test]
+    fn a_question_frame_adds_a_card_that_resolves_once() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Question {
+            call_id: "question-1".to_owned(),
+            questions: vec![bh_types::ipc::QuestionPrompt {
+                question: "Which file?".to_owned(),
+                header: "File".to_owned(),
+                options: vec![bh_types::ipc::QuestionOption {
+                    label: "main.rs".to_owned(),
+                    description: "The entry point.".to_owned(),
+                }],
+                multiple: None,
+            }],
+        });
+        assert_eq!(view.questions().len(), 1);
+        assert_eq!(view.questions()[0].call_id, "question-1");
+        view.resolve_question("question-1");
+        assert_eq!(view.questions(), Vec::new());
     }
 }

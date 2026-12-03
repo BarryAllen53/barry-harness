@@ -50,6 +50,18 @@ fn payload_len(event: &UiEvent) -> usize {
         UiEvent::Subagent { frame, .. } => match frame.as_ref() {
             StreamFrame::Batch { events } => events.iter().map(payload_len).sum(),
             StreamFrame::Approval { name, preview, .. } => name.len() + preview_len(preview),
+            StreamFrame::Question { questions, .. } => questions
+                .iter()
+                .map(|question| {
+                    question.question.len()
+                        + question.header.len()
+                        + question
+                            .options
+                            .iter()
+                            .map(|option| option.label.len() + option.description.len())
+                            .sum::<usize>()
+                })
+                .sum(),
             StreamFrame::Usage(_) | StreamFrame::Closed { .. } => 0,
         },
         UiEvent::SubagentStarted {

@@ -1,9 +1,13 @@
-pub const APP_COMMANDS: [&str; 52] = [
+pub const APP_COMMANDS: [&str; 56] = [
     "send_prompt",
     "close_guard_ready",
     "finish_close",
     "cancel_turn",
     "tool_decide",
+    "question_answer",
+    "question_dismiss",
+    "session_meter_set",
+    "session_question_clear",
     "extensions_get",
     "mcp_sync",
     "catalog_list",

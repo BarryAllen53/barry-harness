@@ -22,6 +22,34 @@ impl Pressure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Throughput {
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub live: bool,
+}
+
+impl Throughput {
+    #[allow(clippy::cast_precision_loss)]
+    pub fn tokens_per_second(self) -> f64 {
+        self.tokens as f64 * 1000.0 / self.elapsed_ms.max(1) as f64
+    }
+
+    pub fn label(self) -> String {
+        let rate = self.tokens_per_second();
+        let number = if rate >= 100.0 {
+            format!("{rate:.0}")
+        } else {
+            format!("{rate:.1}")
+        };
+        if self.live {
+            format!("{number} tok/s")
+        } else {
+            format!("avg {number} tok/s")
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextMeter {
     pub total_input: u64,
@@ -194,5 +222,32 @@ mod tests {
         assert_eq!(compact(1_000), "1.0k");
         assert_eq!(compact(12_400), "12.4k");
         assert_eq!(compact(1_000_000), "1.0m");
+    }
+
+    #[test]
+    fn a_live_rate_reads_as_current_speed_and_a_finished_rate_reads_as_average() {
+        let live = super::Throughput {
+            tokens: 200,
+            elapsed_ms: 2_000,
+            live: true,
+        };
+        assert_eq!(live.tokens_per_second(), 100.0);
+        assert_eq!(live.label(), "100 tok/s");
+        let finished = super::Throughput {
+            tokens: 25,
+            elapsed_ms: 2_000,
+            live: false,
+        };
+        assert_eq!(finished.label(), "avg 12.5 tok/s");
+    }
+
+    #[test]
+    fn a_rate_never_divides_by_zero() {
+        let rate = super::Throughput {
+            tokens: 1,
+            elapsed_ms: 0,
+            live: true,
+        };
+        assert_eq!(rate.tokens_per_second(), 1000.0);
     }
 }

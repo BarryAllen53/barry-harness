@@ -59,6 +59,7 @@ fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     logging::init();
     let webview_guard = tauri::plugin::Builder::<tauri::Wry>::new("webview-guard")
@@ -101,6 +102,8 @@ fn main() -> ExitCode {
             commands::finish_close,
             commands::cancel_turn,
             commands::tool_decide,
+            commands::question_answer,
+            commands::question_dismiss,
             extensions::extensions_get,
             extensions::mcp_sync,
             extensions::catalog_list,
@@ -137,6 +140,8 @@ fn main() -> ExitCode {
             catalog::projects_list,
             sessions::session_new,
             sessions::session_load,
+            sessions::session_meter_set,
+            sessions::session_question_clear,
             sessions::session_list,
             sessions::session_deleted_list,
             sessions::session_restore,

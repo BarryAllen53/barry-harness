@@ -5,7 +5,7 @@ Status: The user asked for the most sensible option and left the choice to the i
 
 ## Intent
 
-A conversation is named after its first 60 characters of the first prompt today, so the sidebar shows half a sentence ("Selam, şu sorunu çözer misin? Conversation'lar…"). The name should describe what the conversation is about, written by the model once the first reply exists.
+A conversation is named after its first 60 characters of the first prompt today, so the sidebar shows half a sentence ("Hello, can you fix this problem? Conversa…"). The name should describe what the conversation is about, written by the model once the first reply exists.
 
 ## Goals
 

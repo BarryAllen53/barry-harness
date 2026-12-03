@@ -39,7 +39,7 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "update_status" | "update_check" => Ok(serde_json::json!({
             "current_version": env!("CARGO_PKG_VERSION"),
             "phase": "available",
-            "version": "0.4.0",
+            "version": "0.5.0",
             "notes": "Barry can now update itself."
         })),
         "workspace_overview" => Ok(serde_json::json!({

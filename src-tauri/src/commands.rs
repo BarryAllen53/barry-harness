@@ -442,6 +442,10 @@ pub async fn send_prompt(
     }
     let user_text = prompt.clone();
     let settings = state.settings();
+    bh_tools::set_enabled(settings.elevated_shell);
+    if let Some(store) = state.history() {
+        let _ = store.set_pending_question(&session, None);
+    }
     let title_settings = settings.clone();
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
     let provider = resolved.provider;
@@ -705,6 +709,27 @@ pub fn tool_decide(
     decision: ToolDecision,
 ) -> Result<(), ErrorEnvelope> {
     state.approvals().decide(&session, &call_id, decision)
+}
+
+#[tauri::command]
+pub fn question_answer(
+    state: tauri::State<'_, AppState>,
+    session: String,
+    call_id: String,
+    answers: Vec<Vec<String>>,
+) -> Result<(), ErrorEnvelope> {
+    state
+        .approvals()
+        .answer_question(&session, &call_id, Some(answers))
+}
+
+#[tauri::command]
+pub fn question_dismiss(
+    state: tauri::State<'_, AppState>,
+    session: String,
+    call_id: String,
+) -> Result<(), ErrorEnvelope> {
+    state.approvals().answer_question(&session, &call_id, None)
 }
 
 #[tauri::command]

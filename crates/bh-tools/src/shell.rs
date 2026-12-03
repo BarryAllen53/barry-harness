@@ -32,7 +32,23 @@ impl Shell {
     pub fn command(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::PowerShell | Self::Pwsh | Self::Auto => {
-                ("pwsh", &["-NoProfile", "-NonInteractive", "-Command"])
+                #[cfg(windows)]
+                {
+                    (
+                        "pwsh",
+                        &[
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-Command",
+                        ],
+                    )
+                }
+                #[cfg(not(windows))]
+                {
+                    ("pwsh", &["-NoProfile", "-NonInteractive", "-Command"])
+                }
             }
             Self::Cmd => ("cmd", &["/C"]),
             Self::Bash => ("bash", &["-lc"]),
@@ -64,6 +80,11 @@ impl Shell {
         (self.program().to_owned(), args)
     }
 
+    pub fn spawn_args(self, command: &str) -> Result<(String, Vec<String>), ToolError> {
+        let (program, args) = self.program_and_args(command);
+        crate::elevation::wrap(program, args)
+    }
+
     fn program(self) -> &'static str {
         match self {
             Self::PowerShell => "powershell",
@@ -85,18 +106,13 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
     let shell = context.shell.resolve();
+    let (program, args) = shell.spawn_args(&command)?;
     let mut spec = crate::supervise::Spec::new(
-        shell.program(),
+        program,
         context.root.to_path_buf(),
         Duration::from_millis(timeout),
     );
-    spec.args = shell
-        .command()
-        .1
-        .iter()
-        .map(|value| (*value).to_owned())
-        .chain(std::iter::once(command.clone()))
-        .collect();
+    spec.args = args;
     let sink = context.output;
     let mut collected = String::new();
     let (finished, output) = crate::supervise::run(&spec, &context.cancel, |stream, text| {
@@ -167,5 +183,7 @@ mod tests {
         assert_eq!(Shell::Cmd.command().0, "cmd");
         assert_eq!(Shell::Bash.command().1, ["-lc"]);
         assert_eq!(Shell::Pwsh.program(), "pwsh");
+        #[cfg(windows)]
+        assert!(Shell::Pwsh.command().1.contains(&"Hidden"));
     }
 }

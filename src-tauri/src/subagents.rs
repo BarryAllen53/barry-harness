@@ -30,7 +30,9 @@ impl FrameSink for RunSink<'_> {
             .as_ref()
             .ok_or("The child run has no parent call.")?;
         match &mut frame {
-            StreamFrame::Approval { call_id, .. } => *call_id = self.context.approval_id(call_id),
+            StreamFrame::Approval { call_id, .. } | StreamFrame::Question { call_id, .. } => {
+                *call_id = self.context.approval_id(call_id);
+            }
             StreamFrame::Batch { events } => {
                 for event in events {
                     match event {

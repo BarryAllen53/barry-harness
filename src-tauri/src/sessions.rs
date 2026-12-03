@@ -77,6 +77,28 @@ pub fn session_load(state: State<'_, AppState>, id: String) -> Result<SessionVie
 }
 
 #[tauri::command]
+pub fn session_meter_set(
+    state: State<'_, AppState>,
+    session: String,
+    usage: Option<bh_types::ipc::RequestUsage>,
+    throughput: Option<bh_store::StoredThroughput>,
+) -> Result<(), ErrorEnvelope> {
+    open(&state)?
+        .set_meter(&session, usage, throughput)
+        .map_err(|error| store_error(&error))
+}
+
+#[tauri::command]
+pub fn session_question_clear(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<(), ErrorEnvelope> {
+    open(&state)?
+        .set_pending_question(&session, None)
+        .map_err(|error| store_error(&error))
+}
+
+#[tauri::command]
 pub fn session_list(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
     list(&store, u32::MAX)

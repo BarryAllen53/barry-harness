@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::guard::ToolError;
 
 mod cache;
+mod elevation;
 mod exec;
 mod git;
 mod github;
@@ -45,6 +46,7 @@ pub trait OutputSink: Sync {
 }
 
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
+pub use elevation::set_enabled;
 pub use shell::Shell;
 pub use supervise::Stream;
 
@@ -123,6 +125,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "glob"
             | "grep"
             | "project_check"
+            | "question"
             | "todo_write"
             | "task_output"
             | "task_stop"
@@ -172,6 +175,11 @@ pub fn builtins() -> Vec<ToolSpec> {
             "run_shell",
             "Run a command in the configured shell inside the project folder. Do not start background processes.",
             r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"],"additionalProperties":false}"#,
+        ),
+        (
+            "question",
+            "Ask the user one or more questions when you need a preference, a clarification or a decision. Each question has a short header, the full question and choices; the user can also type a custom answer. Set multiple to true when the user may choose more than one option; otherwise leave it false for a single choice. Use this instead of guessing. Do not ask for information you can find in the project.",
+            r#"{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"question":{"type":"string"},"header":{"type":"string"},"options":{"type":"array","minItems":1,"maxItems":10,"items":{"type":"object","properties":{"label":{"type":"string","description":"Display text (1-5 words)."},"description":{"type":"string","description":"Explanation of the choice."}},"required":["label","description"],"additionalProperties":false}},"multiple":{"type":"boolean","description":"Allow selecting more than one option."}},"required":["question","header","options"],"additionalProperties":false}}},"required":["questions"],"additionalProperties":false}"#,
         ),
         (
             "git_init",
@@ -682,7 +690,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 40);
+        assert_eq!(tools.len(), 41);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

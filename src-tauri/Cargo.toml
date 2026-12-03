@@ -17,6 +17,9 @@ categories.workspace = true
 name = "barry"
 path = "src/main.rs"
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build.workspace = true
 

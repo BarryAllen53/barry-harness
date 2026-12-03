@@ -93,7 +93,9 @@ pub fn settings_set(
         Some(base) => state.replace_settings_at(base, settings)?,
         None => state.replace_settings(settings)?,
     }
-    Ok(state.settings())
+    let saved = state.settings();
+    bh_tools::set_enabled(saved.elevated_shell);
+    Ok(saved)
 }
 
 #[tauri::command]

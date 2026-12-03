@@ -26,6 +26,7 @@ pub struct ProjectEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     pub version: u32,
     pub provider: String,
@@ -39,6 +40,8 @@ pub struct Settings {
     pub trio: TrioSettings,
     #[serde(default = "default_shell")]
     pub shell: String,
+    #[serde(default)]
+    pub elevated_shell: bool,
     #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "auto_check_updates_by_default")]
@@ -178,6 +181,7 @@ impl Default for Settings {
             permission_mode: "ask".to_owned(),
             trio: TrioSettings::default(),
             shell: default_shell(),
+            elevated_shell: false,
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,

@@ -4,7 +4,33 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
-Changes for the next release will be listed here.
+### Added
+
+- The assistant can ask one or more questions with single or multiple choices or a free-form answer. The card steps through the questions, supports Back and Skip, Select all for multiple choice, and the Next button becomes Send once every question is visited.
+- Pending questions and the last token usage are kept when a conversation is closed or the app is restarted.
+
+### Improved
+
+- Status changes such as thinking, running a command and approvals are announced for screen readers.
+- The standalone executable opens its bundled interface, and the default window fits smaller screens.
+
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- A token rate indicator next to the context bar shows tokens per second while a reply is streaming and the average for the turn once it finishes.
+- Messages can be queued while a reply is running. The send button becomes Queue, queued messages can be edited or removed before they are read, and each one starts the next turn automatically.
+- An optional administrator mode runs shell commands through the system elevation helper (gsudo or sudo). It is off by default.
+
+### Improved
+
+- Shell commands start hidden, so a PowerShell window no longer flashes while the agent works.
+- The remaining Turkish interface text and documentation examples are now in English.
+
+### Fixed
+
+- The standalone executable opens its bundled interface without asking for a local server.
+- Commands that need administrator rights now report a clear message when no elevation helper is available instead of failing with an access error.
 
 ## [0.4.0] - 2026-12-03
 
@@ -121,7 +147,8 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
 [0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0
 [0.2.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.2.0

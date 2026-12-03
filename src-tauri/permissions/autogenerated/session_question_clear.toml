@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-session-question-clear"
+description = "Enables the session_question_clear command without any pre-configured scope."
+commands.allow = ["session_question_clear"]
+
+[[permission]]
+identifier = "deny-session-question-clear"
+description = "Denies the session_question_clear command without any pre-configured scope."
+commands.deny = ["session_question_clear"]

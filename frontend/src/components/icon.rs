@@ -3,6 +3,7 @@ use leptos::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconName {
     Brain,
+    Check,
     ChevronLeft,
     Settings,
     ChevronDown,
@@ -21,6 +22,7 @@ impl IconName {
     fn markup(self) -> &'static str {
         match self {
             Self::Brain => include_str!("../../assets/icons/brain.svg"),
+            Self::Check => include_str!("../../assets/icons/check.svg"),
             Self::ChevronLeft => include_str!("../../assets/icons/chevron-left.svg"),
             Self::Settings => include_str!("../../assets/icons/settings.svg"),
             Self::ChevronDown => include_str!("../../assets/icons/chevron-down.svg"),

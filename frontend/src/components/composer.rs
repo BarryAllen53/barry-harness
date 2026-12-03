@@ -8,7 +8,10 @@ use leptos::{
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
-use crate::components::icon::{Icon, IconName};
+use crate::{
+    components::icon::{Icon, IconName},
+    logic::queue::QueuedMessage,
+};
 
 #[component]
 #[allow(clippy::too_many_lines)]
@@ -17,8 +20,11 @@ pub fn Composer(
     loading: Signal<bool>,
     input: NodeRef<Textarea>,
     on_send: Callback<(String, Vec<Attachment>), bool>,
+    on_queue: Callback<(String, Vec<Attachment>), bool>,
+    on_edit_queued: Callback<u64>,
+    on_remove_queued: Callback<u64>,
+    queued: RwSignal<Vec<QueuedMessage>>,
     on_stop: Callback<()>,
-    on_blocked: Callback<()>,
     draft: RwSignal<String>,
     files: RwSignal<Vec<Attachment>>,
 ) -> impl IntoView {
@@ -26,10 +32,6 @@ pub fn Composer(
     let notice = RwSignal::new(None::<String>);
     let is_empty = move || draft.with(|text| text.trim().is_empty());
     let submit = move || {
-        if generating.get_untracked() {
-            on_blocked.run(());
-            return;
-        }
         if loading.get_untracked() {
             return;
         }
@@ -38,7 +40,12 @@ pub fn Composer(
         }
         let text = draft.get_untracked();
         let attachments = files.get_untracked();
-        if on_send.run((text, attachments)) {
+        let accepted = if generating.get_untracked() {
+            on_queue.run((text, attachments))
+        } else {
+            on_send.run((text, attachments))
+        };
+        if accepted {
             draft.set(String::new());
             files.set(Vec::new());
             notice.set(None);
@@ -109,6 +116,41 @@ pub fn Composer(
                     {move || notice.get().unwrap_or_default()}
                 </p>
             </Show>
+            <Show when=move || !queued.with(Vec::is_empty)>
+                <ul class="queued-list" aria-label="Queued messages">
+                    <For each=move || queued.get() key=|message| message.id let:message>
+                        {
+                            let id = message.id;
+                            let text = message.text.clone();
+                            let count = message.attachments.len();
+                            let label = if count == 0 {
+                                text
+                            } else {
+                                format!("{text} (+{count})")
+                            };
+                            view! {
+                                <li class="queued-item">
+                                    <span class="queued-text">{label}</span>
+                                    <button
+                                        type="button"
+                                        class="button button-quiet"
+                                        on:click=move |_| on_edit_queued.run(id)
+                                    >
+                                        "Edit"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="button button-quiet"
+                                        on:click=move |_| on_remove_queued.run(id)
+                                    >
+                                        "Remove"
+                                    </button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ul>
+            </Show>
             <div class="composer-row">
                 <textarea
                     id="composer-input"
@@ -133,16 +175,27 @@ pub fn Composer(
                 {move || {
                     if generating.get() {
                         view! {
-                            <button
-                                type="button"
-                                class="button button-stop"
-                                aria-keyshortcuts="Control+Period"
-                                on:click=move |_| on_stop.run(())
-                            >
-                                <Icon name=IconName::Stop />
-                                <span>"Stop"</span>
-                                <span class="visually-hidden">" generating"</span>
-                            </button>
+                            <div class="composer-actions">
+                                <button
+                                    type="button"
+                                    class="button button-stop"
+                                    aria-keyshortcuts="Control+Period"
+                                    on:click=move |_| on_stop.run(())
+                                >
+                                    <Icon name=IconName::Stop />
+                                    <span>"Stop"</span>
+                                    <span class="visually-hidden">" generating"</span>
+                                </button>
+                                <button
+                                    type="submit"
+                                    class="button button-primary"
+                                    aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
+                                >
+                                    <Icon name=IconName::Send />
+                                    <span>"Queue"</span>
+                                    <span class="visually-hidden">" message for the next step"</span>
+                                </button>
+                            </div>
                         }
                             .into_any()
                     } else {
@@ -194,7 +247,13 @@ pub fn Composer(
                     <Icon name=IconName::File />
                 </button>
                 <p class="composer-hint" id="composer-hint">
-                    "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
+                    {move || {
+                        if generating.get() {
+                            "Enter to queue this message for the next step. Shift+Enter for a new line."
+                        } else {
+                            "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
+                        }
+                    }}
                 </p>
                 <span class="visually-hidden" id="send-reason">
                     "Type a message to send"

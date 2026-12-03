@@ -1342,7 +1342,7 @@ pub fn SettingsView(
                         </select>
                     </label>
                     <p class="settings-note">
-                        "To approve a completed phase, send ‘approve phase’ or ‘fazı onayla’. These settings don't change your permission choices."
+                        "To approve a completed phase, send ‘approve phase’. These settings don't change your permission choices."
                     </p>
                     <p class="settings-note" role="status">
                         {move || {
@@ -1544,6 +1544,20 @@ pub fn SettingsView(
                     </label>
                     <p class="settings-note">
                         "Update the project map after files change, so Barry can find its way around."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().elevated_shell
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.elevated_shell = value);
+                            }
+                        />
+                        <span>"Run shell commands as administrator"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Runs commands through gsudo or sudo. The system may ask for permission the first time. Leave this off unless a task needs administrator rights."
                     </p>
                 </fieldset>
             </div>

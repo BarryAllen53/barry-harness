@@ -2,10 +2,13 @@ use bh_types::ipc::{CloseReason, ToolDecision};
 use leptos::{html::Div, prelude::*, task::spawn_local};
 
 use crate::{
-    components::icon::{Icon, IconName},
+    components::{
+        icon::{Icon, IconName},
+        question::QuestionCardView,
+    },
     ipc,
     logic::{
-        reducer::{Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
+        reducer::{QuestionCard, Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -198,6 +201,7 @@ fn assistant_article(
                 </p>
             </Show>
             <Show when=has_steps>{steps_section(state, session)}</Show>
+            {question_section(state, session)}
             <Show when=move || busy()>
                 {move || approval_section(state, session)}
             </Show>
@@ -278,6 +282,38 @@ fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<Strin
                 {render_step(state, session, step)}
             </For>
         </div>
+    }
+    .into_any()
+}
+
+fn question_section(state: RwSignal<AssistantState>, session: RwSignal<Option<String>>) -> AnyView {
+    view! {
+        <div class="questions">
+            <For
+                each=move || state.with(|current| current.view.questions())
+                key=|card| card.call_id.clone()
+                let:card
+            >
+                {question_card(state, session, &card)}
+            </For>
+        </div>
+    }
+    .into_any()
+}
+
+fn question_card(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+    card: &QuestionCard,
+) -> AnyView {
+    view! {
+        <QuestionCardView
+            state=Some(state)
+            session=session
+            card=card.clone()
+            on_answer=None
+            on_dismiss=None
+        />
     }
     .into_any()
 }
@@ -388,6 +424,7 @@ fn child_panel(
     let stop_label = format!("Stop {} agent {}", child.role, child.run_id);
     let tools_run = run_id.clone();
     let cards_run = run_id.clone();
+    let questions_run = run_id.clone();
     let running_run = run_id.clone();
     let stop_run = StoredValue::new(run_id.clone());
     let ending_run = run_id;
@@ -464,6 +501,17 @@ fn child_panel(
                 let:card
             >
                 {approval_card(state, session, &card)}
+            </For>
+            <For
+                each=move || {
+                    state
+                        .with(|current| current.view.subagent(&questions_run))
+                        .map_or_default(|child| child.view.questions())
+                }
+                key=|card| card.call_id.clone()
+                let:card
+            >
+                {question_card(state, session, &card)}
             </For>
         </details>
     }

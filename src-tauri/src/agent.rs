@@ -5,7 +5,8 @@ use bh_types::{
     ContentBlock, JsonText, Message, Role, StopReason, TextBlock, ToolCallId, ToolResultBlock,
     ToolResultPart, ToolSpec, ToolUseBlock,
     ipc::{
-        CloseReason, CompletedBlock, StreamFrame, ToolDecision, ToolPreview, ToolStream, UiEvent,
+        CloseReason, CompletedBlock, QuestionPrompt, StreamFrame, ToolDecision, ToolPreview,
+        ToolStream, UiEvent,
     },
 };
 use futures_util::future::BoxFuture;
@@ -69,6 +70,31 @@ impl AgentStore {
     ) -> Result<(), bh_store::StoreError> {
         self.store
             .append_message(&self.session, &self.title, role, text, Some(blocks))
+    }
+
+    pub fn save_usage(&self, usage: bh_types::ipc::RequestUsage) {
+        if let Err(error) = self.store.save_usage(&self.session, usage) {
+            tracing::warn!(%error, "the last usage could not be saved");
+        }
+    }
+
+    pub fn set_question(&self, call_id: &str, questions: &[QuestionPrompt]) {
+        let pending = bh_store::PendingQuestion {
+            call_id: call_id.to_owned(),
+            questions: questions.to_vec(),
+        };
+        if let Err(error) = self
+            .store
+            .set_pending_question(&self.session, Some(pending))
+        {
+            tracing::warn!(%error, "the pending question could not be saved");
+        }
+    }
+
+    pub fn clear_question(&self) {
+        if let Err(error) = self.store.set_pending_question(&self.session, None) {
+            tracing::warn!(%error, "the pending question could not be cleared");
+        }
     }
 }
 
@@ -206,6 +232,11 @@ pub async fn run(
         .await;
         let mut outcome = outcome;
         apply_text_tools(agent, &mut outcome, sink);
+        if let (Some(store), Some(run)) = (agent.store, agent.run)
+            && let Some(usage) = run.last_usage()
+        {
+            store.save_usage(usage);
+        }
         match outcome.close {
             CloseReason::Cancelled | CloseReason::Failed { .. } if is_blank(&outcome.blocks) => {
                 return AgentRun {
@@ -498,6 +529,7 @@ fn stopped(agent: &Agent<'_>, messages: Vec<Message>, message: &str) -> AgentRun
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn execute_call(
     agent: &Agent<'_>,
     index: u32,
@@ -540,6 +572,9 @@ async fn execute_call(
     }
     if let Some(kind) = extension_kind(agent, &call.name).await {
         return extension_call(agent, kind, index, call, sink).await;
+    }
+    if call.name == "question" {
+        return question_call(agent, index, call, sink).await;
     }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
@@ -629,6 +664,164 @@ fn refuse_pure_read(
     } else {
         CallOutcome::Stopped
     })
+}
+
+async fn question_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let questions = match parse_questions(call.arguments.as_str()) {
+        Ok(questions) => questions,
+        Err(message) => {
+            let _ = emit(
+                sink,
+                UiEvent::ToolResult {
+                    call_id: call.call_id.as_str().to_owned(),
+                    name: call.name.clone(),
+                    ok: false,
+                    preview: ToolPreview {
+                        title: "Questions".to_owned(),
+                        note: Some(message.clone()),
+                        ..ToolPreview::default()
+                    },
+                },
+            );
+            return CallOutcome::Result(result(call, &message, true));
+        }
+    };
+    let preview = ToolPreview {
+        title: "Questions".to_owned(),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let question_id = agent.run.map_or_else(
+        || call.call_id.as_str().to_owned(),
+        |run| run.approval_id(call.call_id.as_str()),
+    );
+    let receiver = agent.approvals.ask_question(agent.session, &question_id);
+    if let Some(store) = agent.store {
+        store.set_question(&question_id, &questions);
+    }
+    if sink
+        .send(StreamFrame::Question {
+            call_id: call.call_id.as_str().to_owned(),
+            questions: questions.clone(),
+        })
+        .is_err()
+    {
+        let _ = agent
+            .approvals
+            .answer_question(agent.session, &question_id, None);
+        if let Some(store) = agent.store {
+            store.clear_question();
+        }
+        return CallOutcome::Stopped;
+    }
+    let answer = tokio::select! {
+        () = agent.cancel.cancelled() => {
+            let _ = agent.approvals.answer_question(agent.session, &question_id, None);
+            if let Some(store) = agent.store {
+                store.clear_question();
+            }
+            return CallOutcome::Stopped;
+        }
+        answer = receiver => answer,
+    };
+    if let Some(store) = agent.store {
+        store.clear_question();
+    }
+    let (content, is_error) = match answer {
+        Ok(Some(answers)) => (question_answer_text(&questions, &answers), false),
+        _ => (
+            "The user dismissed the questions. Continue without them or ask again later."
+                .to_owned(),
+            true,
+        ),
+    };
+    let preview = ToolPreview {
+        title: "Questions".to_owned(),
+        note: Some(excerpt(&content, 1200)),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result(call, &content, is_error))
+}
+
+fn parse_questions(arguments: &str) -> Result<Vec<QuestionPrompt>, String> {
+    #[derive(serde::Deserialize)]
+    struct Input {
+        questions: Vec<QuestionPrompt>,
+    }
+    let input: Input = serde_json::from_str(arguments)
+        .map_err(|_| "The questions were not valid JSON.".to_owned())?;
+    if input.questions.is_empty() {
+        return Err("At least one question is required.".to_owned());
+    }
+    if input.questions.len() > 8 {
+        return Err("Ask at most 8 questions at once.".to_owned());
+    }
+    for question in &input.questions {
+        if question.question.trim().is_empty() {
+            return Err("Every question needs text.".to_owned());
+        }
+        if question.header.trim().is_empty() {
+            return Err("Every question needs a short header.".to_owned());
+        }
+        if question.options.is_empty() {
+            return Err("Every question needs at least one option.".to_owned());
+        }
+        if question.options.len() > 10 {
+            return Err("Every question can have at most 10 options.".to_owned());
+        }
+        if question
+            .options
+            .iter()
+            .any(|option| option.label.trim().is_empty() || option.description.trim().is_empty())
+        {
+            return Err("Every option needs a label and a description.".to_owned());
+        }
+    }
+    Ok(input.questions)
+}
+
+fn question_answer_text(questions: &[QuestionPrompt], answers: &[Vec<String>]) -> String {
+    let parts = questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| {
+            let answer = answers
+                .get(index)
+                .filter(|answer| !answer.is_empty())
+                .map_or_else(|| "Unanswered".to_owned(), |answer| answer.join(", "));
+            format!("{:?}={:?}", question.question, answer)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "User has answered your questions: {parts}. You can now continue with the user's answers in mind."
+    )
 }
 
 struct ToolOutput<'a, S: FrameSink> {
@@ -800,7 +993,15 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     };
     let (id, cancel) = tasks.begin_background(agent.session);
     let shell = agent.shell.resolve();
-    let (program, args) = shell.program_and_args(&command);
+    let (program, args) = match shell.spawn_args(&command) {
+        Ok(parts) => parts,
+        Err(error) => {
+            return bh_tools::ToolOutcome {
+                content: error.message,
+                is_error: true,
+            };
+        }
+    };
     let mut spec =
         bh_tools::supervise::Spec::new(program, root.to_path_buf(), Duration::from_millis(timeout));
     spec.args = args;

@@ -6,7 +6,22 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use bh_types::ContentBlock;
+use bh_types::{
+    ContentBlock,
+    ipc::{QuestionPrompt, RequestUsage},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub call_id: String,
+    pub questions: Vec<QuestionPrompt>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredThroughput {
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -32,6 +47,12 @@ pub struct SessionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub messages: Vec<StoredMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<RequestUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput: Option<StoredThroughput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_question: Option<PendingQuestion>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +80,12 @@ struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deleted_at: Option<i64>,
     messages: Vec<StoredMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<RequestUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    throughput: Option<StoredThroughput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_question: Option<PendingQuestion>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -269,6 +296,9 @@ impl Store {
             detached: false,
             deleted_at: None,
             messages: Vec::new(),
+            usage: None,
+            throughput: None,
+            pending_question: None,
         });
         self.commit(&mut data, previous)
     }
@@ -328,6 +358,53 @@ impl Store {
         entry.project = project.map(str::to_owned);
         entry.detached = project.is_none();
         entry.updated_at = now();
+        self.commit(&mut data, previous)
+    }
+
+    pub fn set_pending_question(
+        &self,
+        session: &str,
+        question: Option<PendingQuestion>,
+    ) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let change = data.next_change();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        entry.change = change;
+        entry.pending_question = question;
+        self.commit(&mut data, previous)
+    }
+
+    pub fn save_usage(&self, session: &str, usage: RequestUsage) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Ok(());
+        };
+        entry.usage = Some(usage);
+        self.commit(&mut data, previous)
+    }
+
+    pub fn set_meter(
+        &self,
+        session: &str,
+        usage: Option<RequestUsage>,
+        throughput: Option<StoredThroughput>,
+    ) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+            return Ok(());
+        };
+        entry.usage = usage;
+        entry.throughput = throughput;
         self.commit(&mut data, previous)
     }
 
@@ -418,6 +495,9 @@ impl Store {
                 title: entry.title.clone(),
                 project: entry.project.clone(),
                 messages: entry.messages.clone(),
+                usage: entry.usage.clone(),
+                throughput: entry.throughput,
+                pending_question: entry.pending_question.clone(),
             }))
     }
 
@@ -531,6 +611,9 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         detached: false,
         deleted_at: None,
         messages: Vec::new(),
+        usage: None,
+        throughput: None,
+        pending_question: None,
     });
     data.sessions.len() - 1
 }
@@ -1020,6 +1103,55 @@ mod tests {
             .unwrap();
         assert!(!store.adopt_project("s-talked", "p-1").unwrap());
         assert_eq!(store.view("s-talked").unwrap().unwrap().project, None);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn usage_throughput_and_a_pending_question_round_trip() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-meter", "Meter", None).unwrap();
+        let usage = bh_types::ipc::RequestUsage {
+            usage: Some(bh_types::Usage {
+                input_tokens: 10,
+                ..bh_types::Usage::default()
+            }),
+            context: None,
+        };
+        store.save_usage("s-meter", usage.clone()).unwrap();
+        store
+            .set_meter(
+                "s-meter",
+                Some(usage.clone()),
+                Some(super::StoredThroughput {
+                    tokens: 5,
+                    elapsed_ms: 1_000,
+                }),
+            )
+            .unwrap();
+        store
+            .set_pending_question(
+                "s-meter",
+                Some(super::PendingQuestion {
+                    call_id: "q-1".to_owned(),
+                    questions: Vec::new(),
+                }),
+            )
+            .unwrap();
+        let view = store.view("s-meter").unwrap().unwrap();
+        assert_eq!(view.usage, Some(usage));
+        assert_eq!(
+            view.throughput,
+            Some(super::StoredThroughput {
+                tokens: 5,
+                elapsed_ms: 1_000
+            })
+        );
+        assert_eq!(
+            view.pending_question.map(|question| question.call_id),
+            Some("q-1".to_owned())
+        );
         drop(store);
         discard(&path);
     }

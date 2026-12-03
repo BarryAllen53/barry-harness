@@ -109,6 +109,13 @@ pub fn ComposerToolbar(
                 .is_some_and(|settings| settings.auto_update)
         })
     };
+    let elevated = move || {
+        settings.with(|current| {
+            current
+                .as_ref()
+                .is_some_and(|settings| settings.elevated_shell)
+        })
+    };
     view! {
         <div class="composer-toolbar">
             <ModelPicker
@@ -190,6 +197,17 @@ pub fn ComposerToolbar(
                         }
                     />
                     <span>"Auto deps"</span>
+                </label>
+                <label class="toolbar-field toolbar-check" title="Run shell commands as administrator (needs gsudo or sudo)">
+                    <input
+                        type="checkbox"
+                        prop:checked=elevated
+                        on:change=move |event| {
+                            let value = event_target_checked(&event);
+                            persist(settings, notice, move |current| current.elevated_shell = value);
+                        }
+                    />
+                    <span>"Admin"</span>
                 </label>
             </details>
             {move || {

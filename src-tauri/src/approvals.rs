@@ -12,8 +12,11 @@ use tokio::sync::oneshot;
 #[derive(Default)]
 pub struct Approvals {
     pending: Mutex<HashMap<(String, String), oneshot::Sender<ToolDecision>>>,
+    questions: PendingQuestions,
     allowed: Mutex<HashMap<String, HashSet<String>>>,
 }
+
+type PendingQuestions = Mutex<HashMap<(String, String), oneshot::Sender<Option<Vec<Vec<String>>>>>>;
 
 impl Approvals {
     pub fn request(&self, session: &str, call_id: &str) -> oneshot::Receiver<ToolDecision> {
@@ -50,6 +53,44 @@ impl Approvals {
         })
     }
 
+    pub fn ask_question(
+        &self,
+        session: &str,
+        call_id: &str,
+    ) -> oneshot::Receiver<Option<Vec<Vec<String>>>> {
+        let (sender, receiver) = oneshot::channel();
+        self.questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((session.to_owned(), call_id.to_owned()), sender);
+        receiver
+    }
+
+    pub fn answer_question(
+        &self,
+        session: &str,
+        call_id: &str,
+        answers: Option<Vec<Vec<String>>>,
+    ) -> Result<(), ErrorEnvelope> {
+        let sender = self
+            .questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(session.to_owned(), call_id.to_owned()));
+        let Some(sender) = sender else {
+            return Err(envelope(
+                ErrorCode::InvalidRequest,
+                "That question is no longer waiting for an answer.",
+            ));
+        };
+        sender.send(answers).map_err(|_| {
+            envelope(
+                ErrorCode::InvalidRequest,
+                "That question already stopped. Send the message again.",
+            )
+        })
+    }
+
     pub fn allow(&self, session: &str, name: &str) {
         self.allowed
             .lock()
@@ -73,6 +114,10 @@ impl Approvals {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(owner, call), _| owner != session || !call.starts_with(&prefix));
+        self.questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, call), _| owner != session || !call.starts_with(&prefix));
         self.allowed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -81,6 +126,10 @@ impl Approvals {
 
     pub fn forget(&self, session: &str) {
         self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(known, _), _| known != session);
+        self.questions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(known, _), _| known != session);
