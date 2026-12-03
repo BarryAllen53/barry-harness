@@ -520,7 +520,11 @@ async fn run(program: &str, args: &[&str], timeout: Duration) -> Result<String, 
         .map_err(|error| format!("{program} failed: {error}"))?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let errors = String::from_utf8_lossy(&output.stderr);
+    let cut = text.len() > MAX_OUTPUT;
     cap_utf8(&mut text, MAX_OUTPUT);
+    if cut {
+        text.push_str("\n[the rest of the output was cut]");
+    }
     if !output.status.success() {
         let tail: String = errors.chars().take(MAX_OUTPUT).collect();
         return Err(if tail.trim().is_empty() {

@@ -318,8 +318,17 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
 
 fn added(content: &str) -> String {
     let mut out = String::new();
+    let total = content.lines().count();
     for line in content.lines().take(MAX_DIFF_LINES) {
         writeln!(out, "+{line}").expect("a string write cannot fail");
+    }
+    if total > MAX_DIFF_LINES {
+        writeln!(
+            out,
+            "[{} more lines were not shown]",
+            total - MAX_DIFF_LINES
+        )
+        .expect("a string write cannot fail");
     }
     out
 }

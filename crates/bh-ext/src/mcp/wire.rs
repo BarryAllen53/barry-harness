@@ -76,13 +76,15 @@ pub fn parse_tools(result: &Value) -> (Vec<ToolDef>, Option<String>) {
                     if name.is_empty() {
                         return None;
                     }
-                    let description = item
+                    let raw = item
                         .get("description")
                         .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .chars()
-                        .take(MAX_DESCRIPTION_CHARS)
-                        .collect();
+                        .unwrap_or_default();
+                    let cut = raw.chars().count() > MAX_DESCRIPTION_CHARS;
+                    let mut description: String = raw.chars().take(MAX_DESCRIPTION_CHARS).collect();
+                    if cut {
+                        description.push('…');
+                    }
                     let schema = item
                         .get("inputSchema")
                         .filter(|schema| schema.is_object())

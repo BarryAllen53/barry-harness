@@ -444,6 +444,16 @@ pub fn App() -> impl IntoView {
     };
     refresh_sessions();
     StoredValue::new_local(ipc::listen_sessions_changed(refresh_sessions));
+    StoredValue::new_local(ipc::listen_agent_message(move |message| {
+        chat.inbox.update(|list| {
+            if !list.iter().any(|known| known.id == message.id) {
+                list.push(message);
+                if list.len() > 64 {
+                    list.remove(0);
+                }
+            }
+        });
+    }));
     let loads = StoredValue::new(0_u64);
     let list_loads = StoredValue::new(0_u64);
     Effect::new(move |_| {

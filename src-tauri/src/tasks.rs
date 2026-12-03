@@ -44,6 +44,7 @@ struct Task {
     name: String,
     state: TaskState,
     output: String,
+    dropped: usize,
     cancel: CancellationToken,
     retention: Retention,
 }
@@ -153,6 +154,7 @@ impl Registry {
                                 view.state
                             },
                             output: String::new(),
+                            dropped: 0,
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
                         },
@@ -244,6 +246,7 @@ impl Registry {
                     name: name.to_owned(),
                     state: TaskState::Running,
                     output: String::new(),
+                    dropped: 0,
                     cancel: cancel.clone(),
                     retention,
                 },
@@ -266,6 +269,7 @@ impl Registry {
                 cut += 1;
             }
             task.output.drain(..cut);
+            task.dropped = task.dropped.saturating_add(cut);
         }
     }
 
@@ -320,14 +324,22 @@ impl Registry {
         if task.state != TaskState::Running {
             task.retention = Retention::Disposable;
         }
+        let note = if task.dropped > 0 {
+            format!(
+                "[the first {} bytes of output were dropped]\n",
+                task.dropped
+            )
+        } else {
+            String::new()
+        };
         if tail == 0 || task.output.len() <= tail {
-            return Ok(task.output.clone());
+            return Ok(format!("{note}{}", task.output));
         }
         let mut cut = task.output.len() - tail;
         while cut < task.output.len() && !task.output.is_char_boundary(cut) {
             cut += 1;
         }
-        Ok(task.output[cut..].to_owned())
+        Ok(format!("{note}{}", &task.output[cut..]))
     }
 
     fn miss(&self, session: &str, id: &str) -> ReadMiss {
@@ -586,7 +598,8 @@ mod tests {
         let bytes = registry.list("s-1")[0].bytes;
         assert!(bytes <= 64 * 1024, "{bytes}");
         let tail = registry.read("s-1", &id, 3).unwrap();
-        assert_eq!(tail, "end");
+        assert!(tail.ends_with("end"), "{tail}");
+        assert!(tail.contains("bytes of output were dropped"), "{tail}");
     }
 
     #[test]

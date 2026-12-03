@@ -40,7 +40,7 @@ mod turn;
 mod updater;
 mod workspace;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, sync::Arc};
 
 use tauri::{Emitter, Manager};
 
@@ -88,6 +88,14 @@ fn main() -> ExitCode {
             {
                 tracing::warn!(%error, "the webview cache could not be cleared");
             }
+            let handle = app.handle().clone();
+            app.state::<AppState>()
+                .messages()
+                .set_notifier(Arc::new(move |message| {
+                    if let Err(error) = handle.emit("agent-message", message) {
+                        tracing::warn!(%error, "the agent message event was not delivered");
+                    }
+                }));
             maintenance::spawn(app.handle().clone());
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());

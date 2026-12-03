@@ -22,10 +22,13 @@ const MAX_ID: usize = 128;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+type Notifier = Arc<dyn Fn(&AgentMessage) + Send + Sync>;
+
 #[derive(Default)]
 pub struct AgentBus {
     store: Option<Arc<Store>>,
     runs: Mutex<HashMap<String, Endpoint>>,
+    notifier: Mutex<Option<Notifier>>,
 }
 
 struct Endpoint {
@@ -50,7 +53,12 @@ impl AgentBus {
         Self {
             store,
             runs: Mutex::new(HashMap::new()),
+            notifier: Mutex::new(None),
         }
+    }
+
+    pub fn set_notifier(&self, notifier: Notifier) {
+        *self.notifier.lock().unwrap_or_else(PoisonError::into_inner) = Some(notifier);
     }
 
     pub fn open(&self, session: &str, run: &str, cancel: CancellationToken) -> RunGuard<'_> {
@@ -89,7 +97,9 @@ impl AgentBus {
             return Err("The parent target must be resolved before sending.".to_owned());
         }
         if let Some(run) = target.strip_prefix("run:") {
-            return self.deliver_run(run, message);
+            let delivered = self.deliver_run(run, message)?;
+            self.notify(message);
+            return Ok(delivered);
         }
         let Some(session) = target.strip_prefix("session:") else {
             return Err("The message target is not supported.".to_owned());
@@ -98,17 +108,34 @@ impl AgentBus {
             return Err("The message target is not supported.".to_owned());
         }
         if session == message.from_session {
-            return Ok(self.deliver_session(session, message));
+            let delivered = self.deliver_session(session, message);
+            if delivered > 0 {
+                self.notify(message);
+            }
+            return Ok(delivered);
         }
         if !self.same_project(&message.from_session, session) {
             return Err("Messages cannot cross project boundaries.".to_owned());
         }
         let delivered = self.deliver_session(session, message);
         if delivered > 0 {
+            self.notify(message);
             return Ok(delivered);
         }
         self.persist(session, message)?;
+        self.notify(message);
         Ok(0)
+    }
+
+    fn notify(&self, message: &AgentMessage) {
+        let notifier = self
+            .notifier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(notifier) = notifier {
+            notifier(message);
+        }
     }
 
     pub fn forget_session(&self, session: &str) {
@@ -264,7 +291,11 @@ pub fn execute(agent: &Agent<'_>, call: &ToolUseBlock) -> CallOutcome {
         ));
     }
     let message = AgentMessage {
-        id: format!("msg-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+        id: format!(
+            "msg-{}-{}",
+            now_nanos(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ),
         from_session: agent.session.to_owned(),
         from_run: run.id.clone(),
         from_role: run.role.map(|role| role.name().to_owned()),
@@ -310,6 +341,12 @@ fn now() -> i64 {
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos())
 }
 
 #[cfg(test)]

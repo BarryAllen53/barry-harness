@@ -96,6 +96,9 @@ pub async fn read_limited(mut response: Response, limit: usize, timeout: Duratio
     if tokio::time::timeout(timeout, collect).await.is_err() {
         tracing::warn!("a response body took too long and was cut short");
     }
+    if body.len() >= limit {
+        tracing::warn!(limit, "a response body was cut at the size limit");
+    }
     body.truncate(limit);
     body
 }

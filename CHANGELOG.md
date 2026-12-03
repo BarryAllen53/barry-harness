@@ -15,6 +15,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Settings > Instructions has a context budget field, so compaction can start at a chosen token count instead of the automatic 80 percent of the model window.
 - A Compact context button in the context details, and an item in the File menu, summarize older messages whenever you ask.
 - Trio settings can let every assistant edit files and run commands, keep the per-role limits, or make every assistant read-only.
+- Agents can send messages to the main agent, another running agent, their whole session, or another session. A live inbox in the chat shows delivered messages.
 
 ### Improved
 
@@ -46,6 +47,7 @@ The main changes in each version are listed below. For the latest download, visi
 - A delayed or dropped stream packet no longer holds back every later token and usage update for the rest of the turn.
 - Long sessions stay responsive: session commands run off the main thread, the store keeps one backup copy instead of writing the file twice, and usage is no longer saved after every model request.
 - Long command, git and GitHub output keeps both its start and its end instead of losing the tail, and an overlong GitHub body or read limit is refused instead of being cut silently.
+- Background task output, provider errors, catalog output, skill and MCP descriptions, and the new-file diff preview now say when something was shortened instead of hiding it.
 
 ## [0.4.0] - 2026-12-03
 

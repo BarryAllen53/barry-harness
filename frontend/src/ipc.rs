@@ -1222,6 +1222,12 @@ pub fn listen_sessions_changed(handler: impl Fn() + 'static) -> Option<Listener>
     listen_event("sessions-changed", move |_| handler())
 }
 
+pub fn listen_agent_message(
+    handler: impl Fn(bh_types::ipc::AgentMessage) + 'static,
+) -> Option<Listener> {
+    listen_payload("agent-message", handler)
+}
+
 pub async fn finish_close() -> Result<(), ErrorEnvelope> {
     invoke("finish_close", &()).await
 }

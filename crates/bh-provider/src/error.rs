@@ -204,7 +204,7 @@ fn excerpt(text: &str) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    text[..end].to_owned()
+    format!("{}\n[the rest of the error body was cut]", &text[..end])
 }
 
 pub fn redact_secrets(text: &str) -> String {

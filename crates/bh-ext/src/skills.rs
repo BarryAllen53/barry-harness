@@ -104,9 +104,14 @@ fn collect(directory: &Path, source: &Source, skills: &mut Vec<Skill>) {
         let description = header
             .and_then(|header| field(header, "description"))
             .unwrap_or_else(|| first_line(body));
+        let cut = description.chars().count() > MAX_DESCRIPTION_CHARS;
+        let mut description: String = description.chars().take(MAX_DESCRIPTION_CHARS).collect();
+        if cut {
+            description.push('…');
+        }
         skills.push(Skill {
             name,
-            description: description.chars().take(MAX_DESCRIPTION_CHARS).collect(),
+            description,
             path,
             source: source.clone(),
         });
