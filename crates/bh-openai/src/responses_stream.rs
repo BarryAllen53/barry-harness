@@ -488,7 +488,9 @@ fn usage(response: Option<&Value>) -> Usage {
         return Usage::default();
     };
     let details = usage.get("input_tokens_details");
-    let cached = details.map_or(0, |details| number(details, "cached_tokens"));
+    let cached = details
+        .map_or(0, |details| number(details, "cached_tokens"))
+        .max(number(usage, "cache_read_input_tokens"));
     let (written, written_short, written_long) = cache_writes(details, usage);
     Usage {
         input_tokens: number(usage, "input_tokens")
@@ -508,6 +510,7 @@ fn cache_writes(details: Option<&Value>, usage: &Value) -> (u64, u64, u64) {
     let total = details
         .and_then(|details| details.get("cache_write_tokens"))
         .or_else(|| usage.get("cache_write_tokens"))
+        .or_else(|| usage.get("cache_creation_input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let split = details.and_then(|details| details.get("cache_write_tokens_details"));

@@ -460,6 +460,35 @@ fn chat_usage_counts_cached_input_once() {
 }
 
 #[test]
+fn compatible_cache_hit_tokens_are_understood() {
+    let mut decoder = decoder();
+    feed(
+        &mut decoder,
+        &json!({ "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "prompt_cache_hit_tokens": 60,
+            "prompt_cache_miss_tokens": 40
+        } }),
+    );
+    feed(
+        &mut decoder,
+        &json!({ "choices": [{ "finish_reason": "stop", "delta": { "content": "answer" } }] }),
+    );
+    let events = decoder.end_of_stream();
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ProviderEvent::MessageStop { usage, .. }) => Some(*usage),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(usage.input_tokens, 40);
+    assert_eq!(usage.cache_read_tokens, 60);
+    assert_eq!(usage.total_input(), 100);
+}
+
+#[test]
 fn chat_usage_reports_cache_writes_without_double_counting() {
     let mut decoder = decoder();
     feed(
