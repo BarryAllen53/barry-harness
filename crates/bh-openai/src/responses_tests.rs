@@ -543,6 +543,36 @@ fn responses_cached_usage_is_reported_once() {
 }
 
 #[test]
+fn responses_usage_reports_cache_writes_without_double_counting() {
+    let mut decoder = decoder();
+    let events = feed(
+        &mut decoder,
+        "response.completed",
+        &json!({ "response": { "status": "completed", "usage": {
+            "input_tokens": 100,
+            "output_tokens": 10,
+            "input_tokens_details": {
+                "cached_tokens": 30,
+                "cache_write_tokens": 50,
+                "cache_write_tokens_details": { "ttl_30m_tokens": 20, "ttl_12h_tokens": 30 }
+            }
+        } } }),
+    );
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ProviderEvent::MessageStop { usage, .. }) => Some(*usage),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(usage.input_tokens, 20);
+    assert_eq!(usage.cache_read_tokens, 30);
+    assert_eq!(usage.cache_write_5m_tokens, 20);
+    assert_eq!(usage.cache_write_1h_tokens, 30);
+    assert_eq!(usage.total_input(), 100);
+}
+
+#[test]
 fn responses_errors_are_terminal_and_do_not_return_pending_calls() {
     let mut decoder = decoder();
     done(&mut decoder, 0, tool("fc_a", "a", "{}"));

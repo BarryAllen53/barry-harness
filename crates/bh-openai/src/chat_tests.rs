@@ -460,6 +460,36 @@ fn chat_usage_counts_cached_input_once() {
 }
 
 #[test]
+fn chat_usage_reports_cache_writes_without_double_counting() {
+    let mut decoder = decoder();
+    feed(
+        &mut decoder,
+        &json!({ "usage": { "prompt_tokens": 100, "completion_tokens": 12, "prompt_tokens_details": {
+            "cached_tokens": 30,
+            "cache_write_tokens": 50,
+            "cache_write_tokens_details": { "ttl_30m_tokens": 20, "ttl_12h_tokens": 30 }
+        } } }),
+    );
+    feed(
+        &mut decoder,
+        &json!({ "choices": [{ "finish_reason": "stop", "delta": { "content": "answer" } }] }),
+    );
+    let events = decoder.end_of_stream();
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            Ok(ProviderEvent::MessageStop { usage, .. }) => Some(*usage),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(usage.input_tokens, 20);
+    assert_eq!(usage.cache_read_tokens, 30);
+    assert_eq!(usage.cache_write_5m_tokens, 20);
+    assert_eq!(usage.cache_write_1h_tokens, 30);
+    assert_eq!(usage.total_input(), 100);
+}
+
+#[test]
 fn reasoning_without_an_explicit_origin_is_bound_to_the_endpoint_and_model() {
     let mut config = OpenAiConfig::api_key("test-key");
     config.protocol = OpenAiProtocol::Chat;

@@ -486,12 +486,13 @@ fn stop_reason(reason: &str) -> StopReason {
 
 fn usage_of(usage: &Value) -> Usage {
     let prompt = number(usage, "prompt_tokens");
-    let cached = usage
-        .get("prompt_tokens_details")
+    let details = usage.get("prompt_tokens_details");
+    let cached = details
         .and_then(|details| details.get("cached_tokens"))
         .or_else(|| usage.get("cached_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let (written, written_short, written_long) = cache_writes(details, usage);
     let reasoning = usage
         .get("completion_tokens_details")
         .and_then(|details| details.get("reasoning_tokens"))
@@ -499,12 +500,34 @@ fn usage_of(usage: &Value) -> Usage {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     Usage {
-        input_tokens: prompt.saturating_sub(cached),
+        input_tokens: prompt.saturating_sub(cached).saturating_sub(written),
         output_tokens: number(usage, "completion_tokens"),
         cache_read_tokens: cached,
-        cache_write_5m_tokens: 0,
-        cache_write_1h_tokens: 0,
+        cache_write_5m_tokens: written_short,
+        cache_write_1h_tokens: written_long,
         reasoning_tokens: reasoning,
+    }
+}
+
+fn cache_writes(details: Option<&Value>, usage: &Value) -> (u64, u64, u64) {
+    let total = details
+        .and_then(|details| details.get("cache_write_tokens"))
+        .or_else(|| usage.get("cache_write_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let split = details.and_then(|details| details.get("cache_write_tokens_details"));
+    let short = split
+        .and_then(|split| split.get("ttl_30m_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let long = split
+        .and_then(|split| split.get("ttl_12h_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if short + long == 0 {
+        (total, total, 0)
+    } else {
+        (total.max(short + long), short, long)
     }
 }
 

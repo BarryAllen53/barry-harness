@@ -1,11 +1,12 @@
 use bh_provider::{CacheCapabilities, CacheMode, CacheTtl, ProviderCapabilities, ReasoningDisplay};
 use bh_types::Effort;
 
-const CURRENT_FAMILY_PREFIXES: [&str; 4] = [
+const CURRENT_FAMILY_PREFIXES: [&str; 5] = [
     "claude-opus-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
     "claude-fable-5",
+    "claude-mythos-5",
 ];
 
 const MILLION_CONTEXT_PREFIXES: [&str; 6] = [
@@ -35,7 +36,18 @@ pub(crate) fn official_capabilities(
     } else {
         configured
             .cloned()
-            .unwrap_or_else(|| unknown_model(known_context_window(model)))
+            .unwrap_or_else(|| unknown_model(known_context_window(model), minimum_prefix(model)))
+    }
+}
+
+fn minimum_prefix(model: &str) -> u32 {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| model.starts_with(prefix));
+    if starts(&["claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6"]) {
+        1_024
+    } else if starts(&["claude-mythos-preview", "claude-opus-4-7"]) {
+        2_048
+    } else {
+        4_096
     }
 }
 
@@ -85,7 +97,7 @@ fn current_family() -> ProviderCapabilities {
     }
 }
 
-fn unknown_model(context_window: Option<u64>) -> ProviderCapabilities {
+fn unknown_model(context_window: Option<u64>, minimum_prefix_tokens: u32) -> ProviderCapabilities {
     ProviderCapabilities {
         context_window,
         max_output_tokens: 32_000,
@@ -97,7 +109,7 @@ fn unknown_model(context_window: Option<u64>) -> ProviderCapabilities {
         cache: CacheCapabilities {
             mode: CacheMode::ExplicitBreakpoints,
             max_breakpoints: 4,
-            min_prefix_tokens: 4096,
+            min_prefix_tokens: minimum_prefix_tokens,
             ttls: vec![CacheTtl::FiveMinutes],
             lookback_blocks: 20,
         },

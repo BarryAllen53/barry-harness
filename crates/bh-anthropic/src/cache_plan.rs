@@ -79,6 +79,15 @@ pub fn plan_cache_with(
     }
     let anchor =
         anchor.filter(|_| breakpoints.len() + 2 <= usize::from(capabilities.max_breakpoints));
+    let positions = block_positions(messages);
+    let lookback = usize::try_from(capabilities.lookback_blocks).unwrap_or(20);
+    let window = lookback.saturating_sub(2);
+    let anchor = match (anchor, tail) {
+        (Some(anchor), Some(tail)) if blocks_between(&positions, anchor, tail) > window => {
+            midpoint(&positions, anchor, tail).or(Some(anchor))
+        }
+        _ => anchor,
+    };
     for at in [anchor, tail].into_iter().flatten() {
         breakpoints.push(Breakpoint {
             at,
@@ -92,6 +101,70 @@ pub fn plan_cache_with(
         enabled: true,
         long_ttl,
     }
+}
+
+fn block_positions(messages: &[Message]) -> Vec<(usize, usize)> {
+    let mut positions = Vec::new();
+    for (message_index, message) in messages.iter().enumerate() {
+        for (block_index, block) in message.blocks.iter().enumerate() {
+            if !matches!(block, ContentBlock::Reasoning(_)) {
+                positions.push((message_index, block_index));
+            }
+        }
+    }
+    positions
+}
+
+fn blocks_between(positions: &[(usize, usize)], anchor: BreakpointAt, tail: BreakpointAt) -> usize {
+    let BreakpointAt::MessageBlock {
+        message: anchor_message,
+        block: anchor_block,
+    } = anchor
+    else {
+        return 0;
+    };
+    let BreakpointAt::MessageBlock {
+        message: tail_message,
+        block: tail_block,
+    } = tail
+    else {
+        return 0;
+    };
+    positions
+        .iter()
+        .filter(|position| {
+            **position > (anchor_message, anchor_block) && **position <= (tail_message, tail_block)
+        })
+        .count()
+}
+
+fn midpoint(
+    positions: &[(usize, usize)],
+    anchor: BreakpointAt,
+    tail: BreakpointAt,
+) -> Option<BreakpointAt> {
+    let BreakpointAt::MessageBlock {
+        message: anchor_message,
+        block: anchor_block,
+    } = anchor
+    else {
+        return None;
+    };
+    let BreakpointAt::MessageBlock {
+        message: tail_message,
+        block: tail_block,
+    } = tail
+    else {
+        return None;
+    };
+    let between: Vec<_> = positions
+        .iter()
+        .filter(|position| {
+            **position > (anchor_message, anchor_block) && **position < (tail_message, tail_block)
+        })
+        .collect();
+    let (message, block) = **between.get(between.len() / 2)?;
+    Some(BreakpointAt::MessageBlock { message, block })
 }
 
 fn previous_request_tail(messages: &[Message]) -> Option<usize> {

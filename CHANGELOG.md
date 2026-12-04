@@ -33,6 +33,8 @@ The main changes in each version are listed below. For the latest download, visi
 - Project memory stops at 64,000 characters and append no longer adds a blank line to a new file.
 - Every process Barry starts stays hidden on Windows: the Node.js `execute` runner, language servers, git and git clone, plugin installs, MCP servers, tool hooks and shell commands no longer flash a console or terminal window.
 - The Node.js `execute` runner also sets `windowsHide` on every `child_process` call it starts, so a script that spawns npm, git or another console program does not pop a window either.
+- OpenAI cache writes are now read from `cache_write_tokens` and its 30-minute and 12-hour split, subtracted from the uncached input, and shown in the cache row instead of being reported as zero. Cache hit rate still uses the full input as the denominator, matching the provider formula.
+- Anthropic cache planning uses the documented minimum prefix for each model (512, 1024, 2048 or 4096 tokens) and replaces an unreachable conversation anchor with a midpoint breakpoint when more than 18 blocks separate it from the new tail.
 
 ### Changed
 
