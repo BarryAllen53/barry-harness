@@ -28,6 +28,7 @@ mod screen;
 mod search;
 mod shell;
 mod shell_reads;
+mod shell_session;
 pub mod supervise;
 mod syntax;
 mod truncate;
@@ -57,6 +58,7 @@ pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
+pub use shell_session::shutdown as shutdown_shells;
 pub use supervise::Stream;
 
 pub struct ToolOutcome {
@@ -249,7 +251,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "diagnostics",
-            "Run the project's lint check and return only the problems that mention a file. This is project_check with kind lint; it needs a supported project and a configured linter. If nothing mentions the file, the end of the lint output is returned so you can see why. Use it after an edit to see whether the file still compiles or passes the checker.",
+            "Run the project's compile or lint check and return only the problems that mention a file. Rust projects use cargo check; other projects run their lint check. If nothing mentions the file, the end of the output is returned so you can see why. Use it after an edit to see whether the file still compiles or passes the checker.",
             r#"{"type":"object","properties":{"path":{"type":"string","description":"File path to filter for, relative to the project root."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
@@ -279,17 +281,17 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "glob",
-            "Find files inside the project by glob pattern, newest first. Skips .git, node_modules and target. Shows at most 200 matches. Path limits the search to one folder and defaults to the project root.",
+            "Find files inside the project by glob pattern, newest first. Skips .git, node_modules, target and common generated folders such as dist, build, .venv, .next and __pycache__. Shows at most 200 matches. Path limits the search to one folder and defaults to the project root.",
             r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Glob such as **/*.rs."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."}},"required":["pattern"],"additionalProperties":false}"#,
         ),
         (
             "grep",
-            "Search file contents inside the project with a case-sensitive regular expression. Skips .git, node_modules and target, files above 2 MB and files that are not UTF-8. Returns at most 250 matching lines; each line is cut at 200 characters. include filters file names or paths with a glob. Path defaults to the project root.",
+            "Search file contents inside the project with a case-sensitive regular expression. Skips .git, node_modules, target and common generated folders such as dist, build, .venv, .next and __pycache__, files above 2 MB and files that are not UTF-8. Returns at most 250 matching lines; each line is cut at 200 characters. include filters file names or paths with a glob. Path defaults to the project root.",
             r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to match in each line."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."},"include":{"type":"string","description":"Glob filter for file names or paths, such as *.rs."}},"required":["pattern"],"additionalProperties":false}"#,
         ),
         (
             "run_shell",
-            "Run a command in the configured shell inside the project folder and wait for it. Commands that only read or list files (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir and glob. The working directory is remembered for later calls; a cd affects the following commands. Default timeout is 120 seconds and the maximum is 600 seconds. Do not start background processes; use task_background for those.",
+            "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read or list files (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir and glob. Default timeout is 120 seconds and the maximum is 600 seconds. A timed-out command restarts the shell. Do not start background processes; use task_background for those.",
             r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 120000."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
@@ -629,7 +631,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
 
 async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = string_arg(args, "path")?;
-    let output = quality::check(context, &serde_json::json!({ "kind": "lint" })).await?;
+    let output = quality::diagnostics(context).await?;
     let needle = path.replace('\\', "/");
     let matched: Vec<&str> = output
         .lines()

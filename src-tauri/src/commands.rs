@@ -225,6 +225,7 @@ pub fn close_guard_ready(state: tauri::State<'_, AppState>) {
 #[tauri::command]
 pub async fn finish_close(window: Window, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.stop_turns_before_closing(CLOSE_WAIT).await;
+    bh_tools::shutdown_shells();
     window.destroy().map_err(|error| error.to_string())
 }
 

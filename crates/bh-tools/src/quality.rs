@@ -146,6 +146,15 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
     }
 }
 
+pub async fn diagnostics(context: &ToolContext<'_>) -> Result<String, ToolError> {
+    let built = if context.root.join("Cargo.toml").is_file() {
+        cmd(&["cargo", "check", "--message-format=short"])
+    } else {
+        argv(Kind::Lint, context.root)?
+    };
+    execute(context, &built).await
+}
+
 pub async fn check(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let kind = Kind::parse(&string_arg(args, "kind")?)?;
     let built = argv(kind, context.root)?;

@@ -39,6 +39,7 @@ pub struct TaskView {
 enum Retention {
     Disposable,
     UntilRead,
+    Transient,
 }
 
 struct Task {
@@ -219,6 +220,10 @@ impl Registry {
         self.start(session, name, Retention::Disposable)
     }
 
+    pub fn begin_transient(&self, session: &str, name: &str) -> (String, CancellationToken) {
+        self.start(session, name, Retention::Transient)
+    }
+
     pub fn begin_background(&self, session: &str) -> (String, CancellationToken) {
         self.start(session, "task_background", Retention::UntilRead)
     }
@@ -245,6 +250,7 @@ impl Registry {
         *next += 1;
         let id = format!("task-{next}");
         let cancel = CancellationToken::new();
+        let persist = retention != Retention::Transient;
         tasks.insert(
             id.clone(),
             (
@@ -262,7 +268,9 @@ impl Registry {
             ),
         );
         drop(tasks);
-        self.persist();
+        if persist {
+            self.persist();
+        }
         (id, cancel)
     }
 
@@ -287,14 +295,18 @@ impl Registry {
 
     pub fn exit(&self, id: &str, code: Option<i32>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut persist = false;
         if let Some((_, task)) = tasks.get_mut(id)
             && task.state == TaskState::Running
         {
             task.state = TaskState::Exited { code };
             task.revision = task.revision.wrapping_add(1);
+            persist = task.retention != Retention::Transient;
         }
         drop(tasks);
-        self.persist();
+        if persist {
+            self.persist();
+        }
         self.changed.notify_one();
     }
 
@@ -309,8 +321,11 @@ impl Registry {
         task.cancel.cancel();
         task.state = TaskState::Stopped;
         task.revision = task.revision.wrapping_add(1);
+        let persist = task.retention != Retention::Transient;
         drop(tasks);
-        self.persist();
+        if persist {
+            self.persist();
+        }
         self.changed.notify_one();
         true
     }

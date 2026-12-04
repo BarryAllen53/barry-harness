@@ -67,7 +67,7 @@ fn with_directory(shell: Shell, command: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shell {
     Auto,
     PowerShell,
@@ -143,6 +143,21 @@ impl Shell {
         crate::elevation::wrap(program, args)
     }
 
+    pub(crate) fn persistent_command(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::PowerShell => (
+                "powershell",
+                &["-NoProfile", "-NoLogo", "-NonInteractive", "-Command", "-"],
+            ),
+            Self::Pwsh | Self::Auto => (
+                "pwsh",
+                &["-NoProfile", "-NoLogo", "-NonInteractive", "-Command", "-"],
+            ),
+            Self::Cmd => ("cmd", &["/Q", "/D"]),
+            Self::Bash => ("bash", &["--noprofile", "--norc"]),
+        }
+    }
+
     fn program(self) -> &'static str {
         match self {
             Self::PowerShell => "powershell",
@@ -164,6 +179,18 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
     let shell = context.shell.resolve();
+    if !crate::elevation::enabled() && !cfg!(test) {
+        return crate::shell_session::run(
+            context.session,
+            context.root,
+            shell,
+            &command,
+            Duration::from_millis(timeout),
+            &context.cancel,
+            context.output,
+        )
+        .await;
+    }
     let cwd = working_directory(context.session, context.root);
     let command = with_directory(shell, &command);
     let (program, args) = shell.spawn_args(&command)?;

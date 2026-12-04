@@ -17,7 +17,24 @@ const MAX_GLOB: usize = 200;
 const MAX_GREP: usize = 250;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 200;
-const SKIPPED: [&str; 3] = [".git", "node_modules", "target"];
+const SKIPPED: [&str; 16] = [
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    "coverage",
+    ".idea",
+    ".vs",
+];
 
 pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     check_cancel(context)?;

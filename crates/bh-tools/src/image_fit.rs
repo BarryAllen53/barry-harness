@@ -1,13 +1,41 @@
-use std::io::Cursor;
+use std::{
+    collections::HashSet,
+    io::Cursor,
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, GenericImageView, ImageFormat, RgbaImage, imageops::FilterType};
+use sha2::{Digest, Sha256};
 
 pub const MAX_EDGE: u32 = 2_000;
 pub const MAX_BASE64_BYTES: usize = 5 * 1024 * 1024;
 
 const JPEG_QUALITY: u8 = 85;
 const SHRINK_STEPS: u8 = 8;
+
+type Normalized = HashSet<[u8; 32]>;
+
+fn normalized() -> &'static Mutex<Normalized> {
+    static NORMALIZED: OnceLock<Mutex<Normalized>> = OnceLock::new();
+    NORMALIZED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn remember(data: &str) {
+    let digest: [u8; 32] = Sha256::digest(data.as_bytes()).into();
+    normalized()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(digest);
+}
+
+fn known(data: &str) -> bool {
+    let digest: [u8; 32] = Sha256::digest(data.as_bytes()).into();
+    normalized()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&digest)
+}
 
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
@@ -54,7 +82,9 @@ pub fn normalize(bytes: &[u8]) -> Result<(String, String), String> {
     }
     let fits = width.max(height) <= MAX_EDGE && STANDARD.encode(bytes).len() <= MAX_BASE64_BYTES;
     if fits && matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
-        return Ok((declared.to_owned(), STANDARD.encode(bytes)));
+        let data = STANDARD.encode(bytes);
+        remember(&data);
+        return Ok((declared.to_owned(), data));
     }
     let longest = width.max(height);
     let resized = if longest > MAX_EDGE {
@@ -68,6 +98,7 @@ pub fn normalize(bytes: &[u8]) -> Result<(String, String), String> {
         if let Some((media_type, data)) = encode(&candidate)
             && data.len() <= MAX_BASE64_BYTES
         {
+            remember(&data);
             return Ok((media_type, data));
         }
         let (next_width, next_height) = (
@@ -85,6 +116,9 @@ pub fn normalize_base64(media_type: &str, data: &str) -> Result<(String, String)
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"
     ) {
         return Err(format!("{media_type} is not a supported image type"));
+    }
+    if known(data) {
+        return Ok((media_type.to_owned(), data.to_owned()));
     }
     let bytes = STANDARD
         .decode(data)

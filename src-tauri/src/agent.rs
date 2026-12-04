@@ -163,6 +163,9 @@ struct ScreenshotGuard(String);
 impl Drop for ScreenshotGuard {
     fn drop(&mut self) {
         bh_tools::cleanup_screenshots(&self.0);
+        if cfg!(test) {
+            bh_tools::shutdown_shells();
+        }
     }
 }
 
@@ -1111,7 +1114,7 @@ async fn run_tool(
     let task = agent
         .tasks
         .as_deref()
-        .map(|tasks| tasks.begin(agent.session, &call.name));
+        .map(|tasks| tasks.begin_transient(agent.session, &call.name));
     let task_id = task.as_ref().map(|(id, _)| id.clone());
     let mut watcher = None;
     let cancel = match &task {
