@@ -15,6 +15,22 @@ const SECRET_PREFIXES: [(&str, usize); 8] = [
     ("csk-", LONG_SECRET_TAIL),
 ];
 const REDACTED: &str = "[REDACTED]";
+const UNREACHABLE: [&str; 14] = [
+    "enotfound",
+    "eai_again",
+    "enetunreach",
+    "ehostunreach",
+    "enetdown",
+    "dns error",
+    "failed to lookup address",
+    "no such host",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "no route to host",
+    "network is unreachable",
+    "network is down",
+    "getaddrinfo",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeoutPhase {
@@ -158,6 +174,17 @@ impl ProviderError {
         }
     }
 
+    pub fn is_unreachable(&self) -> bool {
+        let Self::Transport { message } = self else {
+            return false;
+        };
+        let message = message.to_ascii_lowercase();
+        if message.contains("econnrefused") || message.contains("connection refused") {
+            return false;
+        }
+        UNREACHABLE.iter().any(|needle| message.contains(needle))
+    }
+
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::Http { retry_after, .. } => *retry_after,
@@ -262,4 +289,37 @@ pub fn parse_retry_after(value: &str) -> Option<Duration> {
     }
     let seconds: f64 = value.parse().ok()?;
     Some(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderError;
+
+    fn transport(message: &str) -> ProviderError {
+        ProviderError::Transport {
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn missing_hosts_and_routes_are_unreachable() {
+        for message in [
+            "dns error: failed to lookup address information: No such host is known",
+            "error sending request: ENOTFOUND",
+            "error sending request: EAI_AGAIN",
+            "Network is unreachable (os error 101)",
+            "No route to host (os error 65)",
+            "Temporary failure in name resolution",
+        ] {
+            assert!(transport(message).is_unreachable(), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_refused_connection_is_not_unreachable() {
+        assert!(
+            !transport("tcp connect error: Connection refused (os error 111)").is_unreachable()
+        );
+        assert!(!transport("error sending request: ECONNRESET").is_unreachable());
+    }
 }

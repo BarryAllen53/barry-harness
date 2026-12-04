@@ -20,6 +20,7 @@ Changes for the next release will be listed here.
 
 - Tool descriptions now name their real limits, defaults, required arguments and side effects. This covers file reads and searches, shell timeouts and working directories, screenshots, background tasks, git and GitHub actions, project checks, MCP resources, subagent delegation, learning records and agent messages.
 - `task_wait` wakes on new task output or on exit, and its description says so.
+- Provider requests now retry a lost connection with exponential backoff: gaps start at 2 seconds and grow to 10 seconds over 10 retries, an unresolved network path keeps retrying for up to an hour with a 30-second cap, timeouts are limited to 3 retries, and a provider `retry-after` is honoured up to 15 minutes.
 - The agent message tool documents its accepted targets (`parent`, `session`, `run:<id>` and `session:<id>`).
 - The version is now 0.6.0.
 
