@@ -172,6 +172,7 @@ impl Drop for ScreenshotGuard {
 fn runs_in_parallel(name: &str) -> bool {
     name == "delegate"
         || (bh_tools::is_read_only(name)
+            && !name.starts_with("browser_")
             && !matches!(
                 name,
                 "project_check"
