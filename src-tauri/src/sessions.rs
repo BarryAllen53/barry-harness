@@ -64,7 +64,11 @@ pub async fn session_new(
     project: Option<String>,
 ) -> Result<SessionView, ErrorEnvelope> {
     let store = open(&state)?;
-    create(&store, &state.settings(), project.as_deref())
+    let view = create(&store, &state.settings(), project.as_deref())?;
+    if project.is_some() {
+        remember_project(&state, view.project.clone())?;
+    }
+    Ok(view)
 }
 
 #[tauri::command]
@@ -75,6 +79,9 @@ pub async fn session_load(
     let store = open(&state)?;
     adopt(&store, &state.settings(), &id);
     let view = load(&store, &id)?;
+    if view.project.is_some() {
+        remember_project(&state, view.project.clone())?;
+    }
     state.seed_session(&view.id, &view.messages);
     Ok(view)
 }
@@ -148,7 +155,9 @@ pub async fn session_set_project(
     project: Option<String>,
 ) -> Result<SessionView, ErrorEnvelope> {
     let store = open(&state)?;
-    bind_project(&store, &state.settings(), &id, project.as_deref())
+    let view = bind_project(&store, &state.settings(), &id, project.as_deref())?;
+    remember_project(&state, view.project.clone())?;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -170,6 +179,15 @@ fn rename(store: &Store, id: &str, title: &str) -> Result<Vec<SessionSummary>, E
         .rename_session(id, &title)
         .map_err(|error| store_error(&error))?;
     list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))
+}
+
+fn remember_project(state: &AppState, project: Option<String>) -> Result<(), ErrorEnvelope> {
+    let mut settings = state.settings();
+    if settings.active_project == project {
+        return Ok(());
+    }
+    settings.active_project = project;
+    state.replace_settings(settings)
 }
 
 fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {

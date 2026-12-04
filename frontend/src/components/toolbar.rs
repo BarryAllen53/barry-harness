@@ -304,7 +304,6 @@ pub fn ProjectBar(
     project: RwSignal<Option<String>>,
     route: RwSignal<Route>,
 ) -> impl IntoView {
-    let _ = settings;
     let name = move || {
         project
             .get()
@@ -331,6 +330,10 @@ pub fn ProjectBar(
             match ipc::session_set_project(&id, wanted).await {
                 Ok(view) => {
                     project.set(view.project.clone());
+                    if let Some(mut current) = settings.get_untracked() {
+                        current.active_project = view.project;
+                        settings.set(Some(current));
+                    }
                     focus_composer();
                 }
                 Err(error) => {
