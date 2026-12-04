@@ -782,9 +782,13 @@ pub fn App() -> impl IntoView {
         chat.restored.get().is_some()
             || chat.entries.with(|entries| {
                 entries.iter().any(|entry| match entry {
-                    Entry::Assistant { state, .. } => {
-                        state.with(|current| !current.view.questions().is_empty())
-                    }
+                    Entry::Assistant { state, .. } => state.with(|current| {
+                        !current.view.questions().is_empty()
+                            || current
+                                .view
+                                .all_subagents()
+                                .any(|child| !child.view.questions().is_empty())
+                    }),
                     Entry::User { .. } => false,
                 })
             })
