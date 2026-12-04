@@ -115,9 +115,7 @@ impl Default for WebSearchSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CacheSettings {
-    /// Place prompt cache breakpoints and send routing keys.
     pub enabled: bool,
-    /// Keep the stable tools and system prefix for one hour on Anthropic.
     pub long_ttl: bool,
 }
 

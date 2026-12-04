@@ -26,10 +26,8 @@ pub enum ReasoningDisplay {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachePlan {
     pub breakpoints: Vec<Breakpoint>,
-    /// Stable routing key for providers that cache whole prefixes (`OpenAI`).
     pub key: Option<String>,
     pub enabled: bool,
-    /// Prefer the long retention window for the stable tools and system prefix.
     pub long_ttl: bool,
 }
 
@@ -44,10 +42,6 @@ impl Default for CachePlan {
     }
 }
 
-/// Turn a conversation scope into a stable, opaque cache routing key.
-///
-/// The raw scope never leaves the app; providers only see the hash. Two
-/// FNV-1a passes give 32 hex characters, within the 64 character limit.
 #[must_use]
 pub fn cache_key(scope: &str) -> String {
     const OFFSET_A: u64 = 0xcbf2_9ce4_8422_2325;

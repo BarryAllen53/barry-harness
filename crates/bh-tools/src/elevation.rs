@@ -27,9 +27,6 @@ pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<St
         } else if crate::which("sudo") && helper_works("sudo") {
             "sudo"
         } else {
-            // Administrator mode is on but no elevation helper works (Windows
-            // sudo is often present but disabled). Run unelevated rather than
-            // failing every command with a confusing sudo message.
             return Ok((program, args));
         };
         let mut wrapped = Vec::with_capacity(args.len() + 1);

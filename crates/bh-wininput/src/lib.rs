@@ -1,12 +1,3 @@
-//! Real mouse input and window foreground control for Windows.
-//!
-//! UI Automation's `Invoke` can click a control without moving the system
-//! pointer, and a window-relative message click does not activate the window
-//! under the pointer. This crate uses `SetCursorPos` and `SendInput` so the
-//! click is a real desktop click, and checks the pointer position before
-//! pressing a button. The unsafe calls live here, in one small crate, instead
-//! of spreading through the tool layer.
-
 #[cfg(windows)]
 mod imp {
     use std::time::Duration;
@@ -36,13 +27,10 @@ mod imp {
     }
 
     pub fn move_pointer(x: i32, y: i32) -> Result<(), String> {
-        // SAFETY: SetCursorPos has no pointer arguments and only moves the
-        // system cursor to absolute screen coordinates.
         unsafe { SetCursorPos(x, y) }
             .map_err(|error| format!("the pointer could not move: {error}"))?;
         std::thread::sleep(Duration::from_millis(25));
         let mut point = POINT::default();
-        // SAFETY: GetCursorPos writes into a valid local POINT.
         unsafe { GetCursorPos(&mut point) }
             .map_err(|error| format!("the pointer position could not be read: {error}"))?;
         if (point.x - x).abs() > 1 || (point.y - y).abs() > 1 {
@@ -72,8 +60,6 @@ mod imp {
             },
         };
         let inputs = [mouse(down), mouse(up)];
-        // SAFETY: SendInput reads a contiguous array of INPUT values whose
-        // length and size are passed exactly.
         let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
         if sent == u32::try_from(inputs.len()).unwrap_or(0) {
             Ok(())
@@ -87,8 +73,6 @@ mod imp {
 
     pub fn foreground(hwnd: isize) -> Result<(), String> {
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-        // SAFETY: Windows ignores invalid handles in these calls; the caller
-        // passes a handle obtained from UI Automation for an existing window.
         unsafe {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = BringWindowToTop(hwnd);
