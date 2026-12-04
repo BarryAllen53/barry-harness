@@ -88,10 +88,18 @@ fn click(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
             .and_then(Value::as_str)
             .unwrap_or("image")
             != "screen";
-        if image_space
-            && let Some(frame) = crate::screen::last_capture()
-            && frame.covers(image_x, image_y)
-        {
+        if image_space {
+            let Some(frame) = crate::screen::last_capture() else {
+                return Err(failed(
+                    "there is no screen screenshot to map image coordinates from. Take a screenshot with target screen, or pass coordinates \"screen\" for real desktop pixels.",
+                ));
+            };
+            if !frame.covers(image_x, image_y) {
+                return Err(failed(format!(
+                    "x,y ({x},{y}) is outside the last screen screenshot ({}x{}). Take a new screenshot and use a point inside it, or pass coordinates \"screen\".",
+                    frame.image_width, frame.image_height
+                )));
+            }
             (screen_x, screen_y) = frame.to_screen(image_x, image_y);
         }
         focus_window_at(automation, screen_x, screen_y)?;

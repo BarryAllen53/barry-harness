@@ -58,6 +58,10 @@ fn remember_frame(frame: Frame) {
     *last_frame().lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
 }
 
+fn forget_frame() {
+    *last_frame().lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 type Shots = Mutex<HashMap<String, Vec<PathBuf>>>;
 
 fn shots() -> &'static Shots {
@@ -180,6 +184,10 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     let (media_type, bytes) = encode(&image)?;
     let (sent_width, sent_height) = (image.width(), image.height());
     let mut mapping = String::new();
+    if origin.is_none() {
+        forget_frame();
+        mapping.push_str(" A window screenshot is captured without screen origin, so its pixels are not mapped to computer_click; read the window with computer_read and click named controls, or take a screen screenshot for coordinate clicks.");
+    }
     if let Some((x, y, screen_width, screen_height)) = origin {
         let frame = Frame {
             screen_x: x,

@@ -2694,10 +2694,11 @@ async fn install_plugin(
     if let Some(url) = url {
         let destination = target.clone();
         let url = url.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let clone = tokio::task::spawn_blocking(move || {
             let status = std::process::Command::new("git")
                 .args(["clone", "--depth", "1", &url])
                 .arg(&destination)
+                .env("GIT_TERMINAL_PROMPT", "0")
                 .status()
                 .map_err(|error| format!("git could not start: {error}"))?;
             if status.success() {
@@ -2705,15 +2706,23 @@ async fn install_plugin(
             } else {
                 Err(format!("git clone failed with {status}"))
             }
-        })
-        .await
-        .map_err(|error| format!("the installer stopped: {error}"))??;
+        });
+        match tokio::time::timeout(Duration::from_secs(120), clone).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(message))) => return Err(message),
+            Ok(Err(error)) => return Err(format!("the installer stopped: {error}")),
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err("git clone did not finish within 120 seconds".to_owned());
+            }
+        }
     } else if let Some(local) = local {
         let source = Path::new(local);
         if !source.is_dir() {
             return Err(format!("{local} is not a folder"));
         }
-        copy_folder(source, &target)?;
+        let mut budget = CopyBudget { files: 0, bytes: 0 };
+        copy_folder(source, &target, &mut budget)?;
     }
     if !target.join("plugin.json").is_file() {
         let _ = std::fs::remove_dir_all(&target);
@@ -2736,20 +2745,40 @@ fn plugin_name(value: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_ascii_lowercase())
 }
 
-fn copy_folder(source: &Path, target: &Path) -> Result<(), String> {
+struct CopyBudget {
+    files: usize,
+    bytes: u64,
+}
+
+fn copy_folder(source: &Path, target: &Path, budget: &mut CopyBudget) -> Result<(), String> {
     std::fs::create_dir_all(target)
         .map_err(|error| format!("{} cannot be created: {error}", target.display()))?;
     for entry in std::fs::read_dir(source)
         .map_err(|error| format!("{} cannot be read: {error}", source.display()))?
     {
         let entry = entry.map_err(|error| format!("a folder entry cannot be read: {error}"))?;
-        let destination = target.join(entry.file_name());
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            copy_folder(&entry.path(), &destination)?;
-        } else {
-            std::fs::copy(entry.path(), &destination)
-                .map_err(|error| format!("{} cannot be copied: {error}", entry.path().display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("a folder entry cannot be read: {error}"))?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "{} is a symlink; a plugin may not link outside its folder",
+                entry.path().display()
+            ));
         }
+        let destination = target.join(entry.file_name());
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &destination, budget)?;
+            continue;
+        }
+        let size = entry.metadata().map_or(0, |metadata| metadata.len());
+        budget.files += 1;
+        budget.bytes = budget.bytes.saturating_add(size);
+        if budget.files > 2_000 || budget.bytes > 64 * 1024 * 1024 {
+            return Err("the plugin folder is larger than 2000 files or 64 MB".to_owned());
+        }
+        std::fs::copy(entry.path(), &destination)
+            .map_err(|error| format!("{} cannot be copied: {error}", entry.path().display()))?;
     }
     Ok(())
 }

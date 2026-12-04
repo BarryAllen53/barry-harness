@@ -265,9 +265,6 @@ pub fn is_read_only(name: &str) -> bool {
             | "read_many_files"
             | "browser_open"
             | "browser_read"
-            | "browser_click"
-            | "browser_fill"
-            | "browser_evaluate"
             | "lsp_definition"
             | "lsp_references"
             | "lsp_hover"
@@ -365,7 +362,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "browser_open",
-            "Open a web page in a built-in headless Edge/Chrome browser and return its title, address and readable text. Use it for JavaScript-heavy pages that web_fetch cannot render. It starts a fresh browser for each call; use browser_read or browser_click with the same url to continue.",
+            "Open a web page in a built-in headless Edge/Chrome browser and return its title, address and readable text. Use it for JavaScript-heavy pages that web_fetch cannot render. The built-in browser keeps one page inside the app, so browser_read, browser_click, browser_fill and browser_evaluate with the same url continue on the same page and keep its state. A different url navigates that page. Navigation is capped at 15 seconds and the whole call at 60 seconds, so a page that never finishes loading returns an error instead of hanging.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"Full http or https address."}},"required":["url"],"additionalProperties":false}"#,
         ),
         (
@@ -375,12 +372,12 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "browser_click",
-            "Open a page, click the first element matching a CSS selector, then return the page text after the click. Use it for buttons, links and tabs that only work in a real browser.",
+            "Click the first element matching a CSS selector on the built-in browser page and return the text after the click. If url differs from the current page it navigates first; the same url keeps existing clicks, fills and navigation state. Use it for buttons, links and tabs that only work in a real browser.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"Full http or https address."},"selector":{"type":"string","description":"CSS selector of the element to click."}},"required":["url","selector"],"additionalProperties":false}"#,
         ),
         (
             "browser_fill",
-            "Open a page, type text into the first element matching a CSS selector, optionally press Enter, then return the page text. Use it to try search boxes and forms.",
+            "Type text into the first element matching a CSS selector on the built-in browser page, optionally press Enter, then return the text. The same url keeps the current page state; a different url navigates first. Use it for search boxes and forms.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"Full http or https address."},"selector":{"type":"string","description":"CSS selector of the input."},"text":{"type":"string","description":"Text to type."},"submit":{"type":"boolean","description":"Press Enter after typing. Defaults to false."}},"required":["url","selector","text"],"additionalProperties":false}"#,
         ),
         (
@@ -856,14 +853,23 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         other if other.starts_with("browser_") => {
             let name = other.to_owned();
             let args = args.clone();
-            tokio::task::spawn_blocking(move || browser::run(&name, &args))
-                .await
-                .unwrap_or_else(|error| {
-                    Err(ToolError::new(
-                        ErrorCode::Internal,
-                        format!("the browser worker failed: {error}"),
-                    ))
-                })
+            let job = tokio::task::spawn_blocking(move || browser::run(&name, &args));
+            match tokio::time::timeout(std::time::Duration::from_secs(60), job).await {
+                Ok(Ok(result)) => {
+                    if result.is_err() {
+                        browser::reset();
+                    }
+                    result
+                }
+                Ok(Err(error)) => Err(ToolError::new(
+                    ErrorCode::Internal,
+                    format!("the browser worker failed: {error}"),
+                )),
+                Err(_) => Err(ToolError::new(
+                    ErrorCode::ToolFailed,
+                    "the browser did not answer within 60 seconds; the page may never finish loading. Try a different URL, use browser_attach with a real Chrome, or use web_fetch for static text.",
+                )),
+            }
         }
         "screenshot" => {
             let args = args.clone();

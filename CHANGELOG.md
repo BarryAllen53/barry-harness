@@ -27,6 +27,10 @@ The main changes in each version are listed below. For the latest download, visi
 - Screenshots now report the exact scale from the sent image to the screen, and `computer_click` accepts pixels in that image space by default instead of silently mixing them with screen pixels.
 - `computer_click` uses real `SendInput` mouse events, checks the pointer position before pressing, and reports a blocked click instead of a false success. `computer_focus` uses SetForegroundWindow and reports when Windows refuses.
 - Administrator mode falls back to an unelevated command when Windows sudo is present but disabled, instead of failing every `run_shell` call.
+- The built-in browser now keeps one page open, so `browser_read`, `browser_click`, `browser_fill` and `browser_evaluate` continue on the same page and keep its state instead of relaunching Chrome. Navigation stops after 15 seconds and a whole browser call after 60 seconds, so a page that never finishes loading returns an error instead of hanging the agent.
+- `computer_click` refuses image coordinates when there is no screen screenshot, or when the point is outside it, instead of silently clicking the wrong place. Window screenshots say that their pixels are not mapped.
+- `read_document` keeps PDF lines readable, refuses a crashing PDF with a clear error, and plugin installs refuse symlinks, stop a hung git clone after 120 seconds and cap local folders at 2000 files or 64 MB.
+- Project memory stops at 64,000 characters and append no longer adds a blank line to a new file.
 
 ### Changed
 

@@ -71,9 +71,18 @@ pub fn read_document(context: &ToolContext<'_>, args: &Value) -> Result<String, 
         .extension()
         .map(|extension| extension.to_string_lossy().to_lowercase());
     if extension.as_deref() == Some("pdf") {
-        let text = pdf_extract::extract_text(&path)
-            .map_err(|error| invalid(format!("{name} is not a readable PDF: {error}")))?;
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pdf_extract::extract_text(&path)
+        }))
+        .map_err(|_| invalid(format!("{name} made the PDF reader panic")))?;
+        let text =
+            extracted.map_err(|error| invalid(format!("{name} is not a readable PDF: {error}")))?;
+        let text = text
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         let kept: String = text.chars().take(60_000).collect();
         return Ok(if kept.is_empty() {
             format!(
@@ -176,6 +185,12 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
             invalid(format!("project memory folder cannot be created: {error}"))
         })?;
     }
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if mode == "append" && existing.chars().count() + text.chars().count() > 64_000 {
+        return Err(invalid(
+            "project memory is full; use replace to consolidate or shorten the notes",
+        ));
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -183,8 +198,8 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         .truncate(mode != "append")
         .open(&path)
         .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
-    if mode == "append" && !text.starts_with('\n') {
-        writeln!(file)
+    if mode == "append" && !existing.trim().is_empty() && !text.starts_with('\n') {
+        write!(file, "\n\n")
             .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
     }
     file.write_all(text.as_bytes())

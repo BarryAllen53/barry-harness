@@ -3,7 +3,7 @@ use std::{
     io::{Read as _, Write as _},
     net::TcpStream,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use headless_chrome::{Browser, LaunchOptions};
@@ -12,21 +12,60 @@ use serde_json::Value;
 use crate::guard::ToolError;
 
 const MAX_TEXT: usize = 20_000;
+const NAV_TIMEOUT: Duration = Duration::from_secs(15);
+const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Held {
+    browser: Browser,
+    tab: Option<std::sync::Arc<headless_chrome::Tab>>,
+    url: String,
+}
+
+fn held() -> &'static std::sync::Mutex<Option<Held>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<Option<Held>>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub fn reset() {
+    *held()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
 
 pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
     if name == "browser_attach" {
         return attach(args);
     }
     let url = string(args, "url")?;
-    let browser = launch()?;
-    let tab = browser
-        .new_tab()
-        .map_err(|error| failed(format!("a browser tab could not open: {error}")))?;
-    tab.navigate_to(&url)
-        .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
-    tab.wait_until_navigated()
-        .map_err(|error| failed(format!("{url} did not finish loading: {error}")))?;
-    match name {
+    let mut slot = held()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.is_none() {
+        *slot = Some(Held {
+            browser: launch()?,
+            tab: None,
+            url: String::new(),
+        });
+    }
+    let held = slot.as_mut().expect("the browser session was just ensured");
+    let tab = if let Some(tab) = &held.tab {
+        std::sync::Arc::clone(tab)
+    } else {
+        let tab = held
+            .browser
+            .new_tab()
+            .map_err(|error| failed(format!("a browser tab could not open: {error}")))?;
+        held.tab = Some(std::sync::Arc::clone(&tab));
+        tab
+    };
+    tab.set_default_timeout(STEP_TIMEOUT);
+    if held.url != url {
+        tab.navigate_to(&url)
+            .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
+        held.url.clone_from(&url);
+        wait_ready(&tab, &url)?;
+    }
+    let outcome = match name {
         "browser_open" | "browser_read" => Ok(page_text(&tab)),
         "browser_click" => {
             let selector = string(args, "selector")?;
@@ -37,6 +76,7 @@ pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
                 .click()
                 .map_err(|error| failed(format!("{selector} could not be clicked: {error}")))?;
             std::thread::sleep(Duration::from_millis(400));
+            wait_ready(&tab, tab.get_url().as_str())?;
             Ok(page_text(&tab))
         }
         "browser_fill" => {
@@ -55,6 +95,7 @@ pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
                 tab.press_key("Enter")
                     .map_err(|error| failed(format!("Enter could not be pressed: {error}")))?;
                 std::thread::sleep(Duration::from_millis(500));
+                wait_ready(&tab, tab.get_url().as_str())?;
             }
             Ok(page_text(&tab))
         }
@@ -66,7 +107,9 @@ pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
             Ok(describe(result.value.as_ref()))
         }
         _ => Err(failed(format!("there is no browser tool named {name}"))),
-    }
+    };
+    held.url = tab.get_url();
+    outcome
 }
 
 #[allow(clippy::too_many_lines)]
@@ -131,10 +174,10 @@ fn attach(args: &Value) -> Result<String, ToolError> {
         "read" => Ok(page_text(tab)),
         "navigate" => {
             let url = string(args, "url")?;
+            tab.set_default_timeout(STEP_TIMEOUT);
             tab.navigate_to(&url)
                 .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
-            tab.wait_until_navigated()
-                .map_err(|error| failed(format!("{url} did not finish loading: {error}")))?;
+            wait_ready(tab, &url)?;
             Ok(page_text(tab))
         }
         "click" => {
@@ -177,6 +220,34 @@ fn attach(args: &Value) -> Result<String, ToolError> {
         other => Err(failed(format!(
             "action must be list, read, navigate, click, fill or evaluate, not {other}"
         ))),
+    }
+}
+
+fn wait_ready(tab: &headless_chrome::Tab, url: &str) -> Result<(), ToolError> {
+    let started = Instant::now();
+    let mut last_error = String::new();
+    loop {
+        if started.elapsed() > NAV_TIMEOUT {
+            let _ = tab.stop_loading();
+            let detail = if last_error.is_empty() {
+                String::new()
+            } else {
+                format!(" Last error: {last_error}")
+            };
+            return Err(failed(format!(
+                "{url} did not finish loading within {} seconds; the page may stream forever or block automation.{detail} Try browser_attach for a real browser or web_fetch for static text.",
+                NAV_TIMEOUT.as_secs()
+            )));
+        }
+        match tab.evaluate("document.readyState", false) {
+            Ok(object) => {
+                if object.value.as_ref().and_then(Value::as_str) == Some("complete") {
+                    return Ok(());
+                }
+            }
+            Err(error) => last_error = error.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -277,12 +348,12 @@ fn failed(message: impl Into<String>) -> ToolError {
 mod tests {
     #[test]
     #[ignore = "starts a real headless browser"]
-    fn a_page_can_be_opened() {
-        let output = super::run(
-            "browser_open",
-            &serde_json::json!({ "url": "https://example.com" }),
-        )
-        .unwrap();
+    fn a_page_can_be_opened_and_reused() {
+        let args = serde_json::json!({ "url": "https://example.com" });
+        let output = super::run("browser_open", &args).unwrap();
         assert!(output.contains("Example"), "{output}");
+        let again = super::run("browser_read", &args).unwrap();
+        assert!(again.contains("Example"), "{again}");
+        super::reset();
     }
 }
