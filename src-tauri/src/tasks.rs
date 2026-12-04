@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,7 @@ struct Task {
     state: TaskState,
     output: String,
     dropped: usize,
+    revision: u64,
     cancel: CancellationToken,
     retention: Retention,
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -118,6 +120,7 @@ pub struct Registry {
     tasks: Mutex<Records>,
     cleared: Mutex<Cleared>,
     next: Mutex<u64>,
+    changed: tokio::sync::Notify,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -156,6 +159,7 @@ impl Registry {
                             },
                             output: String::new(),
                             dropped: 0,
+                            revision: 0,
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
                             input: None,
@@ -169,6 +173,7 @@ impl Registry {
             tasks: Mutex::new(tasks),
             cleared: Mutex::new(BTreeMap::new()),
             next: Mutex::new(highest),
+            changed: tokio::sync::Notify::new(),
         }
     }
 
@@ -249,6 +254,7 @@ impl Registry {
                     state: TaskState::Running,
                     output: String::new(),
                     dropped: 0,
+                    revision: 0,
                     cancel: cancel.clone(),
                     retention,
                     input: None,
@@ -266,6 +272,7 @@ impl Registry {
             return;
         };
         task.output.push_str(text);
+        task.revision = task.revision.wrapping_add(1);
         if task.output.len() > OUTPUT_CAP {
             let mut cut = task.output.len() - OUTPUT_CAP;
             while cut < task.output.len() && !task.output.is_char_boundary(cut) {
@@ -274,6 +281,8 @@ impl Registry {
             task.output.drain(..cut);
             task.dropped = task.dropped.saturating_add(cut);
         }
+        drop(tasks);
+        self.changed.notify_one();
     }
 
     pub fn exit(&self, id: &str, code: Option<i32>) {
@@ -282,9 +291,11 @@ impl Registry {
             && task.state == TaskState::Running
         {
             task.state = TaskState::Exited { code };
+            task.revision = task.revision.wrapping_add(1);
         }
         drop(tasks);
         self.persist();
+        self.changed.notify_one();
     }
 
     pub fn stop(&self, session: &str, id: &str) -> bool {
@@ -297,16 +308,52 @@ impl Registry {
         }
         task.cancel.cancel();
         task.state = TaskState::Stopped;
+        task.revision = task.revision.wrapping_add(1);
         drop(tasks);
         self.persist();
+        self.changed.notify_one();
         true
     }
 
-    pub fn is_running(&self, session: &str, id: &str) -> bool {
+    pub fn revision(&self, session: &str, id: &str) -> Option<u64> {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks
             .get(id)
-            .is_some_and(|(owner, task)| owner == session && task.state == TaskState::Running)
+            .filter(|(owner, _)| owner == session)
+            .map(|(_, task)| task.revision)
+    }
+
+    pub async fn changed_since(
+        &self,
+        session: &str,
+        id: &str,
+        seen: u64,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let notified = self.changed.notified();
+            let progress = {
+                let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+                tasks
+                    .get(id)
+                    .filter(|(owner, _)| owner == session)
+                    .map(|(_, task)| (task.revision, task.state == TaskState::Running))
+            };
+            match progress {
+                Some((revision, true)) if revision <= seen => {}
+                Some(_) => return true,
+                None => return false,
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep(left) => return false,
+            }
+        }
     }
 
     pub fn attach_input(&self, id: &str, sender: tokio::sync::mpsc::UnboundedSender<String>) {
@@ -418,6 +465,9 @@ pub fn task_stop(state: State<'_, AppState>, session: String, id: String) -> boo
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
     use super::{
         MAX_CLEARED_PER_SESSION, MAX_UNREAD_PER_SESSION, RETAINED_RECORDS, ReadMiss, Registry,
         TaskState, sequence,
@@ -705,5 +755,60 @@ mod tests {
         registry.forget_session("s-1");
         assert_eq!(registry.list("s-1").len(), 0);
         assert_eq!(registry.list("s-2").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn waiting_wakes_as_soon_as_output_arrives() {
+        let registry = Arc::new(Registry::default());
+        let (id, _) = registry.begin_background("s-1");
+        let seen = registry.revision("s-1", &id).unwrap();
+        let writer = Arc::clone(&registry);
+        let written = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            writer.output(&written, "build started\n");
+        });
+        let started = Instant::now();
+        let changed = registry
+            .changed_since("s-1", &id, seen, Duration::from_secs(5))
+            .await;
+        assert!(changed);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(
+            registry
+                .read("s-1", &id, 0)
+                .unwrap()
+                .contains("build started")
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_times_out_without_new_output() {
+        let registry = Registry::default();
+        let (id, _) = registry.begin_background("s-1");
+        let seen = registry.revision("s-1", &id).unwrap();
+        assert!(
+            !registry
+                .changed_since("s-1", &id, seen, Duration::from_millis(40))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_wakes_when_the_task_exits() {
+        let registry = Arc::new(Registry::default());
+        let (id, _) = registry.begin_background("s-1");
+        let seen = registry.revision("s-1", &id).unwrap();
+        let writer = Arc::clone(&registry);
+        let ended = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            writer.exit(&ended, Some(0));
+        });
+        assert!(
+            registry
+                .changed_since("s-1", &id, seen, Duration::from_secs(5))
+                .await
+        );
     }
 }

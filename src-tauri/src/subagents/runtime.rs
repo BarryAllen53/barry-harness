@@ -87,8 +87,8 @@ pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
-        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent task and issue them together when the tasks do not depend on each other. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
-        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"]},"task":{"type":"string","minLength":1}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
+        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
+        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"],"description":"Role whose configured model and tool limits run the child."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }
 

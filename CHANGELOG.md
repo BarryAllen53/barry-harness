@@ -4,14 +4,24 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+Changes for the next release will be listed here.
+
+## [0.6.0] - 2026-12-04
+
 ### Fixed
 
 - Pictures sent to a model are checked against their real content, not their file extension, so a text file named `.png` now raises a clear tool error instead of a provider `UnsupportedImageFormat` failure halfway through a turn.
 - Every outgoing picture is fitted to the provider limits: it is decoded, resized to at most 2000 pixels on the longest edge and re-encoded as PNG or JPEG. GIF and WebP files are converted to those formats, and pictures already stored in a conversation are repaired before the next request.
 - Vision support now follows the model list instead of being guessed, so image attachments and tool pictures work on every vision-capable model across OpenAI, Anthropic, Gemini and compatible gateways. A model that cannot see pictures receives a short note instead of an image it rejects.
 - Gemini receives tool result pictures inside the function response, as its API expects.
+- `task_wait` now returns as soon as a background task writes new output or exits, instead of sleeping until its timeout even when output is already available.
 
-Changes for the next release will be listed here.
+### Changed
+
+- Tool descriptions now name their real limits, defaults, required arguments and side effects. This covers file reads and searches, shell timeouts and working directories, screenshots, background tasks, git and GitHub actions, project checks, MCP resources, subagent delegation, learning records and agent messages.
+- `task_wait` wakes on new task output or on exit, and its description says so.
+- The agent message tool documents its accepted targets (`parent`, `session`, `run:<id>` and `session:<id>`).
+- The version is now 0.6.0.
 
 ## [0.5.0] - 2026-12-04
 
@@ -203,7 +213,8 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
 [0.3.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.3.0

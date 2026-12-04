@@ -1945,11 +1945,10 @@ async fn task_call(
                 .get("timeout_ms")
                 .and_then(serde_json::Value::as_u64)
                 .map_or(30_000, |value| value.clamp(1_000, 600_000));
-            let started = std::time::Instant::now();
-            while tasks.is_running(agent.session, task)
-                && started.elapsed() < Duration::from_millis(timeout)
-            {
-                tokio::time::sleep(Duration::from_millis(150)).await;
+            if let Some(seen) = tasks.revision(agent.session, task) {
+                tasks
+                    .changed_since(agent.session, task, seen, Duration::from_millis(timeout))
+                    .await;
             }
         }
         if call.name == "task_input" {

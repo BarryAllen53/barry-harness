@@ -158,7 +158,7 @@ impl Extensions {
     pub fn skill_spec(&self) -> ToolSpec {
         ToolSpec {
             name: SKILL_TOOL.to_owned(),
-            description: "Read one skill's full instructions. The skill names and descriptions are listed in the system prompt. Call this before following a skill.".to_owned(),
+            description: "Read one skill's full instructions. The skill names and descriptions are listed in the system prompt; if that list is empty, there is no skill to read. Call this before following a skill.".to_owned(),
             input_schema: RawValue::from_string(SKILL_SCHEMA.to_owned())
                 .expect("the skill schema is valid json"),
             origin: ToolOrigin::Builtin,
