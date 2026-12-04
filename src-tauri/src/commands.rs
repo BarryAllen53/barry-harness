@@ -31,7 +31,7 @@ const PROJECT_PATH_MAX: usize = 400;
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading or listing files through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir and glob. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. Independent delegate calls issued in one response run at the same time; give each child one task instead of delegating one after another. When making several changes to one file, use multi_edit.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading file contents, searching project text or listing names through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. To inspect a local file outside the project, use read_external; it asks for approval and never writes. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you edit or overwrite it. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. Independent delegate calls issued in one response run at the same time; give each child one task instead of delegating one after another. When making several changes to one file, use multi_edit.";
 
 const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it.";
 
@@ -271,6 +271,7 @@ pub fn system_prompt(settings: &Settings) -> SystemPrompt {
 
 fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> SystemPrompt {
     let mut segments = system_prompt(settings).segments;
+    segments.extend(crate::humanizer::segments(settings));
     if tools {
         segments.push(SystemSegment {
             text: TOOL_GUIDANCE.to_owned(),
@@ -1214,7 +1215,12 @@ mod tests {
             .collect();
         assert_eq!(
             stabilities,
-            vec![Stability::Static, Stability::Static, Stability::Project]
+            vec![
+                Stability::Static,
+                Stability::Static,
+                Stability::Static,
+                Stability::Project
+            ]
         );
         assert_eq!(
             turn_system(&settings, &open(), true),

@@ -355,6 +355,18 @@ fn shell(args: &Value) -> ToolPreview {
 }
 
 fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
+    if name == "read_external" {
+        return ToolPreview {
+            title: format!(
+                "Read {} outside the project",
+                args.get("path").and_then(Value::as_str).unwrap_or("")
+            ),
+            path: None,
+            command: None,
+            diff: None,
+            note: None,
+        };
+    }
     let path = path_of(args, root).filter(|path| !path.is_empty());
     let title = match (name, &path) {
         ("read_file", Some(path)) => format!("Read {path}"),

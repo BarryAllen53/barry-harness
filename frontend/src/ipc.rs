@@ -556,6 +556,10 @@ pub struct Settings {
     pub auto_check_updates: bool,
     #[serde(default = "enabled_by_default")]
     pub graphify_auto: bool,
+    #[serde(default = "enabled_by_default")]
+    pub humanizer: bool,
+    #[serde(default)]
+    pub simple_replies: bool,
     #[serde(default)]
     pub web_search: WebSearchSettings,
     #[serde(default)]
@@ -806,6 +810,8 @@ impl Default for Settings {
             graphify_auto: true,
             web_search: WebSearchSettings::default(),
             cache: CacheSettings::default(),
+            humanizer: true,
+            simple_replies: false,
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,

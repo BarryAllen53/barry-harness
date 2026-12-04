@@ -1212,6 +1212,9 @@ async fn run_tool(
         watcher.abort();
     }
     if let (Some(tasks), Some(id)) = (agent.tasks.as_deref(), task_id.as_deref()) {
+        if outcome.content.starts_with("tool_timeout:") {
+            tasks.retain(id);
+        }
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
     }
     outcome
@@ -1406,9 +1409,22 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let (input_sender, input_receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
     tasks.attach_input(&id, input_sender);
     let shell = agent.shell.resolve();
-    let (program, args) = match shell.spawn_args(&command) {
+    let script = match shell.write_script(&command, &id) {
+        Ok(path) => path,
+        Err(error) => {
+            tasks.output(&id, &format!("{}\n", error.message));
+            tasks.exit(&id, Some(1));
+            return bh_tools::ToolOutcome {
+                content: error.message,
+                is_error: true,
+                media: Vec::new(),
+            };
+        }
+    };
+    let (program, args) = match shell.script_spawn_args(&script) {
         Ok(parts) => parts,
         Err(error) => {
+            std::fs::remove_file(&script).ok();
             tasks.output(&id, &format!("{}\n", error.message));
             tasks.exit(&id, Some(1));
             return bh_tools::ToolOutcome {
@@ -1433,6 +1449,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             Some(input_receiver),
         )
         .await;
+        std::fs::remove_file(&script).ok();
         let (code, note): (Option<i32>, Option<String>) = match outcome {
             Ok((bh_tools::supervise::Finished::Exited, output)) => (output.code, None),
             Ok((bh_tools::supervise::Finished::TimedOut, _)) => (
@@ -1498,6 +1515,61 @@ fn result_parts(
         content: parts,
         is_error,
     })
+}
+
+fn task_delta_text(task: &str, delta: &crate::tasks::TaskDelta) -> String {
+    let mut text = String::new();
+    if delta.dropped > 0 {
+        writeln!(
+            text,
+            "[the first {} bytes of output were dropped]",
+            delta.dropped
+        )
+        .expect("a string write cannot fail");
+    }
+    if delta.text.is_empty() {
+        match delta.state {
+            crate::tasks::TaskState::Running => {
+                write!(
+                    text,
+                    "no new output from task {task} yet; it is still running"
+                )
+                .expect("a string write cannot fail");
+            }
+            crate::tasks::TaskState::Exited { code } => {
+                write!(
+                    text,
+                    "task {task} finished with exit code {}; no new output since the last read",
+                    code.unwrap_or(-1)
+                )
+                .expect("a string write cannot fail");
+            }
+            crate::tasks::TaskState::Stopped => {
+                write!(
+                    text,
+                    "task {task} was stopped; no new output since the last read"
+                )
+                .expect("a string write cannot fail");
+            }
+        }
+    } else {
+        text.push_str(&delta.text);
+        if delta.state != crate::tasks::TaskState::Running {
+            write!(text, "\n[task {task} is no longer running]")
+                .expect("a string write cannot fail");
+        }
+    }
+    text
+}
+
+fn task_state_label(state: crate::tasks::TaskState) -> String {
+    match state {
+        crate::tasks::TaskState::Running => "is still running".to_owned(),
+        crate::tasks::TaskState::Exited { code } => {
+            format!("already finished with exit code {}", code.unwrap_or(-1))
+        }
+        crate::tasks::TaskState::Stopped => "was stopped".to_owned(),
+    }
 }
 
 fn excerpt(text: &str, limit: usize) -> String {
@@ -2066,6 +2138,10 @@ async fn task_call(
             .and_then(serde_json::Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(4_096);
+        let full = args
+            .get("full")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         if call.name == "task_wait"
             && let Some(tasks) = agent.tasks.as_deref()
             && !task.is_empty()
@@ -2139,30 +2215,53 @@ async fn task_call(
         let outcome = match agent.tasks.as_deref() {
             Some(tasks) if !task.is_empty() => {
                 if call.name == "task_output" || call.name == "task_wait" {
-                    match tasks.read(agent.session, task, tail) {
-                        Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
-                            content: text,
-                            is_error: false,
-                            media: Vec::new(),
-                        },
-                        Ok(_) => bh_tools::ToolOutcome {
-                            content: "that task has no output yet".to_owned(),
-                            is_error: false,
-                            media: Vec::new(),
-                        },
-                        Err(crate::tasks::ReadMiss::Cleared) => bh_tools::ToolOutcome {
-                            content: format!(
-                                "the output of task {task} was discarded to make room for newer \
-                                 tasks; rerun it if you still need it"
-                            ),
-                            is_error: true,
-                            media: Vec::new(),
-                        },
-                        Err(crate::tasks::ReadMiss::Unknown) => bh_tools::ToolOutcome {
-                            content: "no task with that id belongs to this session".to_owned(),
-                            is_error: true,
-                            media: Vec::new(),
-                        },
+                    if full {
+                        match tasks.read(agent.session, task, tail) {
+                            Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
+                                content: text,
+                                is_error: false,
+                                media: Vec::new(),
+                            },
+                            Ok(_) => bh_tools::ToolOutcome {
+                                content: "that task has no output yet".to_owned(),
+                                is_error: false,
+                                media: Vec::new(),
+                            },
+                            Err(crate::tasks::ReadMiss::Cleared) => bh_tools::ToolOutcome {
+                                content: format!(
+                                    "the output of task {task} was discarded to make room for newer \
+                                     tasks; rerun it if you still need it"
+                                ),
+                                is_error: true,
+                                media: Vec::new(),
+                            },
+                            Err(crate::tasks::ReadMiss::Unknown) => bh_tools::ToolOutcome {
+                                content: "no task with that id belongs to this session".to_owned(),
+                                is_error: true,
+                                media: Vec::new(),
+                            },
+                        }
+                    } else {
+                        match tasks.read_delta(agent.session, task) {
+                            Ok(delta) => bh_tools::ToolOutcome {
+                                content: task_delta_text(task, &delta),
+                                is_error: false,
+                                media: Vec::new(),
+                            },
+                            Err(crate::tasks::ReadMiss::Cleared) => bh_tools::ToolOutcome {
+                                content: format!(
+                                    "the output of task {task} was discarded to make room for newer \
+                                     tasks; rerun it if you still need it"
+                                ),
+                                is_error: true,
+                                media: Vec::new(),
+                            },
+                            Err(crate::tasks::ReadMiss::Unknown) => bh_tools::ToolOutcome {
+                                content: "no task with that id belongs to this session".to_owned(),
+                                is_error: true,
+                                media: Vec::new(),
+                            },
+                        }
                     }
                 } else if tasks.stop(agent.session, task) {
                     bh_tools::ToolOutcome {
@@ -2170,9 +2269,18 @@ async fn task_call(
                         is_error: false,
                         media: Vec::new(),
                     }
+                } else if let Some(state) = tasks.status(agent.session, task) {
+                    bh_tools::ToolOutcome {
+                        content: format!(
+                            "task {task} is not running; it {}",
+                            task_state_label(state)
+                        ),
+                        is_error: true,
+                        media: Vec::new(),
+                    }
                 } else {
                     bh_tools::ToolOutcome {
-                        content: "no running task with that id belongs to this session".to_owned(),
+                        content: "no task with that id belongs to this session".to_owned(),
                         is_error: true,
                         media: Vec::new(),
                     }

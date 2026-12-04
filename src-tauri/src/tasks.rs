@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::AppState;
 
-const RETAINED_RECORDS: usize = 8;
-const MAX_UNREAD_PER_SESSION: usize = RETAINED_RECORDS / 2;
-const MAX_CLEARED_PER_SESSION: usize = 32;
+const RETAINED_RECORDS: usize = 32;
+const MAX_UNREAD_PER_SESSION: usize = 16;
+const MAX_CLEARED_PER_SESSION: usize = 64;
 const OUTPUT_CAP: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +48,7 @@ struct Task {
     output: String,
     dropped: usize,
     revision: u64,
+    read_offset: usize,
     cancel: CancellationToken,
     retention: Retention,
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -115,6 +116,13 @@ pub enum ReadMiss {
     Cleared,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskDelta {
+    pub text: String,
+    pub state: TaskState,
+    pub dropped: usize,
+}
+
 #[derive(Default)]
 pub struct Registry {
     path: Option<PathBuf>,
@@ -161,6 +169,7 @@ impl Registry {
                             output: String::new(),
                             dropped: 0,
                             revision: 0,
+                            read_offset: 0,
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
                             input: None,
@@ -261,6 +270,7 @@ impl Registry {
                     output: String::new(),
                     dropped: 0,
                     revision: 0,
+                    read_offset: 0,
                     cancel: cancel.clone(),
                     retention,
                     input: None,
@@ -288,6 +298,7 @@ impl Registry {
             }
             task.output.drain(..cut);
             task.dropped = task.dropped.saturating_add(cut);
+            task.read_offset = task.read_offset.saturating_sub(cut);
         }
         drop(tasks);
         self.changed.notify_one();
@@ -433,6 +444,49 @@ impl Registry {
         Ok(format!("{note}{}", &task.output[cut..]))
     }
 
+    pub fn read_delta(&self, session: &str, id: &str) -> Result<TaskDelta, ReadMiss> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((owner, task)) = tasks.get_mut(id) else {
+            return Err(self.miss(session, id));
+        };
+        if owner != session {
+            return Err(ReadMiss::Unknown);
+        }
+        if task.read_offset > task.output.len() {
+            task.read_offset = 0;
+        }
+        let text = task.output[task.read_offset..].to_owned();
+        let dropped = if task.read_offset == 0 {
+            task.dropped
+        } else {
+            0
+        };
+        task.read_offset = task.output.len();
+        if task.state != TaskState::Running {
+            task.retention = Retention::Disposable;
+        }
+        Ok(TaskDelta {
+            text,
+            state: task.state,
+            dropped,
+        })
+    }
+
+    pub fn status(&self, session: &str, id: &str) -> Option<TaskState> {
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks
+            .get(id)
+            .filter(|(owner, _)| owner == session)
+            .map(|(_, task)| task.state)
+    }
+
+    pub fn retain(&self, id: &str) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, task)) = tasks.get_mut(id) {
+            task.retention = Retention::UntilRead;
+        }
+    }
+
     fn miss(&self, session: &str, id: &str) -> ReadMiss {
         let cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
         if cleared
@@ -527,6 +581,37 @@ mod tests {
         let (id, _) = registry.begin("s-1", "Agent: reviewer");
         assert_eq!(registry.list("s-1")[0].id, id);
         assert_eq!(registry.list("s-other").len(), RETAINED_RECORDS - 1);
+    }
+
+    #[test]
+    fn reading_delta_returns_only_output_added_since_the_previous_read() {
+        let registry = Registry::default();
+        let (id, _) = registry.begin("s-1", "task_background");
+        registry.output(&id, "first\n");
+        let first = registry.read_delta("s-1", &id).unwrap();
+        assert_eq!(first.text, "first\n");
+        registry.output(&id, "second\n");
+        let second = registry.read_delta("s-1", &id).unwrap();
+        assert_eq!(second.text, "second\n");
+        let third = registry.read_delta("s-1", &id).unwrap();
+        assert_eq!(third.text, "");
+        registry.exit(&id, Some(7));
+        let finished = registry.read_delta("s-1", &id).unwrap();
+        assert_eq!(finished.text, "");
+        assert_eq!(finished.state, TaskState::Exited { code: Some(7) });
+    }
+
+    #[test]
+    fn a_timed_out_transient_task_can_be_retained_for_reading() {
+        let registry = Registry::default();
+        let (id, _) = registry.begin_transient("s-1", "run_shell");
+        registry.output(&id, "partial output");
+        registry.retain(&id);
+        registry.exit(&id, Some(1));
+        assert_eq!(
+            registry.read("s-1", &id, 0).as_deref(),
+            Ok("partial output")
+        );
     }
 
     #[test]

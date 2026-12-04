@@ -2,115 +2,393 @@ use std::path::Path;
 
 use crate::{Shell, guard::resolve};
 
-const READERS: [&str; 5] = ["cat", "type", "get-content", "gc", "head"];
-const SEARCHERS: [&str; 4] = ["select-string", "sls", "findstr", "grep"];
-const LISTERS: [&str; 4] = ["get-childitem", "gci", "ls", "dir"];
-const SLICERS: [&str; 5] = ["select-object", "select", "head", "tail", "out-string"];
-const COMPOUND: [char; 11] = [';', '&', '>', '<', '`', '$', '(', ')', '{', '}', '\n'];
-const READ_FLAGS: [&str; 6] = [
-    "-path",
-    "-literalpath",
+const READERS: [&str; 7] = ["cat", "type", "get-content", "gc", "head", "tail", "more"];
+const SEARCHERS: [&str; 5] = ["select-string", "sls", "findstr", "grep", "rg"];
+const LISTERS: [&str; 5] = ["get-childitem", "gci", "ls", "dir", "tree"];
+const NAVIGATORS: [&str; 8] = [
+    "cd",
+    "chdir",
+    "set-location",
+    "sl",
+    "pushd",
+    "popd",
+    "push-location",
+    "pop-location",
+];
+const SLICERS: [&str; 14] = [
+    "select-object",
+    "select",
+    "out-string",
+    "sort-object",
+    "group-object",
+    "measure-object",
+    "format-table",
+    "format-list",
+    "where-object",
+    "convertto-json",
+    "convertfrom-json",
+    "wc",
+    "sort",
+    "uniq",
+];
+const SHELLS: [&str; 8] = [
+    "cmd",
+    "cmd.exe",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+    "bash",
+    "sh",
+];
+const PATH_VALUE_FLAGS: [&str; 2] = ["-path", "-literalpath"];
+const VALUE_FLAGS: [&str; 25] = [
+    "-pattern",
+    "-encoding",
     "-totalcount",
+    "-tail",
     "-head",
     "-n",
     "-first",
+    "-last",
+    "-context",
+    "-filter",
+    "-include",
+    "-exclude",
+    "-credential",
+    "-delimiter",
+    "-readcount",
+    "-erroraction",
+    "-warningaction",
+    "-informationaction",
+    "-outvariable",
+    "-pipelinevariable",
+    "-property",
+    "-skip",
+    "-index",
+    "-e",
+    "-depth",
 ];
-const SEARCH_FLAGS: [&str; 5] = ["-pattern", "-path", "/s", "/i", "/n"];
-const LIST_FLAGS: [&str; 5] = ["-name", "-force", "-path", "-literalpath", "/b"];
-const READ_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
-const SEARCH_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+const METADATA_PROPERTIES: [&str; 9] = [
+    "length",
+    "lastwritetime",
+    "creationtime",
+    "lastaccesstime",
+    "mode",
+    "attributes",
+    "linktype",
+    "target",
+    "versioninfo",
+];
 
 const READ_HINT: &str = "Use read_file with the path instead; offset and limit pick the lines, and a range already read is not sent again.";
 const SEARCH_HINT: &str = "Use grep with pattern, path and include instead.";
-const LIST_HINT: &str = "Use list_dir for one folder or glob for a pattern instead.";
+const LIST_HINT: &str =
+    "Use list_dir for one folder, glob for a pattern or tree for a recursive layout instead.";
 
 pub(crate) fn refusal(command: &str, root: &Path, shell: Shell) -> Option<String> {
-    plain_read_hint(command, root, shell)
-        .map(|hint| format!("this command only reads project files, so it was not run. {hint}"))
+    analyze(command, root, shell, 0).map(|hint| {
+        format!("this command only reads or lists project files, so it was not run. {hint}")
+    })
 }
 
-fn plain_read_hint(command: &str, root: &Path, shell: Shell) -> Option<&'static str> {
-    if command.contains(COMPOUND) || command.contains('\r') {
+fn analyze(command: &str, root: &Path, shell: Shell, depth: usize) -> Option<&'static str> {
+    if depth > 3 {
         return None;
     }
     let stages = split_stages(command)?;
-    let (first, rest) = stages.split_first()?;
-    let program = first.first()?;
-    let flags: Vec<String> = first[1..]
+    let mut found = None;
+    for (index, stage) in stages.iter().enumerate() {
+        if let Some(inner) = shell_wrapper(stage) {
+            if let Some(hint) = analyze(&inner, root, shell, depth + 1) {
+                found = found.or(Some(hint));
+                continue;
+            }
+            return None;
+        }
+        match classify(stage, root, shell, index > 0) {
+            Stage::Other => return None,
+            Stage::Read => found = found.or(Some(READ_HINT)),
+            Stage::Search => found = found.or(Some(SEARCH_HINT)),
+            Stage::List => found = found.or(Some(LIST_HINT)),
+            Stage::Slice | Stage::Navigate => {}
+        }
+    }
+    found
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Read,
+    Search,
+    List,
+    Slice,
+    Navigate,
+    Other,
+}
+
+fn classify(stage: &[String], root: &Path, shell: Shell, piped: bool) -> Stage {
+    let start = usize::from(stage.first().is_some_and(|token| token == "&"));
+    let Some(program) = stage.get(start) else {
+        return Stage::Other;
+    };
+    let program = normalize(program);
+    let arguments = &stage[start + 1..];
+    if is_one_of(&program, &NAVIGATORS) {
+        return Stage::Navigate;
+    }
+    if is_one_of(&program, &READERS) {
+        return read_stage(arguments, &program, root, shell, piped);
+    }
+    if is_one_of(&program, &SEARCHERS) {
+        return search_stage(arguments, &program, root, shell, piped);
+    }
+    if is_one_of(&program, &LISTERS) {
+        return list_stage(arguments, &program, root, shell);
+    }
+    if is_one_of(&program, &SLICERS) {
+        return slice_stage(arguments, &program);
+    }
+    Stage::Other
+}
+
+fn read_stage(
+    arguments: &[String],
+    program: &str,
+    root: &Path,
+    shell: Shell,
+    piped: bool,
+) -> Stage {
+    let lower: Vec<String> = arguments.iter().map(|token| token.to_lowercase()).collect();
+    if lower.iter().any(|token| {
+        matches!(
+            token.as_str(),
+            "-f" | "-wait" | "-follow" | "--follow" | "-asbytestream"
+        )
+    }) {
+        return Stage::Other;
+    }
+    if let Some(encoding) = value_after(arguments, "-encoding")
+        && !matches!(
+            encoding.to_lowercase().as_str(),
+            "utf8" | "utf-8" | "default" | ""
+        )
+    {
+        return Stage::Other;
+    }
+    if program == "type" && shell == Shell::Bash {
+        return Stage::Other;
+    }
+    let operands = operands(arguments, shell);
+    if operands.is_empty() {
+        return if piped { Stage::Read } else { Stage::Other };
+    }
+    if operands
         .iter()
-        .filter(|token| is_flag(token))
-        .map(|token| token.to_ascii_lowercase())
-        .collect();
-    let operands: Vec<&str> = first[1..]
+        .all(|operand| is_readable_text(root, operand))
+    {
+        Stage::Read
+    } else {
+        Stage::Other
+    }
+}
+
+fn search_stage(
+    arguments: &[String],
+    program: &str,
+    root: &Path,
+    shell: Shell,
+    piped: bool,
+) -> Stage {
+    let (pattern, paths) = search_parts(arguments, program, shell);
+    let Some(pattern) = pattern else {
+        return Stage::Other;
+    };
+    if pattern.is_empty() {
+        return Stage::Other;
+    }
+    if paths.is_empty() {
+        let defaults_to_project = matches!(program, "grep" | "rg" | "findstr");
+        return if piped || defaults_to_project {
+            Stage::Search
+        } else {
+            Stage::Other
+        };
+    }
+    if paths.iter().all(|path| is_searchable(root, path)) {
+        Stage::Search
+    } else {
+        Stage::Other
+    }
+}
+
+fn list_stage(arguments: &[String], program: &str, root: &Path, shell: Shell) -> Stage {
+    if program == "ls"
+        && arguments
+            .iter()
+            .any(|token| token.starts_with('-') && token.to_lowercase().contains('l'))
+    {
+        return Stage::Other;
+    }
+    if program == "dir"
+        && !arguments
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case("/b"))
+    {
+        return Stage::Other;
+    }
+    let mut paths = operands(arguments, shell);
+    if paths.is_empty() {
+        paths.push(".".to_owned());
+    }
+    if paths.iter().all(|path| exists_in_project(root, path)) {
+        Stage::List
+    } else {
+        Stage::Other
+    }
+}
+
+fn slice_stage(arguments: &[String], program: &str) -> Stage {
+    if program == "select-object" || program == "select" {
+        for token in arguments {
+            let lower = token.to_lowercase();
+            if lower == "-expandproperty" {
+                return Stage::Other;
+            }
+            if METADATA_PROPERTIES
+                .iter()
+                .any(|property| lower.contains(property))
+            {
+                return Stage::Other;
+            }
+        }
+    }
+    Stage::Slice
+}
+
+fn search_parts(
+    arguments: &[String],
+    program: &str,
+    shell: Shell,
+) -> (Option<String>, Vec<String>) {
+    if program == "select-string" || program == "sls" {
+        let pattern = value_after(arguments, "-pattern")
+            .map(str::to_owned)
+            .or_else(|| operands(arguments, shell).first().cloned());
+        let mut paths = path_values(arguments);
+        if paths.is_empty() {
+            let operands = operands(arguments, shell);
+            let skip = usize::from(
+                pattern
+                    .as_ref()
+                    .is_some_and(|pattern| operands.first() == Some(pattern)),
+            );
+            paths.extend(operands.into_iter().skip(skip));
+        }
+        return (pattern, paths);
+    }
+    if program == "grep" || program == "rg" {
+        let pattern = value_after(arguments, "-e")
+            .map(str::to_owned)
+            .or_else(|| operands(arguments, shell).first().cloned());
+        let mut paths = operands(arguments, shell);
+        if pattern.is_some() && !paths.is_empty() {
+            paths.remove(0);
+        }
+        return (pattern, paths);
+    }
+    let operands = operands(arguments, shell);
+    if operands.is_empty() {
+        return (None, Vec::new());
+    }
+    (Some(operands[0].clone()), operands[1..].to_vec())
+}
+
+fn shell_wrapper(stage: &[String]) -> Option<String> {
+    let program = stage.first()?.to_lowercase();
+    if !SHELLS.contains(&program.as_str()) {
+        return None;
+    }
+    let switch = stage.iter().position(|token| {
+        matches!(
+            token.to_lowercase().as_str(),
+            "/c" | "-c" | "-command" | "--command" | "-lc"
+        )
+    })?;
+    let inner = stage[switch + 1..].join(" ");
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn operands(arguments: &[String], shell: Shell) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    let mut literal = false;
+    while index < arguments.len() {
+        let token = &arguments[index];
+        if literal {
+            found.push(token.clone());
+            index += 1;
+            continue;
+        }
+        if token == "--" {
+            literal = true;
+            index += 1;
+            continue;
+        }
+        let lower = token.to_lowercase();
+        if is_flag(token, shell) {
+            if PATH_VALUE_FLAGS.contains(&lower.as_str()) {
+                if let Some(value) = arguments.get(index + 1) {
+                    found.push(value.clone());
+                }
+                index += 2;
+                continue;
+            }
+            if VALUE_FLAGS.contains(&lower.as_str()) {
+                index += 2;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if !token.chars().all(|ch| ch.is_ascii_digit()) {
+            found.push(token.clone());
+        }
+        index += 1;
+    }
+    found
+}
+
+fn path_values(arguments: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < arguments.len() {
+        if PATH_VALUE_FLAGS.contains(&arguments[index].to_lowercase().as_str())
+            && let Some(value) = arguments.get(index + 1)
+        {
+            found.push(value.clone());
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    found
+}
+
+fn value_after<'a>(arguments: &'a [String], flag: &str) -> Option<&'a str> {
+    arguments
         .iter()
+        .position(|token| token.eq_ignore_ascii_case(flag))
+        .and_then(|index| arguments.get(index + 1))
         .map(String::as_str)
-        .filter(|token| !is_flag(token) && !token.chars().all(|ch| ch.is_ascii_digit()))
-        .collect();
-    let slicing_only = rest.iter().all(|stage| {
-        stage
-            .first()
-            .is_some_and(|program| is_one_of(program, &SLICERS))
-    });
-    if is_one_of(program, &READERS) && !(shell == Shell::Bash && is_one_of(program, &["type"])) {
-        return (slicing_only
-            && flags.iter().all(|flag| is_read_flag(flag))
-            && !operands.is_empty()
-            && operands.iter().all(|path| is_readable_text(root, path)))
-        .then_some(READ_HINT);
-    }
-    if is_one_of(program, &SEARCHERS) {
-        return (slicing_only
-            && flags.iter().all(|flag| is_search_flag(program, flag))
-            && operands.len() >= 2
-            && operands[1..].iter().all(|path| is_searchable(root, path)))
-        .then_some(SEARCH_HINT);
-    }
-    if is_one_of(program, &LISTERS) {
-        let names_only = !is_one_of(program, &["dir"]) || flags.iter().any(|flag| flag == "/b");
-        return (rest.is_empty()
-            && names_only
-            && flags.iter().all(|flag| is_list_flag(program, flag))
-            && operands.iter().all(|path| exists_in_project(root, path)))
-        .then_some(LIST_HINT);
-    }
-    None
 }
 
-fn is_one_of(program: &str, names: &[&str]) -> bool {
-    let program = program.to_ascii_lowercase();
-    let program = program.strip_suffix(".exe").unwrap_or(&program);
-    names.contains(&program)
-}
-
-fn is_flag(token: &str) -> bool {
-    (token.len() > 1 && token.starts_with('-'))
-        || (token.starts_with('/') && (token.len() <= 3 || token.contains(':')))
-}
-
-fn is_read_flag(flag: &str) -> bool {
-    READ_FLAGS.contains(&flag) || flag[1..].chars().all(|ch| ch.is_ascii_digit())
-}
-
-fn is_search_flag(program: &str, flag: &str) -> bool {
-    if is_one_of(program, &["grep"]) {
-        return flag.starts_with('-')
-            && !flag.starts_with("--")
-            && flag[1..].chars().all(|ch| "rnih".contains(ch));
-    }
-    SEARCH_FLAGS.contains(&flag)
-}
-
-fn is_list_flag(program: &str, flag: &str) -> bool {
-    if is_one_of(program, &["ls"]) {
-        return flag.starts_with('-')
-            && !flag.starts_with("--")
-            && flag[1..].chars().all(|ch| "aA1".contains(ch));
-    }
-    LIST_FLAGS.contains(&flag)
+fn is_flag(token: &str, _shell: Shell) -> bool {
+    token.starts_with('-') || (token.starts_with('/') && (token.len() <= 3 || token.contains(':')))
 }
 
 fn is_readable_text(root: &Path, token: &str) -> bool {
-    if token.contains(['*', '?']) {
+    if token.contains(['*', '?', '$', '%']) {
         return false;
     }
     let Ok(path) = resolve(root, token) else {
@@ -120,21 +398,27 @@ fn is_readable_text(root: &Path, token: &str) -> bool {
         return false;
     };
     metadata.is_file()
-        && metadata.len() <= READ_LIMIT_BYTES
+        && metadata.len() <= 10 * 1024 * 1024
         && std::fs::read(&path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok())
 }
 
 fn is_searchable(root: &Path, token: &str) -> bool {
+    if token.contains(['$', '%']) {
+        return false;
+    }
     if token.contains(['*', '?']) {
         return exists_in_project(root, token);
     }
     resolve(root, token)
         .ok()
         .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_dir() || metadata.len() <= SEARCH_LIMIT_BYTES)
+        .is_some_and(|metadata| metadata.is_dir() || metadata.len() <= 2 * 1024 * 1024)
 }
 
 fn exists_in_project(root: &Path, token: &str) -> bool {
+    if token.contains(['$', '%']) {
+        return false;
+    }
     if token.contains(['*', '?']) {
         let parent = token
             .rfind(['/', '\\'])
@@ -145,31 +429,52 @@ fn exists_in_project(root: &Path, token: &str) -> bool {
 }
 
 fn split_stages(command: &str) -> Option<Vec<Vec<String>>> {
+    if command.contains(['>', '<', '`', '$', '\n', '\r', '{', '}']) {
+        return None;
+    }
     let mut stages = Vec::new();
-    let mut tokens: Vec<String> = Vec::new();
+    let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let mut pending = false;
-    for ch in command.chars() {
-        match quote {
-            Some(open) if ch == open => quote = None,
-            None if ch == '\'' || ch == '"' => {
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(open) = quote {
+            if ch == '\\' && open == '"' && chars.peek() == Some(&'"') {
+                chars.next();
+                current.push('"');
+                pending = true;
+                continue;
+            }
+            if ch == open {
+                quote = None;
+                pending = true;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
                 quote = Some(ch);
                 pending = true;
             }
-            None if ch.is_whitespace() || ch == '|' => {
+            ';' | '|' | '&' => {
                 if pending || !current.is_empty() {
                     tokens.push(std::mem::take(&mut current));
                     pending = false;
                 }
-                if ch == '|' {
-                    if tokens.is_empty() {
-                        return None;
-                    }
+                if !tokens.is_empty() {
                     stages.push(std::mem::take(&mut tokens));
                 }
             }
-            Some(_) | None => current.push(ch),
+            _ if ch.is_whitespace() => {
+                if pending || !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                    pending = false;
+                }
+            }
+            _ => current.push(ch),
         }
     }
     if quote.is_some() {
@@ -178,18 +483,30 @@ fn split_stages(command: &str) -> Option<Vec<Vec<String>>> {
     if pending || !current.is_empty() {
         tokens.push(current);
     }
-    if tokens.is_empty() {
-        return None;
+    if !tokens.is_empty() {
+        stages.push(tokens);
     }
-    stages.push(tokens);
-    Some(stages)
+    if stages.is_empty() {
+        None
+    } else {
+        Some(stages)
+    }
+}
+
+fn normalize(program: &str) -> String {
+    let program = program.to_lowercase();
+    program.strip_suffix(".exe").unwrap_or(&program).to_owned()
+}
+
+fn is_one_of(program: &str, names: &[&str]) -> bool {
+    names.contains(&program)
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::{LIST_HINT, READ_HINT, SEARCH_HINT, plain_read_hint};
+    use super::{LIST_HINT, READ_HINT, SEARCH_HINT, refusal};
     use crate::Shell;
 
     fn project() -> PathBuf {
@@ -209,8 +526,17 @@ mod tests {
         root
     }
 
-    fn hint(root: &std::path::Path, command: &str) -> Option<&'static str> {
-        plain_read_hint(command, root, Shell::Pwsh)
+    fn hint(root: &std::path::Path, command: &str) -> Option<String> {
+        refusal(command, root, Shell::Pwsh)
+    }
+
+    fn assert_refused(root: &std::path::Path, command: &str, expected: &str) {
+        let message = hint(root, command).unwrap_or_else(|| panic!("{command} was allowed"));
+        assert!(message.contains(expected), "{command}: {message}");
+    }
+
+    fn assert_allowed(root: &std::path::Path, command: &str) {
+        assert!(hint(root, command).is_none(), "{command} was refused");
     }
 
     #[test]
@@ -224,10 +550,16 @@ mod tests {
             "gc 'notes.txt'",
             "head -n 20 src/a.rs",
             "head -20 notes.txt",
+            "tail -n 20 notes.txt",
+            "Get-Content src/a.rs -Raw",
+            "Get-Content src/a.rs -Tail 20",
             "Get-Content src/a.rs | Select-Object -First 30",
             "cat src/a.rs | head -n 5",
+            "cat src/a.rs | wc -l",
+            "cmd /c \"type notes.txt\"",
+            "powershell -Command \"Get-Content src/a.rs\"",
         ] {
-            assert_eq!(hint(&root, command), Some(READ_HINT), "{command}");
+            assert_refused(&root, command, READ_HINT);
         }
         std::fs::remove_dir_all(root).ok();
     }
@@ -237,11 +569,14 @@ mod tests {
         let root = project();
         for command in [
             "Select-String -Pattern main src/a.rs",
+            "Select-String -Pattern main -Path src/a.rs -CaseSensitive",
             "findstr /s /i main src\\*.rs",
             "grep -rn main src",
+            "grep main",
+            "rg main",
             "grep \"a|b\" notes.txt",
         ] {
-            assert_eq!(hint(&root, command), Some(SEARCH_HINT), "{command}");
+            assert_refused(&root, command, SEARCH_HINT);
         }
         for command in [
             "Get-ChildItem",
@@ -249,75 +584,47 @@ mod tests {
             "ls -a src",
             "dir /b src",
             "gci -Name src",
+            "Get-ChildItem -Recurse",
+            "Get-ChildItem | Select-Object Name",
+            "Get-ChildItem | Select-Object -First 10",
+            "tree src",
         ] {
-            assert_eq!(hint(&root, command), Some(LIST_HINT), "{command}");
+            assert_refused(&root, command, LIST_HINT);
         }
         std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
-    fn reads_that_the_file_tools_cannot_fully_replace_are_left_alone() {
+    fn listings_that_need_metadata_or_commands_that_do_real_work_are_left_alone() {
         let root = project();
         for command in [
-            "tail -f notes.txt",
-            "tail -20 notes.txt",
-            "Get-Content notes.txt -Wait",
-            "Get-Content notes.txt -Tail 20",
-            "Get-Content notes.txt -Encoding Unicode",
-            "Get-Content notes.txt -Raw",
-            "Get-Content notes.txt -AsByteStream",
-            "Get-Content src/*.rs",
-            "cat wide.txt",
             "ls -l src",
             "ls -la",
             "dir",
             "dir src",
-            "dir src",
             "Get-ChildItem src | Select-Object Name, Length, LastWriteTime",
-            "Get-ChildItem -Recurse src",
-            "gci | Select-Object Length",
-            "grep -c main src/a.rs",
-            "Select-String -Pattern main src/a.rs -CaseSensitive",
-        ] {
-            assert_eq!(hint(&root, command), None, "{command}");
-        }
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn a_file_over_the_read_limit_is_left_to_the_shell() {
-        let root = project();
-        let big = std::fs::File::create(root.join("big.txt")).unwrap();
-        big.set_len(11 * 1024 * 1024).unwrap();
-        assert_eq!(hint(&root, "cat big.txt"), None);
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn commands_that_do_real_work_are_never_redirected() {
-        let root = project();
-        for command in [
+            "Get-ChildItem | Select-Object Length",
             "cargo test --workspace",
             "git diff src/a.rs",
             "graphify query \"find main\" --budget 1800",
-            "cat src/a.rs | wc -l",
-            "cat src/a.rs | grep main",
-            "Get-Content src/a.rs | ForEach-Object { $_ }",
+            "cat src/a.rs | ForEach-Object { $_ }",
             "cat src/a.rs > copy.txt",
             "cat src/a.rs && cargo build",
             "cat src/a.rs; cargo build",
             "cat missing.txt",
             "cat ../outside.txt",
-            "grep main",
-            "grep main missing.rs",
-            "ls missing",
+            "cat wide.txt",
+            "cat src/*.rs",
+            "Get-Content $env:USERPROFILE\\notes.txt",
+            "Get-Content notes.txt -Encoding Unicode",
+            "Get-Content notes.txt -AsByteStream",
+            "tail -f notes.txt",
             "echo hello",
             "grep \"unterminated src/a.rs",
             "cat src/a.rs || echo none",
-            "Get-Content $env:USERPROFILE\\notes.txt",
             "",
         ] {
-            assert_eq!(hint(&root, command), None, "{command}");
+            assert_allowed(&root, command);
         }
         std::fs::remove_dir_all(root).ok();
     }
@@ -325,11 +632,8 @@ mod tests {
     #[test]
     fn type_in_bash_is_the_builtin_and_is_left_alone() {
         let root = project();
-        assert_eq!(plain_read_hint("type notes.txt", &root, Shell::Bash), None);
-        assert_eq!(
-            plain_read_hint("type notes.txt", &root, Shell::Cmd),
-            Some(READ_HINT)
-        );
+        assert!(refusal("type notes.txt", &root, Shell::Bash).is_none());
+        assert!(refusal("type notes.txt", &root, Shell::Cmd).is_some());
         std::fs::remove_dir_all(root).ok();
     }
 }

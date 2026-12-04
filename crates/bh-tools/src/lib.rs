@@ -52,12 +52,19 @@ mod shell_reads;
 mod shell_session;
 pub mod supervise;
 mod syntax;
-mod truncate;
+pub mod truncate;
 mod web;
 mod web_search;
 mod write;
 
-type ReadMap = Mutex<HashMap<(String, PathBuf), [u8; 32]>>;
+#[derive(Clone, Copy)]
+pub(crate) struct ReadRecord {
+    pub digest: [u8; 32],
+    pub bytes: usize,
+    pub written: bool,
+}
+
+type ReadMap = Mutex<HashMap<(String, PathBuf), ReadRecord>>;
 
 static READS: OnceLock<ReadMap> = OnceLock::new();
 static FILE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -107,27 +114,42 @@ impl ToolOutcome {
     }
 }
 
-fn reads() -> &'static Mutex<HashMap<(String, PathBuf), [u8; 32]>> {
+fn reads() -> &'static ReadMap {
     READS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn note_read(scope: &str, path: &Path, content: &str) {
-    note_digest(scope, path, content_digest(content));
+    note_digest(scope, path, content_digest(content), content.len(), false);
 }
 
-pub(crate) fn note_digest(scope: &str, path: &Path, digest: [u8; 32]) {
+pub(crate) fn note_write(scope: &str, path: &Path, content: &str) {
+    note_digest(scope, path, content_digest(content), content.len(), true);
+}
+
+pub(crate) fn note_digest(scope: &str, path: &Path, digest: [u8; 32], bytes: usize, written: bool) {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert((scope.to_owned(), path.to_path_buf()), digest);
+        .insert(
+            (scope.to_owned(), path.to_path_buf()),
+            ReadRecord {
+                digest,
+                bytes,
+                written,
+            },
+        );
 }
 
-pub(crate) fn was_read(scope: &str, path: &Path, content: &str) -> bool {
+pub(crate) fn read_record(scope: &str, path: &Path) -> Option<ReadRecord> {
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&(scope.to_owned(), path.to_path_buf()))
-        .is_some_and(|known| *known == content_digest(content))
+        .copied()
+}
+
+pub(crate) fn was_read(scope: &str, path: &Path, content: &str) -> bool {
+    read_record(scope, path).is_some_and(|known| known.digest == content_digest(content))
 }
 
 pub(crate) fn file_lock(path: &Path) -> Arc<Mutex<()>> {
@@ -174,6 +196,7 @@ pub fn is_builtin(name: &str) -> bool {
     matches!(
         name,
         "read_file"
+            | "read_external"
             | "read_document"
             | "read_many_files"
             | "browser_open"
@@ -416,6 +439,11 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 400."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
+            "read_external",
+            "Read numbered lines from a UTF-8 file outside the project, such as a library include or a reference file. The path must be absolute and local; network and device paths are refused. It asks for approval, never writes, and uses the same line, size and cache rules as read_file.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path to a local file."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 400."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
             "view_media",
             "View an image, a short video or an audio file from the project. Images: PNG, JPEG, GIF, WebP. Video: MP4, WebM, MOV. Audio: MP3, WAV, OGG, M4A, FLAC, AAC. Use it for screenshots, diagrams, photos, recordings and voice notes when the answer depends on what they contain. Images are decoded and fitted to at most 2000 pixels on the longest edge; PNG and JPEG within the limit are kept, GIF and WebP are converted to one of those, and a file whose content is not a real image is refused. Files above 5 MB (image) or 12 MB (video or audio) are refused.",
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."}},"required":["path"],"additionalProperties":false}"#,
@@ -522,8 +550,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "run_shell",
-            "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read or list files (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir and glob. Default timeout is 120 seconds and the maximum is 600 seconds. A timed-out command restarts the shell. Do not start background processes; use task_background for those.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 120000."}},"required":["command"],"additionalProperties":false}"#,
+            "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read file contents, search project text or list names (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. Default timeout is 300 seconds and the maximum is 600 seconds. A timed-out command restarts the shell in the last working directory. Do not start background processes; use task_background for those.",
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 300000."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
             "question",
@@ -667,8 +695,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "task_output",
-            "Read the recent output of a task this session started. Give its id from the task list and how many trailing bytes you want; tail defaults to 4096 and the whole output is capped at 64 KB.",
-            r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"tail":{"type":"integer","description":"Trailing bytes to return. Defaults to 4096."}},"required":["task"],"additionalProperties":false}"#,
+            "Read only the output a task produced since the previous task_output or task_wait call. Give its id from the task list. Set full to true to get the trailing bytes instead; tail defaults to 4096 and the whole output is capped at 64 KB.",
+            r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"tail":{"type":"integer","description":"Trailing bytes for full mode. Defaults to 4096."},"full":{"type":"boolean","description":"Return a trailing snapshot instead of only new output. Defaults to false."}},"required":["task"],"additionalProperties":false}"#,
         ),
         (
             "task_stop",
@@ -677,8 +705,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "task_wait",
-            "Wait for new output from a background task, or for it to finish, then return its recent output. Returns as soon as new output arrives, so it is not a fixed sleep. Give its id from the task list and a timeout in milliseconds; the timeout defaults to 30000 and is clamped to 1000-600000. tail defaults to 4096 bytes.",
-            r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 30000."},"tail":{"type":"integer","description":"Trailing bytes to return. Defaults to 4096."}},"required":["task"],"additionalProperties":false}"#,
+            "Wait for new output from a background task, or for it to finish, then return only the output added since the previous task_output or task_wait call. Returns as soon as new output arrives, so it is not a fixed sleep. Give its id from the task list and a timeout in milliseconds; the timeout defaults to 30000 and is clamped to 1000-600000. Set full to true for a trailing snapshot; tail defaults to 4096 bytes.",
+            r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 30000."},"tail":{"type":"integer","description":"Trailing bytes for full mode. Defaults to 4096."},"full":{"type":"boolean","description":"Return a trailing snapshot instead of only new output. Defaults to false."}},"required":["task"],"additionalProperties":false}"#,
         ),
         (
             "task_input",
@@ -692,7 +720,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "project_check",
-            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Gradle uses the wrapper's test and lint tasks. Missing tools are reported instead of guessed.",
+            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Gradle uses the wrapper's test and lint tasks; NVGT uses nvgt/run_tests.bat, .ps1 or .sh. A project can override any check in .barry/checks.json with a command string or an argv array. Missing tools are reported instead of guessed.",
             r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."}},"required":["kind"],"additionalProperties":false}"#,
         ),
         (
@@ -751,15 +779,21 @@ pub fn resources() -> Vec<ToolSpec> {
 pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> ToolOutcome {
     let args: Value = match serde_json::from_str(arguments) {
         Ok(args @ Value::Object(_)) => args,
-        _ => {
+        Ok(_) => {
             return ToolOutcome::error(&ToolError::new(
                 ErrorCode::ToolInvalidInput,
-                "the tool arguments are not a JSON object",
+                "the tool arguments must be a JSON object",
+            ));
+        }
+        Err(error) => {
+            return ToolOutcome::error(&ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!("the tool arguments are not valid JSON: {error}"),
             ));
         }
     };
     let outcome = match name {
-        "read_file" | "list_dir" | "glob" | "grep" => {
+        "read_file" | "read_external" | "list_dir" | "glob" | "grep" => {
             let name = name.to_owned();
             let session = context.session.to_owned();
             let scope = context.scope.to_owned();
@@ -778,6 +812,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                 };
                 match name.as_str() {
                     "read_file" => read::read(&context, &worker_args),
+                    "read_external" => read::read_external(&context, &worker_args),
                     "list_dir" => search::list_dir(&context, &worker_args),
                     "glob" => search::glob(&context, &worker_args),
                     "grep" => search::grep(&context, &worker_args),
@@ -952,16 +987,43 @@ fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: 
     output
 }
 
-pub(crate) fn string_arg(args: &Value, key: &str) -> Result<String, ToolError> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            ToolError::new(
+pub(crate) fn reject_unknown_args(
+    args: &Value,
+    allowed: &[&str],
+    tool: &str,
+) -> Result<(), ToolError> {
+    let Some(object) = args.as_object() else {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{tool} arguments must be a JSON object"),
+        ));
+    };
+    for key in object.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(ToolError::new(
                 ErrorCode::ToolInvalidInput,
-                format!("{key} must be a string"),
-            )
-        })
+                format!(
+                    "{tool} does not accept the argument {key}; use {}",
+                    allowed.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn string_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    match args.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{key} must be a string"),
+        )),
+        None => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{key} is required"),
+        )),
+    }
 }
 
 pub(crate) fn optional_string(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
@@ -1038,6 +1100,7 @@ mod tests {
     };
 
     use bh_types::ErrorCode;
+    use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
     use super::{Shell, ToolContext, builtins, execute, note_read};
@@ -1223,7 +1286,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 81);
+        assert_eq!(tools.len(), 82);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 
@@ -1286,7 +1349,38 @@ mod tests {
         )
         .await;
         assert!(outcome.is_error);
+        assert!(
+            outcome.content.contains("changed since you read it"),
+            "{}",
+            outcome.content
+        );
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_write_by_the_tool_is_fresh_for_the_next_write() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        let first = execute(
+            "write_file",
+            r#"{"path":"a.txt","content":"two"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!first.is_error, "{}", first.content);
+        let second = execute(
+            "write_file",
+            r#"{"path":"a.txt","content":"three"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!second.is_error, "{}", second.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "three"
+        );
         clean(&root);
     }
 
@@ -1314,8 +1408,8 @@ mod tests {
             .count();
         assert_eq!(succeeded, 1, "{} / {}", left.content, right.content);
         assert!(
-            left.content.contains("changed since it was read")
-                || right.content.contains("changed since it was read")
+            left.content.contains("changed since you read it")
+                || right.content.contains("changed since you read it")
         );
         clean(&root);
     }
@@ -1457,6 +1551,86 @@ mod tests {
             assert!(outcome.is_error, "{edits}");
         }
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn multi_edit_reports_unknown_arguments_and_malformed_edit_items() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let _ = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
+        let unknown = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"two"}],"edit_rule":""}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(unknown.is_error);
+        assert!(unknown.content.contains("edit_rule"), "{}", unknown.content);
+        let wrong = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":"one"}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(wrong.is_error);
+        assert!(
+            wrong.content.contains("array of edit objects"),
+            "{}",
+            wrong.content
+        );
+        let item = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":["one"]}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(item.is_error);
+        assert!(
+            item.content.contains("must be a JSON object"),
+            "{}",
+            item.content
+        );
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_tool_argument_string_is_reported_as_json() {
+        let root = scratch();
+        let outcome = execute("read_file", r#"{"path":"#, &context(&root)).await;
+        assert!(outcome.is_error);
+        assert!(
+            outcome.content.contains("not valid JSON"),
+            "{}",
+            outcome.content
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn read_external_reads_an_absolute_file_and_refuses_a_relative_path() {
+        let root = scratch();
+        let outside = std::env::temp_dir().join(format!(
+            "bh-external-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos())
+        ));
+        std::fs::write(&outside, "outside text\n").unwrap();
+        let args = json!({ "path": outside.to_string_lossy() }).to_string();
+        let outcome = execute("read_external", &args, &context(&root)).await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        assert!(outcome.content.contains("outside text"));
+        let relative = execute("read_external", r#"{"path":"notes.txt"}"#, &context(&root)).await;
+        assert!(relative.is_error);
+        assert!(
+            relative.content.contains("absolute path"),
+            "{}",
+            relative.content
+        );
+        std::fs::remove_file(outside).ok();
         clean(&root);
     }
 

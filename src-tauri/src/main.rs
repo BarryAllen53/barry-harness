@@ -18,6 +18,7 @@ mod errors;
 mod extensions;
 mod graphify;
 mod guard;
+mod humanizer;
 mod images;
 mod learning;
 mod logging;

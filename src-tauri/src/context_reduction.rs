@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use bh_types::{ContentBlock, Message, Role, ToolResultPart};
 
 const MIN_DUPLICATE_BYTES: usize = 1024;
-const TRIM_MIN_BYTES: usize = 800;
+const TRIM_MIN_BYTES: usize = 8192;
+const ERROR_TRIM_MIN_BYTES: usize = 800;
 const DESCRIPTION_CHARS: usize = 100;
 const ERROR_EXCERPT_CHARS: usize = 200;
 const REPLACED: &str = "[This successful call returned exactly the same output as the identical call earlier in this request; the repeated output is omitted.]";
@@ -192,7 +193,7 @@ fn replacement(pass: Pass, name: &str, description: &str, ok: bool, text: &str) 
         }),
         Pass::Trim if pure_stub => Some(summary(description, ok, text.len())),
         Pass::Trim if text.len() >= TRIM_MIN_BYTES && ok => Some(summary(description, ok, text.len())),
-        Pass::Trim if text.len() >= TRIM_MIN_BYTES => {
+        Pass::Trim if !ok && text.len() >= ERROR_TRIM_MIN_BYTES => {
             let first = text.lines().next().unwrap_or_default();
             Some(format!(
                 "{} [{description}; the rest of this error was trimmed]",
@@ -502,7 +503,7 @@ mod tests {
 
     #[test]
     fn earlier_turns_lose_reasoning_and_large_results_but_the_latest_turn_stays_whole() {
-        let big = "line\n".repeat(1200);
+        let big = "line\n".repeat(2000);
         let mut messages = vec![prompt("first task")];
         messages.extend(with_reasoning(exchange(
             "old",
@@ -524,7 +525,7 @@ mod tests {
         assert_eq!(messages[1].blocks.len(), 1);
         let trimmed = result_text_of(&messages[2]);
         assert!(trimmed.contains("read src/a.rs L110-150"), "{trimmed}");
-        assert!(trimmed.contains("ok, 6 KB"), "{trimmed}");
+        assert!(trimmed.contains("ok, 10 KB"), "{trimmed}");
         assert!(trimmed.len() < 300);
         assert_eq!(result_text_of(&messages[5]), big);
         let ContentBlock::ToolUse(call) = &messages[1].blocks[0] else {
@@ -565,6 +566,16 @@ mod tests {
     }
 
     #[test]
+    fn modest_successful_results_survive_trimming() {
+        let text = "x".repeat(3000);
+        let mut messages = vec![prompt("first task")];
+        messages.extend(exchange("modest", r#"{"path":"a"}"#, &text, false));
+        messages.push(prompt("second task"));
+        assert_eq!(super::trim_history(&mut messages, false), 0);
+        assert_eq!(result_text_of(&messages[2]), text);
+    }
+
+    #[test]
     fn a_history_without_a_later_prompt_is_never_trimmed() {
         let big = "x".repeat(5000);
         let mut messages = exchange("only", r#"{"path":"a"}"#, &big, false);
@@ -575,7 +586,7 @@ mod tests {
 
     #[test]
     fn text_tool_results_of_earlier_turns_are_trimmed_and_the_latest_are_kept() {
-        let big = "content\n".repeat(1000);
+        let big = "content\n".repeat(1200);
         let args = r#"{"path":"src/c.rs","offset":5,"limit":10}"#;
         let mut messages = vec![prompt("first task")];
         for id in ["1", "2"] {
@@ -603,7 +614,7 @@ mod tests {
 
     #[test]
     fn trimming_before_deduplication_keeps_the_latest_complete_copy() {
-        let big = "line\n".repeat(1200);
+        let big = "line\n".repeat(2000);
         let args = r#"{"path":"src/a.rs"}"#;
         let mut messages = vec![prompt("first task")];
         messages.extend(exchange("old", args, &big, false));
@@ -650,7 +661,7 @@ mod tests {
         messages.extend(exchange(
             "full",
             r#"{"path":"a.rs"}"#,
-            &"line\n".repeat(300),
+            &"line\n".repeat(2000),
             false,
         ));
         messages.extend(exchange("stub", r#"{"path":"a.rs"}"#, stub, false));

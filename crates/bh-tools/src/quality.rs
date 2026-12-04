@@ -42,6 +42,7 @@ enum Ecosystem {
     Go,
     Python,
     Gradle,
+    Nvgt,
     None,
 }
 
@@ -60,9 +61,122 @@ fn ecosystem(root: &Path) -> Ecosystem {
         Ecosystem::Go
     } else if root.join("pyproject.toml").is_file() || root.join("requirements.txt").is_file() {
         Ecosystem::Python
+    } else if root.join("nvgt").join("run_tests.bat").is_file()
+        || root.join("nvgt").join("run_tests.ps1").is_file()
+        || root.join("nvgt").join("run_tests.sh").is_file()
+    {
+        Ecosystem::Nvgt
     } else {
         Ecosystem::None
     }
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Fmt => "fmt",
+        Kind::Lint => "lint",
+        Kind::Test => "test",
+        Kind::Unused => "unused",
+        Kind::Outdated => "outdated",
+    }
+}
+
+fn shell_command(command: &str) -> Vec<String> {
+    if cfg!(windows) {
+        vec!["cmd".to_owned(), "/C".to_owned(), command.to_owned()]
+    } else {
+        vec!["sh".to_owned(), "-c".to_owned(), command.to_owned()]
+    }
+}
+
+fn configured(root: &Path, kind: Kind) -> Result<Option<Vec<String>>, ToolError> {
+    let path = root.join(".barry").join("checks.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(ToolError::new(
+                ErrorCode::InvalidRequest,
+                format!(".barry/checks.json cannot be read: {error}"),
+            ));
+        }
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|error| {
+        ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!(".barry/checks.json is not valid JSON: {error}"),
+        )
+    })?;
+    let Some(entry) = value.get(kind_name(kind)) else {
+        return Ok(None);
+    };
+    match entry {
+        Value::String(command) => Ok(Some(shell_command(command))),
+        Value::Array(items) => {
+            let mut argv = Vec::with_capacity(items.len());
+            for item in items {
+                let part = item.as_str().ok_or_else(|| {
+                    ToolError::new(
+                        ErrorCode::ToolInvalidInput,
+                        format!(".barry/checks.json {} must hold strings", kind_name(kind)),
+                    )
+                })?;
+                argv.push(part.to_owned());
+            }
+            if argv.is_empty() {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    format!(
+                        ".barry/checks.json {} must hold at least one command",
+                        kind_name(kind)
+                    ),
+                ));
+            }
+            Ok(Some(argv))
+        }
+        _ => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!(
+                ".barry/checks.json {} must be a string or an array of strings",
+                kind_name(kind)
+            ),
+        )),
+    }
+}
+
+fn nvgt(root: &Path, kind: Kind) -> Result<Vec<String>, ToolError> {
+    if kind != Kind::Test {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "NVGT projects only define a test command; run project_check with test",
+        ));
+    }
+    let directory = root.join("nvgt");
+    if cfg!(windows) {
+        if directory.join("run_tests.bat").is_file() {
+            return Ok(vec![
+                "cmd".to_owned(),
+                "/C".to_owned(),
+                "nvgt\\run_tests.bat".to_owned(),
+            ]);
+        }
+        if directory.join("run_tests.ps1").is_file() {
+            return Ok(vec![
+                "powershell".to_owned(),
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-File".to_owned(),
+                "nvgt\\run_tests.ps1".to_owned(),
+            ]);
+        }
+    }
+    if directory.join("run_tests.sh").is_file() {
+        return Ok(vec!["bash".to_owned(), "nvgt/run_tests.sh".to_owned()]);
+    }
+    Err(ToolError::new(
+        ErrorCode::ToolInvalidInput,
+        "no NVGT test runner was found; expected nvgt/run_tests.bat, nvgt/run_tests.ps1 or nvgt/run_tests.sh",
+    ))
 }
 
 fn gradle(root: &Path, task: &str) -> Vec<String> {
@@ -87,6 +201,9 @@ fn cmd(parts: &[&str]) -> Vec<String> {
 }
 
 pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
+    if let Some(command) = configured(root, kind)? {
+        return Ok(command);
+    }
     let ecosystem = ecosystem(root);
     match (ecosystem, kind) {
         (Ecosystem::Rust, Kind::Fmt) => Ok(cmd(&["cargo", "fmt", "--check"])),
@@ -161,6 +278,7 @@ pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "no Gradle dependency report is configured; run the dependency task with run_shell",
         )),
+        (Ecosystem::Nvgt, kind) => nvgt(root, kind),
         (Ecosystem::None, _) => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
@@ -181,6 +299,10 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "automatic updates are not supported for Gradle projects; update the versions in the build file",
         )),
+        Ecosystem::Nvgt => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "automatic updates are not supported for NVGT projects",
+        )),
         Ecosystem::None => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
@@ -191,6 +313,12 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
 pub async fn diagnostics(context: &ToolContext<'_>) -> Result<String, ToolError> {
     let built = if context.root.join("Cargo.toml").is_file() {
         cmd(&["cargo", "check", "--message-format=short"])
+    } else if configured(context.root, Kind::Lint)?.is_some() {
+        argv(Kind::Lint, context.root)?
+    } else if configured(context.root, Kind::Test)?.is_some()
+        || ecosystem(context.root) == Ecosystem::Nvgt
+    {
+        argv(Kind::Test, context.root)?
     } else {
         argv(Kind::Lint, context.root)?
     };
@@ -334,6 +462,41 @@ mod tests {
     #[test]
     fn an_unknown_kind_is_refused() {
         assert!(Kind::parse("everything").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_nvgt_project_maps_test_to_the_batch_runner() {
+        let root = scratch();
+        std::fs::create_dir_all(root.join("nvgt")).unwrap();
+        std::fs::write(root.join("nvgt").join("run_tests.bat"), "@echo off\n").unwrap();
+        assert_eq!(
+            argv(Kind::Test, &root).unwrap(),
+            ["cmd", "/C", "nvgt\\run_tests.bat"]
+        );
+        assert!(argv(Kind::Lint, &root).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_checks_file_overrides_a_kind_and_rejects_bad_json() {
+        let root = scratch();
+        std::fs::create_dir_all(root.join(".barry")).unwrap();
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":["custom","--fast"]}"#,
+        )
+        .unwrap();
+        assert_eq!(argv(Kind::Test, &root).unwrap(), ["custom", "--fast"]);
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":"custom --fast"}"#,
+        )
+        .unwrap();
+        assert_eq!(argv(Kind::Test, &root).unwrap().len(), 3);
+        std::fs::write(root.join(".barry").join("checks.json"), "{").unwrap();
+        assert!(argv(Kind::Test, &root).is_err());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

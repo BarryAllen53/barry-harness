@@ -1,8 +1,11 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
-    time::Duration,
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bh_types::ErrorCode;
@@ -10,7 +13,7 @@ use serde_json::Value;
 
 use crate::{ToolContext, guard::ToolError, number_arg, string_arg};
 
-const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const DEFAULT_TIMEOUT_MS: u64 = 300_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 const CWD_MARKER: &str = "__BH_CWD__";
 
@@ -143,6 +146,82 @@ impl Shell {
         crate::elevation::wrap(program, args)
     }
 
+    #[must_use]
+    pub fn script_extension(self) -> &'static str {
+        match self {
+            Self::PowerShell | Self::Pwsh | Self::Auto => "ps1",
+            Self::Cmd => "cmd",
+            Self::Bash => "sh",
+        }
+    }
+
+    pub fn write_script(self, command: &str, name: &str) -> Result<PathBuf, ToolError> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join("BarryHarness").join("scripts");
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            ToolError::new(
+                ErrorCode::ToolFailed,
+                format!("the background script folder cannot be created: {error}"),
+            )
+        })?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos());
+        let path = directory.join(format!(
+            "{name}-{}-{}-{}.{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed),
+            stamp,
+            self.script_extension()
+        ));
+        let body = match self {
+            Self::PowerShell | Self::Pwsh | Self::Auto => format!("\u{feff}{command}\n"),
+            Self::Cmd => format!("@echo off\r\n{command}\r\n"),
+            Self::Bash => format!("#!/usr/bin/env bash\n{command}\n"),
+        };
+        std::fs::write(&path, body).map_err(|error| {
+            ToolError::new(
+                ErrorCode::ToolFailed,
+                format!("the background script cannot be written: {error}"),
+            )
+        })?;
+        Ok(path)
+    }
+
+    pub fn script_spawn_args(self, path: &Path) -> Result<(String, Vec<String>), ToolError> {
+        let (program, args) = self.script_program_args(path);
+        crate::elevation::wrap(program, args)
+    }
+
+    #[must_use]
+    pub fn script_program_args(self, path: &Path) -> (String, Vec<String>) {
+        let path = path.to_string_lossy().into_owned();
+        match self {
+            Self::PowerShell => (
+                "powershell".to_owned(),
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-NoLogo".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-File".to_owned(),
+                    path,
+                ],
+            ),
+            Self::Pwsh | Self::Auto => (
+                "pwsh".to_owned(),
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-NoLogo".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-File".to_owned(),
+                    path,
+                ],
+            ),
+            Self::Cmd => ("cmd".to_owned(), vec!["/C".to_owned(), path]),
+            Self::Bash => ("bash".to_owned(), vec![path]),
+        }
+    }
+
     pub(crate) fn persistent_command(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::PowerShell => (
@@ -180,7 +259,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .clamp(1_000, MAX_TIMEOUT_MS);
     let shell = context.shell.resolve();
     if !crate::elevation::enabled() && !cfg!(test) {
-        return crate::shell_session::run(
+        let result = crate::shell_session::run(
             context.session,
             context.root,
             shell,
@@ -190,6 +269,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
             context.output,
         )
         .await;
+        return result.map(|text| bound_graphify(&command, &text));
     }
     let cwd = working_directory(context.session, context.root);
     let command = with_directory(shell, &command);
@@ -218,6 +298,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     if output.truncated {
         text.push_str("\n[the rest of the output was not kept]");
     }
+    text = bound_graphify(&command, &text);
     match finished {
         crate::supervise::Finished::Cancelled => {
             return Err(ToolError::new(
@@ -248,9 +329,42 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     }
 }
 
+fn bound_graphify(command: &str, text: &str) -> String {
+    let Some(limit) = graphify_budget(command) else {
+        return text.to_owned();
+    };
+    if let Some(rest) = text.strip_prefix("exit 0\n") {
+        let (bounded, _) = crate::truncate::json_or_text(rest, limit);
+        format!("exit 0\n{bounded}")
+    } else {
+        crate::truncate::json_or_text(text, limit).0
+    }
+}
+
+fn graphify_budget(command: &str) -> Option<usize> {
+    if !command.to_lowercase().contains("graphify") {
+        return None;
+    }
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let mut budget = None;
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(value) = token.strip_prefix("--budget=") {
+            budget = value.parse::<usize>().ok();
+            break;
+        }
+        if *token == "--budget" {
+            budget = tokens
+                .get(index + 1)
+                .and_then(|value| value.parse::<usize>().ok());
+            break;
+        }
+    }
+    budget.map(|value| (value * 4).clamp(200, crate::truncate::MAX_CHARS))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Shell;
+    use super::{Shell, bound_graphify, graphify_budget};
 
     #[test]
     fn every_shell_parses_and_keeps_its_argv() {
@@ -264,5 +378,41 @@ mod tests {
         assert_eq!(Shell::Pwsh.program(), "pwsh");
         #[cfg(windows)]
         assert!(Shell::Pwsh.command().1.contains(&"Hidden"));
+    }
+
+    #[test]
+    fn a_background_script_keeps_quotes_and_windows_paths() {
+        let command = r#"cd /d "D:\sources\project" && echo "ok""#;
+        let path = Shell::Pwsh.write_script(command, "script-test").unwrap();
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains(command), "{body}");
+        let (program, args) = Shell::Pwsh.script_program_args(&path);
+        assert_eq!(program, "pwsh");
+        assert!(args.contains(&"-File".to_owned()));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_graphify_budget_caps_json_queries_into_a_valid_preview() {
+        assert_eq!(
+            graphify_budget("graphify query x --budget 1500"),
+            Some(6000)
+        );
+        assert_eq!(
+            graphify_budget("graphify query x --budget=1500"),
+            Some(6000)
+        );
+        assert_eq!(graphify_budget("cargo test"), None);
+        let value = serde_json::json!({
+            "nodes": (0..2000)
+                .map(|index| serde_json::json!({ "id": index, "name": "node" }))
+                .collect::<Vec<_>>()
+        });
+        let text = format!("exit 0\n{}", serde_json::to_string(&value).unwrap());
+        let bounded = bound_graphify("graphify query x --budget 100", &text);
+        let body = bounded.strip_prefix("exit 0\n").unwrap();
+        assert!(body.chars().count() <= 400);
+        let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["truncated"], true);
     }
 }

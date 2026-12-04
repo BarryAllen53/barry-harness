@@ -160,6 +160,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let limit = limit_arg(args, MAX_GREP, 5_000);
     let mut out = String::new();
     let mut hits = 0;
+    let mut searched = 0_usize;
     let mut skipped = 0_usize;
     'files: for entry in walk(&base, options) {
         check_cancel(context)?;
@@ -192,6 +193,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             skipped += 1;
             continue;
         };
+        searched += 1;
         let lines: Vec<&str> = text.lines().collect();
         let mut printed = 0_usize;
         for (index, line) in lines.iter().enumerate() {
@@ -233,12 +235,19 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         }
     }
     if hits == 0 {
-        let skipped_note = if skipped > 0 {
-            format!(" ({skipped} files were skipped: not UTF-8 or larger than 2 MB)")
+        let shown = relative(context.root, &base);
+        let where_ = if shown.is_empty() {
+            "."
         } else {
-            String::new()
+            shown.as_str()
         };
-        return Ok(format!("no matches for {pattern}{skipped_note}"));
+        let mut note =
+            format!("no matches for {pattern} in {where_} after searching {searched} files");
+        if skipped > 0 {
+            write!(note, "; {skipped} binary or oversized files were skipped")
+                .expect("a string write cannot fail");
+        }
+        return Ok(note);
     }
     if skipped > 0 {
         writeln!(
@@ -327,4 +336,52 @@ fn limit_arg(args: &Value, default: usize, maximum: usize) -> usize {
 
 fn bool_arg(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(Value::as_bool)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::grep;
+    use crate::{Shell, ToolContext};
+
+    fn scratch() -> std::path::PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bh-search-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn context(root: &std::path::Path) -> ToolContext<'_> {
+        ToolContext {
+            session: "search-test",
+            scope: "search-test",
+            root,
+            shell: Shell::Auto,
+            cancel: CancellationToken::new(),
+            output: None,
+        }
+    }
+
+    #[test]
+    fn a_search_without_matches_says_where_it_looked_and_what_it_skipped() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("binary.bin"), [0xff, 0x00, 0xfe]).unwrap();
+        let output = grep(&context(&root), &json!({ "pattern": "missing" })).unwrap();
+        assert!(output.contains("no matches for missing in ."), "{output}");
+        assert!(output.contains("after searching 1 files"), "{output}");
+        assert!(
+            output.contains("binary or oversized files were skipped"),
+            "{output}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
 }

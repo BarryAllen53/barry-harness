@@ -2,6 +2,34 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
+## [Unreleased]
+
+### Added
+
+- Barry now writes in a natural, human voice by default. Replies, summaries, commit messages and release notes use plain language, match the language you write in, and skip filler and stock phrases. Code and commands are never changed. You can turn this off in Settings, under Instructions.
+- A new Keep replies simple setting makes Barry lead with the result and leave out debugging steps, logs and technical detail unless you ask for them. Problems and risks are still reported. It is off by default.
+
+### Changed
+
+- Older successful tool results are kept whole up to 8 KB, and a read that was trimmed can be fetched again instead of returning a stale range note.
+- `run_shell` now uses a 300 second default timeout, keeps its last working directory across a timeout, and retains a timed-out task record until its output is read.
+- Background commands run from a temporary script, so quotes, backslashes and Windows paths are no longer rewritten by shell escaping.
+- Shell file reads, text searches and name-only listings are refused consistently; listings that need sizes or timestamps still work.
+- `task_output` and `task_wait` return only output added since the previous read, with `full=true` for a trailing snapshot.
+- `project_check` supports NVGT runners and a `.barry/checks.json` override for any project.
+- `graphify` commands through `run_shell` honour their `--budget` for JSON output, and automatic graph context is truncated into valid JSON.
+
+### Fixed
+
+- `read_file` says when a path was not found and shows the absolute path it tried.
+- `grep` says where it searched and how many binary or oversized files it skipped.
+- `multi_edit` rejects unknown arguments and reports malformed edit items clearly.
+- A file written by Barry is fresh for the next write, and a stale write names the last read or write and the size change.
+- PowerShell `cd` also updates the .NET current directory, so `[IO.File]` reads the right file.
+- `read_external` reads an approved local file outside the project without copying it in.
+- The router treats conversion and migration requests as feature work instead of documentation changes.
+- `git` tools explain that a folder is not a repository instead of returning a raw exit 128.
+
 ## [0.6.0] - 2026-12-04
 
 ### Added

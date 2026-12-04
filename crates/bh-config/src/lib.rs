@@ -64,6 +64,10 @@ pub struct Settings {
     pub web_search: WebSearchSettings,
     #[serde(default)]
     pub cache: CacheSettings,
+    #[serde(default = "humanizer_by_default")]
+    pub humanizer: bool,
+    #[serde(default)]
+    pub simple_replies: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
@@ -247,6 +251,8 @@ impl Default for Settings {
             graphify_auto: true,
             web_search: WebSearchSettings::default(),
             cache: CacheSettings::default(),
+            humanizer: true,
+            simple_replies: false,
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,
@@ -324,6 +330,10 @@ fn graphify_auto_by_default() -> bool {
 }
 
 fn auto_check_updates_by_default() -> bool {
+    true
+}
+
+fn humanizer_by_default() -> bool {
     true
 }
 

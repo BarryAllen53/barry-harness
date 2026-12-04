@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::Engine as _;
 use bh_types::ErrorCode;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -17,6 +18,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{OutputSink, guard::ToolError, shell::Shell, supervise::Stream};
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+
+const POWERSHELL_INIT: &str = r"function global:Set-Location { Microsoft.PowerShell.Management\Set-Location @args; [Environment]::CurrentDirectory = (Get-Location).ProviderPath }
+function global:Push-Location { Microsoft.PowerShell.Management\Push-Location @args; [Environment]::CurrentDirectory = (Get-Location).ProviderPath }
+function global:Pop-Location { Microsoft.PowerShell.Management\Pop-Location @args; [Environment]::CurrentDirectory = (Get-Location).ProviderPath }
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$OutputEncoding = [Text.Encoding]::UTF8
+[Environment]::CurrentDirectory = (Get-Location).ProviderPath";
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -48,6 +56,7 @@ struct Session {
     shell: Shell,
     sequence: u64,
     alive: bool,
+    cwd: PathBuf,
 }
 
 enum Outcome {
@@ -76,13 +85,13 @@ enum Outcome {
 }
 
 impl Session {
-    fn spawn(shell: Shell, root: &Path) -> Result<Self, ToolError> {
+    fn spawn(shell: Shell, cwd: &Path) -> Result<Self, ToolError> {
         let (program, args) = shell.persistent_command();
         let mut command = Command::new(program);
         bh_process::quiet(&mut command);
         let child = command
             .args(args)
-            .current_dir(root)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -126,19 +135,32 @@ impl Session {
             shell,
             sequence: 0,
             alive: true,
+            cwd: cwd.to_path_buf(),
         })
     }
 
     fn script(&self, command: &str, sequence: u64) -> String {
+        let init = if sequence == 1
+            && matches!(self.shell, Shell::Pwsh | Shell::PowerShell | Shell::Auto)
+        {
+            format!("{POWERSHELL_INIT}\n")
+        } else {
+            String::new()
+        };
         match self.shell {
-            Shell::Pwsh | Shell::PowerShell | Shell::Auto => {
-                format!("{command}\nWrite-Output \"__BH_DONE_{sequence}__ $?\"\n")
-            }
-            Shell::Cmd => format!("{command}\r\necho __BH_DONE_{sequence}__ %errorlevel%\r\n"),
-            Shell::Bash => format!("{command}\nprintf '\\n__BH_DONE_{sequence}__ %s\\n' \"$?\"\n"),
+            Shell::Pwsh | Shell::PowerShell | Shell::Auto => format!(
+                "{init}{command}\n$__bh_ok = $?\nWrite-Output \"__BH_CWD_{sequence}__ $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).ProviderPath)))\"\nWrite-Output \"__BH_DONE_{sequence}__ $__bh_ok\"\n"
+            ),
+            Shell::Cmd => format!(
+                "{init}{command}\r\necho __BH_CWD_{sequence}__%CD%\r\necho __BH_DONE_{sequence}__ %errorlevel%\r\n"
+            ),
+            Shell::Bash => format!(
+                "{init}{command}\n__bh_status=$?\nprintf '\\n__BH_CWD_{sequence}__%s\\n' \"$PWD\"\nprintf '\\n__BH_DONE_{sequence}__ %s\\n' \"$__bh_status\"\n"
+            ),
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn execute(
         &mut self,
         command: &str,
@@ -199,6 +221,29 @@ impl Session {
                         Ok(_) => {
                             let text = String::from_utf8_lossy(&line);
                             let trimmed = text.trim_end_matches(['\r', '\n']);
+                            let cwd_marker = format!("__BH_CWD_{sequence}__");
+                            if let Some(at) = trimmed.find(&cwd_marker) {
+                                let encoded = trimmed[at + cwd_marker.len()..].trim();
+                                let path = if matches!(
+                                    self.shell,
+                                    Shell::Pwsh | Shell::PowerShell | Shell::Auto
+                                ) {
+                                    base64::engine::general_purpose::STANDARD
+                                        .decode(encoded)
+                                        .ok()
+                                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                                        .map(PathBuf::from)
+                                } else {
+                                    Some(PathBuf::from(encoded))
+                                };
+                                if let Some(path) = path
+                                    && path.is_dir()
+                                {
+                                    self.cwd = path;
+                                }
+                                line.clear();
+                                continue;
+                            }
                             if let Some(code) = trimmed
                                 .find(&marker)
                                 .map(|at| exit_code(&trimmed[at + marker.len()..]))
@@ -253,7 +298,12 @@ pub async fn run(
     let cell = slot(key);
     let mut guard = cell.lock().await;
     if guard.as_ref().is_none_or(|session| !session.alive) {
-        *guard = Some(Session::spawn(shell, root)?);
+        let cwd = guard
+            .as_ref()
+            .map(|session| session.cwd.clone())
+            .filter(|cwd| cwd.is_dir())
+            .unwrap_or_else(|| root.to_path_buf());
+        *guard = Some(Session::spawn(shell, &cwd)?);
     }
     let Some(session) = guard.as_mut() else {
         return Err(ToolError::new(
@@ -300,7 +350,7 @@ pub async fn run(
             Err(ToolError::new(
                 ErrorCode::ToolTimeout,
                 format!(
-                    "the command ran longer than {} ms and the shell was restarted\n{}",
+                    "the command ran longer than {} ms and the shell was restarted in its last working directory\n{}",
                     timeout.as_millis(),
                     crate::truncate::middle(&output)
                 ),
@@ -468,6 +518,130 @@ mod tests {
         .unwrap();
         assert!(second.contains("kept"), "{second}");
         super::forget("persistent-shell-test").await;
+    }
+
+    #[cfg(windows)]
+    fn scratch(name: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "bh-shell-session-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("file.txt"), "inside").unwrap();
+        root
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_cd_updates_the_dotnet_current_directory() {
+        if !crate::which("pwsh") {
+            return;
+        }
+        let root = scratch("cwd");
+        let session = "persistent-pwsh-cwd";
+        let cancel = CancellationToken::new();
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "cd sub; [IO.File]::ReadAllText('file.txt')",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the command did not return")
+        .unwrap();
+        assert!(output.contains("inside"), "{output}");
+        super::forget(session).await;
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timed_out_shell_restarts_in_the_last_working_directory() {
+        if !crate::which("pwsh") {
+            return;
+        }
+        let root = scratch("timeout");
+        let session = "persistent-pwsh-timeout-cwd";
+        let cancel = CancellationToken::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "cd sub",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the cd did not return")
+        .unwrap();
+        let before = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "(Get-Location).ProviderPath",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the before location did not return")
+        .unwrap();
+        assert!(
+            before.trim().replace('\\', "/").ends_with("/sub"),
+            "{before}"
+        );
+        let timed_out = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "Start-Sleep -Seconds 5",
+                Duration::from_secs(1),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the timeout did not return");
+        assert!(timed_out.is_err());
+        let location = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "(Get-Location).ProviderPath",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the location did not return")
+        .unwrap();
+        assert!(
+            location.trim().replace('\\', "/").ends_with("/sub"),
+            "{location}"
+        );
+        super::forget(session).await;
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[cfg(windows)]

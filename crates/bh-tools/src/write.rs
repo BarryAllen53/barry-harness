@@ -6,10 +6,11 @@ use serde_json::Value;
 use crate::{
     ToolContext, flag_arg,
     guard::{ToolError, resolve},
-    note_read, relative, string_arg, was_read,
+    note_write, read_record, reject_unknown_args, relative, string_arg, was_read,
 };
 
 pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    reject_unknown_args(args, &["path", "content"], "write_file")?;
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let lock = crate::file_lock(&path);
     let _lock = lock
@@ -31,9 +32,12 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
             )
         })?;
         if !was_read(context.scope, &path, &existing) {
-            return Err(ToolError::new(
-                ErrorCode::PolicyDenied,
-                format!("{name} changed since it was read; read it again before writing"),
+            return Err(changed_error(
+                context,
+                &path,
+                &name,
+                existing.len(),
+                "writing",
             ));
         }
     }
@@ -45,7 +49,7 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
             format!("{name} cannot be written: {error}"),
         )
     })?;
-    note_read(context.scope, &path, &text);
+    note_write(context.scope, &path, &text);
     crate::cache::invalidate(&path);
     Ok(format!("wrote {} bytes to {name}", text.len()))
 }
@@ -110,10 +114,18 @@ fn match_line_endings(text: &str, value: &str) -> String {
 }
 
 pub(crate) fn parse_replacements(args: &Value) -> Result<Vec<Replacement>, ToolError> {
-    let items = args
-        .get("edits")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ToolError::new(ErrorCode::ToolInvalidInput, "edits must be an array"))?;
+    let Some(items) = args.get("edits") else {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "multi_edit needs an edits array",
+        ));
+    };
+    let Some(items) = items.as_array() else {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "edits must be an array of edit objects",
+        ));
+    };
     if items.is_empty() || items.len() > MAX_EDITS {
         return Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
@@ -124,7 +136,19 @@ pub(crate) fn parse_replacements(args: &Value) -> Result<Vec<Replacement>, ToolE
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            Replacement::from_args(item).map_err(|error| numbered(index, items.len(), &error))
+            let item = item.as_object().ok_or_else(|| {
+                ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    format!("edit {} must be a JSON object", index + 1),
+                )
+            })?;
+            reject_unknown_args(
+                &Value::Object(item.clone()),
+                &["old_string", "new_string", "replace_all"],
+                &format!("edit {}", index + 1),
+            )?;
+            Replacement::from_args(&Value::Object(item.clone()))
+                .map_err(|error| numbered(index, items.len(), &error))
         })
         .collect()
 }
@@ -165,12 +189,36 @@ fn read_for_edit(context: &ToolContext<'_>, path: &Path, name: &str) -> Result<S
         )
     })?;
     if !was_read(context.scope, path, &original) {
-        return Err(ToolError::new(
-            ErrorCode::PolicyDenied,
-            format!("{name} changed since it was read; read it again before editing"),
+        return Err(changed_error(
+            context,
+            path,
+            name,
+            original.len(),
+            "editing",
         ));
     }
     Ok(original)
+}
+
+fn changed_error(
+    context: &ToolContext<'_>,
+    path: &Path,
+    name: &str,
+    bytes: usize,
+    action: &str,
+) -> ToolError {
+    let message = match read_record(context.scope, path) {
+        Some(record) if record.written => format!(
+            "{name} changed since you wrote it; read it again before {action} (was {} bytes when you wrote it, now {bytes} bytes)",
+            record.bytes
+        ),
+        Some(record) => format!(
+            "{name} changed since you read it; read it again before {action} (was {} bytes when you read it, now {bytes} bytes)",
+            record.bytes
+        ),
+        None => format!("{name} has not been read in this conversation; read it before {action}"),
+    };
+    ToolError::new(ErrorCode::PolicyDenied, message)
 }
 
 fn store_edit(
@@ -186,12 +234,17 @@ fn store_edit(
             format!("{name} cannot be written: {error}"),
         )
     })?;
-    note_read(context.scope, path, edited);
+    note_write(context.scope, path, edited);
     crate::cache::invalidate(path);
     Ok(())
 }
 
 pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    reject_unknown_args(
+        args,
+        &["path", "old_string", "new_string", "replace_all"],
+        "edit_file",
+    )?;
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let lock = crate::file_lock(&path);
     let _lock = lock
@@ -206,6 +259,7 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 }
 
 pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    reject_unknown_args(args, &["path", "edits"], "multi_edit")?;
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let lock = crate::file_lock(&path);
     let _lock = lock

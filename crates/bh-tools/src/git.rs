@@ -225,6 +225,15 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
     };
     let text = crate::truncate::middle(&captured.text);
     let code = captured.code.unwrap_or(-1);
+    if code != 0 && text.to_lowercase().contains("not a git repository") {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!(
+                "{} is not a git repository; run git_init before using git tools",
+                context.root.display()
+            ),
+        ));
+    }
     if code == 0 {
         let head = format!(
             "git {} (exit {code})",
@@ -278,7 +287,7 @@ mod tests {
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    use super::argv;
+    use super::{argv, run};
     use crate::{Shell, ToolContext};
 
     fn context(root: &Path) -> ToolContext<'_> {
@@ -336,5 +345,25 @@ mod tests {
         let root = std::env::temp_dir();
         let built = argv("git_push", &context(&root), &json!({})).unwrap();
         assert_eq!(built, ["push", "origin"]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_not_a_repository_is_reported_clearly() {
+        if !crate::which("git") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "bh-git-nonrepo-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let error = run("git_status", &context(&root), &json!({}))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("not a git repository"), "{error:?}");
+        std::fs::remove_dir_all(root).ok();
     }
 }

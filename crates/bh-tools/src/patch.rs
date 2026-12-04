@@ -126,6 +126,8 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                         format!("{} could not be replaced: {error}", path.display()),
                     )
                 })?;
+                crate::note_write(context.scope, path, body);
+                crate::cache::invalidate(path);
             }
             None => {
                 if path.exists() {

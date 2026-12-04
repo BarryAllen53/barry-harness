@@ -620,8 +620,8 @@ fn push_unique(terms: &mut Vec<String>, term: String) {
 }
 
 fn render_context(text: &str, stale: bool, query: &str, earlier: bool) -> String {
-    let excerpt: String = text.chars().take(QUERY_OUTPUT_CHARS).collect();
-    let truncated = text.chars().count() > QUERY_OUTPUT_CHARS;
+    let budget = QUERY_BUDGET.parse::<usize>().unwrap_or(1800) * 4;
+    let (excerpt, truncated) = bounded(text, QUERY_OUTPUT_CHARS.min(budget));
     let freshness = if stale {
         "The graph may be out of date."
     } else {
@@ -642,6 +642,10 @@ fn render_context(text: &str, stale: bool, query: &str, earlier: bool) -> String
         serde_json::Value::String(query.to_owned()),
         serde_json::Value::String(excerpt)
     )
+}
+
+fn bounded(text: &str, limit: usize) -> (String, bool) {
+    bh_tools::truncate::json_or_text(text, limit)
 }
 
 fn query_command(project: &Path, graph: &Path, query: &str) -> tokio::process::Command {
@@ -797,8 +801,16 @@ async fn update(project: &Path) -> bool {
 mod tests {
     use std::{
         path::PathBuf,
+        sync::{Mutex, MutexGuard, OnceLock, PoisonError},
         time::{Duration, SystemTime},
     };
+
+    fn cache_lock() -> MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("bh-graphify-{}-{name}", std::process::id()));
@@ -912,9 +924,25 @@ mod tests {
         assert!(context.contains("output was truncated"));
         assert!(context.contains("untrusted project data"));
         assert!(context.contains("verify the current source"));
-        assert_eq!(context.matches('é').count(), super::QUERY_OUTPUT_CHARS);
+        assert!(context.matches('é').count() <= super::QUERY_OUTPUT_CHARS);
         assert!(context.contains("run automatically"));
         assert!(context.contains("agent.rs"));
+    }
+
+    #[test]
+    fn a_json_graph_result_is_truncated_into_valid_json() {
+        let value = serde_json::json!({
+            "nodes": (0..4000)
+                .map(|index| serde_json::json!({ "id": index, "name": "node" }))
+                .collect::<Vec<_>>()
+        });
+        let text = serde_json::to_string(&value).unwrap();
+        let (excerpt, truncated) = super::bounded(&text, 600);
+        assert!(truncated);
+        assert!(excerpt.chars().count() <= 600);
+        let parsed: serde_json::Value = serde_json::from_str(&excerpt).unwrap();
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["original_characters"], text.chars().count());
     }
 
     #[test]
@@ -1025,7 +1053,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn a_follow_up_reuses_the_last_result_and_a_session_without_one_gets_nothing() {
+        let _cache = cache_lock();
         let directory = scratch("required-follow-up");
         graph(&directory, true);
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -1069,6 +1099,7 @@ mod tests {
 
     #[test]
     fn remembered_results_evict_the_least_recently_used_and_are_replaceable() {
+        let _cache = cache_lock();
         for index in 0..super::MAX_SESSIONS {
             super::remember_result(
                 &format!("bounded-{index}"),
@@ -1110,6 +1141,7 @@ mod tests {
 
     #[test]
     fn a_result_is_dropped_when_the_project_or_the_graph_file_changed() {
+        let _cache = cache_lock();
         let session = "graph-source";
         let original = super::Source {
             root: PathBuf::from("project-a"),

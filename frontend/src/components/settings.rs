@@ -440,6 +440,34 @@ pub fn SettingsView(
                             }
                         ></textarea>
                     </label>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().humanizer
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.humanizer = value);
+                            }
+                        />
+                        <span>"Write in a natural, human voice"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Barry answers in plain, direct language, matches the language you write in, and avoids stock phrases and filler. Code and commands are never changed. Turn this off for the model's default style."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().simple_replies
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.simple_replies = value);
+                            }
+                        />
+                        <span>"Keep replies simple"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Barry leads with the result and leaves out debugging steps, logs and technical detail unless you ask for them. Failures and risks are still reported. Turn this off when you are debugging and want the full picture."
+                    </p>
                 </fieldset>
                 <fieldset class="settings-group">
                     <legend>"Context"</legend>

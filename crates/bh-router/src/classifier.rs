@@ -30,81 +30,110 @@ impl TaskKind {
     }
 }
 
-const DOCS_HINTS: [&str; 8] = [
-    "docs",
-    "documentation",
-    "readme",
-    "changelog",
-    "doküman",
-    "döküman",
-    "belge",
-    "açıkla",
+const DOCS_ONLY_HINTS: [&str; 8] = [
+    "only docs",
+    "docs only",
+    "documentation only",
+    "only documentation",
+    "no code changes",
+    "leave the code alone",
+    "sadece doküman",
+    "sadece dokümantasyon",
 ];
 
-const RELEASE_HINTS: [&str; 7] = [
-    "release",
-    "publish",
-    "version bump",
-    "sürüm",
-    "yayınla",
-    "etiketle",
-    "paketle",
+const DOCS_HINTS: [(&str, usize); 10] = [
+    ("docs", 1),
+    ("documentation", 1),
+    ("readme", 1),
+    ("changelog", 1),
+    ("doküman", 1),
+    ("döküman", 1),
+    ("dokümanı", 1),
+    ("dokümantasyon", 1),
+    ("dokümantasyonu", 1),
+    ("belge", 1),
 ];
 
-const FIX_HINTS: [&str; 15] = [
-    "fix",
-    "bug",
-    "broken",
-    "error",
-    "crash",
-    "fails",
-    "fail",
-    "why does",
-    "hata",
-    "düzelt",
-    "çalışmıyor",
-    "bozuk",
-    "çöktü",
-    "kırıldı",
-    "patladı",
+const RELEASE_HINTS: [(&str, usize); 7] = [
+    ("release", 2),
+    ("publish", 2),
+    ("version bump", 2),
+    ("sürüm", 2),
+    ("yayınla", 2),
+    ("etiketle", 2),
+    ("paketle", 2),
 ];
 
-const RESEARCH_HINTS: [&str; 9] = [
-    "research",
-    "compare",
-    "investigate",
-    "explain",
-    "araştır",
-    "karşılaştır",
-    "incele",
-    "anlat",
-    "analiz",
+const FIX_HINTS: [(&str, usize); 15] = [
+    ("fix", 1),
+    ("bug", 1),
+    ("broken", 1),
+    ("error", 1),
+    ("crash", 1),
+    ("fails", 1),
+    ("fail", 1),
+    ("why does", 1),
+    ("hata", 1),
+    ("düzelt", 1),
+    ("çalışmıyor", 1),
+    ("bozuk", 1),
+    ("çöktü", 1),
+    ("kırıldı", 1),
+    ("patladı", 1),
 ];
 
-const FEATURE_HINTS: [&str; 11] = [
-    "add",
-    "implement",
-    "build",
-    "create",
-    "refactor",
-    "feature",
-    "ekle",
-    "oluştur",
-    "tasarla",
-    "geliştir",
-    "yaz",
+const RESEARCH_HINTS: [(&str, usize); 14] = [
+    ("research", 1),
+    ("compare", 1),
+    ("investigate", 1),
+    ("explain", 1),
+    ("why", 1),
+    ("how", 1),
+    ("araştır", 1),
+    ("karşılaştır", 1),
+    ("incele", 1),
+    ("anlat", 1),
+    ("analiz", 1),
+    ("nasıl", 1),
+    ("neden", 1),
+    ("açıkla", 1),
 ];
 
-const TABLE: [(TaskKind, &[&str]); 5] = [
+const FEATURE_HINTS: [(&str, usize); 19] = [
+    ("add", 1),
+    ("build", 1),
+    ("create", 1),
+    ("feature", 1),
+    ("ekle", 1),
+    ("oluştur", 1),
+    ("tasarla", 1),
+    ("geliştir", 1),
+    ("yaz", 1),
+    ("convert", 2),
+    ("port", 2),
+    ("migrate", 2),
+    ("refactor", 2),
+    ("implement", 2),
+    ("dönüştür", 2),
+    ("çevir", 2),
+    ("taşı", 2),
+    ("uyarla", 2),
+    ("yeniden yaz", 2),
+];
+
+const TABLE: [(TaskKind, &[(&str, usize)]); 5] = [
     (TaskKind::Release, &RELEASE_HINTS),
-    (TaskKind::Docs, &DOCS_HINTS),
     (TaskKind::Feature, &FEATURE_HINTS),
     (TaskKind::QuickFix, &FIX_HINTS),
     (TaskKind::Research, &RESEARCH_HINTS),
+    (TaskKind::Docs, &DOCS_HINTS),
 ];
 
 pub fn classify(message: &str) -> Option<TaskKind> {
     let lower = message.to_lowercase();
+    if DOCS_ONLY_HINTS.iter().any(|hint| has_word(&lower, hint)) {
+        return Some(TaskKind::Docs);
+    }
     let mut top = 0;
     let mut best = None;
     for (kind, hints) in &TABLE {
@@ -117,8 +146,12 @@ pub fn classify(message: &str) -> Option<TaskKind> {
     best.copied()
 }
 
-fn hits(lower: &str, hints: &[&str]) -> usize {
-    hints.iter().filter(|hint| has_word(lower, hint)).count()
+fn hits(lower: &str, hints: &[(&str, usize)]) -> usize {
+    hints
+        .iter()
+        .filter(|(hint, _)| has_word(lower, hint))
+        .map(|(_, weight)| weight)
+        .sum()
 }
 
 fn has_word(lower: &str, hint: &str) -> bool {
@@ -192,6 +225,28 @@ mod tests {
         ] {
             assert_eq!(TaskKind::parse(kind.name()), Some(kind));
         }
+    }
+
+    #[test]
+    fn a_conversion_request_is_a_feature_even_when_docs_are_mentioned() {
+        assert_eq!(
+            classify("Map sistemi ve sound system'ı NVGT'ye dönüştür"),
+            Some(TaskKind::Feature)
+        );
+        assert_eq!(
+            classify("convert the map system to NVGT and update the docs"),
+            Some(TaskKind::Feature)
+        );
+    }
+
+    #[test]
+    fn explicit_documentation_work_stays_docs() {
+        assert_eq!(classify("dokümantasyonu güncelle"), Some(TaskKind::Docs));
+        assert_eq!(classify("readme'yi güncelle"), Some(TaskKind::Docs));
+        assert_eq!(
+            classify("only update the docs and leave the code alone"),
+            Some(TaskKind::Docs)
+        );
     }
 
     #[test]

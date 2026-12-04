@@ -71,6 +71,43 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ToolError> {
     Ok(resolved)
 }
 
+pub fn external(raw: &str) -> Result<PathBuf, ToolError> {
+    if raw.trim().is_empty() {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "an absolute path is required",
+        ));
+    }
+    if raw.contains('\0') {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            "the path contains a null byte",
+        ));
+    }
+    let candidate = Path::new(raw);
+    if !candidate.is_absolute() {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "read_external needs an absolute path; use read_file for project files",
+        ));
+    }
+    #[cfg(windows)]
+    validate_volume_prefix(candidate)?;
+    if names_a_share(candidate) {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            "network and device paths cannot be read",
+        ));
+    }
+    if leaves_through_a_link(candidate, LINK_HOPS) {
+        return Err(ToolError::new(
+            ErrorCode::PolicyDenied,
+            "the path goes through a link that points outside this computer",
+        ));
+    }
+    resolve_allow_missing(candidate).map(|path| plain(&path))
+}
+
 pub(crate) fn plain(path: &Path) -> PathBuf {
     use std::path::Prefix;
 

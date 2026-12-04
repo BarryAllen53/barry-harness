@@ -19,16 +19,27 @@ const MAX_RESULT_BYTES: usize = 64 * 1024;
 pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let name = relative(context.root, &path);
-    let metadata = std::fs::metadata(&path).map_err(|error| {
-        ToolError::new(
-            ErrorCode::InvalidRequest,
-            format!("{name} cannot be read: {error}"),
-        )
-    })?;
+    read_path(context, &path, &name, args)
+}
+
+pub fn read_external(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let raw = string_arg(args, "path")?;
+    let path = crate::guard::external(&raw)?;
+    let name = path.display().to_string();
+    read_path(context, &path, &name, args)
+}
+
+fn read_path(
+    context: &ToolContext<'_>,
+    path: &Path,
+    name: &str,
+    args: &Value,
+) -> Result<String, ToolError> {
+    let metadata = std::fs::metadata(path).map_err(|error| read_failure(name, path, &error))?;
     if !metadata.is_file() {
         return Err(ToolError::new(
             ErrorCode::InvalidRequest,
-            format!("{name} is not a file"),
+            format!("{name} is not a file (tried {})", path.display()),
         ));
     }
     if metadata.len() > MAX_BYTES {
@@ -37,12 +48,7 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             format!("{name} is larger than 10 MB"),
         ));
     }
-    let bytes = std::fs::read(&path).map_err(|error| {
-        ToolError::new(
-            ErrorCode::InvalidRequest,
-            format!("{name} cannot be read: {error}"),
-        )
-    })?;
+    let bytes = std::fs::read(path).map_err(|error| read_failure(name, path, &error))?;
     let text = String::from_utf8(bytes).map_err(|_| {
         ToolError::new(
             ErrorCode::ToolInvalidInput,
@@ -77,9 +83,9 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     };
     if char_offset == 0 && offset <= total {
         let end = offset.saturating_add(limit - 1).min(total);
-        match cache::lookup(context.scope, &path, digest, offset, end) {
+        match cache::lookup(context.scope, path, digest, offset, end) {
             Lookup::Known => {
-                note_digest(context.scope, &path, digest);
+                note_digest(context.scope, path, digest, text.len(), false);
                 return Ok(format!(
                     "{name} lines {offset}-{end} are unchanged since you read them earlier in this conversation; that earlier output is still current, so use it instead of reading again."
                 ));
@@ -94,20 +100,32 @@ pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             }
         }
     }
-    let rendered = render(context, &path, digest, &text, &window, char_offset)?;
+    let rendered = render(context, path, digest, &text, &window, char_offset)?;
     match rendered {
         Some(rendered) => {
-            note_digest(context.scope, &path, digest);
+            note_digest(context.scope, path, digest, text.len(), false);
             Ok(rendered)
         }
         None if total == 0 => {
-            note_digest(context.scope, &path, digest);
+            note_digest(context.scope, path, digest, text.len(), false);
             Ok(format!("{name} is empty"))
         }
         None => Ok(format!(
             "{name} has {total} lines; offset {offset} is past the end"
         )),
     }
+}
+
+fn read_failure(name: &str, path: &Path, error: &std::io::Error) -> ToolError {
+    let message = match error.kind() {
+        std::io::ErrorKind::NotFound => format!("{name} was not found (tried {})", path.display()),
+        std::io::ErrorKind::PermissionDenied => format!(
+            "{name} cannot be read because permission was denied (tried {})",
+            path.display()
+        ),
+        _ => format!("{name} cannot be read (tried {}): {error}", path.display()),
+    };
+    ToolError::new(ErrorCode::InvalidRequest, message)
 }
 
 fn render(

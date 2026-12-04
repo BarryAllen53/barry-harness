@@ -92,12 +92,14 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
     })?;
     let mut document = pretty;
     document.push('\n');
-    std::fs::write(&path, document).map_err(|error| {
+    std::fs::write(&path, &document).map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ToolFailed,
             format!("{name} could not be written: {error}"),
         )
     })?;
+    crate::note_write(context.scope, &path, &document);
+    crate::cache::invalidate(&path);
     Ok(format!(
         "{name}: {action} at cell {cell}; the notebook now has {cells} cells."
     ))
