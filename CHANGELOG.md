@@ -4,6 +4,13 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Fixed
+
+- Pictures sent to a model are checked against their real content, not their file extension, so a text file named `.png` now raises a clear tool error instead of a provider `UnsupportedImageFormat` failure halfway through a turn.
+- Every outgoing picture is fitted to the provider limits: it is decoded, resized to at most 2000 pixels on the longest edge and re-encoded as PNG or JPEG. GIF and WebP files are converted to those formats, and pictures already stored in a conversation are repaired before the next request.
+- Vision support now follows the model list instead of being guessed, so image attachments and tool pictures work on every vision-capable model across OpenAI, Anthropic, Gemini and compatible gateways. A model that cannot see pictures receives a short note instead of an image it rejects.
+- Gemini receives tool result pictures inside the function response, as its API expects.
+
 Changes for the next release will be listed here.
 
 ## [0.5.0] - 2026-12-04

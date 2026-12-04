@@ -758,6 +758,7 @@ fn models() -> Vec<ModelInfo> {
                 context_window: Some(context),
                 max_output: None,
                 tools: Some(true),
+                vision: Some(true),
             },
         )
         .collect()

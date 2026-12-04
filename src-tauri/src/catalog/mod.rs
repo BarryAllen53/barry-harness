@@ -58,6 +58,7 @@ pub struct ModelInfo {
     pub note: Option<String>,
     pub stale: bool,
     pub tools: Option<bool>,
+    pub vision: Option<bool>,
 }
 
 pub struct Catalog {
@@ -86,6 +87,10 @@ impl Catalog {
 
     pub fn context_limit(&self, provider: &str, model: &str) -> Option<u32> {
         self.registry.context_limit(provider, model)
+    }
+
+    pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
+        self.registry.vision(provider, model)
     }
 
     pub fn supported_efforts(
@@ -165,8 +170,26 @@ fn known_tools(provider: &str, id: &str) -> Option<bool> {
     }
 }
 
+fn known_vision(provider: &str, id: &str) -> Option<bool> {
+    let id = id.to_ascii_lowercase();
+    match provider {
+        "anthropic" => id.starts_with("claude").then_some(true),
+        "openai" => Some(
+            id.starts_with("gpt-4")
+                || id.starts_with("gpt-5")
+                || id.starts_with("chatgpt-4")
+                || id.starts_with("o3")
+                || id.starts_with("o4")
+                || id.contains("vision"),
+        ),
+        "gemini" => id.starts_with("gemini").then_some(true),
+        _ => None,
+    }
+}
+
 fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
     let tools = known_tools(provider, &listed.id);
+    let vision = known_vision(provider, &listed.id);
     ModelInfo {
         provider: provider.to_owned(),
         provider_name: built_in_name(provider),
@@ -181,6 +204,7 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
         note: None,
         stale: false,
         tools,
+        vision,
     }
 }
 
@@ -209,6 +233,7 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
         note: note_for(provider, stored.free),
         stale: false,
         tools: stored.tools,
+        vision: stored.vision,
     }
 }
 
@@ -254,6 +279,7 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         note: None,
         stale: false,
         tools: None,
+        vision: None,
     }
 }
 
@@ -299,6 +325,7 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         max_output: model.max_output.or(spec.max_output),
         stale: false,
         tools: model.tools,
+        vision: model.vision,
     }
 }
 
@@ -730,6 +757,7 @@ mod tests {
             note: None,
             stale: false,
             tools: None,
+            vision: None,
         }
     }
 
@@ -744,6 +772,7 @@ mod tests {
             efforts: Vec::new(),
             free,
             tools: None,
+            vision: None,
         }
     }
 

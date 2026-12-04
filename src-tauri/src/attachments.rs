@@ -46,10 +46,9 @@ fn inline(
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_IMAGE_BYTES {
             return Err(invalid(format!("{name} is larger than 5 MB.")));
         }
-        return Ok(ContentBlock::Image(ImageBlock {
-            media_type: media_type.to_owned(),
-            data: data.to_owned(),
-        }));
+        let (media_type, data) = bh_tools::image_fit::normalize(&bytes)
+            .map_err(|reason| invalid(format!("{name} cannot be shown: {reason}.")))?;
+        return Ok(ContentBlock::Image(ImageBlock { media_type, data }));
     }
     if u64::try_from(data.len()).unwrap_or(u64::MAX) > MAX_TEXT_BYTES {
         return Err(invalid(format!("{name} is larger than 200 KB.")));
@@ -66,17 +65,21 @@ fn from_path(path: &Path, vision: bool) -> Result<ContentBlock, ErrorEnvelope> {
     if !metadata.is_file() {
         return Err(invalid(format!("{name} is not a file.")));
     }
-    let media_type = image_type(path);
-    if let Some(media_type) = media_type {
+    if metadata.len() > MAX_IMAGE_BYTES && looks_like_image(path) {
         require_vision(vision)?;
-        if metadata.len() > MAX_IMAGE_BYTES {
-            return Err(invalid(format!("{name} is larger than 5 MB.")));
-        }
-        let bytes = fs::read(path).map_err(|_| invalid(format!("{name} cannot be read.")))?;
-        return Ok(ContentBlock::Image(ImageBlock {
-            media_type: media_type.to_owned(),
-            data: STANDARD.encode(bytes),
-        }));
+        return Err(invalid(format!("{name} is larger than 5 MB.")));
+    }
+    let bytes = fs::read(path).map_err(|_| invalid(format!("{name} cannot be read.")))?;
+    if bh_tools::image_fit::sniff(&bytes).is_some() {
+        require_vision(vision)?;
+        let (media_type, data) = bh_tools::image_fit::normalize(&bytes)
+            .map_err(|reason| invalid(format!("{name} cannot be shown: {reason}.")))?;
+        return Ok(ContentBlock::Image(ImageBlock { media_type, data }));
+    }
+    if looks_like_image(path) {
+        return Err(invalid(format!(
+            "{name} is not a readable PNG, JPEG, GIF or WebP image."
+        )));
     }
     if metadata.len() > MAX_TEXT_BYTES {
         return Err(invalid(format!("{name} is larger than 200 KB.")));
@@ -107,18 +110,13 @@ fn require_image_type(name: &str, media_type: &str) -> Result<(), ErrorEnvelope>
     }
 }
 
-fn image_type(path: &Path) -> Option<&'static str> {
-    match path
-        .extension()
-        .map(|extension| extension.to_string_lossy().to_lowercase())
-        .as_deref()
-    {
-        Some("png") => Some("image/png"),
-        Some("jpg" | "jpeg") => Some("image/jpeg"),
-        Some("webp") => Some("image/webp"),
-        Some("gif") => Some("image/gif"),
-        _ => None,
-    }
+fn looks_like_image(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+    )
 }
 
 fn text_block(name: &str, path: Option<&str>, text: &str) -> ContentBlock {
@@ -169,7 +167,7 @@ mod tests {
         Attachment::Inline {
             name: "a.png".to_owned(),
             media_type: "image/png".to_owned(),
-            data: "AA==".to_owned(),
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".to_owned(),
         }
     }
 
@@ -177,6 +175,25 @@ mod tests {
     fn an_image_is_refused_when_the_model_has_no_vision() {
         let error = resolve(vec![image()], false).unwrap_err();
         assert!(error.message.contains("does not accept images"));
+    }
+
+    #[test]
+    fn a_file_that_only_looks_like_an_image_is_refused() {
+        let path = scratch().with_extension("png");
+        std::fs::write(&path, b"\xff\xfeP\0N\0G\0\r\0\n\0not a picture").unwrap();
+        let error = resolve(
+            vec![Attachment::Path {
+                path: path.display().to_string(),
+            }],
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("not a readable"),
+            "{}",
+            error.message
+        );
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

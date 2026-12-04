@@ -27,6 +27,7 @@ pub struct ListedModel {
     pub efforts: Vec<String>,
     pub free: bool,
     pub tools: Option<bool>,
+    pub vision: Option<bool>,
 }
 
 pub fn family_of(id: &str) -> &'static str {
@@ -417,6 +418,7 @@ fn parse(
                 efforts: efforts_of(item),
                 free: is_free(item),
                 tools: tools_of(item),
+                vision: vision_of(item),
             })
         })
         .collect())
@@ -452,6 +454,32 @@ fn tools_of(item: &serde_json::Value) -> Option<bool> {
         })
 }
 
+fn vision_of(item: &serde_json::Value) -> Option<bool> {
+    if let Some(attachment) = item.get("attachment") {
+        return attachment.as_bool();
+    }
+    if let Some(attachment) = item
+        .get("capabilities")
+        .and_then(|caps| caps.get("attachment"))
+    {
+        return attachment.as_bool();
+    }
+    let lists = [
+        item.get("modalities").and_then(|value| value.get("input")),
+        item.get("architecture")
+            .and_then(|value| value.get("input_modalities")),
+        item.get("input_modalities"),
+    ];
+    lists.into_iter().flatten().find_map(|input| {
+        input.as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|kind| kind == "image" || kind.starts_with("image/"))
+        })
+    })
+}
+
 fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
     spec.static_models
         .iter()
@@ -465,6 +493,7 @@ fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
             efforts: Vec::new(),
             free: false,
             tools: None,
+            vision: None,
         })
         .collect()
 }
@@ -596,6 +625,7 @@ mod tests {
                 efforts: Vec::new(),
                 free: false,
                 tools: None,
+                vision: None,
             }]
         );
     }
@@ -681,6 +711,42 @@ mod tests {
                 ("capability-false", Some(false)),
                 ("capability-true", Some(true)),
                 ("flat-flag", Some(true)),
+                ("plain", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_listed_image_input_marks_the_model_as_vision_capable() {
+        let body = serde_json::json!({
+            "data": [
+                {"id": "deepseek-v4", "modalities": {"input": ["text", "image/png"]}},
+                {"id": "text-only", "modalities": {"input": ["text"]}},
+                {"id": "openrouter", "architecture": {"input_modalities": ["text", "image"]}},
+                {"id": "flat", "attachment": true},
+                {"id": "plain"}
+            ]
+        });
+        let listed = super::parse(
+            &serde_json::to_vec(&body).unwrap(),
+            "data",
+            "id",
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let vision: Vec<(&str, Option<bool>)> = listed
+            .iter()
+            .map(|model| (model.id.as_str(), model.vision))
+            .collect();
+        assert_eq!(
+            vision,
+            [
+                ("deepseek-v4", Some(true)),
+                ("text-only", Some(false)),
+                ("openrouter", Some(true)),
+                ("flat", Some(true)),
                 ("plain", None),
             ]
         );

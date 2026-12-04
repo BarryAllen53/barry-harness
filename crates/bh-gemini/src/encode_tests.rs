@@ -232,7 +232,7 @@ fn the_declaration_description_is_sent() {
 }
 
 #[test]
-fn an_image_in_a_tool_result_becomes_a_note() {
+fn an_image_in_a_tool_result_is_named_in_the_text() {
     let result = ToolResultBlock {
         call_id: ToolCallId::new("c1"),
         content: vec![ToolResultPart::Image(ImageBlock {
@@ -243,5 +243,5 @@ fn an_image_in_a_tool_result_becomes_a_note() {
     };
     let body = super::response_body(&result);
     let text = body["result"].as_str().unwrap();
-    assert!(text.contains("cannot show"), "{text}");
+    assert!(text.contains("attached"), "{text}");
 }

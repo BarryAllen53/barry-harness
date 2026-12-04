@@ -497,7 +497,10 @@ pub async fn send_prompt(
     let title_settings = settings.clone();
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
     let provider = resolved.provider;
-    let capabilities = provider.capabilities(&settings.model);
+    let mut capabilities = provider.capabilities(&settings.model);
+    if let Some(vision) = state.catalog().vision(&settings.provider, &settings.model) {
+        capabilities.vision_input = vision;
+    }
     let permission = PermissionMode::parse(&settings.permission_mode);
     let shell = bh_tools::Shell::parse(&settings.shell);
     let context = project_context(&state, &session);

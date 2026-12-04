@@ -17,6 +17,7 @@ mod exec;
 mod git;
 mod github;
 mod guard;
+pub mod image_fit;
 mod media;
 mod notebook;
 mod patch;

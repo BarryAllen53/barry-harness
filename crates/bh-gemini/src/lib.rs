@@ -474,24 +474,28 @@ fn contents(request: &ProviderRequest) -> Vec<Value> {
                     let Some(name) = names.get(result.call_id.as_str()) else {
                         continue;
                     };
-                    parts.push(json!({
-                        "functionResponse": {
-                            "name": name,
-                            "response": response_body(result),
-                        },
-                    }));
-                    for part in &result.content {
-                        if let bh_types::ToolResultPart::Image(image)
-                        | bh_types::ToolResultPart::Media(image) = part
-                        {
-                            parts.push(json!({
+                    let media: Vec<Value> = result
+                        .content
+                        .iter()
+                        .filter_map(|part| match part {
+                            bh_types::ToolResultPart::Image(image)
+                            | bh_types::ToolResultPart::Media(image) => Some(json!({
                                 "inlineData": {
                                     "mimeType": image.media_type,
                                     "data": image.data,
                                 },
-                            }));
-                        }
+                            })),
+                            bh_types::ToolResultPart::Text { .. } => None,
+                        })
+                        .collect();
+                    let mut function_response = json!({
+                        "name": name,
+                        "response": response_body(result),
+                    });
+                    if !media.is_empty() {
+                        function_response["parts"] = Value::Array(media);
                     }
+                    parts.push(json!({ "functionResponse": function_response }));
                 }
                 bh_types::ContentBlock::Image(image) => parts.push(json!({
                     "inlineData": {
@@ -530,12 +534,8 @@ fn response_body(result: &bh_types::ToolResultBlock) -> Value {
         .iter()
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
-            bh_types::ToolResultPart::Image(_) => {
-                "[an image was returned but Gemini cannot show it in a tool result]"
-            }
-            bh_types::ToolResultPart::Media(_) => {
-                "[a video was returned but Gemini cannot show it in a tool result]"
-            }
+            bh_types::ToolResultPart::Image(_) => "[an image is attached to this result]",
+            bh_types::ToolResultPart::Media(_) => "[a video is attached to this result]",
         })
         .collect::<Vec<_>>()
         .join("\n");

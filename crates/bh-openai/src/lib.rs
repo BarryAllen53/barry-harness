@@ -574,6 +574,7 @@ fn known_tools(model: &str) -> bool {
 
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gpt-5") || model.starts_with("gpt-4.1");
+    let vision = known_vision(model);
     let context_window = if model.starts_with("gpt-5") {
         Some(400_000)
     } else if model.starts_with("gpt-4.1") {
@@ -588,7 +589,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
         tools: known_tools(model),
         parallel_tool_calls: true,
-        vision_input: known,
+        vision_input: vision,
         cache: CacheCapabilities {
             mode: CacheMode::AutomaticPrefixWithKey,
             max_breakpoints: 0,
@@ -598,6 +599,17 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         },
         streaming_tool_args: false,
     }
+}
+
+fn known_vision(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.starts_with("gpt-4")
+        || model.starts_with("gpt-5")
+        || model.starts_with("chatgpt-4")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+        || model.contains("vision")
+        || model.contains("-vl")
 }
 
 fn chat_capabilities(model: &str, reasoning: &ReasoningStyle) -> ProviderCapabilities {
@@ -611,7 +623,7 @@ fn chat_capabilities(model: &str, reasoning: &ReasoningStyle) -> ProviderCapabil
     ProviderCapabilities {
         efforts,
         parallel_tool_calls: true,
-        vision_input: false,
+        vision_input: base.vision_input,
         streaming_tool_args: false,
         ..base
     }

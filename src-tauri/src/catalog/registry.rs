@@ -179,6 +179,7 @@ fn stored(model: &ModelInfo) -> StoredModel {
         group: Some(model.group.clone()),
         free: model.free,
         tools: model.tools,
+        vision: model.vision,
     }
 }
 
@@ -404,6 +405,15 @@ impl Registry {
             .iter()
             .find(|listed| listed.id == model)?
             .max_output
+    }
+
+    pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
+        self.slots()
+            .get(provider)?
+            .models
+            .iter()
+            .find(|listed| listed.id == model)?
+            .vision
     }
 }
 

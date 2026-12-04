@@ -226,6 +226,8 @@ pub async fn run(
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
+    let vision = provider.capabilities(&request.model).vision_input;
+    sanitize_images(&mut request.messages, vision);
     let mut messages: Vec<Message> = Vec::new();
     let mut bridge: Vec<Message> = Vec::new();
     let mut retried_empty = false;
@@ -442,7 +444,10 @@ pub async fn run(
             results
         };
         let mut results = results;
-        if !agent.text_tools && needs_image_bridge(provider.kind()) {
+        if !agent.text_tools {
+            fit_tool_images(&mut results, vision);
+        }
+        if !agent.text_tools && vision && needs_image_bridge(provider.kind()) {
             let images = take_tool_images(&mut results);
             if !images.is_empty() {
                 let mut blocks = Vec::with_capacity(images.len() + 1);
@@ -1488,6 +1493,69 @@ fn take_tool_images(results: &mut [ContentBlock]) -> Vec<ContentBlock> {
         }
     }
     images
+}
+
+fn sanitize_images(messages: &mut [Message], vision: bool) {
+    for message in messages {
+        for block in &mut message.blocks {
+            match block {
+                ContentBlock::Image(image) => {
+                    if let Some(note) = fit_image(image, vision) {
+                        *block = ContentBlock::Text(TextBlock { text: note });
+                    }
+                }
+                ContentBlock::ToolResult(result) => fit_parts(&mut result.content, vision),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn fit_tool_images(results: &mut [ContentBlock], vision: bool) {
+    for block in results {
+        if let ContentBlock::ToolResult(result) = block {
+            fit_parts(&mut result.content, vision);
+        }
+    }
+}
+
+fn fit_parts(parts: &mut Vec<ToolResultPart>, vision: bool) {
+    let mut fitted = Vec::with_capacity(parts.len());
+    for part in std::mem::take(parts) {
+        match part {
+            ToolResultPart::Image(mut image) => {
+                if let Some(note) = fit_image(&mut image, vision) {
+                    fitted.push(ToolResultPart::Text { text: note });
+                } else {
+                    fitted.push(ToolResultPart::Image(image));
+                }
+            }
+            ToolResultPart::Media(media) if !vision => fitted.push(ToolResultPart::Text {
+                text: format!(
+                    "[a {} file was returned, but the selected model cannot look at media]",
+                    media.media_type
+                ),
+            }),
+            other => fitted.push(other),
+        }
+    }
+    *parts = fitted;
+}
+
+fn fit_image(image: &mut bh_types::ImageBlock, vision: bool) -> Option<String> {
+    if !vision {
+        return Some(
+            "[an image was returned, but the selected model cannot look at pictures]".to_owned(),
+        );
+    }
+    match bh_tools::image_fit::normalize_base64(&image.media_type, &image.data) {
+        Ok((media_type, data)) => {
+            image.media_type = media_type;
+            image.data = data;
+            None
+        }
+        Err(reason) => Some(format!("[image omitted: {reason}]")),
+    }
 }
 
 fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {

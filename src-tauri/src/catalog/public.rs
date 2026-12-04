@@ -152,6 +152,23 @@ pub fn enrich(models: &mut [ModelInfo], catalog: &Value, dev_key: &str) {
         if model.tools.is_none() {
             model.tools = entry.get("tool_call").and_then(Value::as_bool);
         }
+        if model.vision.is_none() {
+            model.vision = entry
+                .get("attachment")
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    entry
+                        .get("modalities")
+                        .and_then(|value| value.get("input"))
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .any(|kind| kind == "image" || kind.starts_with("image/"))
+                        })
+                });
+        }
     }
 }
 
@@ -176,6 +193,7 @@ mod tests {
             note: None,
             stale: false,
             tools,
+            vision: None,
         }
     }
 
