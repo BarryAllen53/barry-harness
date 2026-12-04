@@ -85,6 +85,7 @@ pub struct AnthropicConfig {
     pub auth: AnthropicAuth,
     pub extra_headers: Vec<(String, String)>,
     pub send_version: bool,
+    pub cache_hints: bool,
     pub capabilities_override: Option<ProviderCapabilities>,
 }
 
@@ -105,6 +106,7 @@ impl std::fmt::Debug for AnthropicConfig {
             .field("auth", &self.auth)
             .field("extra_header_names", &extra_header_names)
             .field("send_version", &self.send_version)
+            .field("cache_hints", &self.cache_hints)
             .field("capabilities_override", &self.capabilities_override)
             .finish()
     }
@@ -121,6 +123,7 @@ impl Default for AnthropicConfig {
             auth: AnthropicAuth::default(),
             extra_headers: Vec::new(),
             send_version: true,
+            cache_hints: false,
             capabilities_override: None,
         }
     }
@@ -152,6 +155,7 @@ pub struct AnthropicProvider {
     dialect: Dialect,
     extra_headers: HeaderMap,
     send_version: bool,
+    cache_hints: bool,
     capabilities_override: Option<ProviderCapabilities>,
     retry: RetryPolicy,
     timeouts: Timeouts,
@@ -172,6 +176,7 @@ impl std::fmt::Debug for AnthropicProvider {
                 &self.extra_headers.keys().collect::<Vec<_>>(),
             )
             .field("send_version", &self.send_version)
+            .field("cache_hints", &self.cache_hints)
             .field("capabilities_override", &self.capabilities_override)
             .field("retry", &self.retry)
             .field("timeouts", &self.timeouts)
@@ -229,6 +234,7 @@ impl AnthropicProvider {
             dialect: Dialect::of(reasoning_origin.kind),
             extra_headers,
             send_version: config.send_version,
+            cache_hints: config.cache_hints,
             capabilities_override: config.capabilities_override.clone(),
             retry: config.retry,
             timeouts: config.timeouts,
@@ -253,7 +259,9 @@ impl AnthropicProvider {
     fn resolve_capabilities(&self, model: &str) -> ProviderCapabilities {
         match self.dialect {
             Dialect::Official => official_capabilities(model, self.capabilities_override.as_ref()),
-            Dialect::Compatible => compatible_capabilities(self.capabilities_override.as_ref()),
+            Dialect::Compatible => {
+                compatible_capabilities(self.capabilities_override.as_ref(), self.cache_hints)
+            }
         }
     }
 

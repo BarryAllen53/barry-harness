@@ -43,7 +43,7 @@ fn the_chat_route_reports_tools_only_for_a_known_tool_capable_model() {
 }
 
 #[test]
-fn a_cache_key_is_sent_to_openai_but_not_to_compatible_endpoints() {
+fn a_cache_key_is_sent_to_native_and_opted_in_compatible_endpoints() {
     let mut config = OpenAiConfig::api_key("test-key");
     config.protocol = OpenAiProtocol::Chat;
     config.base_url = "http://127.0.0.1:1/v1".to_owned();
@@ -55,7 +55,11 @@ fn a_cache_key_is_sent_to_openai_but_not_to_compatible_endpoints() {
     assert_eq!(body["prompt_cache_key"], "bh:abc");
     let compatible: Value =
         serde_json::from_slice(&provider().encode(&cache_request).unwrap()).unwrap();
-    assert!(compatible.get("prompt_cache_key").is_none());
+    assert_eq!(compatible["prompt_cache_key"], "bh:abc");
+    cache_request.cache.key = None;
+    let without: Value =
+        serde_json::from_slice(&provider().encode(&cache_request).unwrap()).unwrap();
+    assert!(without.get("prompt_cache_key").is_none());
 }
 
 #[test]

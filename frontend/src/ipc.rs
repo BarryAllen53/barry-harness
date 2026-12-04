@@ -599,6 +599,7 @@ impl Default for WebSearchSettings {
 pub struct CacheSettings {
     pub enabled: bool,
     pub long_ttl: bool,
+    pub compatible: bool,
 }
 
 impl Default for CacheSettings {
@@ -606,6 +607,7 @@ impl Default for CacheSettings {
         Self {
             enabled: true,
             long_ttl: true,
+            compatible: false,
         }
     }
 }

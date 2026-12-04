@@ -1670,6 +1670,21 @@ pub fn SettingsView(
                     <p class="settings-note">
                         "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
                     </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.compatible
+                            prop:disabled=move || !draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.compatible = value);
+                            }
+                        />
+                        <span>"Send cache hints to compatible endpoints"</span>
+                    </label>
+                    <p class="settings-note">
+                        "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
+                    </p>
                 </fieldset>
                 <fieldset class="settings-group">
                     <legend>"Web search"</legend>

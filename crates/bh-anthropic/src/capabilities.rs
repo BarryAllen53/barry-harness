@@ -64,9 +64,20 @@ fn known_context_window(model: &str) -> Option<u64> {
 
 pub(crate) fn compatible_capabilities(
     configured: Option<&ProviderCapabilities>,
+    cache_hints: bool,
 ) -> ProviderCapabilities {
     let mut capabilities = configured.cloned().unwrap_or_else(compatible_default);
-    capabilities.cache = without_cache();
+    capabilities.cache = if cache_hints {
+        CacheCapabilities {
+            mode: CacheMode::ExplicitBreakpoints,
+            max_breakpoints: 4,
+            min_prefix_tokens: 1_024,
+            ttls: vec![CacheTtl::FiveMinutes],
+            lookback_blocks: 20,
+        }
+    } else {
+        without_cache()
+    };
     capabilities.tools = true;
     capabilities
 }
@@ -147,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_compatible_anthropic_endpoint_reports_tools() {
-        assert!(compatible_capabilities(None).tools);
+        assert!(compatible_capabilities(None, false).tools);
     }
 
     #[test]
@@ -176,6 +187,7 @@ mod tests {
     #[test]
     fn an_unknown_model_or_endpoint_has_no_invented_context_window() {
         assert_eq!(capabilities_for("claude-next").context_window, None);
-        assert_eq!(compatible_capabilities(None).context_window, None);
+        assert_eq!(compatible_capabilities(None, false).context_window, None);
+        assert_eq!(compatible_capabilities(None, true).cache.max_breakpoints, 4);
     }
 }

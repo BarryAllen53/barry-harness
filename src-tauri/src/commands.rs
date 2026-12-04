@@ -607,7 +607,10 @@ pub async fn send_prompt(
             ..bh_provider::CachePlan::default()
         }
     };
-    if cache_enabled && capabilities.cache.mode == bh_provider::CacheMode::AutomaticPrefixWithKey {
+    if cache_enabled
+        && capabilities.cache.mode == bh_provider::CacheMode::AutomaticPrefixWithKey
+        && (settings.cache.compatible || provider.kind() != bh_types::ProviderKind::Compatible)
+    {
         cache.key = Some(bh_provider::cache_key(&session));
     }
     let delegation_settings = settings.clone();

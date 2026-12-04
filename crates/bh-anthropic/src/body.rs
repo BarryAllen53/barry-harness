@@ -172,9 +172,10 @@ pub(crate) fn encode(
     dialect: Dialect,
 ) -> Result<Vec<u8>, ProviderError> {
     let reasoning = reasoning_config(request, capabilities, dialect)?;
-    let markers = match dialect {
-        Dialect::Official => markers(&request.cache, request, capabilities)?,
-        Dialect::Compatible => Markers::default(),
+    let markers = if capabilities.cache.max_breakpoints > 0 {
+        markers(&request.cache, request, capabilities)?
+    } else {
+        Markers::default()
     };
     let tool_count = request.tools.len();
     let tools = request
@@ -485,10 +486,15 @@ fn wire_tool_result(
 mod tests {
     use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
 
-    use super::{reasoning_config, wire_tool_result};
-    use crate::{Dialect, capabilities::official_capabilities};
-    use bh_provider::{CachePlan, ProviderRequest, ReasoningConfig, ReasoningDisplay};
-    use bh_types::{Effort, SystemPrompt};
+    use super::{markers, reasoning_config, wire_tool_result};
+    use crate::{
+        Dialect, capabilities::compatible_capabilities, capabilities::official_capabilities,
+    };
+    use bh_provider::{
+        Breakpoint, BreakpointAt, CachePlan, CacheTtl, ProviderRequest, ReasoningConfig,
+        ReasoningDisplay,
+    };
+    use bh_types::{Effort, Stability, SystemPrompt, SystemSegment};
 
     fn request(effort: Effort) -> ProviderRequest {
         ProviderRequest {
@@ -519,6 +525,27 @@ mod tests {
         assert!(
             reasoning_config(&request(Effort::Minimal), &capabilities, Dialect::Official).is_err()
         );
+    }
+
+    #[test]
+    fn compatible_cache_hints_add_markers_only_when_enabled() {
+        let mut request = request(Effort::None);
+        request.system.segments.push(SystemSegment {
+            text: "stable system text".repeat(400),
+            stability: Stability::Static,
+        });
+        request.cache = CachePlan {
+            breakpoints: vec![Breakpoint {
+                at: BreakpointAt::SystemSegment(0),
+                ttl: CacheTtl::FiveMinutes,
+            }],
+            ..CachePlan::default()
+        };
+        let enabled = compatible_capabilities(None, true);
+        let enabled_markers = markers(&request.cache, &request, &enabled).unwrap();
+        assert!(enabled_markers.system(0).is_some());
+        let disabled = compatible_capabilities(None, false);
+        assert!(markers(&request.cache, &request, &disabled).is_err());
     }
 
     #[test]

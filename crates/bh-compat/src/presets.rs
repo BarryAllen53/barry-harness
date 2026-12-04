@@ -384,7 +384,7 @@ mod tests {
         );
         assert_eq!(go.session_header.as_deref(), Some("x-opencode-session"));
         assert_ne!(go.credential_key, find("opencode").unwrap().credential_key);
-        crate::build(&go, Some("sk-go"), Some("conversation-1"))
+        crate::build(&go, Some("sk-go"), Some("conversation-1"), false)
             .expect("the routed go provider starts");
     }
 

@@ -20,21 +20,23 @@ pub fn build(
     spec: &ProviderSpec,
     key: Option<&str>,
     session: Option<&str>,
+    cache_hints: bool,
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     spec.validate()
         .map_err(|error| ProviderError::InvalidRequest {
             reason: error.to_string(),
         })?;
     if !spec.routes.is_empty() {
-        return routed(spec, key, session);
+        return routed(spec, key, session, cache_hints);
     }
-    single(spec, key, session)
+    single(spec, key, session, cache_hints)
 }
 
 fn routed(
     spec: &ProviderSpec,
     key: Option<&str>,
     session: Option<&str>,
+    cache_hints: bool,
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     let mut routes = Vec::with_capacity(spec.routes.len());
     for route in &spec.routes {
@@ -49,9 +51,12 @@ fn routed(
             routes: Vec::new(),
             ..spec.clone()
         };
-        routes.push((route.api.clone(), single(&variant, key, session)?));
+        routes.push((
+            route.api.clone(),
+            single(&variant, key, session, cache_hints)?,
+        ));
     }
-    let fallback = single(spec, key, session)?;
+    let fallback = single(spec, key, session, cache_hints)?;
     Ok(Arc::new(crate::route::Routed::new(
         spec.id.clone(),
         routes,
@@ -63,6 +68,7 @@ fn single(
     spec: &ProviderSpec,
     key: Option<&str>,
     session: Option<&str>,
+    cache_hints: bool,
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     let origin = canonical_origin(&spec.base_url);
     let capabilities = spec_capabilities(spec);
@@ -108,6 +114,7 @@ fn single(
                 auth,
                 extra_headers: extra_headers.clone(),
                 send_version: spec.send_version,
+                cache_hints,
                 capabilities_override: capabilities,
             };
             let api_key = ApiKey::new(key.to_owned())?;
@@ -218,7 +225,7 @@ mod tests {
         spec: &ProviderSpec,
         key: Option<&str>,
     ) -> Result<std::sync::Arc<dyn bh_provider::Provider>, bh_provider::ProviderError> {
-        build(spec, key, None)
+        build(spec, key, None, false)
     }
 
     fn spec(protocol: Protocol, auth: AuthStyle, base_url: &str) -> ProviderSpec {

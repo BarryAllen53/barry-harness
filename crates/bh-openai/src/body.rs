@@ -57,9 +57,7 @@ pub(crate) fn encode(
         body["reasoning"] = json!({ "effort": effort });
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
-    if kind == ProviderKind::OpenAi
-        && let Some(key) = &request.cache.key
-    {
+    if let Some(key) = &request.cache.key {
         body["prompt_cache_key"] = Value::String(key.clone());
     }
     to_bytes(&body)

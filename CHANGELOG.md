@@ -39,6 +39,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Trimming older tool output from the context now also clears the read-cache ranges for that conversation, so a later `read_file` returns the file again instead of saying the earlier output is still current when it was removed.
 - `project_check` now handles Gradle and Android projects through the project wrapper: `test` runs `gradlew test` and `lint` runs `gradlew lint`. Formatter and unused-dependency checks report that no Gradle task is configured.
 - The OpenAI tool-result image note now says the picture is attached in the next user message, so the model does not treat it as an unreadable placeholder.
+- Settings > Prompt cache has a "Send cache hints to compatible endpoints" switch, off by default. When on, Anthropic-compatible gateways receive cache breakpoints and OpenAI-compatible gateways receive the stable prompt cache key. Endpoints that reject unknown fields return a 400, so the switch stays off unless the gateway is known to forward cache hints.
 
 ### Changed
 

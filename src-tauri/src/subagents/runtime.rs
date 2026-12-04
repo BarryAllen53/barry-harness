@@ -482,9 +482,9 @@ impl Runtime {
                 cache: CachePlan {
                     enabled: settings.cache.enabled,
                     long_ttl: settings.cache.long_ttl,
-                    key: settings
-                        .cache
-                        .enabled
+                    key: (settings.cache.enabled
+                        && (settings.cache.compatible
+                            || resolved.provider.kind() != bh_types::ProviderKind::Compatible))
                         .then(|| bh_provider::cache_key(&context.id)),
                     ..CachePlan::default()
                 },

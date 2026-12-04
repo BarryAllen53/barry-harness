@@ -373,7 +373,13 @@ fn compatible(
         .get_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
     let key = provider_key(&spec, stored.as_ref())?;
-    bh_compat::build(&spec, key.as_deref(), Some(conversation)).map_err(provider_envelope)
+    bh_compat::build(
+        &spec,
+        key.as_deref(),
+        Some(conversation),
+        settings.cache.compatible,
+    )
+    .map_err(provider_envelope)
 }
 
 fn provider_key(
