@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(windows))]
 use bh_types::ErrorCode;
 
 use crate::guard::ToolError;
@@ -14,21 +15,22 @@ pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<String>), ToolError> {
     if !enabled() {
         return Ok((program, args));
     }
     #[cfg(windows)]
     {
-        let helper = if crate::which("gsudo") {
+        let helper = if crate::which("gsudo") && helper_works("gsudo") {
             "gsudo"
-        } else if crate::which("sudo") {
+        } else if crate::which("sudo") && helper_works("sudo") {
             "sudo"
         } else {
-            return Err(ToolError::new(
-                ErrorCode::ToolFailed,
-                "administrator mode needs gsudo or sudo.exe; install gsudo or enable Sudo in Windows Settings and try again",
-            ));
+            // Administrator mode is on but no elevation helper works (Windows
+            // sudo is often present but disabled). Run unelevated rather than
+            // failing every command with a confusing sudo message.
+            return Ok((program, args));
         };
         let mut wrapped = Vec::with_capacity(args.len() + 1);
         wrapped.push(program);
@@ -49,6 +51,22 @@ pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<St
         wrapped.extend(args);
         Ok(("sudo".to_owned(), wrapped))
     }
+}
+
+#[cfg(windows)]
+fn helper_works(helper: &str) -> bool {
+    std::process::Command::new(helper)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .to_lowercase();
+            output.status.success() && !text.contains("disabled")
+        })
 }
 
 #[cfg(test)]

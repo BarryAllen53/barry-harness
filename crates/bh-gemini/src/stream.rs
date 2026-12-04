@@ -388,10 +388,11 @@ fn signature_of(part: &Value) -> Option<&str> {
 
 fn usage_of(usage: &Value) -> Usage {
     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let cached = number("cachedContentTokenCount");
     Usage {
-        input_tokens: number("promptTokenCount"),
+        input_tokens: number("promptTokenCount").saturating_sub(cached),
         output_tokens: number("candidatesTokenCount"),
-        cache_read_tokens: number("cachedContentTokenCount"),
+        cache_read_tokens: cached,
         cache_write_5m_tokens: 0,
         cache_write_1h_tokens: 0,
         reasoning_tokens: number("thoughtsTokenCount"),
@@ -407,6 +408,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn cached_tokens_are_not_counted_twice_in_the_input() {
+        let usage = usage_of(&json!({
+            "promptTokenCount": 100,
+            "cachedContentTokenCount": 60,
+            "candidatesTokenCount": 5,
+        }));
+        assert_eq!(usage.input_tokens, 40);
+        assert_eq!(usage.cache_read_tokens, 60);
+        assert_eq!(usage.total_input(), 100);
+    }
 
     fn sse(data: &Value) -> String {
         format!("data: {data}\n\n")

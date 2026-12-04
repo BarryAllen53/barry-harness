@@ -146,6 +146,15 @@ impl Extensions {
             .iter()
             .map(InstructionFile::segment)
             .collect();
+        if cfg!(windows) {
+            segments.push(SystemSegment {
+                text: format!(
+                    "The computer-use skill is built in and already read for you. Follow it for every desktop, window, browser or screenshot task.\n\n{}",
+                    skills::computer_use_body()
+                ),
+                stability: Stability::Static,
+            });
+        }
         if !workspace.skills.is_empty() {
             segments.push(SystemSegment {
                 text: skills::index(&workspace.skills),
@@ -175,6 +184,9 @@ impl Extensions {
 
     pub fn read_skill(&self, project: Option<&Path>, name: &str) -> Result<String, String> {
         let workspace = self.discover(project);
+        if name == skills::COMPUTER_USE {
+            return Ok(skills::computer_use_body().to_owned());
+        }
         let Some(skill) = workspace.skill(name) else {
             let names = workspace.skill_names();
             return Err(if names.is_empty() {
@@ -365,12 +377,14 @@ mod tests {
         .unwrap();
         let extensions = Extensions::new(directory.join("config"));
         let segments = extensions.system_segments(Some(&directory));
-        assert!(
-            segments
-                .iter()
-                .all(|segment| segment.stability == Stability::Project)
-        );
-        assert!(segments.iter().any(|segment| segment.text.contains("demo")));
+        assert!(segments.iter().any(|segment| {
+            segment.stability == Stability::Project && segment.text.contains("demo")
+        }));
+        if cfg!(windows) {
+            assert!(segments.iter().any(|segment| {
+                segment.stability == Stability::Static && segment.text.contains("computer-use")
+            }));
+        }
         std::fs::remove_dir_all(directory).ok();
     }
 }

@@ -35,6 +35,19 @@ fn encoded(request: &bh_provider::ProviderRequest) -> Value {
     serde_json::from_slice(&provider().encode(request).unwrap()).unwrap()
 }
 
+#[test]
+fn the_responses_body_carries_the_cache_key() {
+    let mut cache_request = request(vec![message(
+        Role::User,
+        vec![ContentBlock::Text(TextBlock {
+            text: "hi".to_owned(),
+        })],
+    )]);
+    cache_request.cache.key = Some("bh:abc".to_owned());
+    let body = encoded(&cache_request);
+    assert_eq!(body["prompt_cache_key"], "bh:abc");
+}
+
 fn decoder() -> ResponsesDecoder {
     ResponsesDecoder::new("model", ProviderKind::OpenAi, Some(ENDPOINT))
 }

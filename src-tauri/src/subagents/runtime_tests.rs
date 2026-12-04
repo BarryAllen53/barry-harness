@@ -216,6 +216,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
         settings,
         resolve,
         learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let mut context = RunContext::root("root-run".to_owned());
     context.delegates = Some(runtime);
@@ -299,6 +300,7 @@ async fn a_started_event_with_the_bounded_task_precedes_the_first_child_frame() 
         settings: Settings::default(),
         resolve,
         learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let mut context = RunContext::root("root-run".to_owned());
     context.delegates = Some(Arc::clone(&runtime));
@@ -460,6 +462,7 @@ async fn disabled_delegation_never_resolves_a_provider_even_when_called_directly
         settings,
         resolve: Arc::new(|_, _| panic!("disabled delegation resolved a provider")),
         learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let mut context = RunContext::root("root-run".to_owned());
     context.delegates = Some(runtime);
@@ -545,6 +548,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
         settings,
         resolve,
         learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     let mut context = RunContext::root("root-run".to_owned());
     context.delegates = Some(runtime);

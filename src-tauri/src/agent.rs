@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
 use bh_types::{
@@ -632,15 +632,19 @@ pub(crate) async fn summarize(
             text: crate::context_compaction::SUMMARY_INSTRUCTIONS.to_owned(),
         }],
     };
-    summary_request.messages = vec![Message {
+    summary_request.messages = request.messages.clone();
+    summary_request.messages.push(Message {
         role: Role::User,
         origin: None,
         blocks: vec![ContentBlock::Text(TextBlock {
-            text: plan.prefix.clone(),
+            text: "Produce the handoff for the conversation above now. Use only the facts above, preserve exact paths and decisions, and write the requested headings.".to_owned(),
         })],
-    }];
+    });
     summary_request.tools.clear();
-    summary_request.cache = bh_provider::CachePlan::default();
+    summary_request.cache = bh_provider::CachePlan {
+        key: request.cache.key.clone(),
+        ..bh_provider::CachePlan::default()
+    };
     summary_request.max_output_tokens =
         summary_request
             .max_output_tokens
@@ -695,16 +699,22 @@ fn refresh_cache_plan(
     request: &mut ProviderRequest,
     capabilities: &bh_provider::CacheCapabilities,
 ) {
-    if capabilities.mode == bh_provider::CacheMode::ExplicitBreakpoints
+    let key = request.cache.key.clone();
+    let enabled = request.cache.enabled;
+    if enabled
+        && capabilities.mode == bh_provider::CacheMode::ExplicitBreakpoints
         && capabilities.max_breakpoints > 0
     {
-        request.cache = bh_anthropic::plan_cache(
+        request.cache = bh_anthropic::plan_cache_with(
             &request.tools,
             &request.system,
             &request.messages,
             capabilities,
+            request.cache.long_ttl,
         );
     }
+    request.cache.key = key;
+    request.cache.enabled = enabled;
 }
 
 fn is_blank(blocks: &[ContentBlock]) -> bool {
@@ -788,11 +798,57 @@ async fn execute_call(
     if let Some(kind) = extension_kind(agent, &call.name).await {
         return extension_call(agent, kind, index, call, sink).await;
     }
+    if call.name == "get_context_remaining" {
+        let limit = agent
+            .run
+            .and_then(crate::run_context::RunContext::context_limit)
+            .map_or_else(|| "unknown".to_owned(), |tokens| tokens.to_string());
+        let used = agent
+            .run
+            .map(crate::run_context::RunContext::usages)
+            .and_then(|usages| usages.last().and_then(|usage| usage.usage))
+            .map_or_else(
+                || "unknown".to_owned(),
+                |usage| usage.total_input().to_string(),
+            );
+        let remaining = match (
+            agent
+                .run
+                .and_then(crate::run_context::RunContext::context_limit),
+            agent
+                .run
+                .map(crate::run_context::RunContext::usages)
+                .and_then(|usages| usages.last().and_then(|usage| usage.usage))
+                .map(|usage| usage.total_input()),
+        ) {
+            (Some(limit), Some(used)) => u64::from(limit).saturating_sub(used).to_string(),
+            _ => "unknown".to_owned(),
+        };
+        return CallOutcome::Result(result(
+            call,
+            &format!(
+                "context window: {limit} tokens; latest input: {used} tokens; remaining: {remaining} tokens"
+            ),
+            false,
+        ));
+    }
     if call.name == "question" {
         return question_call(agent, index, call, sink).await;
     }
     if call.name == "plan_ready" {
         return plan_call(agent, index, call, sink).await;
+    }
+    if call.name == "enter_plan_mode" {
+        return mode_call(agent, index, call, sink);
+    }
+    if call.name == "request_permissions" {
+        return permissions_call(agent, index, call, sink).await;
+    }
+    if call.name == "plugin_list" || call.name == "plugin_install" {
+        return plugin_call(agent, index, call, sink).await;
+    }
+    if call.name == "generate_image" {
+        return image_call(agent, index, call, sink).await;
     }
     if call.name == "list_mcp_resources" || call.name == "read_mcp_resource" {
         return resources_call(agent, index, call, sink).await;
@@ -1174,7 +1230,11 @@ pub(crate) async fn decide(
     if bh_tools::is_read_only(&call.name)
         || matches!(
             call.name.as_str(),
-            "list_mcp_resources" | "read_mcp_resource"
+            "list_mcp_resources"
+                | "read_mcp_resource"
+                | "memory_write"
+                | "tracker_write"
+                | "tracker_update"
         )
         || agent
             .extensions
@@ -1908,8 +1968,63 @@ pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
     }
     let mut tools = bh_tools::builtins();
     tools.push(crate::messaging::spec());
+    tools.push(mode_spec());
+    tools.push(permissions_spec());
+    tools.push(plugin_list_spec());
+    tools.push(plugin_install_spec());
+    tools.push(image_spec());
     tools.extend(bh_tools::resources());
     tools
+}
+
+fn spec(name: &str, description: &str, schema: &str) -> ToolSpec {
+    ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: serde_json::value::RawValue::from_string(schema.to_owned())
+            .expect("the tool schema is valid JSON"),
+        origin: bh_types::ToolOrigin::Builtin,
+    }
+}
+
+fn mode_spec() -> ToolSpec {
+    spec(
+        "enter_plan_mode",
+        "Switch the conversation to plan mode before doing a risky or wide change. Plan mode keeps the next turns read-only and asks you for a written plan through plan_ready, which the user approves or rejects. The switch applies from the next turn, so after calling it do not edit files or run changing commands in this turn; read, investigate and present the plan. Plan mode is turned off again when the user approves the plan or toggles Plan off.",
+        r#"{"type":"object","properties":{"reason":{"type":"string","description":"One sentence on why planning is needed."}},"additionalProperties":false}"#,
+    )
+}
+
+fn permissions_spec() -> ToolSpec {
+    spec(
+        "request_permissions",
+        "Ask the user to allow a set of tools for the rest of this conversation, so later calls do not stop at every approval card. Name the exact tools you need and say why. The user sees an approval card and can allow or deny. Use it before a long loop of edits or commands, not for one simple call that can already ask on its own.",
+        r#"{"type":"object","properties":{"tools":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"},"description":"Tool names such as write_file, edit_file or run_shell."},"reason":{"type":"string","description":"Why these tools are needed."}},"required":["tools"],"additionalProperties":false}"#,
+    )
+}
+
+fn image_spec() -> ToolSpec {
+    spec(
+        "generate_image",
+        "Generate a new picture from a text prompt with the configured OpenAI or Gemini image model and save it inside the project. The user sees an approval card first because generation costs money. Give a detailed prompt; set path to choose the file, otherwise the image goes to .barry/images. This creates a new image; it does not edit an existing one.",
+        r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Detailed description of the picture."},"size":{"type":"string","description":"Image size such as 1024x1024, 1536x1024 or 1024x1536. Defaults to 1024x1024."},"model":{"type":"string","description":"Image model. Defaults to gpt-image-1 on OpenAI and gemini-2.5-flash-image on Gemini."},"path":{"type":"string","description":"Output path relative to the project root. Defaults to .barry/images/image-<time>.png."}},"required":["prompt"],"additionalProperties":false}"#,
+    )
+}
+
+fn plugin_list_spec() -> ToolSpec {
+    spec(
+        "plugin_list",
+        "List installed plugins with their version, source and any manifest problem. Plugins can add skills, instructions and MCP servers. Use it before installing or when the user asks what is installed.",
+        r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+    )
+}
+
+fn plugin_install_spec() -> ToolSpec {
+    spec(
+        "plugin_install",
+        "Install a plugin from a git URL or a local folder into the global Barry plugins folder or the project's .barry/plugins folder. The folder must contain plugin.json, and the name must be lowercase letters, digits or dashes. Remote installs use git clone --depth 1. The plugin becomes available after the extension list is refreshed.",
+        r#"{"type":"object","properties":{"url":{"type":"string","description":"Git URL to clone. Give either url or path."},"path":{"type":"string","description":"Local folder to copy, relative to the project root."},"name":{"type":"string","description":"Folder name. Derived from the URL or folder when omitted."},"scope":{"type":"string","enum":["global","project"],"description":"Install globally or into the current project. Defaults to global."}},"additionalProperties":false}"#,
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2271,6 +2386,372 @@ async fn plan_call(
             false,
         ))
     }
+}
+
+fn mode_call(
+    _agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let reason = args
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let preview = ToolPreview {
+        title: "Turn on plan mode".to_owned(),
+        note: (!reason.is_empty()).then(|| excerpt(&reason, 400)),
+        ..ToolPreview::default()
+    };
+    let _ = emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    );
+    let text = if reason.is_empty() {
+        "Plan mode is on from the next turn. Investigate and read only, then call plan_ready with the full plan; the user approves or rejects it.".to_owned()
+    } else {
+        format!(
+            "Plan mode is on from the next turn ({reason}). Investigate and read only, then call plan_ready with the full plan; the user approves or rejects it."
+        )
+    };
+    let _ = emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: true,
+            preview: ToolPreview {
+                title: "Plan mode requested".to_owned(),
+                note: Some(text.clone()),
+                ..ToolPreview::default()
+            },
+        },
+    );
+    CallOutcome::Result(result(call, &text, false))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn permissions_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let mut tools: Vec<String> = args
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
+    tools.sort();
+    tools.dedup();
+    tools.truncate(12);
+    if tools.is_empty() {
+        return CallOutcome::Result(result(
+            call,
+            "tools must name at least one tool, for example write_file or run_shell",
+            true,
+        ));
+    }
+    let reason = args
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let preview = ToolPreview {
+        title: format!("Allow tools for this conversation: {}", tools.join(", ")),
+        note: (!reason.is_empty()).then(|| excerpt(&reason, 600)),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if matches!(decision, ToolDecision::Deny) {
+        return CallOutcome::Result(result(
+            call,
+            "The operator did not allow these tools. Ask before each changing call instead.",
+            true,
+        ));
+    }
+    for name in &tools {
+        agent.approvals.allow(agent.allowance_scope(), name);
+    }
+    CallOutcome::Result(result(
+        call,
+        &format!(
+            "The operator allowed {} for this conversation. Later calls of these tools will not stop for approval unless a tool rule refuses them.",
+            tools.join(", ")
+        ),
+        false,
+    ))
+}
+
+async fn image_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let prompt = args
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let preview = ToolPreview {
+        title: "Generate an image".to_owned(),
+        note: (!prompt.is_empty()).then(|| excerpt(&prompt, 600)),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    if prompt.is_empty() {
+        return CallOutcome::Result(result(call, "prompt must describe the image", true));
+    }
+    let Some(root) = agent.project else {
+        return CallOutcome::Result(result(
+            call,
+            "open a project before generating an image so the file has a home",
+            true,
+        ));
+    };
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if matches!(decision, ToolDecision::Deny) {
+        return CallOutcome::Result(result(
+            call,
+            "the operator denied the image generation",
+            true,
+        ));
+    }
+    match crate::images::generate(agent.session, root, &args).await {
+        Ok(text) => CallOutcome::Result(result(call, &text, false)),
+        Err(message) => CallOutcome::Result(result(call, &message, true)),
+    }
+}
+
+async fn plugin_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let preview = ToolPreview {
+        title: if call.name == "plugin_list" {
+            "List plugins".to_owned()
+        } else {
+            "Install a plugin".to_owned()
+        },
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(extensions) = agent.extensions else {
+        return CallOutcome::Result(result(call, "the extension list is unavailable", true));
+    };
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let outcome = if call.name == "plugin_list" {
+        let workspace = extensions.discover(agent.project);
+        let mut out = String::new();
+        for plugin in &workspace.plugins {
+            let version = if plugin.version.is_empty() {
+                "-".to_owned()
+            } else {
+                plugin.version.clone()
+            };
+            let source = match plugin.source {
+                bh_ext::plugins::Source::Global => "global",
+                bh_ext::plugins::Source::Project => "project",
+                bh_ext::plugins::Source::Builtin => "builtin",
+            };
+            let _ = writeln!(
+                out,
+                "{} {} [{}] {}",
+                plugin.name, version, source, plugin.description
+            );
+            if let Some(problem) = &plugin.problem {
+                let _ = writeln!(out, "    problem: {problem}");
+            }
+        }
+        if out.is_empty() {
+            out.push_str("no plugins are installed");
+        }
+        Ok(out)
+    } else {
+        let Some(decision) = decide(agent, call, &preview, sink).await else {
+            return CallOutcome::Stopped;
+        };
+        if matches!(decision, ToolDecision::Deny) {
+            return CallOutcome::Result(result(
+                call,
+                "the operator denied the plugin install",
+                true,
+            ));
+        }
+        install_plugin(extensions, agent.project, &args).await
+    };
+    match outcome {
+        Ok(text) => CallOutcome::Result(result(call, &text, false)),
+        Err(message) => CallOutcome::Result(result(call, &message, true)),
+    }
+}
+
+async fn install_plugin(
+    extensions: &bh_ext::Extensions,
+    project: Option<&Path>,
+    args: &serde_json::Value,
+) -> Result<String, String> {
+    let url = args
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    let local = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    if url.is_some() == local.is_some() {
+        return Err("give either url or path, not both and not neither".to_owned());
+    }
+    let scope = args
+        .get("scope")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("global");
+    let root = match scope {
+        "project" => project
+            .ok_or("open a project before installing a project plugin")?
+            .join(".barry")
+            .join("plugins"),
+        _ => extensions.global().join("plugins"),
+    };
+    let name = args
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| url.or(local).and_then(plugin_name))
+        .ok_or("the plugin name could not be derived; pass name")?;
+    if !name.chars().all(|character| {
+        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+    }) {
+        return Err("the plugin name must be lowercase letters, digits or dashes".to_owned());
+    }
+    let target = root.join(&name);
+    if target.exists() {
+        return Err(format!("{} already exists", target.display()));
+    }
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("{} cannot be created: {error}", root.display()))?;
+    if let Some(url) = url {
+        let destination = target.clone();
+        let url = url.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let status = std::process::Command::new("git")
+                .args(["clone", "--depth", "1", &url])
+                .arg(&destination)
+                .status()
+                .map_err(|error| format!("git could not start: {error}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("git clone failed with {status}"))
+            }
+        })
+        .await
+        .map_err(|error| format!("the installer stopped: {error}"))??;
+    } else if let Some(local) = local {
+        let source = Path::new(local);
+        if !source.is_dir() {
+            return Err(format!("{local} is not a folder"));
+        }
+        copy_folder(source, &target)?;
+    }
+    if !target.join("plugin.json").is_file() {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err("the folder has no plugin.json, so it was not installed".to_owned());
+    }
+    Ok(format!(
+        "installed {} in {}. Open Settings > Extensions or sync servers to pick it up.",
+        name,
+        target.display()
+    ))
+}
+
+fn plugin_name(value: &str) -> Option<String> {
+    let trimmed = value.trim_end_matches(['/', '\\']);
+    let name = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(".git");
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+fn copy_folder(source: &Path, target: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(target)
+        .map_err(|error| format!("{} cannot be created: {error}", target.display()))?;
+    for entry in std::fs::read_dir(source)
+        .map_err(|error| format!("{} cannot be read: {error}", source.display()))?
+    {
+        let entry = entry.map_err(|error| format!("a folder entry cannot be read: {error}"))?;
+        let destination = target.join(entry.file_name());
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            copy_folder(&entry.path(), &destination)?;
+        } else {
+            std::fs::copy(entry.path(), &destination)
+                .map_err(|error| format!("{} cannot be copied: {error}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn todo_call(
@@ -2731,6 +3212,8 @@ mod tests {
             lookback_blocks: 20,
         };
         let mut request = request();
+        request.cache.key = Some("bh:test".to_owned());
+        request.cache.long_ttl = false;
         for role in [Role::User, Role::Assistant, Role::User] {
             request.messages.push(Message {
                 role,
@@ -2766,6 +3249,9 @@ mod tests {
                 message: 4,
                 block: 0
             }));
+        assert_eq!(request.cache.key.as_deref(), Some("bh:test"));
+        assert!(!request.cache.long_ttl);
+        assert!(request.cache.enabled);
     }
 
     fn scratch() -> std::path::PathBuf {
@@ -4480,6 +4966,7 @@ mod tests {
             settings: bh_config::Settings::default(),
             resolve,
             learning: None,
+            children: std::sync::Mutex::new(std::collections::HashMap::new()),
         }));
         let tasks = Arc::new(crate::tasks::Registry::default());
         let provider = Scripted {

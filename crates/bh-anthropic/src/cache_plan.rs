@@ -9,8 +9,18 @@ pub fn plan_cache(
     messages: &[Message],
     capabilities: &CacheCapabilities,
 ) -> CachePlan {
+    plan_cache_with(tools, system, messages, capabilities, true)
+}
+
+pub fn plan_cache_with(
+    tools: &[ToolSpec],
+    system: &SystemPrompt,
+    messages: &[Message],
+    capabilities: &CacheCapabilities,
+    long_ttl: bool,
+) -> CachePlan {
     let minimum = u64::from(capabilities.min_prefix_tokens);
-    let stable_ttl = if capabilities.ttls.contains(&CacheTtl::OneHour) {
+    let stable_ttl = if long_ttl && capabilities.ttls.contains(&CacheTtl::OneHour) {
         CacheTtl::OneHour
     } else {
         CacheTtl::FiveMinutes
@@ -76,7 +86,12 @@ pub fn plan_cache(
         });
     }
     breakpoints.truncate(usize::from(capabilities.max_breakpoints));
-    CachePlan { breakpoints }
+    CachePlan {
+        breakpoints,
+        key: None,
+        enabled: true,
+        long_ttl,
+    }
 }
 
 fn previous_request_tail(messages: &[Message]) -> Option<usize> {

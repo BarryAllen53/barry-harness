@@ -17,6 +17,47 @@ const MAX_BYTES: usize = 3_500_000;
 const MAX_TITLES: usize = 8;
 const KEEP_TEMP: Duration = Duration::from_hours(1);
 
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub screen_x: i32,
+    pub screen_y: i32,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+}
+
+type ScreenOrigin = (i32, i32, u32, u32);
+
+impl Frame {
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn to_screen(self, x: f64, y: f64) -> (i32, i32) {
+        let scale_x = f64::from(self.screen_width) / f64::from(self.image_width.max(1));
+        let scale_y = f64::from(self.screen_height) / f64::from(self.image_height.max(1));
+        (
+            self.screen_x + (x * scale_x).round() as i32,
+            self.screen_y + (y * scale_y).round() as i32,
+        )
+    }
+
+    pub fn covers(self, x: f64, y: f64) -> bool {
+        x >= 0.0 && y >= 0.0 && x < f64::from(self.image_width) && y < f64::from(self.image_height)
+    }
+}
+
+fn last_frame() -> &'static Mutex<Option<Frame>> {
+    static LAST: OnceLock<Mutex<Option<Frame>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(None))
+}
+
+pub fn last_capture() -> Option<Frame> {
+    *last_frame().lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn remember_frame(frame: Frame) {
+    *last_frame().lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+}
+
 type Shots = Mutex<HashMap<String, Vec<PathBuf>>>;
 
 fn shots() -> &'static Shots {
@@ -103,7 +144,7 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
         .get("target")
         .and_then(Value::as_str)
         .unwrap_or("screen");
-    let (image, label) = match target {
+    let (image, label, origin) = match target {
         "window" => window_capture(args)?,
         "screen" => screen_capture(args)?,
         other => {
@@ -138,11 +179,28 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     };
     let (media_type, bytes) = encode(&image)?;
     let (sent_width, sent_height) = (image.width(), image.height());
+    let mut mapping = String::new();
+    if let Some((x, y, screen_width, screen_height)) = origin {
+        let frame = Frame {
+            screen_x: x,
+            screen_y: y,
+            screen_width,
+            screen_height,
+            image_width: sent_width,
+            image_height: sent_height,
+        };
+        remember_frame(frame);
+        let scale_x = f64::from(screen_width) / f64::from(sent_width.max(1));
+        let scale_y = f64::from(screen_height) / f64::from(sent_height.max(1));
+        mapping = format!(
+            " computer_click treats x and y as pixels in this sent image and scales them by {scale_x:.4} horizontally and {scale_y:.4} vertically to the screen at {x},{y} ({screen_width}x{screen_height}). Coordinates in the image are never screen pixels; if you already have screen pixels, pass coordinates \"screen\"."
+        );
+    }
     let saved = save_temp(&bytes, &media_type).ok();
     Ok((
         ToolOutcome {
             content: format!(
-                "Captured {label} at {width}x{height} and sent it as {media_type} ({sent_width}x{sent_height}, {} KB). Look at the picture and answer from what it shows.",
+                "Captured {label} at {width}x{height} and sent it as {media_type} ({sent_width}x{sent_height}, {} KB).{mapping} Look at the picture and answer from what it shows.",
                 bytes.len() / 1024
             ),
             is_error: false,
@@ -155,7 +213,7 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     ))
 }
 
-fn screen_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
+fn screen_capture(args: &Value) -> Result<(RgbaImage, String, Option<ScreenOrigin>), ToolError> {
     let monitors = xcap::Monitor::all().map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ToolFailed,
@@ -206,9 +264,12 @@ fn screen_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
                     format!("the screen region could not be captured: {error}"),
                 )
             })?;
+        let origin_x = monitor.x().unwrap_or(0) + i32::try_from(x).unwrap_or(0);
+        let origin_y = monitor.y().unwrap_or(0) + i32::try_from(y).unwrap_or(0);
         return Ok((
             image,
             format!("{label}, region {width}x{height} at {x},{y}"),
+            Some((origin_x, origin_y, width, height)),
         ));
     }
     let image = monitor.capture_image().map_err(|error| {
@@ -217,10 +278,17 @@ fn screen_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
             format!("the screen could not be captured: {error}"),
         )
     })?;
-    Ok((image, label))
+    let (image_width, image_height) = image.dimensions();
+    let origin = (
+        monitor.x().unwrap_or(0),
+        monitor.y().unwrap_or(0),
+        monitor.width().unwrap_or(image_width),
+        monitor.height().unwrap_or(image_height),
+    );
+    Ok((image, label, Some(origin)))
 }
 
-fn window_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
+fn window_capture(args: &Value) -> Result<(RgbaImage, String, Option<ScreenOrigin>), ToolError> {
     let wanted = string_arg(args, "window")?;
     let wanted = wanted.trim().to_lowercase();
     if wanted.is_empty() {
@@ -248,7 +316,7 @@ fn window_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
                     format!("the window \"{title}\" could not be captured: {error}"),
                 )
             })?;
-            return Ok((image, format!("window \"{title}\"")));
+            return Ok((image, format!("window \"{title}\""), None));
         }
         if titles.len() < MAX_TITLES {
             titles.push(title);
@@ -316,6 +384,22 @@ mod tests {
     use image::{DynamicImage, RgbaImage};
 
     use super::{MAX_BYTES, encode};
+
+    #[test]
+    fn screen_scaled_image_pixels_map_back_to_real_pixels() {
+        let frame = super::Frame {
+            screen_x: 0,
+            screen_y: 0,
+            screen_width: 1920,
+            screen_height: 1080,
+            image_width: 1568,
+            image_height: 882,
+        };
+        assert_eq!(frame.to_screen(400.0, 300.0), (490, 367));
+        assert_eq!(frame.to_screen(0.0, 0.0), (0, 0));
+        assert!(frame.covers(1567.0, 881.0));
+        assert!(!frame.covers(1568.0, 0.0));
+    }
 
     #[test]
     fn a_small_picture_stays_png() {

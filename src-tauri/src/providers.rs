@@ -181,6 +181,7 @@ pub struct Granted {
 pub struct Resolved {
     pub provider: Arc<dyn Provider>,
     pub signed_in: Option<(ProviderId, Tokens)>,
+    pub images: Option<crate::images::Api>,
 }
 
 pub async fn resolve(
@@ -192,12 +193,14 @@ pub async fn resolve(
         return Ok(Resolved {
             provider: antigravity().await?,
             signed_in: None,
+            images: None,
         });
     }
     let Some(id) = provider_id(&settings.provider) else {
         return Ok(Resolved {
             provider: compatible(settings, state.store(), &settings.provider, conversation)?,
             signed_in: None,
+            images: compatible_image_api(settings, state.store(), &settings.provider),
         });
     };
     let api_key = stored_api_key(state.store(), id).map_err(auth_envelope)?;
@@ -206,6 +209,7 @@ pub async fn resolve(
         .map_err(auth_envelope)?
         .ok_or_else(|| missing(id))?;
     let provider = build(id, &granted.access)?;
+    let images = image_api(id, &granted.access);
     let signed_in = match granted.access {
         Access::OAuth(tokens) => Some((id, tokens)),
         Access::ApiKey(_) => None,
@@ -213,6 +217,41 @@ pub async fn resolve(
     Ok(Resolved {
         provider,
         signed_in,
+        images,
+    })
+}
+
+fn image_api(id: ProviderId, access: &Access) -> Option<crate::images::Api> {
+    let Access::ApiKey(key) = access else {
+        return None;
+    };
+    match id {
+        ProviderId::OpenAi => Some(crate::images::Api {
+            kind: crate::images::Kind::OpenAi,
+            base_url: "https://api.openai.com/v1".to_owned(),
+            key: Some(key.clone()),
+        }),
+        ProviderId::Gemini => Some(crate::images::Api {
+            kind: crate::images::Kind::Gemini,
+            base_url: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
+            key: Some(key.clone()),
+        }),
+        ProviderId::Anthropic => None,
+    }
+}
+
+fn compatible_image_api(
+    settings: &Settings,
+    store: &CredentialStore,
+    id: &str,
+) -> Option<crate::images::Api> {
+    let spec = spec_for(settings, id)?;
+    let stored = store.get_compat(&spec.credential_key).ok()?;
+    let key = provider_key(&spec, stored.as_ref()).ok()?;
+    Some(crate::images::Api {
+        kind: crate::images::Kind::OpenAi,
+        base_url: spec.base_url.clone(),
+        key,
     })
 }
 

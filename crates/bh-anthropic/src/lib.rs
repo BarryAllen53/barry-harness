@@ -27,7 +27,7 @@ use reqwest::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub use cache_plan::plan_cache;
+pub use cache_plan::{plan_cache, plan_cache_with};
 pub use capabilities::capabilities_for;
 
 use crate::{

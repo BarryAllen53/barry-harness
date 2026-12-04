@@ -86,6 +86,11 @@ pub(crate) fn encode(
         body.insert("tool_choice".to_owned(), json!("auto"));
     }
     apply_reasoning(&mut body, reasoning, request.reasoning.effort);
+    if kind == ProviderKind::OpenAi
+        && let Some(key) = &request.cache.key
+    {
+        body.insert("prompt_cache_key".to_owned(), json!(key));
+    }
     body::to_bytes(&Value::Object(body))
 }
 

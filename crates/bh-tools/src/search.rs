@@ -2,7 +2,7 @@ use std::{fmt::Write as _, time::UNIX_EPOCH};
 
 use bh_types::ErrorCode;
 use globset::{Glob, GlobMatcher};
-use regex::Regex;
+use regex::RegexBuilder;
 use serde_json::Value;
 use walkdir::{DirEntry, WalkDir};
 
@@ -94,8 +94,10 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let pattern = string_arg(args, "pattern")?;
     let matcher = compile(&pattern)?;
     let base = base_of(context, args)?;
+    let limit = limit_arg(args, MAX_GLOB, 2_000);
+    let options = WalkOptions::from_args(args);
     let mut found = Vec::new();
-    for entry in walk(&base) {
+    for entry in walk(&base, options) {
         check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
@@ -118,34 +120,48 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     found.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
     let total = found.len();
     let mut out = String::new();
-    for (_, path) in found.into_iter().take(MAX_GLOB) {
+    for (_, path) in found.into_iter().take(limit) {
         writeln!(out, "{path}").expect("a string write cannot fail");
     }
-    if total > MAX_GLOB {
-        writeln!(out, "[{total} matches, first {MAX_GLOB} shown]")
+    if total > limit {
+        writeln!(out, "[{total} matches, first {limit} shown]")
             .expect("a string write cannot fail");
     }
     Ok(out)
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     check_cancel(context)?;
     let pattern = string_arg(args, "pattern")?;
-    let regex = Regex::new(&pattern).map_err(|error| {
-        ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            format!("the pattern is not a valid regular expression: {error}"),
-        )
-    })?;
+    let case_sensitive = bool_arg(args, "case_sensitive").unwrap_or(true);
+    let regex = RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+        .map_err(|error| {
+            ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!("the pattern is not a valid regular expression: {error}"),
+            )
+        })?;
     let include = optional_string(args, "include")?
         .filter(|filter| !filter.is_empty())
         .map(|filter| compile(&filter))
         .transpose()?;
     let base = base_of(context, args)?;
+    let options = WalkOptions::from_args(args);
+    let context_lines = usize::try_from(
+        args.get("context_lines")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(10),
+    )
+    .unwrap_or(0);
+    let limit = limit_arg(args, MAX_GREP, 5_000);
     let mut out = String::new();
     let mut hits = 0;
     let mut skipped = 0_usize;
-    'files: for entry in walk(&base) {
+    'files: for entry in walk(&base, options) {
         check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
@@ -176,27 +192,42 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
             skipped += 1;
             continue;
         };
-        for (index, line) in text.lines().enumerate() {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut printed = 0_usize;
+        for (index, line) in lines.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 check_cancel(context)?;
             }
             if !regex.is_match(line) {
                 continue;
             }
-            let number = index + 1;
-            let trimmed = line.trim_end();
-            let truncated = trimmed.chars().count() > MAX_LINE_CHARS;
-            let line = trimmed.chars().take(MAX_LINE_CHARS).collect::<String>();
-            if truncated {
-                writeln!(out, "{path}:{number}: {line} [line truncated]")
+            let first = index.saturating_sub(context_lines);
+            let last = (index + context_lines).min(lines.len().saturating_sub(1));
+            for (offset, context_line) in lines[first..=last].iter().enumerate() {
+                let context_index = first + offset;
+                if context_index < printed {
+                    continue;
+                }
+                printed = context_index + 1;
+                let number = context_index + 1;
+                let trimmed = context_line.trim_end();
+                let truncated = trimmed.chars().count() > MAX_LINE_CHARS;
+                let body = trimmed.chars().take(MAX_LINE_CHARS).collect::<String>();
+                let separator = if context_index == index { ':' } else { '-' };
+                if truncated {
+                    writeln!(
+                        out,
+                        "{path}{separator}{number}{separator} {body} [line truncated]"
+                    )
                     .expect("a string write cannot fail");
-            } else {
-                writeln!(out, "{path}:{number}: {line}").expect("a string write cannot fail");
+                } else {
+                    writeln!(out, "{path}{separator}{number}{separator} {body}")
+                        .expect("a string write cannot fail");
+                }
             }
             hits += 1;
-            if hits >= MAX_GREP {
-                writeln!(out, "[stopped at {MAX_GREP} matches]")
-                    .expect("a string write cannot fail");
+            if hits >= limit {
+                writeln!(out, "[stopped at {limit} matches]").expect("a string write cannot fail");
                 break 'files;
             }
         }
@@ -247,15 +278,53 @@ fn base_of(context: &ToolContext<'_>, args: &Value) -> Result<std::path::PathBuf
     }
 }
 
-fn walk(base: &std::path::Path) -> impl Iterator<Item = DirEntry> {
+#[derive(Clone, Copy)]
+struct WalkOptions {
+    include_hidden: bool,
+    respect_git_ignore: bool,
+}
+
+impl WalkOptions {
+    fn from_args(args: &Value) -> Self {
+        Self {
+            include_hidden: bool_arg(args, "include_hidden").unwrap_or(false),
+            respect_git_ignore: bool_arg(args, "respect_git_ignore").unwrap_or(true),
+        }
+    }
+}
+
+fn walk(base: &std::path::Path, options: WalkOptions) -> impl Iterator<Item = DirEntry> {
     WalkDir::new(base)
         .into_iter()
-        .filter_entry(|entry| !is_skipped(entry))
+        .filter_entry(move |entry| !is_skipped(entry, options))
         .filter_map(Result::ok)
 }
 
-fn is_skipped(entry: &DirEntry) -> bool {
-    entry.depth() > 0
-        && entry.file_type().is_dir()
-        && SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())
+fn is_skipped(entry: &DirEntry, options: WalkOptions) -> bool {
+    if entry.depth() == 0 {
+        return false;
+    }
+    let name = entry.file_name().to_string_lossy();
+    if name == ".git" {
+        return true;
+    }
+    if !options.include_hidden && name.starts_with('.') {
+        return true;
+    }
+    options.respect_git_ignore && entry.file_type().is_dir() && SKIPPED.contains(&name.as_ref())
+}
+
+fn limit_arg(args: &Value, default: usize, maximum: usize) -> usize {
+    let fallback = u64::try_from(default).unwrap_or(u64::MAX);
+    let ceiling = u64::try_from(maximum).unwrap_or(u64::MAX);
+    let value = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(fallback)
+        .clamp(1, ceiling);
+    usize::try_from(value).unwrap_or(default)
+}
+
+fn bool_arg(args: &Value, key: &str) -> Option<bool> {
+    args.get(key).and_then(Value::as_bool)
 }

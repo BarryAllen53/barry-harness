@@ -557,6 +557,10 @@ pub struct Settings {
     #[serde(default = "enabled_by_default")]
     pub graphify_auto: bool,
     #[serde(default)]
+    pub web_search: WebSearchSettings,
+    #[serde(default)]
+    pub cache: CacheSettings,
+    #[serde(default)]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
@@ -570,6 +574,40 @@ pub struct Settings {
     pub disabled_providers: Vec<String>,
     #[serde(default)]
     pub mcp_servers: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearchSettings {
+    pub provider: String,
+    pub endpoint: String,
+    pub max_results: u8,
+}
+
+impl Default for WebSearchSettings {
+    fn default() -> Self {
+        Self {
+            provider: "duckduckgo".to_owned(),
+            endpoint: String::new(),
+            max_results: 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheSettings {
+    pub enabled: bool,
+    pub long_ttl: bool,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            long_ttl: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -764,6 +802,8 @@ impl Default for Settings {
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,
+            web_search: WebSearchSettings::default(),
+            cache: CacheSettings::default(),
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,

@@ -28,13 +28,13 @@ impl InstructionFile {
 pub fn discover(global: &Path, project: Option<&Path>) -> Vec<InstructionFile> {
     let mut files = Vec::new();
     let mut budget = MAX_TOTAL_CHARS;
-    read_into(
-        &global.join("AGENTS.md"),
-        "AGENTS.md in the global config folder",
-        &mut files,
-        &mut budget,
-    );
     let Some(project) = project else {
+        read_into(
+            &global.join("AGENTS.md"),
+            "AGENTS.md in the global config folder",
+            &mut files,
+            &mut budget,
+        );
         return files;
     };
     read_into(
@@ -44,6 +44,12 @@ pub fn discover(global: &Path, project: Option<&Path>) -> Vec<InstructionFile> {
         &mut budget,
     );
     walk(project, project, 0, &mut files, &mut budget);
+    read_into(
+        &global.join("AGENTS.md"),
+        "AGENTS.md in the global config folder",
+        &mut files,
+        &mut budget,
+    );
     files
 }
 
@@ -160,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn the_global_file_comes_before_the_project_ones() {
+    fn the_project_file_comes_before_the_global_one() {
         let root = scratch("order");
         let global = root.join("config");
         std::fs::create_dir_all(&global).unwrap();
@@ -171,10 +177,10 @@ mod tests {
         std::fs::write(project.join("src/AGENTS.md"), "module rules").unwrap();
         let files = super::discover(&global, Some(&project));
         assert_eq!(files.len(), 3);
-        assert_eq!(files[0].text, "global rules");
-        assert_eq!(files[1].text, "project rules");
-        assert_eq!(files[2].text, "module rules");
-        assert!(files[2].label.contains("src"));
+        assert_eq!(files[0].text, "project rules");
+        assert_eq!(files[1].text, "module rules");
+        assert_eq!(files[2].text, "global rules");
+        assert!(files[1].label.contains("src"));
         std::fs::remove_dir_all(root).ok();
     }
 

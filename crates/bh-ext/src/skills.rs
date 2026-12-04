@@ -10,11 +10,20 @@ pub const MAX_NAME_CHARS: usize = 64;
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
 pub const MAX_BODY_BYTES: u64 = 200 * 1024;
 
+pub const COMPUTER_USE: &str = "computer-use";
+pub const COMPUTER_USE_DESCRIPTION: &str = "Windows desktop control: screenshot to click coordinate mapping, real SendInput clicks, foreground checks, UI Automation limits and Chrome CDP.";
+const COMPUTER_USE_BODY: &str = include_str!("../assets/computer-use.md");
+
+pub fn computer_use_body() -> &'static str {
+    COMPUTER_USE_BODY
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Global,
     Project,
     Plugin(String),
+    Builtin,
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +35,12 @@ pub struct Skill {
 }
 
 pub fn discover(global: &Path, project: Option<&Path>, plugins: &[Plugin]) -> Vec<Skill> {
-    let mut skills: Vec<Skill> = Vec::new();
+    let mut skills: Vec<Skill> = vec![Skill {
+        name: COMPUTER_USE.to_owned(),
+        description: COMPUTER_USE_DESCRIPTION.to_owned(),
+        path: PathBuf::new(),
+        source: Source::Builtin,
+    }];
     for (directory, source) in roots(global, project, plugins) {
         collect(&directory, &source, &mut skills);
         if skills.len() >= MAX_SKILLS {
@@ -247,9 +261,9 @@ mod tests {
             "---\ndescription: project\n---\nproject body\n",
         );
         let skills = discover(&global, Some(&project), &[]);
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].source, Source::Project);
-        assert_eq!(skills[0].description, "project");
+        let demo = skills.iter().find(|skill| skill.name == "demo").unwrap();
+        assert_eq!(demo.source, Source::Project);
+        assert_eq!(demo.description, "project");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -260,9 +274,8 @@ mod tests {
         std::fs::create_dir_all(global.join("skills")).unwrap();
         std::fs::write(global.join("skills/review.md"), "# Review\n\ncheck it\n").unwrap();
         let skills = discover(&global, None, &[]);
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "review");
-        assert_eq!(skills[0].description, "check it");
+        let review = skills.iter().find(|skill| skill.name == "review").unwrap();
+        assert_eq!(review.description, "check it");
         std::fs::remove_dir_all(root).ok();
     }
 

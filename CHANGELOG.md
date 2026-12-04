@@ -4,7 +4,34 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
-Changes for the next release will be listed here.
+### Added
+
+- Prompt caching across providers. Anthropic gets cache breakpoints on the tools, the stable system prefix and the conversation anchor and tail, with one-hour retention for the stable prefix when enabled. OpenAI requests carry a stable, opaque `prompt_cache_key` per conversation so related requests keep hitting the same cache shard; compatible endpoints do not receive the field. Gemini keeps using its automatic prefix cache.
+- Settings > Extensions has a Prompt cache group to turn caching off or to drop the one-hour retention for short sessions.
+- The Context panel and the session details now show a Cache hit rate row next to the cache read and write tokens.
+- `web_search` searches the web through DuckDuckGo without an API key, or through a local SearXNG endpoint, with its own Settings > Extensions group.
+- Files can be read as PDFs with `read_document`; `read_many_files`, `tree`, `codebase_search`, `memory_read`, `memory_write`, `current_time`, `sleep`, `tool_search` and `get_context_remaining` cover the rest of the loop.
+- A built-in headless browser reads JavaScript pages and can click, fill and evaluate: `browser_open`, `browser_read`, `browser_click`, `browser_fill`, `browser_evaluate`.
+- Windows desktop control through UI Automation: `computer_windows`, `computer_read`, `computer_click`, `computer_type`, `computer_key`, `computer_focus`, `computer_scroll`, `computer_wait`. Controls are found by accessible name or automation id instead of raw coordinates.
+- Language server tools find definitions, references and hover types through the installed rust-analyzer, typescript-language-server, pyright, gopls or clangd.
+- A durable task tracker (`tracker_read`, `tracker_write`, `tracker_update`) keeps tasks and notes in `.barry/tracker.json` across turns and restarts.
+- `enter_plan_mode` switches the conversation to plan mode from the next turn, and `request_permissions` asks once for a set of tools instead of stopping at every approval card.
+- `plugin_list` and `plugin_install` show installed plugins and install one from a git URL or a local folder.
+- `delegate_continue` continues a finished child agent with its conversation and tool results kept.
+- `generate_image` creates a picture with the configured OpenAI or Gemini image model after an approval card and saves it inside the project.
+- `execute` runs a standalone JavaScript program with Node.js in the project folder, with a timeout and output cap.
+- `grep` and `glob` accept `case_sensitive`, `context_lines`, `limit`, `include_hidden` and `respect_git_ignore`.
+- A built-in `computer-use` skill is installed by default and its full text is loaded into the system prompt at the start of every Windows session. It covers coordinate mapping, real clicks, foreground checks, Chromium accessibility limits and CDP.
+- Durable memory is loaded into the system prompt at the start of a turn, and the agent is told to save useful preferences, decisions and environment facts with `memory_write` without waiting to be asked.
+- `browser_attach` drives a Chrome or Edge started with `--remote-debugging-port=9222`, which is the reliable path for web pages whose UI Automation tree is empty.
+- Screenshots now report the exact scale from the sent image to the screen, and `computer_click` accepts pixels in that image space by default instead of silently mixing them with screen pixels.
+- `computer_click` uses real `SendInput` mouse events, checks the pointer position before pressing, and reports a blocked click instead of a false success. `computer_focus` uses SetForegroundWindow and reports when Windows refuses.
+- Administrator mode falls back to an unelevated command when Windows sudo is present but disabled, instead of failing every `run_shell` call.
+
+### Changed
+
+- `AGENTS.md` files are read from the project root first, then subfolders, and only then the global configuration file.
+- Context compaction starts with a 15 percent buffer (at least 16k tokens), keeps about 15k tokens of recent conversation, and summarizes from the full conversation so the provider cache prefix can be reused.
 
 ## [0.6.0] - 2026-12-04
 

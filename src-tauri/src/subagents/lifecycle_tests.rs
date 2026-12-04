@@ -81,6 +81,7 @@ impl Fixture {
             settings: Settings::default(),
             resolve,
             learning: None,
+            children: std::sync::Mutex::new(std::collections::HashMap::new()),
         }));
         Self {
             root,

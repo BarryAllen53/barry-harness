@@ -1,4 +1,9 @@
-use std::{io::Read, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use bh_config::Settings;
 use bh_provider::{CachePlan, Provider, ProviderRequest, ReasoningConfig, ReasoningDisplay};
@@ -74,6 +79,26 @@ pub struct Runtime {
     pub settings: Settings,
     pub resolve: RoleResolver,
     pub learning: Option<Arc<crate::learning::Recorder>>,
+    pub children: Mutex<HashMap<String, StoredChild>>,
+}
+
+#[derive(Clone)]
+pub struct StoredChild {
+    pub role: AgentRole,
+    pub history: Vec<Message>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            resolve: Arc::new(|_, _| {
+                Box::pin(async { Err(crate::errors::invalid_request("no resolver", "delegate")) })
+            }),
+            learning: None,
+            children: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,12 +108,28 @@ struct Arguments {
     task: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContinueArguments {
+    run_id: String,
+    task: String,
+}
+
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
         description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
         input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"],"description":"Role whose configured model and tool limits run the child."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
+    }
+}
+
+pub fn continue_spec() -> ToolSpec {
+    ToolSpec {
+        name: "delegate_continue".to_owned(),
+        origin: bh_types::ToolOrigin::Builtin,
+        description: "Continue a child agent that already ran, keeping its conversation and tool results. Pass the runId from the delegate result and the next self-contained task. Use it for follow-up work that depends on what the child already read or changed instead of starting a new child that must rediscover everything. Children cannot delegate further.".to_owned(),
+        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"run_id":{"type":"string","description":"The runId returned by delegate."},"task":{"type":"string","minLength":1,"description":"The next task for the same child."}},"required":["run_id","task"],"additionalProperties":false}"#.to_owned()).expect("the continuation schema is valid JSON"),
     }
 }
 
@@ -148,10 +189,24 @@ async fn perform(
         .project
         .filter(|path| path.is_dir())
         .ok_or("Open a readable project before starting an agent.")?;
-    let arguments: Arguments = serde_json::from_str(call.arguments.as_str())
-        .map_err(|_| "The delegate tool needs a supported role and task.")?;
-    let role = AgentRole::parse(&arguments.role).ok_or("This agent role is not supported.")?;
-    if arguments.task.trim().is_empty() {
+    let (role, task, seed) = if call.name == "delegate_continue" {
+        let arguments: ContinueArguments = serde_json::from_str(call.arguments.as_str())
+            .map_err(|_| "delegate_continue needs a run_id and a task.")?;
+        let stored = runtime
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&arguments.run_id)
+            .cloned()
+            .ok_or("That child run is no longer available; start a new child with delegate.")?;
+        (stored.role, arguments.task, Some(stored.history))
+    } else {
+        let arguments: Arguments = serde_json::from_str(call.arguments.as_str())
+            .map_err(|_| "The delegate tool needs a supported role and task.")?;
+        let role = AgentRole::parse(&arguments.role).ok_or("This agent role is not supported.")?;
+        (role, arguments.task, None)
+    };
+    if task.trim().is_empty() {
         return Err("The child task must not be empty.".to_owned());
     }
     let mut settings = runtime.settings.clone();
@@ -209,7 +264,7 @@ async fn perform(
             role: role.name().to_owned(),
             provider: settings.provider.clone(),
             model: settings.model.clone(),
-            task: arguments.task.chars().take(TASK_PREVIEW_CHARS).collect(),
+            task: task.chars().take(TASK_PREVIEW_CHARS).collect(),
         }],
     });
     let _parent_wait = context.clock.pause();
@@ -227,7 +282,8 @@ async fn perform(
             parent,
             &child,
             project,
-            &arguments.task,
+            &task,
+            seed,
             settings.clone(),
             cancel.clone(),
             &child_sink,
@@ -329,6 +385,7 @@ impl Runtime {
         context: &RunContext,
         project: &Path,
         task: &str,
+        seed: Option<Vec<Message>>,
         settings: Settings,
         cancel: CancellationToken,
         sink: &RunSink<'_>,
@@ -387,13 +444,14 @@ impl Runtime {
         let max_output_tokens = resolved.output_limit.min(capabilities.max_output_tokens);
         let mut current_system = system;
         let mut current_tools = tools;
-        let mut history = vec![Message {
+        let mut history = seed.unwrap_or_default();
+        history.push(Message {
             role: Role::User,
             blocks: vec![ContentBlock::Text(TextBlock {
                 text: task.to_owned(),
             })],
             origin: None,
-        }];
+        });
         let mut transcript = Vec::new();
         let child = Agent {
             session: parent.session,
@@ -421,7 +479,15 @@ impl Runtime {
                     effort,
                     display: ReasoningDisplay::Summarized,
                 },
-                cache: CachePlan::default(),
+                cache: CachePlan {
+                    enabled: settings.cache.enabled,
+                    long_ttl: settings.cache.long_ttl,
+                    key: settings
+                        .cache
+                        .enabled
+                        .then(|| bh_provider::cache_key(&context.id)),
+                    ..CachePlan::default()
+                },
             };
             let run = Box::pin(agent::run(
                 resolved.provider.as_ref(),
@@ -441,6 +507,16 @@ impl Runtime {
                 }
             );
             if !limited || attempt == MAX_REPORT_CONTINUATIONS {
+                self.children
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(
+                        context.id.clone(),
+                        StoredChild {
+                            role,
+                            history: history.clone(),
+                        },
+                    );
                 return Ok(AgentRun {
                     messages: transcript,
                     close,

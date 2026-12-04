@@ -1,0 +1,548 @@
+use std::{
+    fmt::Write as _,
+    io::Write as _,
+    sync::{Mutex, OnceLock, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::Value;
+
+use crate::{
+    ToolContext,
+    guard::{ToolError, resolve},
+    number_arg, relative, string_arg,
+};
+
+const MAX_READ_FILES: usize = 20;
+const MAX_TREE_ENTRIES: usize = 500;
+const MAX_TREE_DEPTH: usize = 6;
+const MAX_MEMORY_BYTES: usize = 32 * 1024;
+const MAX_SEARCH_FILES: usize = 4_000;
+const SKIPPED: [&str; 16] = [
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    "coverage",
+    ".idea",
+    ".vs",
+];
+
+type Catalog = Vec<(String, String)>;
+
+fn catalog() -> &'static Mutex<Catalog> {
+    static CATALOG: OnceLock<Mutex<Catalog>> = OnceLock::new();
+    CATALOG.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn configure_tools(tools: impl IntoIterator<Item = (String, String)>) {
+    *catalog().lock().unwrap_or_else(PoisonError::into_inner) = tools.into_iter().collect();
+}
+
+pub fn current_time() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    format!("{} (Unix {seconds})", rfc3339(seconds))
+}
+
+pub async fn sleep(args: &Value) -> Result<String, ToolError> {
+    let seconds = number_arg(args, "seconds")?.unwrap_or(1).clamp(0, 60);
+    if seconds > 0 {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+    }
+    Ok(format!("waited {seconds} second(s)"))
+}
+
+pub fn read_document(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let raw = string_arg(args, "path")?;
+    let path = resolve(context.root, &raw)?;
+    let name = relative(context.root, &path);
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase());
+    if extension.as_deref() == Some("pdf") {
+        let text = pdf_extract::extract_text(&path)
+            .map_err(|error| invalid(format!("{name} is not a readable PDF: {error}")))?;
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let kept: String = text.chars().take(60_000).collect();
+        return Ok(if kept.is_empty() {
+            format!(
+                "{name} contains no extractable text; it may be a scanned PDF. Use view_media or OCR."
+            )
+        } else if kept.len() < text.len() {
+            format!("{kept}\n\n[the rest of the extracted text was cut]")
+        } else {
+            kept
+        });
+    }
+    crate::read::read(context, &serde_json::json!({ "path": raw }))
+}
+
+pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let paths = args
+        .get("paths")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("paths must be an array of file paths"))?;
+    if paths.is_empty() || paths.len() > MAX_READ_FILES {
+        return Err(invalid(format!(
+            "paths must hold between 1 and {MAX_READ_FILES} files"
+        )));
+    }
+    let limit = number_arg(args, "limit")?.unwrap_or(400).clamp(1, 2_000);
+    let mut out = String::new();
+    for path in paths {
+        let Some(path) = path.as_str() else {
+            return Err(invalid("each path must be a string"));
+        };
+        let _ = writeln!(out, "===== {path} =====");
+        let read = crate::read::read(
+            context,
+            &serde_json::json!({ "path": path, "limit": limit }),
+        )?;
+        out.push_str(&read);
+        out.push_str("\n\n");
+    }
+    Ok(out)
+}
+
+pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let raw = args.get("path").and_then(Value::as_str).unwrap_or(".");
+    let root = resolve(context.root, raw)?;
+    if !root.is_dir() {
+        return Err(invalid("path is not a directory"));
+    }
+    let depth = number_arg(args, "depth")?
+        .unwrap_or(2)
+        .clamp(1, u64::try_from(MAX_TREE_DEPTH).unwrap_or(6));
+    let mut out = String::new();
+    for (shown, entry) in walkdir::WalkDir::new(&root)
+        .max_depth(usize::try_from(depth).unwrap_or(2))
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_dir()
+                || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .filter_map(Result::ok)
+        .enumerate()
+    {
+        if shown >= MAX_TREE_ENTRIES {
+            out.push_str("[more entries were not shown]\n");
+            break;
+        }
+        let indent = "  ".repeat(entry.depth());
+        let name = entry.file_name().to_string_lossy();
+        let suffix = if entry.file_type().is_dir() { "/" } else { "" };
+        let _ = writeln!(out, "{indent}{name}{suffix}");
+    }
+    if out.is_empty() {
+        Ok("the folder is empty".to_owned())
+    } else {
+        Ok(out)
+    }
+}
+
+pub fn memory_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
+    let path = memory_path(context);
+    match std::fs::read_to_string(&path) {
+        Ok(text) if text.trim().is_empty() => Ok("no project memory is saved yet".to_owned()),
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok("no project memory is saved yet".to_owned())
+        }
+        Err(error) => Err(invalid(format!("project memory cannot be read: {error}"))),
+    }
+}
+
+pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let text = string_arg(args, "text")?;
+    if text.chars().count() > MAX_MEMORY_BYTES {
+        return Err(invalid("project memory is limited to 32000 characters"));
+    }
+    let mode = args.get("mode").and_then(Value::as_str).unwrap_or("append");
+    let path = memory_path(context);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            invalid(format!("project memory folder cannot be created: {error}"))
+        })?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(mode == "append")
+        .truncate(mode != "append")
+        .open(&path)
+        .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
+    if mode == "append" && !text.starts_with('\n') {
+        writeln!(file)
+            .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
+    }
+    file.write_all(text.as_bytes())
+        .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
+    Ok(format!(
+        "saved project memory to {}",
+        relative(context.root, &path)
+    ))
+}
+
+pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?;
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .filter(|term| term.len() > 1)
+        .map(str::to_lowercase)
+        .take(8)
+        .collect();
+    if terms.is_empty() {
+        return Err(invalid("query must contain a word"));
+    }
+    let wanted = number_arg(args, "max_results")?.unwrap_or(10).clamp(1, 30);
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    let mut seen = 0;
+    for entry in walkdir::WalkDir::new(context.root)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_dir()
+                || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .filter_map(Result::ok)
+    {
+        if seen >= MAX_SEARCH_FILES {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let metadata = entry.metadata().ok();
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.len() > 2 * 1024 * 1024)
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        seen += 1;
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let mut lines = Vec::new();
+        let mut score = 0;
+        for (number, line) in text.lines().enumerate() {
+            let lower = line.to_lowercase();
+            let matches = terms
+                .iter()
+                .filter(|term| lower.contains(term.as_str()))
+                .count();
+            if matches > 0 {
+                score += matches * 10
+                    + terms
+                        .iter()
+                        .filter(|term| name.contains(term.as_str()))
+                        .count();
+                lines.push(format!(
+                    "{}:{}: {}",
+                    relative(context.root, entry.path()),
+                    number + 1,
+                    line.trim().chars().take(300).collect::<String>()
+                ));
+            }
+        }
+        if score > 0 {
+            hits.push((
+                score,
+                lines.into_iter().take(5).collect::<Vec<_>>().join("\n"),
+            ));
+        }
+    }
+    hits.sort_by_key(|left| std::cmp::Reverse(left.0));
+    if hits.is_empty() {
+        return Ok(format!("no code matches {query}"));
+    }
+    Ok(hits
+        .into_iter()
+        .take(usize::try_from(wanted).unwrap_or(10))
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n---\n"))
+}
+
+pub fn tool_search(args: &Value) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?.to_lowercase();
+    let terms: Vec<&str> = query
+        .split_whitespace()
+        .filter(|term| !term.is_empty())
+        .collect();
+    let catalog = catalog().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut found: Vec<String> = catalog
+        .iter()
+        .filter(|(name, description)| {
+            let haystack = format!("{name} {description}").to_lowercase();
+            terms.iter().all(|term| haystack.contains(term))
+        })
+        .map(|(name, description)| {
+            format!(
+                "{name}: {}",
+                description.chars().take(240).collect::<String>()
+            )
+        })
+        .collect();
+    found.sort();
+    if found.is_empty() {
+        Ok(format!("no tool matches {query}"))
+    } else {
+        Ok(found.join("\n"))
+    }
+}
+
+const MAX_TRACKER_ITEMS: usize = 100;
+const TRACKER_STATUSES: [&str; 4] = ["pending", "in_progress", "done", "blocked"];
+
+pub fn tracker_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
+    let path = tracker_path(context);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok("no tracked tasks yet; call tracker_write with the tasks".to_owned());
+        }
+        Err(error) => {
+            return Err(invalid(format!(
+                "{} cannot be read: {error}",
+                relative(context.root, &path)
+            )));
+        }
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| invalid(format!("the tracker file is not valid JSON: {error}")))?;
+    let Some(items) = value.get("items").and_then(Value::as_array) else {
+        return Ok("no tracked tasks yet".to_owned());
+    };
+    if items.is_empty() {
+        return Ok("the tracker is empty".to_owned());
+    }
+    let mut out = String::new();
+    for item in items {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending");
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let notes = item
+            .get("notes")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let _ = writeln!(out, "[{status}] {id}: {title}");
+        if !notes.is_empty() {
+            let _ = writeln!(out, "    {notes}");
+        }
+    }
+    Ok(out)
+}
+
+pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let items = args
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("items must be an array of tracked tasks"))?;
+    if items.len() > MAX_TRACKER_ITEMS {
+        return Err(invalid(format!(
+            "the tracker holds at most {MAX_TRACKER_ITEMS} tasks"
+        )));
+    }
+    let mut normalized = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .ok_or_else(|| invalid(format!("task {index} needs a title")))?;
+        let status = tracker_status(item.get("status").and_then(Value::as_str))?;
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| slug(title), slug);
+        let notes = item
+            .get("notes")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .take(2_000)
+            .collect::<String>();
+        normalized.push(serde_json::json!({
+            "id": id,
+            "title": title.chars().take(300).collect::<String>(),
+            "status": status,
+            "notes": notes,
+        }));
+    }
+    write_tracker(context, &normalized)?;
+    Ok(format!("saved {} tracked tasks", normalized.len()))
+}
+
+pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let id = string_arg(args, "id")?;
+    let path = tracker_path(context);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| invalid("no tracked tasks yet; call tracker_write first"))?;
+    let mut value: Value = serde_json::from_str(&text)
+        .map_err(|error| invalid(format!("the tracker file is not valid JSON: {error}")))?;
+    let items = value
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("no tracked tasks yet; call tracker_write first"))?;
+    let item = items
+        .iter_mut()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| invalid(format!("there is no tracked task called {id}")))?;
+    if let Some(status) = args.get("status").and_then(Value::as_str) {
+        let status = tracker_status(Some(status))?;
+        item["status"] = Value::String(status.to_owned());
+    }
+    if let Some(title) = args.get("title").and_then(Value::as_str) {
+        if title.trim().is_empty() {
+            return Err(invalid("title must not be empty"));
+        }
+        item["title"] = Value::String(title.chars().take(300).collect());
+    }
+    if let Some(notes) = args.get("notes").and_then(Value::as_str) {
+        item["notes"] = Value::String(notes.chars().take(2_000).collect());
+    }
+    let items = value["items"].as_array().cloned().unwrap_or_default();
+    write_tracker(context, &items)?;
+    Ok(format!("updated tracked task {id}"))
+}
+
+fn tracker_status(value: Option<&str>) -> Result<&'static str, ToolError> {
+    let value = value.unwrap_or("pending");
+    TRACKER_STATUSES
+        .iter()
+        .copied()
+        .find(|status| *status == value)
+        .ok_or_else(|| {
+            invalid(format!(
+                "status must be one of {}",
+                TRACKER_STATUSES.join(", ")
+            ))
+        })
+}
+
+fn slug(value: &str) -> String {
+    let mut out = String::new();
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').chars().take(60).collect::<String>();
+    if out.is_empty() {
+        "task".to_owned()
+    } else {
+        out
+    }
+}
+
+fn tracker_path(context: &ToolContext<'_>) -> std::path::PathBuf {
+    context.root.join(".barry").join("tracker.json")
+}
+
+fn write_tracker(context: &ToolContext<'_>, items: &[Value]) -> Result<(), ToolError> {
+    let path = tracker_path(context);
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).map_err(|error| {
+            invalid(format!(
+                "{} cannot be created: {error}",
+                relative(context.root, directory)
+            ))
+        })?;
+    }
+    let body = serde_json::to_string_pretty(&serde_json::json!({ "items": items }))
+        .map_err(|error| invalid(format!("the tracker cannot be encoded: {error}")))?;
+    std::fs::write(&path, body).map_err(|error| {
+        invalid(format!(
+            "{} cannot be written: {error}",
+            relative(context.root, &path)
+        ))
+    })
+}
+
+fn memory_path(context: &ToolContext<'_>) -> std::path::PathBuf {
+    context.root.join(".barry").join("memory.md")
+}
+
+fn rfc3339(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
+    let month = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn invalid(message: impl Into<String>) -> ToolError {
+    ToolError::new(bh_types::ErrorCode::ToolInvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{civil_from_days, rfc3339, tool_search};
+
+    #[test]
+    fn dates_are_formatted_in_utc() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn civil_dates_round_trip_known_days() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+    }
+
+    #[test]
+    fn tool_search_finds_a_configured_tool() {
+        super::configure_tools([
+            ("read_file".to_owned(), "Read a file".to_owned()),
+            ("web_search".to_owned(), "Search the web".to_owned()),
+        ]);
+        let found = tool_search(&serde_json::json!({ "query": "web" })).unwrap();
+        assert!(found.contains("web_search"), "{found}");
+    }
+}

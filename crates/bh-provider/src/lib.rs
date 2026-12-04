@@ -16,7 +16,7 @@ pub use error::{ProviderError, RateLimitInfo, TimeoutPhase, parse_retry_after, r
 pub use event::{BlockKind, ProviderEvent};
 pub use request::{
     Breakpoint, BreakpointAt, CachePlan, CacheTtl, ProviderRequest, ReasoningConfig,
-    ReasoningDisplay,
+    ReasoningDisplay, cache_key,
 };
 pub use retry::{RetryPolicy, retry};
 pub use secret::ApiKey;

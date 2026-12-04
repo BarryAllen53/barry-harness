@@ -1628,6 +1628,83 @@ pub fn SettingsView(
                     </div>
                 </fieldset>
                 <fieldset class="settings-group">
+                    <legend>"Prompt cache"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.enabled = value);
+                            }
+                        />
+                        <span>"Reuse the unchanged prompt prefix"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.long_ttl
+                            prop:disabled=move || !draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.long_ttl = value);
+                            }
+                        />
+                        <span>"Keep the stable prefix for one hour"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Web search"</legend>
+                    <label class="field">
+                        <span>"Search provider"</span>
+                        <select
+                            prop:value=move || draft.get().web_search.provider
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.web_search.provider = value);
+                            }
+                        >
+                            <option value="duckduckgo">"DuckDuckGo (no key)"</option>
+                            <option value="searx">"SearXNG (local or self-hosted)"</option>
+                            <option value="disabled">"Disabled"</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>"SearXNG endpoint"</span>
+                        <input
+                            type="url"
+                            placeholder="http://127.0.0.1:8080"
+                            prop:value=move || draft.get().web_search.endpoint
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.web_search.endpoint = value);
+                            }
+                        />
+                    </label>
+                    <p class="settings-note">
+                        "DuckDuckGo works without a key. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
+                    </p>
+                    <label class="field">
+                        <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>
+                        <input
+                            type="range"
+                            min="1"
+                            max="10"
+                            prop:value=move || draft.get().web_search.max_results.to_string()
+                            on:input=move |event| {
+                                let value = event_target_value(&event).parse().unwrap_or(6);
+                                draft.update(|current| current.web_search.max_results = value);
+                            }
+                        />
+                    </label>
+                </fieldset>
+                <fieldset class="settings-group">
                     <legend>"Automation"</legend>
                     <label class="field field-inline">
                         <input

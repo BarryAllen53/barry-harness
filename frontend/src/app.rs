@@ -65,6 +65,7 @@ struct Chat {
     compacting: RwSignal<bool>,
     stopping: RwSignal<bool>,
     plan_approved: RwSignal<bool>,
+    plan_requested: RwSignal<bool>,
     inbox: RwSignal<Vec<bh_types::ipc::AgentMessage>>,
     restored: RwSignal<Option<QuestionCard>>,
     session: StoredValue<Option<String>>,
@@ -176,6 +177,7 @@ impl Chat {
             let mut closed = false;
             let mut spoken = Vec::new();
             let mut plan_ready = false;
+            let mut plan_requested = false;
             for (frame, received_ms) in frames {
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
                     plan_ready |= events.iter().any(|event| {
@@ -183,6 +185,13 @@ impl Chat {
                             event,
                             bh_types::ipc::UiEvent::ToolResult { name, ok: true, .. }
                                 if name == "plan_ready"
+                        )
+                    });
+                    plan_requested |= events.iter().any(|event| {
+                        matches!(
+                            event,
+                            bh_types::ipc::UiEvent::ToolResult { name, ok: true, .. }
+                                if name == "enter_plan_mode"
                         )
                     });
                 }
@@ -203,9 +212,10 @@ impl Chat {
                 current.view.throughput(),
                 spoken,
                 plan_ready,
+                plan_requested,
             )
         });
-        let Some((closed, usage, throughput, spoken, plan_ready)) = applied else {
+        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested)) = applied else {
             if self.turn.get_value() == turn {
                 self.generating.set(false);
             }
@@ -213,6 +223,9 @@ impl Chat {
         };
         if plan_ready {
             self.plan_approved.set(true);
+        }
+        if plan_requested {
+            self.plan_requested.set(true);
         }
         if self.turn.get_value() == turn {
             self.usage.set(usage);
@@ -351,6 +364,7 @@ pub fn App() -> impl IntoView {
         compacting,
         stopping: RwSignal::new(false),
         plan_approved: RwSignal::new(false),
+        plan_requested: RwSignal::new(false),
         inbox: RwSignal::new(Vec::new()),
         restored: RwSignal::new(None),
         session: StoredValue::new(None),
@@ -471,6 +485,28 @@ pub fn App() -> impl IntoView {
     });
     catalog.reload();
     catalog.follow_changes();
+    Effect::new(move |_| {
+        if !chat.plan_requested.get() {
+            return;
+        }
+        chat.plan_requested.set(false);
+        let Some(current) = settings.get_untracked() else {
+            return;
+        };
+        if current.plan_mode {
+            return;
+        }
+        let mut next = current;
+        next.plan_mode = true;
+        settings.set(Some(next.clone()));
+        chat.announcements.say(
+            "Plan mode is on. Barry reads and plans first.",
+            Urgency::Terminal,
+        );
+        spawn_local(async move {
+            let _ = ipc::settings_set(&next, None).await;
+        });
+    });
     Effect::new(move |_| {
         if !chat.plan_approved.get() {
             return;

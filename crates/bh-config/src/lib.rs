@@ -60,6 +60,10 @@ pub struct Settings {
     pub auto_check_updates: bool,
     #[serde(default = "graphify_auto_by_default")]
     pub graphify_auto: bool,
+    #[serde(default)]
+    pub web_search: WebSearchSettings,
+    #[serde(default)]
+    pub cache: CacheSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
@@ -88,6 +92,42 @@ pub struct Settings {
     pub mcp_servers: Vec<McpServerSpec>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebSearchSettings {
+    pub provider: String,
+    pub endpoint: String,
+    pub max_results: u8,
+}
+
+impl Default for WebSearchSettings {
+    fn default() -> Self {
+        Self {
+            provider: "duckduckgo".to_owned(),
+            endpoint: String::new(),
+            max_results: 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheSettings {
+    /// Place prompt cache breakpoints and send routing keys.
+    pub enabled: bool,
+    /// Keep the stable tools and system prefix for one hour on Anthropic.
+    pub long_ttl: bool,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            long_ttl: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +245,8 @@ impl Default for Settings {
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,
+            web_search: WebSearchSettings::default(),
+            cache: CacheSettings::default(),
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,
@@ -242,6 +284,15 @@ impl Settings {
             }
             Some(tokens.clamp(MIN_COMPACT_TOKENS, MAX_COMPACT_TOKENS))
         });
+        if !matches!(
+            self.web_search.provider.as_str(),
+            "duckduckgo" | "searx" | "disabled"
+        ) {
+            tracing::warn!("the web search provider is unknown, falling back to DuckDuckGo");
+            "duckduckgo".clone_into(&mut self.web_search.provider);
+        }
+        self.web_search.max_results = self.web_search.max_results.clamp(1, 10);
+        self.web_search.endpoint = self.web_search.endpoint.trim().chars().take(500).collect();
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);

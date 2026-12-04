@@ -1,5 +1,5 @@
 mod runtime;
-pub use runtime::{ResolvedChild, RoleResolver, Runtime, execute, spec};
+pub use runtime::{ResolvedChild, RoleResolver, Runtime, continue_spec, execute, spec};
 
 use bh_types::ipc::{CompletedBlock, StreamFrame, UiEvent};
 

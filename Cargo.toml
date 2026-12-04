@@ -16,6 +16,7 @@ members = [
     "crates/bh-store",
     "crates/bh-tools",
     "crates/bh-types",
+    "crates/bh-wininput",
     "frontend",
     "src-tauri",
     "xtask",
@@ -62,6 +63,7 @@ bh-router = { path = "crates/bh-router" }
 bh-store = { path = "crates/bh-store" }
 bh-tools = { path = "crates/bh-tools" }
 bh-types = { path = "crates/bh-types" }
+bh-wininput = { path = "crates/bh-wininput" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 globset = "0.4"
 js-sys = "0.3.107"

@@ -6,9 +6,12 @@ use std::{
 };
 
 const KEEP_RECENT_MESSAGES: usize = 20;
+const KEEP_RECENT_TOKENS: u64 = 15_000;
 const MIN_PREFIX_BYTES: usize = 16 * 1024;
 const UNKNOWN_WINDOW_TRIGGER_TOKENS: u64 = 140_000;
 const BYTES_PER_TOKEN: usize = 3;
+const BUFFER_PERCENT: u64 = 15;
+const MIN_BUFFER_TOKENS: u64 = 16_000;
 const SUMMARY_MIN_OUTPUT_TOKENS: u32 = 4096;
 const SUMMARY_OUTPUT_SHARE_DIVISOR: u64 = 4;
 const HEADINGS: [&str; 4] = ["## Decisions", "## Changes", "## Open work", "## Evidence"];
@@ -118,13 +121,14 @@ pub struct ReportedInput {
 }
 
 pub fn trigger_tokens(context_window: Option<u64>, configured: Option<u32>) -> u64 {
+    let threshold = context_window.map_or(UNKNOWN_WINDOW_TRIGGER_TOKENS, |window| {
+        let buffer = (window.saturating_mul(BUFFER_PERCENT) / 100).max(MIN_BUFFER_TOKENS);
+        window.saturating_sub(buffer.min(window))
+    });
     if let Some(tokens) = configured.filter(|tokens| *tokens > 0) {
-        let tokens = u64::from(tokens);
-        return context_window.map_or(tokens, |window| tokens.min(window.saturating_mul(4) / 5));
+        return u64::from(tokens).min(threshold);
     }
-    context_window.map_or(UNKNOWN_WINDOW_TRIGGER_TOKENS, |window| {
-        window.saturating_mul(4) / 5
-    })
+    threshold
 }
 
 pub fn payload_bytes(messages: &[Message], overhead_bytes: usize) -> Option<usize> {
@@ -186,7 +190,19 @@ pub fn forced_plan(messages: &[Message]) -> Option<Plan> {
     if messages.len() <= KEEP_RECENT_MESSAGES {
         return None;
     }
-    let earliest = messages.len().saturating_sub(KEEP_RECENT_MESSAGES);
+    let mut bytes = 0_usize;
+    let mut token_cut = 0_usize;
+    for (index, message) in messages.iter().enumerate().rev() {
+        bytes = bytes.saturating_add(serde_json::to_string(message).map_or(0, |value| value.len()));
+        if u64::try_from(bytes / BYTES_PER_TOKEN).unwrap_or(u64::MAX) >= KEEP_RECENT_TOKENS {
+            token_cut = index;
+            break;
+        }
+    }
+    let earliest = messages
+        .len()
+        .saturating_sub(KEEP_RECENT_MESSAGES)
+        .min(token_cut);
     let cut = (earliest..messages.len()).find(|&index| {
         let message = &messages[index];
         message.role == Role::Assistant
@@ -406,18 +422,18 @@ mod tests {
     }
 
     #[test]
-    fn the_trigger_is_four_fifths_of_the_known_window_and_a_fallback_only_without_one() {
-        assert_eq!(trigger_tokens(Some(100_000), None), 80_000);
-        assert_eq!(trigger_tokens(Some(200_000), None), 160_000);
-        assert_eq!(trigger_tokens(Some(1_000_000), None), 800_000);
-        assert_eq!(trigger_tokens(Some(u64::MAX), None), u64::MAX / 5);
+    fn the_trigger_keeps_a_buffer_and_a_fallback_only_without_a_window() {
+        assert_eq!(trigger_tokens(Some(100_000), None), 84_000);
+        assert_eq!(trigger_tokens(Some(200_000), None), 170_000);
+        assert_eq!(trigger_tokens(Some(1_000_000), None), 850_000);
+        assert!(trigger_tokens(Some(u64::MAX), None) > u64::MAX / 2);
         assert_eq!(trigger_tokens(None, None), UNKNOWN_WINDOW_TRIGGER_TOKENS);
         assert_eq!(trigger_tokens(Some(0), None), 0);
         assert_eq!(trigger_tokens(Some(200_000), Some(60_000)), 60_000);
         assert_eq!(trigger_tokens(None, Some(60_000)), 60_000);
-        assert_eq!(trigger_tokens(Some(200_000), Some(0)), 160_000);
-        assert_eq!(trigger_tokens(Some(50_000), Some(60_000)), 40_000);
-        assert_eq!(trigger_tokens(Some(200_000), Some(200_000)), 160_000);
+        assert_eq!(trigger_tokens(Some(200_000), Some(0)), 170_000);
+        assert_eq!(trigger_tokens(Some(50_000), Some(60_000)), 34_000);
+        assert_eq!(trigger_tokens(Some(200_000), Some(200_000)), 170_000);
     }
 
     #[test]
