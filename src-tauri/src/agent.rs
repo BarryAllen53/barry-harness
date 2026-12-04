@@ -1349,6 +1349,7 @@ async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Re
         .spawn_args(hook)
         .map_err(|error| format!("the tool hook could not start: {}", error.message))?;
     let mut command = tokio::process::Command::new(program);
+    bh_process::quiet(&mut command);
     command
         .args(args)
         .env("BH_TOOL", &call.name)
@@ -2696,7 +2697,9 @@ async fn install_plugin(
         let destination = target.clone();
         let url = url.to_owned();
         let clone = tokio::task::spawn_blocking(move || {
-            let status = std::process::Command::new("git")
+            let mut command = std::process::Command::new("git");
+            bh_process::quiet_std(&mut command);
+            let status = command
                 .args(["clone", "--depth", "1", &url])
                 .arg(&destination)
                 .env("GIT_TERMINAL_PROMPT", "0")

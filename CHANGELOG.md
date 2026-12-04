@@ -31,6 +31,7 @@ The main changes in each version are listed below. For the latest download, visi
 - `computer_click` refuses image coordinates when there is no screen screenshot, or when the point is outside it, instead of silently clicking the wrong place. Window screenshots say that their pixels are not mapped.
 - `read_document` keeps PDF lines readable, refuses a crashing PDF with a clear error, and plugin installs refuse symlinks, stop a hung git clone after 120 seconds and cap local folders at 2000 files or 64 MB.
 - Project memory stops at 64,000 characters and append no longer adds a blank line to a new file.
+- Every process Barry starts stays hidden on Windows: the Node.js `execute` runner, language servers, git and git clone, plugin installs, MCP servers, tool hooks and shell commands no longer flash a console or terminal window.
 
 ### Changed
 

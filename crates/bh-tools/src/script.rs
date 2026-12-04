@@ -21,6 +21,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
     let mut command = tokio::process::Command::new("node");
+    bh_process::quiet(&mut command);
     command
         .arg("-e")
         .arg(&code)

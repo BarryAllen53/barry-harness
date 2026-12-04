@@ -52,18 +52,17 @@ pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<St
 
 #[cfg(windows)]
 fn helper_works(helper: &str) -> bool {
-    std::process::Command::new(helper)
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-            .to_lowercase();
-            output.status.success() && !text.contains("disabled")
-        })
+    let mut command = std::process::Command::new(helper);
+    bh_process::quiet_std(&mut command);
+    command.arg("--version").output().is_ok_and(|output| {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .to_lowercase();
+        output.status.success() && !text.contains("disabled")
+    })
 }
 
 #[cfg(test)]

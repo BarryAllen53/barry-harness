@@ -84,12 +84,15 @@ struct Client {
 
 impl Client {
     fn start(root: &Path, server: Server) -> Result<Self, ToolError> {
-        let mut child = Command::new(server.program)
+        let mut command = Command::new(server.program);
+        command
             .args(server.args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        bh_process::quiet_std(&mut command);
+        let mut child = command
             .spawn()
             .map_err(|error| {
                 failed(format!(
