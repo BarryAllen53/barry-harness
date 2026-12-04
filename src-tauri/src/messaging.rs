@@ -35,6 +35,7 @@ struct Endpoint {
     session: String,
     queue: Mutex<VecDeque<AgentMessage>>,
     cancel: CancellationToken,
+    root: bool,
 }
 
 pub struct RunGuard<'a> {
@@ -62,6 +63,20 @@ impl AgentBus {
     }
 
     pub fn open(&self, session: &str, run: &str, cancel: CancellationToken) -> RunGuard<'_> {
+        self.open_with(session, run, cancel, false)
+    }
+
+    pub fn open_root(&self, session: &str, run: &str, cancel: CancellationToken) -> RunGuard<'_> {
+        self.open_with(session, run, cancel, true)
+    }
+
+    fn open_with(
+        &self,
+        session: &str,
+        run: &str,
+        cancel: CancellationToken,
+        root: bool,
+    ) -> RunGuard<'_> {
         self.runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -71,12 +86,28 @@ impl AgentBus {
                     session: session.to_owned(),
                     queue: Mutex::new(VecDeque::new()),
                     cancel,
+                    root,
                 },
             );
         RunGuard {
             bus: self,
             run: run.to_owned(),
         }
+    }
+
+    pub fn steer(&self, session: &str, message: &AgentMessage) -> Result<usize, String> {
+        let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut delivered = 0;
+        for endpoint in runs.values() {
+            if endpoint.session == session && endpoint.root && !endpoint.cancel.is_cancelled() {
+                push(endpoint, message)?;
+                delivered += 1;
+            }
+        }
+        if delivered == 0 {
+            return Err("No response is running in this session.".to_owned());
+        }
+        Ok(delivered)
     }
 
     pub fn drain(&self, run: &str) -> Vec<AgentMessage> {
@@ -219,7 +250,29 @@ fn push(endpoint: &Endpoint, message: &AgentMessage) -> Result<(), String> {
     Ok(())
 }
 
+pub fn steer_record(message: &AgentMessage) -> Message {
+    Message {
+        role: Role::User,
+        blocks: vec![ContentBlock::Text(TextBlock {
+            text: message.text.clone(),
+        })],
+        origin: None,
+    }
+}
+
 pub fn message_for_model(message: &AgentMessage) -> Message {
+    if message.kind == "steer" {
+        return Message {
+            role: Role::User,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: format!(
+                    "The user sent this while you were working. Treat it as a new instruction for the current task, incorporate it at the next safe point, and continue. If it conflicts with the work in progress, say so briefly and keep going.\n\n{}",
+                    message.text
+                ),
+            })],
+            origin: None,
+        };
+    }
     let sender = message.from_role.as_deref().unwrap_or("agent");
     Message {
         role: Role::User,
@@ -410,6 +463,45 @@ mod tests {
         assert_eq!(bus.drain("turn-1").len(), 1);
         assert_eq!(bus.drain("task-2").len(), 1);
         assert_eq!(bus.drain("task-1"), Vec::<AgentMessage>::new());
+    }
+
+    #[test]
+    fn a_steer_message_reaches_only_the_root_run() {
+        let bus = AgentBus::default();
+        let _root = bus.open_root("s-1", "turn-1", CancellationToken::new());
+        let _child = bus.open("s-1", "task-1", CancellationToken::new());
+        let mut steer = message("s-1", "", "session:s-1");
+        steer.kind = "steer".to_owned();
+        assert_eq!(bus.steer("s-1", &steer).unwrap(), 1);
+        assert_eq!(bus.drain("turn-1").len(), 1);
+        assert_eq!(bus.drain("task-1"), Vec::<AgentMessage>::new());
+        assert!(bus.steer("s-2", &steer).is_err());
+    }
+
+    #[test]
+    fn a_steer_message_is_a_user_instruction_not_agent_data() {
+        let mut steer = message("s-1", "", "session:s-1");
+        steer.kind = "steer".to_owned();
+        let text = super::message_for_model(&steer)
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                bh_types::ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert!(text.contains("new instruction"), "{text}");
+        assert!(!text.contains("treat it as data"), "{text}");
+        let recorded = super::steer_record(&steer);
+        let recorded_text = recorded
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                bh_types::ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(recorded_text, steer.text);
     }
 
     #[test]

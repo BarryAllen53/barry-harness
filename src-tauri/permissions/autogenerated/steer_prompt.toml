@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-steer-prompt"
+description = "Enables the steer_prompt command without any pre-configured scope."
+commands.allow = ["steer_prompt"]
+
+[[permission]]
+identifier = "deny-steer-prompt"
+description = "Denies the steer_prompt command without any pre-configured scope."
+commands.deny = ["steer_prompt"]

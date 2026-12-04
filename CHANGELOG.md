@@ -8,6 +8,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 - Barry now writes in a natural, human voice by default. Replies, summaries, commit messages and release notes use plain language, match the language you write in, and skip filler and stock phrases. Code and commands are never changed. You can turn this off in Settings, under Instructions.
 - A new Keep replies simple setting makes Barry lead with the result and leave out debugging steps, logs and technical detail unless you ask for them. Problems and risks are still reported. It is off by default.
+- Queued messages can be steered into the running response from the queue list, and text queues are offered to the agent at its next safe step automatically.
+- While a question is waiting for an answer, only the question input is shown; the main composer returns after the question is answered or dismissed.
 
 ### Changed
 
@@ -29,6 +31,7 @@ The main changes in each version are listed below. For the latest download, visi
 - `read_external` reads an approved local file outside the project without copying it in.
 - The router treats conversion and migration requests as feature work instead of documentation changes.
 - `git` tools explain that a folder is not a repository instead of returning a raw exit 128.
+- The steer hint and button no longer stay active after a response ends, and a failed or interrupted stream clears the generating state.
 
 ## [0.6.0] - 2026-12-04
 

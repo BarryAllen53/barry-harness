@@ -10,7 +10,7 @@ use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
-    ipc::{Attachment, CompactOutcome, ErrorEnvelope, StreamFrame, ToolDecision},
+    ipc::{AgentMessage, Attachment, CompactOutcome, ErrorEnvelope, StreamFrame, ToolDecision},
 };
 use tauri::{Emitter, Manager, Window, ipc::Channel};
 
@@ -656,7 +656,7 @@ pub async fn send_prompt(
     tauri::async_runtime::spawn(async move {
         let managed = app.state::<AppState>();
         let bus = Arc::clone(managed.messages());
-        let _bus_guard = bus.open(&session, guard.correlation_id(), ticket.cancel.clone());
+        let _bus_guard = bus.open_root(&session, guard.correlation_id(), ticket.cancel.clone());
         let mut request = request;
         if permission != PermissionMode::Deny
             && let Some(root) = project.as_deref()
@@ -993,6 +993,33 @@ pub fn cancel_turn(state: tauri::State<'_, AppState>, session: String) {
     }
     state.approvals().forget(&session);
     state.messages().forget_session(&session);
+}
+
+#[tauri::command(async)]
+pub fn steer_prompt(
+    state: tauri::State<'_, AppState>,
+    session: String,
+    prompt: String,
+) -> Result<(), ErrorEnvelope> {
+    let prompt = validate_prompt(prompt)?;
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let message = AgentMessage {
+        id: format!("steer-{}", elapsed.as_nanos()),
+        from_session: session.clone(),
+        from_run: String::new(),
+        from_role: Some("user".to_owned()),
+        to: format!("session:{session}"),
+        kind: "steer".to_owned(),
+        text: prompt,
+        created_at: i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
+    };
+    state
+        .messages()
+        .steer(&session, &message)
+        .map(|_| ())
+        .map_err(|error| errors::invalid_request(&error, "steer"))
 }
 
 #[tauri::command(async)]

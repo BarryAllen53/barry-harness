@@ -168,6 +168,9 @@ impl Chat {
                     self.finish(state, turn);
                 }
             }
+            if self.turn.get_value() == turn {
+                self.generating.set(false);
+            }
         });
         true
     }
@@ -434,6 +437,54 @@ pub fn App() -> impl IntoView {
             }
             if chat.send(Some(session), message.text, message.attachments) {
                 chat.remove_queued(id);
+            }
+        });
+    });
+    let steering = StoredValue::new(false);
+    let steer_nudge = RwSignal::new(0_u64);
+    Effect::new(move |_| {
+        let _ = steer_nudge.get();
+        if !chat.generating.get()
+            || chat.loading.get()
+            || chat.stopping.get()
+            || steering.get_value()
+        {
+            return;
+        }
+        let Some(session) = active.get() else {
+            return;
+        };
+        let Some(message) = chat.queued.with(|list| list.first().cloned()) else {
+            return;
+        };
+        if !message.attachments.is_empty() {
+            return;
+        }
+        steering.set_value(true);
+        spawn_local(async move {
+            let result = ipc::steer_prompt(&session, &message.text).await;
+            steering.set_value(false);
+            match result {
+                Ok(()) => {
+                    let still_queued = chat
+                        .queued
+                        .with(|list| list.iter().any(|queued| queued.id == message.id));
+                    if still_queued {
+                        chat.remove_queued(message.id);
+                        chat.announcements.say(
+                            "Message steered into the current response.",
+                            Urgency::Lifecycle,
+                        );
+                    }
+                }
+                Err(_) => {
+                    if chat.generating.get_untracked() {
+                        leptos::prelude::set_timeout(
+                            move || steer_nudge.update(|tick| *tick += 1),
+                            std::time::Duration::from_millis(400),
+                        );
+                    }
+                }
             }
         });
     });
@@ -727,6 +778,17 @@ pub fn App() -> impl IntoView {
         }
     });
     let input = NodeRef::<Textarea>::new();
+    let question_waiting = Memo::new(move |_| {
+        chat.restored.get().is_some()
+            || chat.entries.with(|entries| {
+                entries.iter().any(|entry| match entry {
+                    Entry::Assistant { state, .. } => {
+                        state.with(|current| !current.view.questions().is_empty())
+                    }
+                    Entry::User { .. } => false,
+                })
+            })
+    });
     let focus_input = move || {
         if let Some(element) = input.get_untracked()
             && let Err(error) = element.focus()
@@ -1101,6 +1163,14 @@ pub fn App() -> impl IntoView {
                                             }
                                         })
                                 }}
+                                <Show
+                                    when=move || !question_waiting.get()
+                                    fallback=move || view! {
+                                        <p class="composer-waiting" role="status">
+                                            "Answer the question above to continue."
+                                        </p>
+                                    }
+                                >
                                 <Composer
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
@@ -1121,12 +1191,58 @@ pub fn App() -> impl IntoView {
                                         let accepted = chat.queue(text, attachments);
                                         if accepted {
                                             chat.announcements.say(
-                                                "Message queued for the next turn.",
+                                                "Message queued for the current response.",
                                                 Urgency::Lifecycle,
                                             );
                                             focus_input();
                                         }
                                         accepted
+                                    })
+                                    on_steer_queued=Callback::new(move |id: u64| {
+                                        let Some(session) = active.get_untracked() else {
+                                            return;
+                                        };
+                                        let Some(message) = chat
+                                            .queued
+                                            .with(|list| list.iter().find(|queued| queued.id == id).cloned())
+                                        else {
+                                            return;
+                                        };
+                                        if !message.attachments.is_empty() {
+                                            chat.announcements.say(
+                                                "Steering supports text only; wait for the next turn to send attachments.",
+                                                Urgency::Terminal,
+                                            );
+                                            return;
+                                        }
+                                        if steering.get_value() {
+                                            return;
+                                        }
+                                        steering.set_value(true);
+                                        spawn_local(async move {
+                                            let result = ipc::steer_prompt(&session, &message.text).await;
+                                            steering.set_value(false);
+                                            match result {
+                                                Ok(()) => {
+                                                    chat.remove_queued(id);
+                                                    chat.announcements.say(
+                                                        "Message steered into the current response.",
+                                                        Urgency::Lifecycle,
+                                                    );
+                                                    focus_input();
+                                                }
+                                                Err(error) => {
+                                                    chat.announcements.say(
+                                                        format!(
+                                                            "Message could not be steered: {}",
+                                                            error.message
+                                                        ),
+                                                        Urgency::Terminal,
+                                                    );
+                                                    steer_nudge.update(|tick| *tick += 1);
+                                                }
+                                            }
+                                        });
                                     })
                                     on_edit_queued=Callback::new(move |id: u64| {
                                         if let Some(message) = chat.take_queued(id) {
@@ -1141,6 +1257,7 @@ pub fn App() -> impl IntoView {
                                     draft=draft
                                     files=files
                                 />
+                                </Show>
                                 <ComposerToolbar
                                     settings=settings
                                     catalog=catalog

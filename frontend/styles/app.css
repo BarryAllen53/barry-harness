@@ -468,6 +468,15 @@ textarea {
   background: var(--color-surface);
 }
 
+.composer-waiting {
+  max-inline-size: var(--layout-composer-max);
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-5);
+  color: var(--color-text-subtle);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
 .composer-input {
   display: block;
   field-sizing: content;

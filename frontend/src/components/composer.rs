@@ -21,6 +21,7 @@ pub fn Composer(
     input: NodeRef<Textarea>,
     on_send: Callback<(String, Vec<Attachment>), bool>,
     on_queue: Callback<(String, Vec<Attachment>), bool>,
+    on_steer_queued: Callback<u64>,
     on_edit_queued: Callback<u64>,
     on_remove_queued: Callback<u64>,
     queued: RwSignal<Vec<QueuedMessage>>,
@@ -29,6 +30,7 @@ pub fn Composer(
     files: RwSignal<Vec<Attachment>>,
 ) -> impl IntoView {
     let file_input = NodeRef::<Input>::new();
+    let steer_queued = on_steer_queued;
     let notice = RwSignal::new(None::<String>);
     let is_empty = move || draft.with(|text| text.trim().is_empty());
     let submit = move || {
@@ -128,9 +130,25 @@ pub fn Composer(
                             } else {
                                 format!("{text} (+{count})")
                             };
+                            let can_steer = count == 0;
+                            let steer_title = if can_steer {
+                                "Send this queued message into the current response now."
+                            } else {
+                                "Steering supports text only; wait for the next turn to send attachments."
+                            };
                             view! {
                                 <li class="queued-item">
                                     <span class="queued-text">{label}</span>
+                                    <button
+                                        type="button"
+                                        class="button button-quiet"
+                                        disabled=!can_steer
+                                        title=steer_title
+                                        on:click=move |_| steer_queued.run(id)
+                                    >
+                                        "Steer"
+                                        <span class="visually-hidden">" message into the current response"</span>
+                                    </button>
                                     <button
                                         type="button"
                                         class="button button-quiet"
@@ -211,8 +229,8 @@ pub fn Composer(
                                     aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
                                 >
                                     <Icon name=IconName::Send />
-                                    <span>"Queue"</span>
-                                    <span class="visually-hidden">" message for the next step"</span>
+                                    <span>"Steer"</span>
+                                    <span class="visually-hidden">" message into the current response"</span>
                                 </button>
                             </div>
                         }
@@ -268,7 +286,7 @@ pub fn Composer(
                 <p class="composer-hint" id="composer-hint">
                     {move || {
                         if generating.get() {
-                            "Enter to queue this message for the next step. Shift+Enter for a new line."
+                            "Enter to steer this message into the current response. Shift+Enter for a new line."
                         } else {
                             "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
                         }

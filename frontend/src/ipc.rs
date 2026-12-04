@@ -190,6 +190,14 @@ fn now_ms() -> u64 {
     js_sys::Date::now().max(0.0) as u64
 }
 
+pub async fn steer_prompt(session: &str, prompt: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "steer_prompt",
+        &serde_json::json!({ "session": session, "prompt": prompt }),
+    )
+    .await
+}
+
 pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {
     invoke("cancel_turn", &serde_json::json!({ "session": session })).await
 }

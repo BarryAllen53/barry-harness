@@ -43,6 +43,7 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
         "cancel_turn" => Ok(serde_json::json!(null)),
+        "steer_prompt" => Ok(serde_json::json!(null)),
         "turn_running" => serde_json::to_value(false),
         "update_status" | "update_check" => Ok(serde_json::json!({
             "current_version": env!("CARGO_PKG_VERSION"),

@@ -263,7 +263,12 @@ pub async fn run(
         {
             for message in bus.drain(&run.id) {
                 let injected = crate::messaging::message_for_model(&message);
-                let _ = record(agent, &injected);
+                let recorded = if message.kind == "steer" {
+                    crate::messaging::steer_record(&message)
+                } else {
+                    injected.clone()
+                };
+                let _ = record(agent, &recorded);
                 messages.push(injected.clone());
                 iteration.messages.push(injected);
             }
