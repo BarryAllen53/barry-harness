@@ -256,7 +256,6 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
-[Unreleased]: https://github.com/BarryAllen53/barry-harness/compare/v0.6.0...HEAD
 [0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
