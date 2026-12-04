@@ -15,6 +15,10 @@ Changes for the next release will be listed here.
 - Vision support now follows the model list instead of being guessed, so image attachments and tool pictures work on every vision-capable model across OpenAI, Anthropic, Gemini and compatible gateways. A model that cannot see pictures receives a short note instead of an image it rejects.
 - Gemini receives tool result pictures inside the function response, as its API expects.
 - `task_wait` now returns as soon as a background task writes new output or exits, instead of sleeping until its timeout even when output is already available.
+- Files attached to a message are saved with the message, stay available on later turns and after a restart, and appear in the sent message instead of only in the composer.
+- Pasting a file that only appears as a clipboard file entry now attaches it, and video, audio and other binary files are saved under the project's `.barry/attachments` folder so `view_media` can open them.
+- `view_media` also opens audio files and names nearby files when the requested path does not exist, including a note for files pasted into the chat.
+- Screenshots are written to the system temporary folder and removed when the turn finishes.
 
 ### Changed
 

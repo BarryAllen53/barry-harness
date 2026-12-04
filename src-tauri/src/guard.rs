@@ -156,6 +156,7 @@ mod tests {
                     provider: ProviderKind::Anthropic,
                     model: "m".to_owned(),
                 },
+                Vec::new(),
             )
             .unwrap()
     }
@@ -192,6 +193,7 @@ mod tests {
                     provider: ProviderKind::Anthropic,
                     model: "m".to_owned(),
                 },
+                Vec::new(),
             )
             .unwrap();
         conversations.seed("s-1", Vec::new());

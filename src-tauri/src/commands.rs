@@ -516,6 +516,12 @@ pub async fn send_prompt(
     )
     .await;
     tracing::info!(session = %session, project = ?project, tools = tools.len(), "turn started");
+    let attachment_blocks =
+        attachments::resolve(attachments, capabilities.vision_input, project.as_deref())?;
+    let mut user_blocks = vec![bh_types::ContentBlock::Text(bh_types::TextBlock {
+        text: user_text.clone(),
+    })];
+    user_blocks.extend(attachment_blocks.iter().cloned());
     let ticket = state
         .conversations
         .lock()
@@ -527,6 +533,7 @@ pub async fn send_prompt(
                 provider: provider.kind(),
                 model: settings.model.clone(),
             },
+            attachment_blocks,
         )
         .map_err(|_| busy())?;
     let guard = TurnGuard::new(
@@ -542,8 +549,7 @@ pub async fn send_prompt(
     let context_limit = state
         .catalog()
         .context_limit(&settings.provider, &settings.model);
-    let attachment_blocks = attachments::resolve(attachments, capabilities.vision_input)?;
-    let history = with_attachments(ticket.history, attachment_blocks);
+    let history = ticket.history;
     let cache = bh_anthropic::plan_cache(&tools, &system, &history, &capabilities.cache);
     let delegation_settings = settings.clone();
     let supported_efforts = state.catalog().supported_efforts(
@@ -573,12 +579,14 @@ pub async fn send_prompt(
         .as_ref()
         .is_some_and(|store| titles::first_exchange(&store.store, &store.session));
     if let Some(store) = &store {
-        store.record_user(&user_text).map_err(|error| {
-            errors::invalid_request(
-                &format!("The message could not be saved: {error}"),
-                "session",
-            )
-        })?;
+        store
+            .record_user(&user_text, user_blocks)
+            .map_err(|error| {
+                errors::invalid_request(
+                    &format!("The message could not be saved: {error}"),
+                    "session",
+                )
+            })?;
     }
     let app = window.app_handle().clone();
     let renew = renewal(app.clone(), resolved.signed_in);
@@ -861,18 +869,6 @@ fn busy() -> ErrorEnvelope {
         "A response is already being generated. Stop it or wait for it to finish.",
         "busy",
     )
-}
-
-fn with_attachments(
-    mut history: Vec<bh_types::Message>,
-    blocks: Vec<bh_types::ContentBlock>,
-) -> Vec<bh_types::Message> {
-    if !blocks.is_empty()
-        && let Some(user) = history.last_mut()
-    {
-        user.blocks.extend(blocks);
-    }
-    history
 }
 
 fn renewal(app: tauri::AppHandle, signed_in: Option<(ProviderId, bh_auth::Tokens)>) -> Renew {

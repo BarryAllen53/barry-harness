@@ -11,11 +11,24 @@ use crate::{
 
 const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES: u64 = 12 * 1024 * 1024;
+const MAX_AUDIO_BYTES: u64 = 12 * 1024 * 1024;
+
+const MEDIA_HELP: &str = "Supported images: PNG, JPEG, GIF, WebP. Supported video: MP4, WebM, MOV. Supported audio: MP3, WAV, OGG, M4A, FLAC, AAC.";
 
 pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let name = relative(context.root, &path);
     let metadata = std::fs::metadata(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return ToolError::new(
+                bh_types::ErrorCode::InvalidRequest,
+                format!(
+                    "{name} was not found in the project.{}{}",
+                    suggestions(&path),
+                    " If it was pasted into the chat, it is already attached as an image and does not need a path."
+                ),
+            );
+        }
         ToolError::new(
             bh_types::ErrorCode::InvalidRequest,
             format!("{name} cannot be read: {error}"),
@@ -27,9 +40,13 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolE
             format!("{name} is not a file"),
         ));
     }
-    let limit = match image_fit::sniff(&read_head(&path)?) {
-        Some(_) => MAX_IMAGE_BYTES,
-        None => MAX_VIDEO_BYTES,
+    let head = read_head(&path)?;
+    let limit = if image_fit::sniff(&head).is_some() {
+        MAX_IMAGE_BYTES
+    } else if audio_type(&head).is_some() {
+        MAX_AUDIO_BYTES
+    } else {
+        MAX_VIDEO_BYTES
     };
     if metadata.len() > limit {
         return Err(ToolError::new(
@@ -60,11 +77,11 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, ToolE
             media: vec![ToolMedia { media_type, data }],
         });
     }
-    let Some(media_type) = video_type(&bytes) else {
+    let Some(media_type) = video_type(&bytes).or_else(|| audio_type(&bytes)) else {
         return Err(ToolError::new(
             bh_types::ErrorCode::ToolInvalidInput,
             format!(
-                "{name} is not an image or a video. Use read_file for text files. Supported images: PNG, JPEG, GIF, WebP. Supported video: MP4, WebM, MOV."
+                "{name} is not an image, a video or an audio file. Use read_file for text files. {MEDIA_HELP}"
             ),
         ));
     };
@@ -84,6 +101,36 @@ fn show(name: &str, media_type: &str, data: &str) -> String {
     format!(
         "Showing {name} ({media_type}, {sent_kb} KB). Describe what matters in it for the task."
     )
+}
+
+fn suggestions(path: &Path) -> String {
+    let Some(parent) = path.parent() else {
+        return String::new();
+    };
+    let stem = path
+        .file_stem()
+        .map_or_default(|stem| stem.to_string_lossy().to_lowercase());
+    let extension = path
+        .extension()
+        .map_or_default(|extension| extension.to_string_lossy().to_lowercase());
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return String::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| {
+            let lower = name.to_lowercase();
+            (!stem.is_empty() && lower.contains(&stem))
+                || (!extension.is_empty() && lower.ends_with(&format!(".{extension}")))
+        })
+        .take(5)
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    names.sort();
+    format!(" Files nearby: {}.", names.join(", "))
 }
 
 fn read_head(path: &Path) -> Result<Vec<u8>, ToolError> {
@@ -110,6 +157,7 @@ fn video_type(bytes: &[u8]) -> Option<&'static str> {
         [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => match &bytes[8..12] {
             b"qt  " => Some("video/quicktime"),
             b"isom" | b"mp41" | b"mp42" | b"avc1" | b"M4V " => Some("video/mp4"),
+            b"M4A " | b"M4A\0" => Some("audio/mp4"),
             _ => None,
         },
         [0x1A, 0x45, 0xDF, 0xA3, ..] => Some("video/webm"),
@@ -117,9 +165,34 @@ fn video_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn audio_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xF3 | 0xF2, ..] => Some("audio/mpeg"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'A',
+            b'V',
+            b'E',
+            ..,
+        ] => Some("audio/wav"),
+        [b'O', b'g', b'g', b'S', ..] => Some("audio/ogg"),
+        [b'f', b'L', b'a', b'C', ..] => Some("audio/flac"),
+        [b'#', b'!', b'A', b'M', b'R', ..] => Some("audio/amr"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::video_type;
+    use super::{audio_type, video_type};
 
     #[test]
     fn videos_are_recognised_from_their_bytes() {
@@ -129,5 +202,15 @@ mod tests {
         );
         assert_eq!(video_type(&[0x1A, 0x45, 0xDF, 0xA3, 0]), Some("video/webm"));
         assert_eq!(video_type(b"not really an mp4"), None);
+    }
+
+    #[test]
+    fn audio_is_recognised_from_its_bytes() {
+        assert_eq!(audio_type(b"ID3\x04\x00"), Some("audio/mpeg"));
+        assert_eq!(audio_type(&[0xFF, 0xFB, 0x90]), Some("audio/mpeg"));
+        assert_eq!(audio_type(b"RIFF\0\0\0\0WAVEfmt "), Some("audio/wav"));
+        assert_eq!(audio_type(b"OggS\0\x02"), Some("audio/ogg"));
+        assert_eq!(audio_type(b"fLaC\0\0"), Some("audio/flac"));
+        assert_eq!(audio_type(b"plain text"), None);
     }
 }

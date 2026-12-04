@@ -535,7 +535,7 @@ fn response_body(result: &bh_types::ToolResultBlock) -> Value {
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
             bh_types::ToolResultPart::Image(_) => "[an image is attached to this result]",
-            bh_types::ToolResultPart::Media(_) => "[a video is attached to this result]",
+            bh_types::ToolResultPart::Media(_) => "[a media file is attached to this result]",
         })
         .collect::<Vec<_>>()
         .join("\n");

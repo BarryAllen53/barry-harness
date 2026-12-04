@@ -471,7 +471,7 @@ fn wire_tool_result(
                 }),
                 ToolResultPart::Media(_) => WireToolResultPart::Text(WireText {
                     kind: "text",
-                    text: "[a video was returned but this model cannot view video in a tool result]",
+                    text: "[a media file was returned but this model cannot view it in a tool result]",
                     cache_control: None,
                 }),
             })

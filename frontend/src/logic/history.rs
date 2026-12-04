@@ -7,7 +7,10 @@ use crate::{ipc::StoredMessage, logic::reducer::TurnView};
 
 #[derive(Clone, Debug)]
 pub enum Replayed {
-    User(String),
+    User {
+        text: String,
+        attachments: Vec<String>,
+    },
     Assistant(Box<TurnView>),
 }
 
@@ -35,8 +38,12 @@ pub fn replay(messages: &[StoredMessage]) -> Vec<Replayed> {
             continue;
         }
         attach_tool_blocks(&mut items, &mut owners, message);
-        if !message.text.trim().is_empty() {
-            items.push(Replayed::User(message.text.clone()));
+        let attachments = attachment_labels(message);
+        if !message.text.trim().is_empty() || !attachments.is_empty() {
+            items.push(Replayed::User {
+                text: message.text.clone(),
+                attachments,
+            });
         }
     }
     for item in &mut items {
@@ -179,10 +186,37 @@ fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => text.as_str(),
             bh_types::ToolResultPart::Image(_) => "[image]",
-            bh_types::ToolResultPart::Media(_) => "[video]",
+            bh_types::ToolResultPart::Media(_) => "[media]",
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn attachment_labels(message: &StoredMessage) -> Vec<String> {
+    message
+        .blocks
+        .iter()
+        .flatten()
+        .filter_map(|block| match block {
+            ContentBlock::Image(image) => Some(image_label(&image.media_type)),
+            ContentBlock::Text(text) => attachment_text_name(&text.text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn image_label(media_type: &str) -> String {
+    let kind = media_type
+        .strip_prefix("image/")
+        .unwrap_or(media_type)
+        .to_ascii_uppercase();
+    format!("image ({kind})")
+}
+
+fn attachment_text_name(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("<attachment name=\"")?;
+    let (name, _) = rest.split_once('"')?;
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -256,7 +290,7 @@ mod tests {
             .into_iter()
             .filter_map(|item| match item {
                 Replayed::Assistant(view) => Some(*view),
-                Replayed::User(_) => None,
+                Replayed::User { .. } => None,
             })
             .collect()
     }
@@ -331,7 +365,7 @@ mod tests {
     fn the_iterations_of_one_turn_replay_as_a_single_assistant_entry() {
         let items = replay(&two_iteration_turn());
         assert_eq!(items.len(), 2);
-        assert!(matches!(&items[0], Replayed::User(text) if text == "Fix it"));
+        assert!(matches!(&items[0], Replayed::User { text, .. } if text == "Fix it"));
         let views = assistant_views(items);
         assert_eq!(views.len(), 1);
         let tools = views[0].tools();
@@ -366,6 +400,24 @@ mod tests {
         let items = replay(&messages);
         assert_eq!(items.len(), 4);
         assert_eq!(assistant_views(items).len(), 2);
+    }
+
+    #[test]
+    fn stored_attachments_keep_a_label_when_the_session_is_reloaded() {
+        let messages = vec![stored(
+            "user",
+            "look",
+            &json!([
+                text("look"),
+                { "type": "image", "media_type": "image/png", "data": "AA==" },
+                text("<attachment name=\"report.pdf\">\nnotes\n</attachment>")
+            ]),
+        )];
+        let items = replay(&messages);
+        let Replayed::User { attachments, .. } = &items[0] else {
+            panic!("expected a user entry");
+        };
+        assert_eq!(attachments, &["image (PNG)", "report.pdf"]);
     }
 
     #[test]

@@ -193,7 +193,8 @@ pub(crate) fn check_arguments(call: &ToolUseBlock) -> Result<(), ProviderError> 
 
 const ERROR_PREFIX: &str = "Error: ";
 const IMAGE_NOTE: &str = "[an image was returned but this route cannot show it in a tool result]";
-const MEDIA_NOTE: &str = "[a video was returned but this route cannot show it in a tool result]";
+const MEDIA_NOTE: &str =
+    "[a media file was returned but this route cannot show it in a tool result]";
 
 pub(crate) fn result_text(result: &ToolResultBlock) -> String {
     let text = result

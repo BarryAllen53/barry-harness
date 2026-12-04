@@ -8,7 +8,7 @@ use crate::{
     components::{
         announcer::{Announcements, AnnouncerRegion},
         catalog::Catalog,
-        composer::Composer,
+        composer::{Composer, attachment_name},
         conversation::{AssistantState, Conversation as ConversationView, Entry, Stamp},
         icon::{Icon, IconName},
         marketplace::{CatalogScreen, Kind as MarketplaceKind},
@@ -130,10 +130,12 @@ impl Chat {
         self.restored.set(None);
         self.inbox.set(Vec::new());
         let state = self.in_app_scope(|| RwSignal::new(AssistantState::default()));
+        let attachment_names: Vec<String> = attachments.iter().map(attachment_name).collect();
         let user = Entry::User {
             id: self.allocate_id(),
             stamp: Stamp::now(),
             text: text.clone(),
+            attachments: attachment_names,
         };
         let assistant = Entry::Assistant {
             id: self.allocate_id(),
@@ -307,10 +309,11 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     let entries = replay(messages)
         .into_iter()
         .map(|item| match item {
-            Replayed::User(text) => Entry::User {
+            Replayed::User { text, attachments } => Entry::User {
                 id: chat.allocate_id(),
                 stamp: Stamp::now(),
                 text,
+                attachments,
             },
             Replayed::Assistant(view) => {
                 let final_message = FinalMessage::assemble(&view);

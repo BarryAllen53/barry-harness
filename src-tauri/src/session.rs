@@ -58,14 +58,22 @@ impl Conversation {
         }
     }
 
-    pub fn begin(&mut self, prompt: String, origin: ModelRef) -> Result<TurnTicket, TurnBusy> {
+    pub fn begin(
+        &mut self,
+        prompt: String,
+        origin: ModelRef,
+        attachments: Vec<ContentBlock>,
+    ) -> Result<TurnTicket, TurnBusy> {
         if matches!(self.state, TurnState::Running(_)) {
             return Err(TurnBusy);
         }
         let turn = TURNS_STARTED.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut blocks = Vec::with_capacity(attachments.len() + 1);
+        blocks.push(ContentBlock::Text(TextBlock { text: prompt }));
+        blocks.extend(attachments);
         let user = Message {
             role: Role::User,
-            blocks: vec![ContentBlock::Text(TextBlock { text: prompt })],
+            blocks,
             origin: None,
         };
         let mut history = Vec::with_capacity(self.messages.len() + 1);

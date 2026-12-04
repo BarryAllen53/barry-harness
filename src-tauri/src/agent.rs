@@ -63,16 +63,13 @@ impl AgentStore {
         }
     }
 
-    pub fn record_user(&self, text: &str) -> Result<(), bh_store::StoreError> {
-        self.store.append_message(
-            &self.session,
-            &self.title,
-            "user",
-            text,
-            Some(vec![ContentBlock::Text(TextBlock {
-                text: text.to_owned(),
-            })]),
-        )?;
+    pub fn record_user(
+        &self,
+        text: &str,
+        blocks: Vec<ContentBlock>,
+    ) -> Result<(), bh_store::StoreError> {
+        self.store
+            .append_message(&self.session, &self.title, "user", text, Some(blocks))?;
         self.changed();
         Ok(())
     }
@@ -161,6 +158,14 @@ impl Drop for ScopeGuard {
     }
 }
 
+struct ScreenshotGuard(String);
+
+impl Drop for ScreenshotGuard {
+    fn drop(&mut self) {
+        bh_tools::cleanup_screenshots(&self.0);
+    }
+}
+
 fn runs_in_parallel(name: &str) -> bool {
     name == "delegate"
         || (bh_tools::is_read_only(name)
@@ -226,6 +231,7 @@ pub async fn run(
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
+    let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let vision = provider.capabilities(&request.model).vision_input;
     sanitize_images(&mut request.messages, vision);
     let mut messages: Vec<Message> = Vec::new();
@@ -1571,7 +1577,7 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
                     .map(|part| match part {
                         ToolResultPart::Text { text } => text.as_str(),
                         ToolResultPart::Image(_) => "[image]",
-                        ToolResultPart::Media(_) => "[video]",
+                        ToolResultPart::Media(_) => "[media]",
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -3530,6 +3536,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn each_result_is_saved_as_its_call_finishes_and_a_reload_after_the_first_stays_paired() {
         let root = scratch();
         let store_directory = scratch();
@@ -3542,7 +3549,14 @@ mod tests {
             title: "go".to_owned(),
             notify: None,
         };
-        agent_store.record_user("go").unwrap();
+        agent_store
+            .record_user(
+                "go",
+                vec![ContentBlock::Text(TextBlock {
+                    text: "go".to_owned(),
+                })],
+            )
+            .unwrap();
         let provider = Scripted {
             calls: AtomicUsize::new(0),
             script: Box::new(|_| {
@@ -3666,7 +3680,14 @@ mod tests {
             title: "go".to_owned(),
             notify: None,
         };
-        agent_store.record_user("go").unwrap();
+        agent_store
+            .record_user(
+                "go",
+                vec![ContentBlock::Text(TextBlock {
+                    text: "go".to_owned(),
+                })],
+            )
+            .unwrap();
         let provider = Scripted {
             calls: AtomicUsize::new(0),
             script: Box::new(|_| {

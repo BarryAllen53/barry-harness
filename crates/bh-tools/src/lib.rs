@@ -55,6 +55,7 @@ pub trait OutputSink: Sync {
 
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
+pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use supervise::Stream;
 
@@ -228,7 +229,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "view_media",
-            "View an image or a short video from the project. Images: PNG, JPEG, GIF, WebP. Video: MP4, WebM, MOV. Use it for screenshots, diagrams, photos and recordings when the answer depends on what they show. Images are decoded and fitted to at most 2000 pixels on the longest edge; PNG and JPEG within the limit are kept, GIF and WebP are converted to one of those, and a file whose content is not a real image is refused. Files above 5 MB (image) or 12 MB (video) are refused.",
+            "View an image, a short video or an audio file from the project. Images: PNG, JPEG, GIF, WebP. Video: MP4, WebM, MOV. Audio: MP3, WAV, OGG, M4A, FLAC, AAC. Use it for screenshots, diagrams, photos, recordings and voice notes when the answer depends on what they contain. Images are decoded and fitted to at most 2000 pixels on the longest edge; PNG and JPEG within the limit are kept, GIF and WebP are converted to one of those, and a file whose content is not a real image is refused. Files above 5 MB (image) or 12 MB (video or audio) are refused.",
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
@@ -590,7 +591,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "web_fetch" => return web::run(&args).await,
         "screenshot" => {
             let args = args.clone();
-            return tokio::task::spawn_blocking(move || screen::run(&args))
+            let scope = context.scope.to_owned();
+            return tokio::task::spawn_blocking(move || screen::run(&scope, &args))
                 .await
                 .unwrap_or_else(|error| {
                     ToolOutcome::error(&ToolError::new(

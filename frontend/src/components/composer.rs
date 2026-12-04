@@ -163,12 +163,31 @@ pub fn Composer(
                     on:input=move |event| draft.set(event_target_value(&event))
                     on:keydown=on_keydown
                     on:paste=move |event: ev::ClipboardEvent| {
-                        if let Some(data) = event.clipboard_data()
-                            && let Some(list) = data.files()
-                            && list.length() > 0
-                        {
-                            event.prevent_default();
-                            add_files(files, &list, notice);
+                        if let Some(data) = event.clipboard_data() {
+                            if let Some(list) = data.files()
+                                && list.length() > 0
+                            {
+                                event.prevent_default();
+                                add_files(files, &list, notice);
+                                return;
+                            }
+                            let items = data.items();
+                            let mut found = false;
+                            for index in 0..items.length() {
+                                let Some(item) = items.get(index) else {
+                                    continue;
+                                };
+                                if item.kind() != "file" {
+                                    continue;
+                                }
+                                if let Ok(Some(file)) = item.get_as_file() {
+                                    found = true;
+                                    add_file(files, file, notice);
+                                }
+                            }
+                            if found {
+                                event.prevent_default();
+                            }
                         }
                     }
                 ></textarea>
@@ -266,7 +285,7 @@ pub fn Composer(
     }
 }
 
-fn attachment_name(attachment: &Attachment) -> String {
+pub(crate) fn attachment_name(attachment: &Attachment) -> String {
     match attachment {
         Attachment::Path { path } => path.rsplit(['\\', '/']).next().unwrap_or(path).to_owned(),
         Attachment::Inline { name, .. } => name.clone(),
@@ -279,43 +298,105 @@ fn add_files(
     notice: RwSignal<Option<String>>,
 ) {
     for index in 0..list.length() {
-        let Some(file) = list.get(index) else {
-            continue;
-        };
-        let image = file.type_().starts_with("image/");
-        let limit = if image { 25_000_000.0 } else { 200_000.0 };
-        let name = file.name();
-        if file.size() > limit {
-            let megabytes = if image { "25" } else { "0.2" };
-            notice.set(Some(format!(
-                "{name} is too large; the limit is {megabytes} MB"
-            )));
-            continue;
+        if let Some(file) = list.get(index) {
+            add_file(files, file, notice);
         }
-        let message = notice;
-        spawn_local(async move {
-            match read_file(file, image).await {
-                Some(attachment) => {
-                    files.update(|list| list.push(attachment));
-                    message.set(None);
-                }
-                None => message.set(Some(format!("{name} could not be read"))),
-            }
-        });
     }
 }
 
+fn add_file(
+    files: RwSignal<Vec<Attachment>>,
+    file: web_sys::File,
+    notice: RwSignal<Option<String>>,
+) {
+    let media_type = file.type_();
+    let image = media_type.starts_with("image/");
+    let binary = media_type.starts_with("video/")
+        || media_type.starts_with("audio/")
+        || media_type == "application/pdf";
+    let limit = if image {
+        25_000_000.0
+    } else if binary {
+        12_000_000.0
+    } else {
+        200_000.0
+    };
+    let name = file.name();
+    if file.size() > limit {
+        let megabytes = if image {
+            "25"
+        } else if binary {
+            "12"
+        } else {
+            "0.2"
+        };
+        notice.set(Some(format!(
+            "{name} is too large; the limit is {megabytes} MB"
+        )));
+        return;
+    }
+    let message = notice;
+    spawn_local(async move {
+        match read_file(file, image).await {
+            Some(attachment) => {
+                files.update(|list| list.push(attachment));
+                message.set(None);
+            }
+            None => message.set(Some(format!("{name} could not be read"))),
+        }
+    });
+}
+
 async fn read_file(file: web_sys::File, image: bool) -> Option<Attachment> {
+    let name = file.name();
+    let media_type = file.type_();
     if image {
         return read_image(file).await;
     }
-    let name = file.name();
-    let text = read_text(&file).await?;
+    if textual(&media_type) {
+        if let Some(text) = read_text(&file).await {
+            return Some(Attachment::Inline {
+                name,
+                media_type: String::new(),
+                data: text,
+            });
+        }
+        if media_type.is_empty() {
+            return binary_attachment(file, name, "application/octet-stream").await;
+        }
+        return None;
+    }
+    binary_attachment(file, name, &media_type).await
+}
+
+async fn binary_attachment(
+    file: web_sys::File,
+    name: String,
+    media_type: &str,
+) -> Option<Attachment> {
+    let data_url = read_data_url(&file).await?;
+    let (_, data) = data_url.split_once(',')?;
     Some(Attachment::Inline {
         name,
-        media_type: String::new(),
-        data: text,
+        media_type: media_type.to_owned(),
+        data: data.to_owned(),
     })
+}
+
+fn textual(media_type: &str) -> bool {
+    media_type.is_empty()
+        || media_type.starts_with("text/")
+        || matches!(
+            media_type,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/sql"
+        )
 }
 
 const MAX_IMAGE_CHARS: usize = 4_500_000;

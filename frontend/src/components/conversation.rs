@@ -42,6 +42,7 @@ pub enum Entry {
         id: u64,
         stamp: Stamp,
         text: String,
+        attachments: Vec<String>,
     },
     Assistant {
         id: u64,
@@ -144,7 +145,14 @@ pub fn Conversation(
 
 fn render_entry(entry: Entry, session: RwSignal<Option<String>>, retry: Callback<()>) -> AnyView {
     match entry {
-        Entry::User { id, stamp, text } => view! {
+        Entry::User {
+            id,
+            stamp,
+            text,
+            attachments,
+        } => {
+            let has_attachments = !attachments.is_empty();
+            view! {
             <article
                 class="message message-user"
                 id=format!("message-{id}")
@@ -163,9 +171,23 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, retry: Callback
                         .map(|paragraph| view! { <p>{paragraph}</p> })
                         .collect_view()}
                 </div>
+                <Show when=move || has_attachments>
+                    <ul class="attachment-tray message-attachment-tray" aria-label="Attachments">
+                        {attachments
+                            .iter()
+                            .map(|name| view! {
+                                <li class="attachment-chip">
+                                    <Icon name=IconName::File />
+                                    <span>{name.clone()}</span>
+                                </li>
+                            })
+                            .collect_view()}
+                    </ul>
+                </Show>
             </article>
+            }
+            .into_any()
         }
-        .into_any(),
         Entry::Assistant { id, stamp, state } => {
             assistant_article(id, stamp, state, session, retry)
         }

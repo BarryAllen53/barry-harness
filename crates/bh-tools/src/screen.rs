@@ -1,4 +1,10 @@
-use std::io::Cursor;
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    path::PathBuf,
+    sync::{Mutex, OnceLock, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops::FilterType};
@@ -9,9 +15,79 @@ use crate::{ToolMedia, ToolOutcome, guard::ToolError, number_arg, string_arg};
 const MAX_EDGE: u32 = 1_568;
 const MAX_BYTES: usize = 3_500_000;
 const MAX_TITLES: usize = 8;
+const KEEP_TEMP: Duration = Duration::from_hours(1);
 
-pub fn run(args: &Value) -> ToolOutcome {
-    match capture(args) {
+type Shots = Mutex<HashMap<String, Vec<PathBuf>>>;
+
+fn shots() -> &'static Shots {
+    static SHOTS: OnceLock<Shots> = OnceLock::new();
+    SHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember(scope: &str, path: PathBuf) {
+    shots()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(scope.to_owned())
+        .or_default()
+        .push(path);
+}
+
+pub fn cleanup_screenshots(scope: &str) {
+    let paths = shots()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(scope)
+        .unwrap_or_default();
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn save_temp(bytes: &[u8], media_type: &str) -> std::io::Result<PathBuf> {
+    let directory = std::env::temp_dir()
+        .join("BarryHarness")
+        .join("screenshots");
+    std::fs::create_dir_all(&directory)?;
+    prune(&directory);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let extension = if media_type == "image/jpeg" {
+        "jpg"
+    } else {
+        "png"
+    };
+    let path = directory.join(format!("{stamp}.{extension}"));
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+fn prune(directory: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > KEEP_TEMP);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub fn run(scope: &str, args: &Value) -> ToolOutcome {
+    match capture(args).map(|(outcome, saved)| {
+        if let Some(saved) = saved {
+            remember(scope, saved);
+        }
+        outcome
+    }) {
         Ok(outcome) => outcome,
         Err(error) => ToolOutcome::error(&error),
     }
@@ -22,7 +98,7 @@ pub fn run(args: &Value) -> ToolOutcome {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn capture(args: &Value) -> Result<ToolOutcome, ToolError> {
+fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     let target = args
         .get("target")
         .and_then(Value::as_str)
@@ -62,17 +138,21 @@ fn capture(args: &Value) -> Result<ToolOutcome, ToolError> {
     };
     let (media_type, bytes) = encode(&image)?;
     let (sent_width, sent_height) = (image.width(), image.height());
-    Ok(ToolOutcome {
-        content: format!(
-            "Captured {label} at {width}x{height} and sent it as {media_type} ({sent_width}x{sent_height}, {} KB). Look at the picture and answer from what it shows.",
-            bytes.len() / 1024
-        ),
-        is_error: false,
-        media: vec![ToolMedia {
-            media_type,
-            data: STANDARD.encode(bytes),
-        }],
-    })
+    let saved = save_temp(&bytes, &media_type).ok();
+    Ok((
+        ToolOutcome {
+            content: format!(
+                "Captured {label} at {width}x{height} and sent it as {media_type} ({sent_width}x{sent_height}, {} KB). Look at the picture and answer from what it shows.",
+                bytes.len() / 1024
+            ),
+            is_error: false,
+            media: vec![ToolMedia {
+                media_type,
+                data: STANDARD.encode(bytes),
+            }],
+        },
+        saved,
+    ))
 }
 
 fn screen_capture(args: &Value) -> Result<(RgbaImage, String), ToolError> {
@@ -263,9 +343,25 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_capture_is_removed_by_its_scope_cleanup() {
+        let path = super::save_temp(b"image", "image/png").unwrap();
+        assert!(path.is_file());
+        assert!(
+            path.starts_with(
+                std::env::temp_dir()
+                    .join("BarryHarness")
+                    .join("screenshots")
+            )
+        );
+        super::remember("cleanup-test", path.clone());
+        super::cleanup_screenshots("cleanup-test");
+        assert!(!path.exists());
+    }
+
+    #[test]
     #[ignore = "needs a desktop session"]
     fn the_screen_can_be_captured() {
-        let outcome = super::run(&serde_json::json!({ "max_width": 800 }));
+        let outcome = super::run("test", &serde_json::json!({ "max_width": 800 }));
         assert!(!outcome.is_error, "{}", outcome.content);
         assert_eq!(outcome.media.len(), 1);
         assert!(outcome.media[0].data.len() > 1_000);
