@@ -36,6 +36,9 @@ The main changes in each version are listed below. For the latest download, visi
 - OpenAI cache writes are now read from `cache_write_tokens` and its 30-minute and 12-hour split, subtracted from the uncached input, and shown in the cache row instead of being reported as zero. Cache hit rate still uses the full input as the denominator, matching the provider formula.
 - Anthropic cache planning uses the documented minimum prefix for each model (512, 1024, 2048 or 4096 tokens) and replaces an unreachable conversation anchor with a midpoint breakpoint when more than 18 blocks separate it from the new tail.
 - Compatible gateways that report DeepSeek-style `prompt_cache_hit_tokens` or Anthropic-style `cache_read_input_tokens` and `cache_creation_input_tokens` now show their cache reads and writes instead of a permanent zero.
+- Trimming older tool output from the context now also clears the read-cache ranges for that conversation, so a later `read_file` returns the file again instead of saying the earlier output is still current when it was removed.
+- `project_check` now handles Gradle and Android projects through the project wrapper: `test` runs `gradlew test` and `lint` runs `gradlew lint`. Formatter and unused-dependency checks report that no Gradle task is configured.
+- The OpenAI tool-result image note now says the picture is attached in the next user message, so the model does not treat it as an unreadable placeholder.
 
 ### Changed
 

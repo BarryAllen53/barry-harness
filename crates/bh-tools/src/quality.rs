@@ -41,12 +41,19 @@ enum Ecosystem {
     Node,
     Go,
     Python,
+    Gradle,
     None,
 }
 
 fn ecosystem(root: &Path) -> Ecosystem {
     if root.join("Cargo.toml").is_file() {
         Ecosystem::Rust
+    } else if root.join("build.gradle").is_file()
+        || root.join("build.gradle.kts").is_file()
+        || root.join("settings.gradle").is_file()
+        || root.join("settings.gradle.kts").is_file()
+    {
+        Ecosystem::Gradle
     } else if root.join("package.json").is_file() {
         Ecosystem::Node
     } else if root.join("go.mod").is_file() {
@@ -55,6 +62,23 @@ fn ecosystem(root: &Path) -> Ecosystem {
         Ecosystem::Python
     } else {
         Ecosystem::None
+    }
+}
+
+fn gradle(root: &Path, task: &str) -> Vec<String> {
+    let wrapper = if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "./gradlew"
+    };
+    if root.join(wrapper).is_file() || (cfg!(windows) && root.join("gradlew.bat").is_file()) {
+        if cfg!(windows) {
+            cmd(&["cmd", "/C", "gradlew.bat", task])
+        } else {
+            cmd(&["./gradlew", task])
+        }
+    } else {
+        cmd(&["gradle", task])
     }
 }
 
@@ -123,9 +147,23 @@ pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "no formatter is configured for this project; add ruff or black first",
         )),
+        (Ecosystem::Gradle, Kind::Test) => Ok(gradle(root, "test")),
+        (Ecosystem::Gradle, Kind::Lint) => Ok(gradle(root, "lint")),
+        (Ecosystem::Gradle, Kind::Fmt) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no Gradle formatter is configured; add spotless and run spotlessCheck with run_shell",
+        )),
+        (Ecosystem::Gradle, Kind::Unused) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no unused dependency checker is configured for Gradle projects",
+        )),
+        (Ecosystem::Gradle, Kind::Outdated) => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "no Gradle dependency report is configured; run the dependency task with run_shell",
+        )),
         (Ecosystem::None, _) => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
-            "no Cargo.toml, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
+            "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
         )),
     }
 }
@@ -139,9 +177,13 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "automatic updates are not supported for Python projects; update the requirements by hand",
         )),
+        Ecosystem::Gradle => Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            "automatic updates are not supported for Gradle projects; update the versions in the build file",
+        )),
         Ecosystem::None => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
-            "no Cargo.toml, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
+            "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
         )),
     }
 }

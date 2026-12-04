@@ -692,7 +692,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "project_check",
-            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated, with no built-in formatter, linter or unused check. Missing tools are reported instead of guessed.",
+            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Gradle uses the wrapper's test and lint tasks. Missing tools are reported instead of guessed.",
             r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."}},"required":["kind"],"additionalProperties":false}"#,
         ),
         (

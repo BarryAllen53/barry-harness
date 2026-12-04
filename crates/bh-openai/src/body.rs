@@ -197,7 +197,7 @@ pub(crate) fn check_arguments(call: &ToolUseBlock) -> Result<(), ProviderError> 
 }
 
 const ERROR_PREFIX: &str = "Error: ";
-const IMAGE_NOTE: &str = "[an image was returned but this route cannot show it in a tool result]";
+const IMAGE_NOTE: &str = "[an image was returned; it is attached in the next user message because this route cannot carry images inside a tool result]";
 const MEDIA_NOTE: &str =
     "[a media file was returned but this route cannot show it in a tool result]";
 
@@ -257,6 +257,6 @@ mod tests {
         };
         let text = result_text(&result);
         assert!(text.starts_with("page read"));
-        assert!(text.contains("cannot show it"));
+        assert!(text.contains("next user message"));
     }
 }

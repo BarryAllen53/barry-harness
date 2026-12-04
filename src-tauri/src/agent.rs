@@ -287,6 +287,9 @@ pub async fn run(
             flatten_text_calls(&mut iteration.messages);
         }
         if saved_bytes + trimmed_bytes > 0 {
+            if trimmed_bytes > 0 {
+                bh_tools::forget_scope(agent.conversation_scope());
+            }
             tracing::debug!(
                 saved_bytes,
                 trimmed_bytes,
