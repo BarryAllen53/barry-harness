@@ -138,8 +138,9 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
                     bh_ext::skills::Source::Plugin(name) => format!("plugin {name}"),
                     bh_ext::skills::Source::Builtin => "built-in".to_owned(),
                 },
-                official: official.contains(&skill.name)
-                    && matches!(skill.source, bh_ext::skills::Source::Global),
+                official: matches!(skill.source, bh_ext::skills::Source::Builtin)
+                    || (official.contains(&skill.name)
+                        && matches!(skill.source, bh_ext::skills::Source::Global)),
                 path: skill.path.display().to_string(),
             })
             .collect(),

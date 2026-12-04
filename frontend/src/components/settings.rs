@@ -1307,10 +1307,22 @@ pub fn SettingsView(
                         view.skills
                             .iter()
                             .map(|skill| {
+                                let badge = if skill.official {
+                                    "official"
+                                } else {
+                                    ""
+                                };
+                                let source = skill.source.clone();
                                 view! {
                                     <div class="extension-row">
-                                        <p class="account-name">{skill.name.clone()}</p>
-                                        <p class="account-status">{skill.description.clone()}</p>
+                                        <p class="account-name">
+                                            {skill.name.clone()}
+                                            {(!badge.is_empty())
+                                                .then(|| view! { <span class="account-status">{format!(" · {badge}")}</span> })}
+                                        </p>
+                                        <p class="account-status">
+                                            {format!("{} · {}", skill.description, source)}
+                                        </p>
                                     </div>
                                 }
                             })
