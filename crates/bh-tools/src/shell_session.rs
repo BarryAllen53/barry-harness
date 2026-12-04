@@ -469,4 +469,48 @@ mod tests {
         assert!(second.contains("kept"), "{second}");
         super::forget("persistent-shell-test").await;
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_powershell_shell_keeps_state_between_commands() {
+        if !crate::which("pwsh") {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let cancel = CancellationToken::new();
+        let session = "persistent-pwsh-test";
+        let first = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "$env:BH_STATE='kept'",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the first command did not return")
+        .unwrap();
+        assert_ne!(first, "");
+        let second = tokio::time::timeout(
+            Duration::from_secs(10),
+            run(
+                session,
+                &root,
+                Shell::Pwsh,
+                "Write-Output $env:BH_STATE",
+                Duration::from_secs(5),
+                &cancel,
+                None,
+            ),
+        )
+        .await
+        .expect("the second command did not return")
+        .unwrap();
+        assert!(second.contains("kept"), "{second}");
+        super::forget(session).await;
+    }
 }
