@@ -3,117 +3,126 @@ use std::{
     io::{Read as _, Write as _},
     net::TcpStream,
     path::PathBuf,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
-use headless_chrome::{Browser, LaunchOptions};
+use chromiumoxide::{Browser, BrowserConfig, Page};
+use futures_util::StreamExt;
 use serde_json::Value;
+use tokio::{sync::Mutex, task::JoinHandle};
 
 use crate::guard::ToolError;
 
 const MAX_TEXT: usize = 20_000;
 const NAV_TIMEOUT: Duration = Duration::from_secs(15);
-const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 
-struct Held {
-    browser: Browser,
-    tab: Option<std::sync::Arc<headless_chrome::Tab>>,
+struct Session {
+    _browser: Browser,
+    page: Page,
     url: String,
+    handler: JoinHandle<()>,
 }
 
-fn held() -> &'static std::sync::Mutex<Option<Held>> {
-    static HELD: std::sync::OnceLock<std::sync::Mutex<Option<Held>>> = std::sync::OnceLock::new();
-    HELD.get_or_init(|| std::sync::Mutex::new(None))
+fn session() -> &'static Mutex<Option<Session>> {
+    static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+    SESSION.get_or_init(|| Mutex::new(None))
 }
 
-pub fn reset() {
-    *held()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+pub async fn reset() {
+    if let Some(session) = session().lock().await.take() {
+        session.handler.abort();
+    }
 }
 
-pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
+pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
     if name == "browser_attach" {
-        return attach(args);
+        return attach(args).await;
     }
     let url = string(args, "url")?;
-    let mut slot = held()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.is_none() {
-        *slot = Some(Held {
-            browser: launch()?,
-            tab: None,
+    let mut guard = session().lock().await;
+    if guard.is_none() {
+        let (browser, page, handler) = launch().await?;
+        *guard = Some(Session {
+            _browser: browser,
+            page,
             url: String::new(),
+            handler,
         });
     }
-    let held = slot.as_mut().expect("the browser session was just ensured");
-    let tab = if let Some(tab) = &held.tab {
-        std::sync::Arc::clone(tab)
-    } else {
-        let tab = held
-            .browser
-            .new_tab()
-            .map_err(|error| failed(format!("a browser tab could not open: {error}")))?;
-        held.tab = Some(std::sync::Arc::clone(&tab));
-        tab
-    };
-    tab.set_default_timeout(STEP_TIMEOUT);
+    let held = guard
+        .as_mut()
+        .expect("the browser session was just ensured");
     if held.url != url {
-        tab.navigate_to(&url)
+        held.page
+            .goto(url.clone())
+            .await
             .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
         held.url.clone_from(&url);
-        wait_ready(&tab, &url)?;
+        wait_ready(&held.page, &url).await?;
     }
     let outcome = match name {
-        "browser_open" | "browser_read" => Ok(page_text(&tab)),
+        "browser_open" | "browser_read" => Ok(page_text(&held.page).await),
         "browser_click" => {
             let selector = string(args, "selector")?;
-            let element = tab
-                .find_element(&selector)
+            let element = held
+                .page
+                .find_element(selector.as_str())
+                .await
                 .map_err(|_| failed(format!("no element matches {selector}")))?;
             element
                 .click()
+                .await
                 .map_err(|error| failed(format!("{selector} could not be clicked: {error}")))?;
             std::thread::sleep(Duration::from_millis(400));
-            wait_ready(&tab, tab.get_url().as_str())?;
-            Ok(page_text(&tab))
+            wait_ready(&held.page, &selector).await?;
+            Ok(page_text(&held.page).await)
         }
         "browser_fill" => {
             let selector = string(args, "selector")?;
             let text = string(args, "text")?;
-            let element = tab
-                .find_element(&selector)
+            let element = held
+                .page
+                .find_element(selector.as_str())
+                .await
                 .map_err(|_| failed(format!("no element matches {selector}")))?;
             element
                 .click()
+                .await
                 .map_err(|error| failed(format!("{selector} could not be focused: {error}")))?;
             element
-                .type_into(&text)
+                .type_str(text.as_str())
+                .await
                 .map_err(|error| failed(format!("text could not be typed: {error}")))?;
             if args.get("submit").and_then(Value::as_bool) == Some(true) {
-                tab.press_key("Enter")
+                element
+                    .press_key("Enter")
+                    .await
                     .map_err(|error| failed(format!("Enter could not be pressed: {error}")))?;
                 std::thread::sleep(Duration::from_millis(500));
-                wait_ready(&tab, tab.get_url().as_str())?;
+                wait_ready(&held.page, &selector).await?;
             }
-            Ok(page_text(&tab))
+            Ok(page_text(&held.page).await)
         }
         "browser_evaluate" => {
             let script = string(args, "script")?;
-            let result = tab
-                .evaluate(&script, true)
+            let result = held
+                .page
+                .evaluate(script.as_str())
+                .await
                 .map_err(|error| failed(format!("the script failed: {error}")))?;
-            Ok(describe(result.value.as_ref()))
+            Ok(describe(result.value()))
         }
         _ => Err(failed(format!("there is no browser tool named {name}"))),
     };
-    held.url = tab.get_url();
+    if let Ok(Some(current)) = held.page.url().await {
+        held.url = current;
+    }
     outcome
 }
 
 #[allow(clippy::too_many_lines)]
-fn attach(args: &Value) -> Result<String, ToolError> {
+async fn attach(args: &Value) -> Result<String, ToolError> {
     let port = args
         .get("port")
         .and_then(Value::as_u64)
@@ -130,27 +139,32 @@ fn attach(args: &Value) -> Result<String, ToolError> {
                 "Chrome on port {port} did not expose a browser websocket; start it with --remote-debugging-port={port}"
             ))
         })?;
-    let browser = Browser::connect(websocket.to_owned()).map_err(|error| {
+    let (browser, mut handler) = Browser::connect(websocket.to_owned())
+        .await
+        .map_err(|error| {
+            failed(format!(
+                "Chrome on port {port} could not be attached: {error}"
+            ))
+        })?;
+    let handler = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let pages = browser.pages().await.map_err(|error| {
         failed(format!(
-            "Chrome on port {port} could not be attached: {error}"
+            "the attached browser pages could not be listed: {error}"
         ))
     })?;
-    let tabs = browser
-        .get_tabs()
-        .lock()
-        .map_err(|_| failed("the attached tab list is poisoned"))?
-        .clone();
-    if tabs.is_empty() {
+    if pages.is_empty() {
+        handler.abort();
         return Ok("the attached browser has no open pages".to_owned());
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     if action == "list" {
         let mut out = String::new();
-        for tab in &tabs {
-            let title = tab.get_title().unwrap_or_default();
-            let url = tab.get_url();
+        for page in &pages {
+            let title = page.get_title().await.ok().flatten().unwrap_or_default();
+            let url = page.url().await.ok().flatten().unwrap_or_default();
             let _ = writeln!(out, "{title}\n    {url}");
         }
+        handler.abort();
         return Ok(out);
     }
     let wanted = args
@@ -158,90 +172,129 @@ fn attach(args: &Value) -> Result<String, ToolError> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_lowercase();
-    let tab = tabs
-        .iter()
-        .find(|tab| {
-            wanted.is_empty()
-                || tab.get_url().to_lowercase().contains(&wanted)
-                || tab
-                    .get_title()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(&wanted)
-        })
-        .ok_or_else(|| failed(format!("no attached page matches {wanted}")))?;
-    match action {
-        "read" => Ok(page_text(tab)),
+    let mut selected = None;
+    for page in &pages {
+        let url = page.url().await.ok().flatten().unwrap_or_default();
+        let title = page.get_title().await.ok().flatten().unwrap_or_default();
+        if wanted.is_empty()
+            || url.to_lowercase().contains(&wanted)
+            || title.to_lowercase().contains(&wanted)
+        {
+            selected = Some(page.clone());
+            break;
+        }
+    }
+    let Some(page) = selected else {
+        handler.abort();
+        return Err(failed(format!("no attached page matches {wanted}")));
+    };
+    let outcome = match action {
+        "read" => Ok(page_text(&page).await),
         "navigate" => {
             let url = string(args, "url")?;
-            tab.set_default_timeout(STEP_TIMEOUT);
-            tab.navigate_to(&url)
+            page.goto(url.clone())
+                .await
                 .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
-            wait_ready(tab, &url)?;
-            Ok(page_text(tab))
+            wait_ready(&page, &url).await?;
+            Ok(page_text(&page).await)
         }
         "click" => {
             let selector = string(args, "selector")?;
-            let element = tab
-                .find_element(&selector)
+            let element = page
+                .find_element(selector.as_str())
+                .await
                 .map_err(|_| failed(format!("no element matches {selector}")))?;
             element
                 .click()
+                .await
                 .map_err(|error| failed(format!("{selector} could not be clicked: {error}")))?;
             std::thread::sleep(Duration::from_millis(400));
-            Ok(page_text(tab))
+            wait_ready(&page, &selector).await?;
+            Ok(page_text(&page).await)
         }
         "fill" => {
             let selector = string(args, "selector")?;
             let text = string(args, "text")?;
-            let element = tab
-                .find_element(&selector)
+            let element = page
+                .find_element(selector.as_str())
+                .await
                 .map_err(|_| failed(format!("no element matches {selector}")))?;
             element
                 .click()
+                .await
                 .map_err(|error| failed(format!("{selector} could not be focused: {error}")))?;
             element
-                .type_into(&text)
+                .type_str(text.as_str())
+                .await
                 .map_err(|error| failed(format!("text could not be typed: {error}")))?;
             if args.get("submit").and_then(Value::as_bool) == Some(true) {
-                tab.press_key("Enter")
+                element
+                    .press_key("Enter")
+                    .await
                     .map_err(|error| failed(format!("Enter could not be pressed: {error}")))?;
                 std::thread::sleep(Duration::from_millis(500));
+                wait_ready(&page, &selector).await?;
             }
-            Ok(page_text(tab))
+            Ok(page_text(&page).await)
         }
         "evaluate" => {
             let script = string(args, "script")?;
-            let result = tab
-                .evaluate(&script, true)
+            let result = page
+                .evaluate(script.as_str())
+                .await
                 .map_err(|error| failed(format!("the script failed: {error}")))?;
-            Ok(describe(result.value.as_ref()))
+            Ok(describe(result.value()))
         }
         other => Err(failed(format!(
             "action must be list, read, navigate, click, fill or evaluate, not {other}"
         ))),
-    }
+    };
+    handler.abort();
+    outcome
 }
 
-fn wait_ready(tab: &headless_chrome::Tab, url: &str) -> Result<(), ToolError> {
+async fn launch() -> Result<(Browser, Page, JoinHandle<()>), ToolError> {
+    let mut builder = BrowserConfig::builder()
+        .no_sandbox()
+        .new_headless_mode()
+        .arg("--hide-scrollbars");
+    if let Some(path) = browser_path() {
+        builder = builder.chrome_executable(path);
+    }
+    let config = builder
+        .build()
+        .map_err(|error| failed(format!("the browser could not be configured: {error}")))?;
+    let (browser, mut handler) = Browser::launch(config).await.map_err(|error| {
+        failed(format!(
+            "the built-in browser needs Microsoft Edge or Chrome: {error}"
+        ))
+    })?;
+    let handler = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser
+        .new_page("about:blank")
+        .await
+        .map_err(|error| failed(format!("a browser tab could not open: {error}")))?;
+    Ok((browser, page, handler))
+}
+
+async fn wait_ready(page: &Page, label: &str) -> Result<(), ToolError> {
     let started = Instant::now();
     let mut last_error = String::new();
     loop {
         if started.elapsed() > NAV_TIMEOUT {
-            let _ = tab.stop_loading();
             let detail = if last_error.is_empty() {
                 String::new()
             } else {
                 format!(" Last error: {last_error}")
             };
             return Err(failed(format!(
-                "{url} did not finish loading within {} seconds; the page may stream forever or block automation.{detail} Try browser_attach for a real browser or web_fetch for static text.",
+                "{label} did not finish loading within {} seconds; the page may stream forever or block automation.{detail} Try browser_attach for a real browser or web_fetch for static text.",
                 NAV_TIMEOUT.as_secs()
             )));
         }
-        match tab.evaluate("document.readyState", false) {
-            Ok(object) => {
-                if object.value.as_ref().and_then(Value::as_str) == Some("complete") {
+        match page.evaluate("document.readyState").await {
+            Ok(result) => {
+                if result.into_value::<String>().ok().as_deref() == Some("complete") {
                     return Ok(());
                 }
             }
@@ -275,16 +328,15 @@ fn http_get(port: u64, path: &str) -> Result<String, ToolError> {
         .ok_or_else(|| failed("the debug endpoint returned no body"))
 }
 
-fn page_text(tab: &headless_chrome::Tab) -> String {
-    let title = tab.get_title().unwrap_or_default();
-    let url = tab.get_url();
-    let text = tab
-        .evaluate(
-            "document.body ? document.body.innerText : document.documentElement.innerText",
-            false,
-        )
+async fn page_text(page: &Page) -> String {
+    let title = page.get_title().await.ok().flatten().unwrap_or_default();
+    let url = page.url().await.ok().flatten().unwrap_or_default();
+    let text = page
+        .evaluate("document.body ? document.body.innerText : document.documentElement.innerText")
+        .await
         .ok()
-        .map_or_else(String::new, |object| describe(object.value.as_ref()));
+        .and_then(|result| result.into_value::<String>().ok())
+        .unwrap_or_default();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let kept: String = text.chars().take(MAX_TEXT).collect();
     format!("{title}\n{url}\n\n{kept}")
@@ -299,24 +351,6 @@ fn describe(value: Option<&serde_json::Value>) -> String {
                 .map_or_else(|| value.to_string(), str::to_owned)
         },
     )
-}
-
-fn launch() -> Result<Browser, ToolError> {
-    let path = browser_path();
-    let mut builder = LaunchOptions::default_builder();
-    if let Some(path) = path {
-        builder.path(Some(path));
-    }
-    let options = builder
-        .headless(true)
-        .sandbox(false)
-        .build()
-        .map_err(|error| failed(format!("the browser could not be configured: {error}")))?;
-    Browser::new(options).map_err(|error| {
-        failed(format!(
-            "the built-in browser needs Microsoft Edge or Chrome: {error}"
-        ))
-    })
 }
 
 fn browser_path() -> Option<PathBuf> {
@@ -346,14 +380,14 @@ fn failed(message: impl Into<String>) -> ToolError {
 
 #[cfg(test)]
 mod tests {
-    #[test]
+    #[tokio::test]
     #[ignore = "starts a real headless browser"]
-    fn a_page_can_be_opened_and_reused() {
+    async fn a_page_can_be_opened_and_reused() {
         let args = serde_json::json!({ "url": "https://example.com" });
-        let output = super::run("browser_open", &args).unwrap();
+        let output = super::run("browser_open", &args).await.unwrap();
         assert!(output.contains("Example"), "{output}");
-        let again = super::run("browser_read", &args).unwrap();
+        let again = super::run("browser_read", &args).await.unwrap();
         assert!(again.contains("Example"), "{again}");
-        super::reset();
+        super::reset().await;
     }
 }

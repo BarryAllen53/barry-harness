@@ -853,22 +853,21 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         other if other.starts_with("browser_") => {
             let name = other.to_owned();
             let args = args.clone();
-            let job = tokio::task::spawn_blocking(move || browser::run(&name, &args));
-            match tokio::time::timeout(std::time::Duration::from_secs(60), job).await {
-                Ok(Ok(result)) => {
-                    if result.is_err() {
-                        browser::reset();
-                    }
-                    result
+            let job = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                browser::run(&name, &args),
+            );
+            if let Ok(result) = job.await {
+                if result.is_err() {
+                    browser::reset().await;
                 }
-                Ok(Err(error)) => Err(ToolError::new(
-                    ErrorCode::Internal,
-                    format!("the browser worker failed: {error}"),
-                )),
-                Err(_) => Err(ToolError::new(
+                result
+            } else {
+                browser::reset().await;
+                Err(ToolError::new(
                     ErrorCode::ToolFailed,
                     "the browser did not answer within 60 seconds; the page may never finish loading. Try a different URL, use browser_attach with a real Chrome, or use web_fetch for static text.",
-                )),
+                ))
             }
         }
         "screenshot" => {

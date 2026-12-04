@@ -64,6 +64,8 @@ The main changes in each version are listed below. For the latest download, visi
 - The agent message tool documents its accepted targets (`parent`, `session`, `run:<id>` and `session:<id>`).
 - `AGENTS.md` files are read from the project root first, then subfolders, and only then the global configuration file.
 - Context compaction starts with a 15 percent buffer (at least 16k tokens), keeps about 15k tokens of recent conversation, and summarizes from the full conversation so the provider cache prefix can be reused.
+- The commit self check now runs `cargo machete` and `cargo deny`, so unused dependencies and license problems fail CI instead of the tools being installed and skipped.
+- The built-in browser uses `chromiumoxide`; the previous `headless_chrome` build dependency pulled in GPL-3.0 code that the license gate rejects.
 - The version is now 0.6.0.
 
 ## [0.5.0] - 2026-12-04

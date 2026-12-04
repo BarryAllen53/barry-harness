@@ -21,8 +21,9 @@ base64.workspace = true
 bh-process.workspace = true
 bh-types.workspace = true
 bh-wininput.workspace = true
+chromiumoxide = "0.9"
+futures-util.workspace = true
 globset.workspace = true
-headless_chrome = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pdf-extract = "0.12"
 regex.workspace = true
