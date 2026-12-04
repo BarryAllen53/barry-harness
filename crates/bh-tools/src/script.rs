@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
 use serde_json::Value;
 
@@ -8,6 +8,47 @@ const MAX_CODE_BYTES: usize = 200 * 1024;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
+
+const PRELUDE: &str = r"(() => {
+  try {
+    const cp = require('node:child_process');
+    const merge = (args) => {
+      for (let i = args.length - 1; i >= 0; i -= 1) {
+        const value = args[i];
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          args[i] = Object.assign({}, value, { windowsHide: true });
+          return;
+        }
+        if (typeof value === 'function') {
+          continue;
+        }
+        break;
+      }
+      const at = typeof args[args.length - 1] === 'function' ? args.length - 1 : args.length;
+      args.splice(at, 0, { windowsHide: true });
+    };
+    for (const name of ['spawn', 'exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync']) {
+      const original = cp[name];
+      if (typeof original !== 'function') continue;
+      cp[name] = function (...args) {
+        merge(args);
+        return original.apply(this, args);
+      };
+    }
+  } catch (error) {}
+})();";
+
+fn prelude() -> Option<&'static std::path::Path> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let directory = std::env::temp_dir().join("BarryHarness");
+        std::fs::create_dir_all(&directory).ok()?;
+        let path = directory.join("node-hide-windows.cjs");
+        std::fs::write(&path, PRELUDE).ok()?;
+        Some(path)
+    })
+    .as_deref()
+}
 
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let code = string_arg(args, "code")?;
@@ -22,6 +63,9 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .clamp(1_000, MAX_TIMEOUT_MS);
     let mut command = tokio::process::Command::new("node");
     bh_process::quiet(&mut command);
+    if let Some(prelude) = prelude() {
+        command.arg("--require").arg(prelude);
+    }
     command
         .arg("-e")
         .arg(&code)
@@ -127,6 +171,15 @@ mod tests {
         .await
         .unwrap();
         assert!(output.contains('4'), "{output}");
+        let nested = super::run(
+            &context,
+            &serde_json::json!({
+                "code": "const cp = require('child_process'); const r = cp.spawnSync(process.execPath, ['-e', 'console.log(42)'], { encoding: 'utf8' }); console.log(r.stdout.trim());"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(nested.contains("42"), "{nested}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
