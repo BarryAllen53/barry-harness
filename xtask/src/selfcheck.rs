@@ -5,7 +5,7 @@ use crate::{
     check::{Gate, GateKind, run_gates},
 };
 
-const SELFCHECK: [Gate; 5] = [
+const SELFCHECK: [Gate; 7] = [
     Gate {
         name: "cargo fmt --check",
         kind: GateKind::Cargo(&["fmt", "--check"]),
@@ -29,6 +29,14 @@ const SELFCHECK: [Gate; 5] = [
     Gate {
         name: "lint-secrets",
         kind: GateKind::LintSecrets,
+    },
+    Gate {
+        name: "cargo machete",
+        kind: GateKind::Cargo(&["machete"]),
+    },
+    Gate {
+        name: "cargo deny --locked check",
+        kind: GateKind::Cargo(&["deny", "--locked", "check"]),
     },
     Gate {
         name: "cargo test --locked --workspace",
