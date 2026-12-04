@@ -1,8 +1,8 @@
-# Changelog
+﻿# Changelog
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-04
 
 ### Added
 
@@ -41,13 +41,6 @@ The main changes in each version are listed below. For the latest download, visi
 - The OpenAI tool-result image note now says the picture is attached in the next user message, so the model does not treat it as an unreadable placeholder.
 - Settings > Prompt cache has a "Send cache hints to compatible endpoints" switch, off by default. When on, Anthropic-compatible gateways receive cache breakpoints and OpenAI-compatible gateways receive the stable prompt cache key. Endpoints that reject unknown fields return a 400, so the switch stays off unless the gateway is known to forward cache hints.
 
-### Changed
-
-- `AGENTS.md` files are read from the project root first, then subfolders, and only then the global configuration file.
-- Context compaction starts with a 15 percent buffer (at least 16k tokens), keeps about 15k tokens of recent conversation, and summarizes from the full conversation so the provider cache prefix can be reused.
-
-## [0.6.0] - 2026-12-04
-
 ### Fixed
 
 - Pictures sent to a model are checked against their real content, not their file extension, so a text file named `.png` now raises a clear tool error instead of a provider `UnsupportedImageFormat` failure halfway through a turn.
@@ -69,6 +62,8 @@ The main changes in each version are listed below. For the latest download, visi
 - `task_wait` wakes on new task output or on exit, and its description says so.
 - Provider requests now retry a lost connection with exponential backoff: gaps start at 2 seconds and grow to 10 seconds over 10 retries, an unresolved network path keeps retrying for up to an hour with a 30-second cap, timeouts are limited to 3 retries, and a provider `retry-after` is honoured up to 15 minutes.
 - The agent message tool documents its accepted targets (`parent`, `session`, `run:<id>` and `session:<id>`).
+- `AGENTS.md` files are read from the project root first, then subfolders, and only then the global configuration file.
+- Context compaction starts with a 15 percent buffer (at least 16k tokens), keeps about 15k tokens of recent conversation, and summarizes from the full conversation so the provider cache prefix can be reused.
 - The version is now 0.6.0.
 
 ## [0.5.0] - 2026-12-04
