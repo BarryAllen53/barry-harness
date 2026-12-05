@@ -274,6 +274,8 @@ impl Chat {
                 self.apply_batch(state, &frames, turn);
             })
             .await;
+            // The turn runs on the backend after the invoke returns, so only a failed start
+            // ends it here; a real turn ends when its Closed frame arrives (see finish).
             if let Err(error) = result {
                 let closed = state
                     .try_update(|current| current.view.fail(error))
@@ -281,10 +283,10 @@ impl Chat {
                 if closed {
                     self.finish(state, turn);
                 }
-            }
-            if self.turn.get_value() == turn {
-                self.generating.set(false);
-                self.drain();
+                if self.turn.get_value() == turn {
+                    self.generating.set(false);
+                    self.drain();
+                }
             }
         });
         true
@@ -340,9 +342,6 @@ impl Chat {
         });
         let Some((closed, usage, throughput, spoken, plan_ready, plan_requested, asked)) = applied
         else {
-            if self.turn.get_value() == turn {
-                self.generating.set(false);
-            }
             return;
         };
         if plan_ready {
@@ -378,6 +377,7 @@ impl Chat {
             return;
         }
         self.generating.set(false);
+        self.drain();
         if let Some(session) = self.session.get_value() {
             let (usage, throughput) =
                 state.with(|current| (current.view.usage(), current.view.throughput()));

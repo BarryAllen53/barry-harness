@@ -52,17 +52,28 @@ pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<St
 
 #[cfg(windows)]
 fn helper_works(helper: &str) -> bool {
-    let mut command = std::process::Command::new(helper);
-    bh_process::quiet_std(&mut command);
-    command.arg("--version").output().is_ok_and(|output| {
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .to_lowercase();
-        output.status.success() && !text.contains("disabled")
+    // Windows ships its own `sudo.exe`, and it answers `--version` with a version string while
+    // sudo is switched off in Developer Settings; only the help text says it is unavailable.
+    // Probe both flags and reject a helper whose answer admits it cannot elevate, otherwise
+    // every command is wrapped in a `sudo` that fails with access denied.
+    ["--version", "--help"].into_iter().all(|flag| {
+        let mut command = std::process::Command::new(helper);
+        bh_process::quiet_std(&mut command);
+        command.arg(flag).output().is_ok_and(|output| {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .to_lowercase();
+            usable(output.status.success(), &text)
+        })
     })
+}
+
+#[cfg(windows)]
+fn usable(success: bool, text: &str) -> bool {
+    success && !text.contains("disabled")
 }
 
 #[cfg(test)]
@@ -76,5 +87,15 @@ mod tests {
         .unwrap();
         assert_eq!(program, "pwsh");
         assert_eq!(args, ["-NoProfile", "-Command"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sudo_that_says_it_is_disabled_is_not_used() {
+        let banner = "sudo is disabled on this machine. to enable it, go to the ".to_owned()
+            + "developer settings page in the settings app";
+        assert!(!super::usable(true, &banner));
+        assert!(!super::usable(false, "sudo 1.0.1"));
+        assert!(super::usable(true, "sudo 1.0.1"));
     }
 }

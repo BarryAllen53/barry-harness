@@ -33,7 +33,6 @@ The main changes in each version are listed below. For the latest download, visi
 - `browser_attach` drives a Chrome or Edge started with `--remote-debugging-port=9222`, which is the reliable path for web pages whose UI Automation tree is empty.
 - Screenshots now report the exact scale from the sent image to the screen, and `computer_click` accepts pixels in that image space by default instead of silently mixing them with screen pixels.
 - `computer_click` uses real `SendInput` mouse events, checks the pointer position before pressing, and reports a blocked click instead of a false success. `computer_focus` uses SetForegroundWindow and reports when Windows refuses.
-- Administrator mode falls back to an unelevated command when Windows sudo is present but disabled, instead of failing every `run_shell` call.
 - The built-in browser now keeps one page open, so `browser_read`, `browser_click`, `browser_fill` and `browser_evaluate` continue on the same page and keep its state instead of relaunching Chrome. Navigation stops after 15 seconds and a whole browser call after 60 seconds, so a page that never finishes loading returns an error instead of hanging the agent.
 - `computer_click` refuses image coordinates when there is no screen screenshot, or when the point is outside it, instead of silently clicking the wrong place. Window screenshots say that their pixels are not mapped.
 - `read_document` keeps PDF lines readable, refuses a crashing PDF with a clear error, and plugin installs refuse symlinks, stop a hung git clone after 120 seconds and cap local folders at 2000 files or 64 MB.
@@ -73,6 +72,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- A reply that is still being written no longer counts as finished. Sending another message is queued for the running reply instead of being refused, the Stop button stays available, and a finished background command waits for the reply to end instead of starting a second one.
+- Administrator mode detects the Windows `sudo` that ships with the system but is switched off, so commands run with normal rights instead of failing with an access error.
 - `web_search` no longer answers "No web results found" when an engine actually refused the request; it names what each engine did and only says there are no results when a page really had none.
 - A search page that comes back in a shape Barry cannot read is now reported as an unreadable result page instead of "no results found".
 - A background command that finishes while a reply is still being written now waits for that reply to end and then wakes the session, instead of being dropped.
