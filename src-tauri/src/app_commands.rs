@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 58] = [
+pub const APP_COMMANDS: [&str; 59] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -19,6 +19,7 @@ pub const APP_COMMANDS: [&str; 58] = [
     "task_output",
     "task_stop",
     "todos_list",
+    "notify",
     "session_new",
     "session_load",
     "session_list",

@@ -596,7 +596,6 @@ impl Registry {
         }
     }
 
-    /// A task that never really started stays visible but does not wake the session.
     pub fn demote(&self, id: &str) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, task)) = tasks.get_mut(id) {

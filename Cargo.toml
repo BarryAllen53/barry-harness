@@ -78,6 +78,7 @@ serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.1"
 tauri = "2.12.7"
 tauri-build = "2.7.6"
+tauri-plugin-notification = "2.8.1"
 tauri-plugin-updater = "2.14.1"
 thiserror = "2.0.21"
 tokio = "1.54.1"

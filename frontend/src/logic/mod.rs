@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod alerts;
 pub mod announcer;
 pub mod channel_order;
 pub mod effort;

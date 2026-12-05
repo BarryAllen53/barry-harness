@@ -6,6 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Windows notifications tell you when a reply is ready, when a question is waiting for an answer and when a turn fails, including the first line of the answer. They stay quiet while the Barry window is in front, and Settings > Notifications controls each case, the sound and how much text the notification shows.
 - A background command now wakes the session when it finishes. Barry writes a one-line description of what the command does, the Tasks panel shows that line with the command and how long it has been running, and the reply can end as soon as the command starts. When the command lands, Barry picks the work back up with its exit state and the last part of its output, up to four times in a row without a message from you.
 - Settings > Extensions offers Bing as a search provider; the default asks DuckDuckGo first and falls back to Bing.
 - Barry now writes in a natural, human voice by default. Replies, summaries, commit messages and release notes use plain language, match the language you write in, and skip filler and stock phrases. Code and commands are never changed. You can turn this off in Settings, under Instructions.
@@ -76,6 +77,7 @@ The main changes in each version are listed below. For the latest download, visi
 - A search page that comes back in a shape Barry cannot read is now reported as an unreadable result page instead of "no results found".
 - A background command that finishes while a reply is still being written now waits for that reply to end and then wakes the session, instead of being dropped.
 - A background command that could not be started no longer wakes the session with its own error, because the error was already shown in the reply.
+- A queued message that starts its own reply no longer shows "The response stream was interrupted": when a reply cannot start, the reason is now the message you see.
 - A stopped background command no longer wakes the session.
 - `read_file` says when a path was not found and shows the absolute path it tried.
 - `grep` says where it searched and how many binary or oversized files it skipped.

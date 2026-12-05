@@ -10,7 +10,10 @@ use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
     Effort, ModelRef, Stability, SystemPrompt, SystemSegment,
-    ipc::{AgentMessage, Attachment, CompactOutcome, ErrorEnvelope, StreamFrame, ToolDecision},
+    ipc::{
+        AgentMessage, Attachment, CloseReason, CompactOutcome, ErrorEnvelope, StreamFrame,
+        ToolDecision,
+    },
 };
 use tauri::{Emitter, Manager, Window, ipc::Channel};
 
@@ -505,8 +508,28 @@ async fn turn_tools(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_lines)]
 pub async fn send_prompt(
+    window: Window,
+    state: tauri::State<'_, AppState>,
+    session: String,
+    prompt: String,
+    attachments: Vec<Attachment>,
+    on_frame: Channel<StreamFrame>,
+) -> Result<(), ErrorEnvelope> {
+    let closer = on_frame.clone();
+    let result = start_turn(window, state, session, prompt, attachments, on_frame).await;
+    if let Err(error) = &result {
+        let _ = closer.send(StreamFrame::Closed {
+            reason: CloseReason::Failed {
+                error: error.clone(),
+            },
+        });
+    }
+    result
+}
+
+#[allow(clippy::too_many_lines)]
+async fn start_turn(
     window: Window,
     state: tauri::State<'_, AppState>,
     session: String,

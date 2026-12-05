@@ -26,6 +26,7 @@ mod maintenance;
 mod menu;
 mod messaging;
 mod navigation;
+mod notifications;
 mod providers;
 mod run_context;
 mod session;
@@ -113,6 +114,7 @@ fn main() -> ExitCode {
                 }
             }));
             maintenance::spawn(app.handle().clone());
+            notifications::register_app_id();
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());
             extensions::spawn_launch_sync(app.handle().clone());
@@ -122,6 +124,7 @@ fn main() -> ExitCode {
         .on_window_event(close_requested)
         .on_menu_event(|app, event| menu::on_event(app, event.id().as_ref()))
         .plugin(webview_guard)
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
@@ -143,6 +146,7 @@ fn main() -> ExitCode {
             tasks::task_output,
             tasks::task_stop,
             todos::todos_list,
+            notifications::notify,
             account::settings_get,
             account::settings_revision,
             account::settings_set,

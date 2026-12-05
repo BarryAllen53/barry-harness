@@ -27,6 +27,7 @@ enum Tab {
     Instructions,
     Extensions,
     Appearance,
+    Notifications,
     About,
 }
 
@@ -148,12 +149,14 @@ pub fn SettingsView(
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
     ];
     let order = [
         Tab::Providers,
         Tab::Instructions,
         Tab::Extensions,
         Tab::Appearance,
+        Tab::Notifications,
         Tab::About,
     ];
     let message = RwSignal::new(None::<String>);
@@ -415,11 +418,24 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-notifications"
+                    aria-controls="settings-panel-notifications"
+                    aria-selected=move || (tab.get() == Tab::Notifications).to_string()
+                    tabindex=move || if tab.get() == Tab::Notifications { "0" } else { "-1" }
+                    node_ref=tab_buttons[4]
+                    on:click=move |_| tab.set(Tab::Notifications)
+                >
+                    "Notifications"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
                     id="settings-tab-about"
                     aria-controls="settings-panel-about"
                     aria-selected=move || (tab.get() == Tab::About).to_string()
                     tabindex=move || if tab.get() == Tab::About { "0" } else { "-1" }
-                    node_ref=tab_buttons[4]
+                    node_ref=tab_buttons[5]
                     on:click=move |_| tab.set(Tab::About)
                 >
                     "About"
@@ -1829,6 +1845,141 @@ pub fn SettingsView(
                                 .collect_view()}
                         </select>
                     </label>
+                </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" hidden=move || tab.get() != Tab::Notifications>
+                <fieldset class="settings-group">
+                    <legend>"Windows notifications"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().notifications.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.notifications.enabled = value);
+                            }
+                        />
+                        <span>"Show a Windows notification"</span>
+                    </label>
+                    <p class="settings-note">
+                        "They appear in the corner of the screen and in the Windows action centre."
+                    </p>
+                    <div hidden=move || !draft.get().notifications.enabled>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.on_reply
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.on_reply = value);
+                                }
+                            />
+                            <span>"When a reply is ready"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.on_question
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.on_question = value);
+                                }
+                            />
+                            <span>"When a question waits for an answer"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.on_error
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.on_error = value);
+                                }
+                            />
+                            <span>"When something fails"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.only_when_unfocused
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.only_when_unfocused = value);
+                                }
+                            />
+                            <span>"Only while another window is in front"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.sound
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.sound = value);
+                                }
+                            />
+                            <span>"Play the Windows sound"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.preview
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.preview = value);
+                                }
+                            />
+                            <span>"Show the start of the reply"</span>
+                        </label>
+                        <label class="field">
+                            <span>
+                                {move || {
+                                    let current = draft.get().notifications;
+                                    if current.preview {
+                                        format!("Text shown: {} characters", current.preview_chars)
+                                    } else {
+                                        "Text shown: only the title".to_owned()
+                                    }
+                                }}
+                            </span>
+                            <input
+                                type="range"
+                                min="40"
+                                max="400"
+                                step="20"
+                                prop:value=move || draft.get().notifications.preview_chars.to_string()
+                                disabled=move || !draft.get().notifications.preview
+                                on:input=move |event| {
+                                    if let Ok(value) = event_target_value(&event).parse::<u16>() {
+                                        draft.update(|current| current.notifications.preview_chars = value);
+                                    }
+                                }
+                            />
+                        </label>
+                        <button
+                            type="button"
+                            class="button button-quiet"
+                            on:click=move |_| {
+                                let current = draft.get_untracked().notifications;
+                                spawn_local(async move {
+                                    let body = if current.preview {
+                                        "This is how a reply looks in a notification.".to_owned()
+                                    } else {
+                                        String::new()
+                                    };
+                                    if let Err(error) = ipc::notify("Barry", &body, current.sound).await {
+                                        message.set(Some(error.message));
+                                    }
+                                });
+                            }
+                        >
+                            "Send a test notification"
+                        </button>
+                        <p class="settings-note">
+                            "If nothing appears, check the Windows notification settings for Barry."
+                        </p>
+                    </div>
                 </fieldset>
             </div>
 

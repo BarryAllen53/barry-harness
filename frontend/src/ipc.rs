@@ -591,6 +591,8 @@ pub struct Settings {
     #[serde(default)]
     pub web_search: WebSearchSettings,
     #[serde(default)]
+    pub notifications: NotificationsSettings,
+    #[serde(default)]
     pub cache: CacheSettings,
     #[serde(default)]
     pub compact_tokens: Option<u32>,
@@ -622,6 +624,35 @@ impl Default for WebSearchSettings {
             provider: "duckduckgo".to_owned(),
             endpoint: String::new(),
             max_results: 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct NotificationsSettings {
+    pub enabled: bool,
+    pub on_reply: bool,
+    pub on_question: bool,
+    pub on_error: bool,
+    pub only_when_unfocused: bool,
+    pub sound: bool,
+    pub preview: bool,
+    pub preview_chars: u16,
+}
+
+impl Default for NotificationsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_reply: true,
+            on_question: true,
+            on_error: true,
+            only_when_unfocused: true,
+            sound: true,
+            preview: true,
+            preview_chars: 120,
         }
     }
 }
@@ -837,6 +868,7 @@ impl Default for Settings {
             auto_check_updates: true,
             graphify_auto: true,
             web_search: WebSearchSettings::default(),
+            notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
             humanizer: true,
             simple_replies: false,
@@ -1325,6 +1357,14 @@ pub fn listen_task_finished(handler: impl Fn(FinishedTask) + 'static) -> Option<
 
 pub async fn finish_close() -> Result<(), ErrorEnvelope> {
     invoke("finish_close", &()).await
+}
+
+pub async fn notify(title: &str, body: &str, sound: bool) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "notify",
+        &serde_json::json!({ "title": title, "body": body, "sound": sound }),
+    )
+    .await
 }
 
 pub async fn models_list() -> Result<Vec<ModelInfo>, ErrorEnvelope> {

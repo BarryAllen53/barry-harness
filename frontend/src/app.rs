@@ -28,14 +28,16 @@ use crate::{
     ipc,
     logic::{
         activity::Spoken,
+        alerts,
         announcer::Urgency,
         frame_batch::TimedFrame,
         history::{Replayed, replay},
         queue::QueuedMessage,
         reducer::QuestionCard,
+        reducer::TurnView,
         shortcuts::{Chord, Modifiers, Shortcut},
         subagents::Agent,
-        transcript::FinalMessage,
+        transcript::{Ending, FinalMessage},
         usage::Throughput,
     },
     router::{self, Route, navigate},
@@ -95,6 +97,7 @@ struct Chat {
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
     owner: StoredValue<Owner, LocalStorage>,
+    notifications: StoredValue<ipc::NotificationsSettings>,
     announcements: Announcements,
 }
 
@@ -180,6 +183,17 @@ impl Chat {
             return false;
         }
         self.resume(session, note, prompt)
+    }
+
+    fn alert(self, kind: alerts::Kind, detail: &str) {
+        let settings = self.notifications.get_value();
+        let focused = leptos::prelude::document().has_focus().unwrap_or(false);
+        let Some(shown) = alerts::alert(kind, &settings, focused, detail) else {
+            return;
+        };
+        spawn_local(async move {
+            let _ = ipc::notify(shown.title, &shown.body, settings.sound).await;
+        });
     }
 
     fn drain(self) {
@@ -277,11 +291,15 @@ impl Chat {
     }
 
     fn apply_batch(self, state: RwSignal<AssistantState>, frames: &[TimedFrame], turn: u64) {
+        if self.turn.get_value() != turn {
+            return;
+        }
         let applied = state.try_update(|current| {
             let mut closed = false;
             let mut spoken = Vec::new();
             let mut plan_ready = false;
             let mut plan_requested = false;
+            let asked_before = current.view.questions().len();
             for (frame, received_ms) in frames {
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
                     plan_ready |= events.iter().any(|event| {
@@ -317,9 +335,11 @@ impl Chat {
                 spoken,
                 plan_ready,
                 plan_requested,
+                new_question(&current.view, asked_before),
             )
         });
-        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested)) = applied else {
+        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested, asked)) = applied
+        else {
             if self.turn.get_value() == turn {
                 self.generating.set(false);
             }
@@ -334,6 +354,9 @@ impl Chat {
         if self.turn.get_value() == turn {
             self.usage.set(usage);
             self.throughput.set(throughput);
+            if let Some(asked) = asked {
+                self.alert(alerts::Kind::Question, &asked);
+            }
             if !spoken.is_empty() {
                 self.announcements
                     .say(spoken.join(". "), Urgency::Lifecycle);
@@ -368,6 +391,11 @@ impl Chat {
         }
         if let Some(message) = message {
             let text = message.announcement();
+            match &message.ending {
+                Ending::Failed(error) => self.alert(alerts::Kind::Error, &error.message),
+                Ending::Stopped => {}
+                _ => self.alert(alerts::Kind::Reply, &message.paragraphs.join(" ")),
+            }
             let announcements = self.announcements;
             request_animation_frame(move || announcements.say(text, Urgency::Terminal));
         }
@@ -403,6 +431,17 @@ impl Chat {
             self.stopping.set(false);
         });
     }
+}
+
+fn new_question(view: &TurnView, asked_before: usize) -> Option<String> {
+    let cards = view.questions();
+    if cards.len() <= asked_before {
+        return None;
+    }
+    cards
+        .last()
+        .and_then(|card| card.questions.first())
+        .map(|prompt| prompt.question.clone())
 }
 
 fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String {
@@ -490,6 +529,7 @@ pub fn App() -> impl IntoView {
         spoken: StoredValue::new(Spoken::default()),
         last: StoredValue::new(None),
         owner: StoredValue::new_local(Owner::current().expect("the app runs inside an owner")),
+        notifications: StoredValue::new(ipc::NotificationsSettings::default()),
         announcements: Announcements::default(),
     };
     let updates = Updates::new(chat.generating.into(), chat.announcements);
@@ -545,6 +585,16 @@ pub fn App() -> impl IntoView {
         let id = message.id;
         spawn_local(async move {
             if ipc::turn_running(&session).await.unwrap_or(false) {
+                leptos::prelude::set_timeout(
+                    move || queue_nudge.update(|tick| *tick += 1),
+                    std::time::Duration::from_millis(400),
+                );
+                return;
+            }
+            if chat.generating.get_untracked()
+                || chat.loading.get_untracked()
+                || chat.compacting.get_untracked()
+            {
                 leptos::prelude::set_timeout(
                     move || queue_nudge.update(|tick| *tick += 1),
                     std::time::Duration::from_millis(400),
@@ -648,6 +698,11 @@ pub fn App() -> impl IntoView {
                 settings.set(Some(loaded));
             }
             Err(error) => settings_error.set(Some(error.message)),
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(current) = settings.get() {
+            chat.notifications.set_value(current.notifications);
         }
     });
     catalog.reload();

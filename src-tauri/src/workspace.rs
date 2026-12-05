@@ -793,7 +793,6 @@ mod tests {
         git(&root, &["config", "user.name", "Test User"]);
         git(&root, &["config", "user.email", "test@example.invalid"]);
         git(&root, &["config", "core.autocrlf", "false"]);
-        // A machine-wide excludes file must not decide which files a test sees.
         let excludes = root.join(".git").join("test-no-excludes");
         std::fs::write(&excludes, "").unwrap();
         let excludes = excludes.to_string_lossy().into_owned();

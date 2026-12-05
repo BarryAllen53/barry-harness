@@ -12,6 +12,9 @@ pub const MIN_FONT_SCALE: f32 = 0.8;
 pub const MAX_FONT_SCALE: f32 = 1.6;
 pub const MIN_COMPACT_TOKENS: u32 = 4_000;
 pub const MAX_COMPACT_TOKENS: u32 = 2_000_000;
+pub const MIN_PREVIEW_CHARS: u16 = 40;
+pub const MAX_PREVIEW_CHARS: u16 = 400;
+const DEFAULT_PREVIEW_CHARS: u16 = 120;
 
 const DEFAULT_PROVIDER: &str = "anthropic";
 const BUILT_IN_PROVIDERS: [&str; 4] = ["anthropic", "openai", "gemini", "antigravity"];
@@ -63,6 +66,8 @@ pub struct Settings {
     #[serde(default)]
     pub web_search: WebSearchSettings,
     #[serde(default)]
+    pub notifications: NotificationsSettings,
+    #[serde(default)]
     pub cache: CacheSettings,
     #[serde(default = "humanizer_by_default")]
     pub humanizer: bool,
@@ -112,6 +117,35 @@ impl Default for WebSearchSettings {
             provider: "duckduckgo".to_owned(),
             endpoint: String::new(),
             max_results: 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct NotificationsSettings {
+    pub enabled: bool,
+    pub on_reply: bool,
+    pub on_question: bool,
+    pub on_error: bool,
+    pub only_when_unfocused: bool,
+    pub sound: bool,
+    pub preview: bool,
+    pub preview_chars: u16,
+}
+
+impl Default for NotificationsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_reply: true,
+            on_question: true,
+            on_error: true,
+            only_when_unfocused: true,
+            sound: true,
+            preview: true,
+            preview_chars: DEFAULT_PREVIEW_CHARS,
         }
     }
 }
@@ -250,6 +284,7 @@ impl Default for Settings {
             auto_check_updates: true,
             graphify_auto: true,
             web_search: WebSearchSettings::default(),
+            notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
             humanizer: true,
             simple_replies: false,
@@ -298,6 +333,10 @@ impl Settings {
             "duckduckgo".clone_into(&mut self.web_search.provider);
         }
         self.web_search.max_results = self.web_search.max_results.clamp(1, 10);
+        self.notifications.preview_chars = self
+            .notifications
+            .preview_chars
+            .clamp(MIN_PREVIEW_CHARS, MAX_PREVIEW_CHARS);
         self.web_search.endpoint = self.web_search.endpoint.trim().chars().take(500).collect();
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
@@ -576,6 +615,37 @@ mod tests {
             system_prompt: text.to_owned(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn notifications_default_to_on_but_quiet_while_watching() {
+        let settings = Settings::default().sanitized();
+        assert!(settings.notifications.enabled);
+        assert!(settings.notifications.on_reply);
+        assert!(settings.notifications.on_question);
+        assert!(settings.notifications.on_error);
+        assert!(settings.notifications.only_when_unfocused);
+        assert!(settings.notifications.sound);
+        assert!(settings.notifications.preview);
+        assert_eq!(settings.notifications.preview_chars, 120);
+    }
+
+    #[test]
+    fn a_preview_length_outside_the_range_is_clamped() {
+        let mut settings = Settings::default();
+        settings.notifications.preview_chars = 10;
+        assert_eq!(settings.clone().sanitized().notifications.preview_chars, 40);
+        settings.notifications.preview_chars = 9_000;
+        assert_eq!(settings.sanitized().notifications.preview_chars, 400);
+    }
+
+    #[test]
+    fn an_old_settings_file_without_notifications_still_loads() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("notifications");
+        let parsed: Settings = serde_json::from_value(value).unwrap();
+        assert!(parsed.notifications.enabled);
+        assert_eq!(parsed.notifications.preview_chars, 120);
     }
 
     #[test]
