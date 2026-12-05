@@ -21,7 +21,7 @@ pub fn collect(entries: &[Entry]) -> Vec<Agent> {
                         .map(Agent::from_view)
                         .collect::<Vec<_>>()
                 })),
-                Entry::User { .. } => None,
+                Entry::User { .. } | Entry::Notice { .. } => None,
             })
             .flatten()
             .collect(),

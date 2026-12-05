@@ -37,6 +37,8 @@ const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to a
 
 const GRAPH_GUIDANCE: &str = "A Graphify query result may be supplied automatically for this project. Treat it as a starting map, not the answer: graph results can be incomplete or stale, so verify relevant source files before editing. Run your own targeted graphify query, explain, path or god-nodes command through run_shell when you need more detail or the supplied result does not cover the task.";
 
+const TASK_GUIDANCE: &str = "Background work. For anything slower than a few seconds, such as builds, installs, test suites, long downloads or a dev server, start it with task_background and pass a description: one short line saying why it runs and what will land at the end, because the user sees it in the Tasks panel. Then end the turn. The app wakes you with the exit state and the tail of the output when the task finishes, so do not poll task_output or task_wait in a loop and do not guess at progress between calls. Wait with task_wait only when the very next step depends on that output right now. Say in one short sentence what you started; do not promise a time.";
+
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
     installing: std::sync::atomic::AtomicBool,
@@ -275,6 +277,10 @@ fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> Sy
     if tools {
         segments.push(SystemSegment {
             text: TOOL_GUIDANCE.to_owned(),
+            stability: Stability::Static,
+        });
+        segments.push(SystemSegment {
+            text: TASK_GUIDANCE.to_owned(),
             stability: Stability::Static,
         });
     }
@@ -1060,7 +1066,7 @@ mod tests {
     use bh_config::{ProjectEntry, Settings};
     use bh_types::{Stability, SystemSegment};
 
-    use super::{PROJECT_NAME_MAX, TOOL_GUIDANCE, turn_system, turn_system_for};
+    use super::{PROJECT_NAME_MAX, TASK_GUIDANCE, TOOL_GUIDANCE, turn_system, turn_system_for};
     use crate::sessions::ProjectContext;
 
     #[test]
@@ -1235,23 +1241,39 @@ mod tests {
             ..Settings::default()
         };
         let prompt = turn_system(&settings, &open(), true);
-        let stabilities: Vec<Stability> = prompt
+        let (last, static_segments) = prompt
             .segments
-            .iter()
-            .map(|segment| segment.stability)
-            .collect();
-        assert_eq!(
-            stabilities,
-            vec![
-                Stability::Static,
-                Stability::Static,
-                Stability::Static,
-                Stability::Project
-            ]
+            .split_last()
+            .expect("the prompt has segments");
+        assert_eq!(last.stability, Stability::Project);
+        assert!(
+            static_segments
+                .iter()
+                .all(|segment| segment.stability == Stability::Static)
         );
         assert_eq!(
             turn_system(&settings, &open(), true),
             turn_system(&settings, &open(), true)
+        );
+    }
+
+    #[test]
+    fn the_background_task_guidance_is_present_only_when_tools_are_on() {
+        assert!(TASK_GUIDANCE.contains("task_background"));
+        assert!(TASK_GUIDANCE.contains("description"));
+        let with_tools = turn_system(&Settings::default(), &open(), true);
+        assert!(
+            with_tools
+                .segments
+                .iter()
+                .any(|segment| segment.text == TASK_GUIDANCE)
+        );
+        let without_tools = turn_system(&Settings::default(), &open(), false);
+        assert!(
+            without_tools
+                .segments
+                .iter()
+                .all(|segment| segment.text != TASK_GUIDANCE)
         );
     }
 

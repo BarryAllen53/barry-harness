@@ -428,6 +428,26 @@ pub struct TaskView {
     pub name: String,
     pub state: TaskState,
     pub bytes: usize,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub started_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedTask {
+    pub session: String,
+    pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    pub state: TaskState,
+    #[serde(default)]
+    pub tail: String,
 }
 
 pub async fn tasks_list(session: &str) -> Result<Vec<TaskView>, ErrorEnvelope> {
@@ -1297,6 +1317,10 @@ pub fn listen_agent_message(
     handler: impl Fn(bh_types::ipc::AgentMessage) + 'static,
 ) -> Option<Listener> {
     listen_payload("agent-message", handler)
+}
+
+pub fn listen_task_finished(handler: impl Fn(FinishedTask) + 'static) -> Option<Listener> {
+    listen_payload("task-finished", handler)
 }
 
 pub async fn finish_close() -> Result<(), ErrorEnvelope> {

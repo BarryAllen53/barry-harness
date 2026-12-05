@@ -690,8 +690,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "task_background",
-            "Start a shell command in the background and get its task id. Read it with task_output, wait with task_wait and stop it with task_stop. timeout_ms is optional: when omitted the task runs for up to 24 hours, otherwise it is clamped to 1000-600000 ms.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."}},"required":["command"],"additionalProperties":false}"#,
+            "Start a shell command in the background. The reply can end right after this call: when the command finishes, a wake-up arrives with its exit state and the tail of its output, so do not poll it in a loop. Give description: one short line on why the command runs and what lands at the end, shown in the Tasks panel. Read it early with task_output, or stop it with task_stop, only when needed. timeout_ms is optional: when omitted the task runs for up to 24 hours, otherwise it is clamped to 1000-600000 ms.",
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"description":{"type":"string","maxLength":200,"description":"One short line for the user: why this runs and what will land when it finishes."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
             "task_output",
@@ -705,7 +705,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "task_wait",
-            "Wait for new output from a background task, or for it to finish, then return only the output added since the previous task_output or task_wait call. Returns as soon as new output arrives, so it is not a fixed sleep. Give its id from the task list and a timeout in milliseconds; the timeout defaults to 30000 and is clamped to 1000-600000. Set full to true for a trailing snapshot; tail defaults to 4096 bytes.",
+            "Wait for new output from a background task, or for it to finish, then return only the output added since the previous task_output or task_wait call. This is the exception, not the routine: a finished background task wakes you on its own, so wait only when the next step really depends on this output right now. Returns as soon as new output arrives, so it is not a fixed sleep. Give its id from the task list and a timeout in milliseconds; the timeout defaults to 30000 and is clamped to 1000-600000. Set full to true for a trailing snapshot; tail defaults to 4096 bytes.",
             r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 30000."},"tail":{"type":"integer","description":"Trailing bytes for full mode. Defaults to 4096."},"full":{"type":"boolean","description":"Return a trailing snapshot instead of only new output. Defaults to false."}},"required":["task"],"additionalProperties":false}"#,
         ),
         (

@@ -1725,7 +1725,8 @@ pub fn SettingsView(
                                 draft.update(|current| current.web_search.provider = value);
                             }
                         >
-                            <option value="duckduckgo">"DuckDuckGo (no key)"</option>
+                            <option value="duckduckgo">"DuckDuckGo, then Bing (no key)"</option>
+                            <option value="bing">"Bing (no key)"</option>
                             <option value="searx">"SearXNG (local or self-hosted)"</option>
                             <option value="disabled">"Disabled"</option>
                         </select>
@@ -1743,7 +1744,7 @@ pub fn SettingsView(
                         />
                     </label>
                     <p class="settings-note">
-                        "DuckDuckGo works without a key. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
+                        "DuckDuckGo and Bing work without a key. DuckDuckGo sometimes answers with a bot check, and then the search falls back to Bing. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
                     </p>
                     <label class="field">
                         <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>

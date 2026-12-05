@@ -41,6 +41,24 @@ use crate::{
     router::{self, Route, navigate},
 };
 
+const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and continue in one short turn: say what landed, then stop unless more work is now needed. Do not wait or poll for the task again.";
+
+fn finished_note(task: &ipc::FinishedTask) -> String {
+    let what = task
+        .description
+        .clone()
+        .or_else(|| task.command.clone())
+        .unwrap_or_else(|| "a command".to_owned());
+    let closing = match task.state {
+        ipc::TaskState::Running => "is still running",
+        ipc::TaskState::Stopped => "was stopped",
+        ipc::TaskState::Exited { code: Some(0) } => "finished",
+        ipc::TaskState::Exited { code: Some(_) } => "failed",
+        ipc::TaskState::Exited { code: None } => "ended",
+    };
+    format!("{} {closing}: {what}. Continuing.", task.id)
+}
+
 fn focus_message_box() {
     if let Some(element) = web_sys::window()
         .and_then(|window| window.document())
@@ -50,6 +68,8 @@ fn focus_message_box() {
         let _ = input.focus();
     }
 }
+
+const MAX_WAKES: u32 = 4;
 
 #[derive(Clone, Copy)]
 struct Chat {
@@ -68,6 +88,8 @@ struct Chat {
     plan_requested: RwSignal<bool>,
     inbox: RwSignal<Vec<bh_types::ipc::AgentMessage>>,
     restored: RwSignal<Option<QuestionCard>>,
+    wakes: StoredValue<u32>,
+    wake_blocked: StoredValue<bool>,
     session: StoredValue<Option<String>>,
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
@@ -127,10 +149,8 @@ impl Chat {
         let Some(session) = session else {
             return false;
         };
-        self.session.set_value(Some(session.clone()));
-        self.restored.set(None);
-        self.inbox.set(Vec::new());
-        let state = self.in_app_scope(|| RwSignal::new(AssistantState::default()));
+        self.wakes.set_value(0);
+        self.wake_blocked.set_value(false);
         let attachment_names: Vec<String> = attachments.iter().map(attachment_name).collect();
         let user = Entry::User {
             id: self.allocate_id(),
@@ -138,6 +158,55 @@ impl Chat {
             text: text.clone(),
             attachments: attachment_names,
         };
+        self.start_turn(session, text, attachments, user)
+    }
+
+    fn wake(self, session: &str, note: String, prompt: String) -> bool {
+        if self.generating.get_untracked()
+            || self.loading.get_untracked()
+            || self.compacting.get_untracked()
+            || self.stopping.get_untracked()
+            || self.wake_blocked.get_value()
+        {
+            return false;
+        }
+        if self.session.get_value().as_deref() != Some(session) {
+            return false;
+        }
+        let wakes = self.wakes.get_value();
+        if wakes >= MAX_WAKES {
+            if wakes == MAX_WAKES {
+                self.wakes.set_value(wakes + 1);
+                self.announcements.say(
+                    "Automatic continuation stopped after four turns. Write a message to let the session continue.",
+                    Urgency::Lifecycle,
+                );
+            }
+            return false;
+        }
+        self.wakes.set_value(wakes + 1);
+        let notice = Entry::Notice {
+            id: self.allocate_id(),
+            stamp: Stamp::now(),
+            text: note,
+        };
+        let previous = self.last.get_value();
+        let started = self.start_turn(session.to_owned(), prompt, Vec::new(), notice);
+        self.last.set_value(previous);
+        started
+    }
+
+    fn start_turn(
+        self,
+        session: String,
+        text: String,
+        attachments: Vec<Attachment>,
+        first: Entry,
+    ) -> bool {
+        self.session.set_value(Some(session.clone()));
+        self.restored.set(None);
+        self.inbox.set(Vec::new());
+        let state = self.in_app_scope(|| RwSignal::new(AssistantState::default()));
         let assistant = Entry::Assistant {
             id: self.allocate_id(),
             stamp: Stamp::now(),
@@ -146,7 +215,7 @@ impl Chat {
         self.last
             .set_value(Some((text.clone(), attachments.clone())));
         self.entries
-            .update(|entries| entries.extend([user, assistant]));
+            .update(|entries| entries.extend([first, assistant]));
         self.usage.set(None);
         self.throughput.set(None);
         self.spoken.set_value(Spoken::default());
@@ -291,6 +360,7 @@ impl Chat {
             return;
         }
         self.stopping.set(true);
+        self.wake_blocked.set_value(true);
         let announcements = self.announcements;
         spawn_local(async move {
             if let Err(error) = ipc::cancel_turn(session).await {
@@ -370,6 +440,8 @@ pub fn App() -> impl IntoView {
         plan_requested: RwSignal::new(false),
         inbox: RwSignal::new(Vec::new()),
         restored: RwSignal::new(None),
+        wakes: StoredValue::new(0),
+        wake_blocked: StoredValue::new(false),
         session: StoredValue::new(None),
         spoken: StoredValue::new(Spoken::default()),
         last: StoredValue::new(None),
@@ -616,6 +688,9 @@ pub fn App() -> impl IntoView {
         }
     });
     StoredValue::new_local(ipc::listen_agent_message(move |message| {
+        if message.kind == "task" {
+            return;
+        }
         let current = active.get_untracked();
         let belongs_here = current.as_ref().is_some_and(|session| {
             message.to == format!("session:{session}")
@@ -632,6 +707,22 @@ pub fn App() -> impl IntoView {
                 }
             }
         });
+    }));
+    StoredValue::new_local(ipc::listen_task_finished(move |task: ipc::FinishedTask| {
+        if active.get_untracked().as_deref() != Some(task.session.as_str()) {
+            return;
+        }
+        let session = task.session.clone();
+        spawn_local(async move {
+            if let Ok(list) = ipc::tasks_list(&session).await {
+                tasks.set(list);
+            }
+        });
+        chat.wake(
+            &task.session,
+            finished_note(&task),
+            CONTINUE_PROMPT.to_owned(),
+        );
     }));
     let loads = StoredValue::new(0_u64);
     let list_loads = StoredValue::new(0_u64);
@@ -708,7 +799,12 @@ pub fn App() -> impl IntoView {
                             hydrate(chat, &view.messages);
                             chat.session.set_value(Some(id.clone()));
                             chat.usage.set(view.usage);
-                            chat.inbox.set(view.inbox);
+                            chat.inbox.set(
+                                view.inbox
+                                    .into_iter()
+                                    .filter(|message| message.kind != "task")
+                                    .collect(),
+                            );
                             chat.throughput
                                 .set(view.throughput.map(|throughput| Throughput {
                                     tokens: throughput.tokens,
@@ -789,7 +885,7 @@ pub fn App() -> impl IntoView {
                                 .all_subagents()
                                 .any(|child| !child.view.questions().is_empty())
                     }),
-                    Entry::User { .. } => false,
+                    Entry::User { .. } | Entry::Notice { .. } => false,
                 })
             })
     });

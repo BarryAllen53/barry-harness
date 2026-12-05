@@ -98,6 +98,20 @@ fn main() -> ExitCode {
                         tracing::warn!(%error, "the agent message event was not delivered");
                     }
                 }));
+            let tasks = app.state::<AppState>().tasks();
+            let history = app.state::<AppState>().history().cloned();
+            let task_handle = app.handle().clone();
+            tasks.on_finished(Arc::new(move |finished: tasks::FinishedTask| {
+                let note = messaging::task_note(&finished);
+                if let Some(store) = &history
+                    && let Err(error) = store.push_inbox(&finished.session, note)
+                {
+                    tracing::warn!(%error, "the finished task could not be kept in the inbox");
+                }
+                if let Err(error) = task_handle.emit("task-finished", &finished) {
+                    tracing::warn!(%error, "the finished task event was not delivered");
+                }
+            }));
             maintenance::spawn(app.handle().clone());
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());

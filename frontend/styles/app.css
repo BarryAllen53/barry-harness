@@ -1922,6 +1922,22 @@ p code {
   color: var(--color-text-muted);
 }
 
+.task-name {
+  color: var(--color-text-muted);
+}
+
+.task-description {
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-elapsed {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .task-bytes {
   margin-inline-start: auto;
   color: var(--color-text-muted);

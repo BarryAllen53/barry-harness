@@ -11,6 +11,25 @@ fn label(state: TaskState) -> &'static str {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn now_ms() -> u64 {
+    js_sys::Date::now().max(0.0) as u64
+}
+
+fn elapsed(started_ms: u64, now: u64) -> String {
+    if started_ms == 0 || now <= started_ms {
+        return String::new();
+    }
+    let seconds = (now - started_ms) / 1_000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3_600 {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h {}m", seconds / 3_600, (seconds % 3_600) / 60)
+    }
+}
+
 fn refresh(tasks: RwSignal<Vec<TaskView>>, session: RwSignal<Option<String>>) {
     spawn_local(async move {
         let Some(id) = session.get_untracked() else {
@@ -28,6 +47,21 @@ pub fn TasksPanel(
     tasks: RwSignal<Vec<TaskView>>,
     session: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let now = RwSignal::new(now_ms());
+    let tick = set_interval_with_handle(
+        move || {
+            if tasks.with(|list| list.iter().any(|task| task.state == TaskState::Running)) {
+                now.set(now_ms());
+            }
+        },
+        std::time::Duration::from_secs(1),
+    )
+    .ok();
+    on_cleanup(move || {
+        if let Some(tick) = tick {
+            tick.clear();
+        }
+    });
     let running = move || {
         tasks.with(|list| {
             list.iter()
@@ -50,6 +84,7 @@ pub fn TasksPanel(
                 <summary class="task-chip">{move || format!("Tasks {}", running())}</summary>
                 <ul class="task-list">
                     {move || {
+                        let clock = now.get();
                         tasks
                             .get()
                             .into_iter()
@@ -59,12 +94,21 @@ pub fn TasksPanel(
                                 let id = task.id;
                                 let stop_id = id.clone();
                                 let name = task.name.clone();
+                                let what = task.description.clone().or(task.command.clone());
+                                let has_what = what.is_some();
+                                let what_text = what.unwrap_or_default();
+                                let spent = elapsed(task.started_ms, clock);
                                 let bytes = task.bytes;
                                 view! {
                                     <li class=format!("task-item {state}")>
                                         <span class="task-id">{id}</span>
                                         <span class="task-name">{name}</span>
+                                        <Show when=move || has_what>
+                                            <span class="task-description">{what_text.clone()}</span>
+                                        </Show>
                                         <span class="task-state">{state}</span>
+                                        {(!spent.is_empty())
+                                            .then(|| view! { <span class="task-elapsed">{spent}</span> })}
                                         <span class="task-bytes">{format!("{bytes} B")}</span>
                                         {is_running
                                             .then(|| {

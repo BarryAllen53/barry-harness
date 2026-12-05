@@ -49,12 +49,17 @@ pub enum Entry {
         stamp: Stamp,
         state: RwSignal<AssistantState>,
     },
+    Notice {
+        id: u64,
+        stamp: Stamp,
+        text: String,
+    },
 }
 
 impl Entry {
     fn id(&self) -> u64 {
         match self {
-            Self::User { id, .. } | Self::Assistant { id, .. } => *id,
+            Self::User { id, .. } | Self::Assistant { id, .. } | Self::Notice { id, .. } => *id,
         }
     }
 
@@ -191,6 +196,16 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, retry: Callback
         Entry::Assistant { id, stamp, state } => {
             assistant_article(id, stamp, state, session, retry)
         }
+        Entry::Notice { id, stamp, text } => view! {
+            <article class="message message-notice" id=format!("message-{id}")>
+                <p class="message-meta" aria-hidden="true">
+                    <span class="sender">"Background task"</span>
+                    <span class="event-meta">{stamp.label}</span>
+                </p>
+                <p class="message-text">{text}</p>
+            </article>
+        }
+        .into_any(),
     }
 }
 

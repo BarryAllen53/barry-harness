@@ -1410,7 +1410,12 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             media: Vec::new(),
         };
     };
-    let (id, cancel) = tasks.begin_background(agent.session);
+    let description = args
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let (id, cancel) = tasks.begin_background(agent.session, &command, description);
     let (input_sender, input_receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
     tasks.attach_input(&id, input_sender);
     let shell = agent.shell.resolve();
@@ -1472,7 +1477,9 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         runner.exit(&task_id, code);
     });
     bh_tools::ToolOutcome {
-        content: format!("started {id}; read it with task_output and stop it with task_stop"),
+        content: format!(
+            "started {id}. The command keeps running after this reply; you will be woken with its result when it lands, so end the turn now instead of waiting or polling. Read it early with task_output, or stop it with task_stop, only if you need to."
+        ),
         is_error: false,
         media: Vec::new(),
     }

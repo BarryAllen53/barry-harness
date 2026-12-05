@@ -292,7 +292,7 @@ impl Settings {
         });
         if !matches!(
             self.web_search.provider.as_str(),
-            "duckduckgo" | "searx" | "disabled"
+            "duckduckgo" | "bing" | "searx" | "disabled"
         ) {
             tracing::warn!("the web search provider is unknown, falling back to DuckDuckGo");
             "duckduckgo".clone_into(&mut self.web_search.provider);

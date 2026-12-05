@@ -3,8 +3,8 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ const RETAINED_RECORDS: usize = 32;
 const MAX_UNREAD_PER_SESSION: usize = 16;
 const MAX_CLEARED_PER_SESSION: usize = 64;
 const OUTPUT_CAP: usize = 64 * 1024;
+const DESCRIPTION_LIMIT: usize = 200;
+const TAIL_LIMIT: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,7 +35,26 @@ pub struct TaskView {
     pub name: String,
     pub state: TaskState,
     pub bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub started_ms: u64,
 }
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedTask {
+    pub session: String,
+    pub id: String,
+    pub description: Option<String>,
+    pub command: Option<String>,
+    pub state: TaskState,
+    pub tail: String,
+}
+
+type FinishedHook = Arc<dyn Fn(FinishedTask) + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Retention {
@@ -44,6 +65,9 @@ enum Retention {
 
 struct Task {
     name: String,
+    description: Option<String>,
+    command: Option<String>,
+    started_ms: u64,
     state: TaskState,
     output: String,
     dropped: usize,
@@ -54,7 +78,23 @@ struct Task {
     input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
+struct Label {
+    command: String,
+    description: Option<String>,
+}
+
 impl Task {
+    fn view(&self, id: &str) -> TaskView {
+        TaskView {
+            id: id.to_owned(),
+            name: self.name.clone(),
+            state: self.state,
+            bytes: self.output.len(),
+            description: self.description.clone(),
+            command: self.command.clone(),
+            started_ms: self.started_ms,
+        }
+    }
     fn finished(&self) -> bool {
         self.state != TaskState::Running
     }
@@ -68,6 +108,27 @@ fn sequence(id: &str) -> u64 {
     id.strip_prefix("task-")
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(u64::MAX)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn tail(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut cut = text.len() - limit;
+    while cut < text.len() && !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    let mut kept = "[earlier output was cut]\n".to_owned();
+    kept.push_str(&text[cut..]);
+    kept
 }
 
 type Records = BTreeMap<String, (String, Task)>;
@@ -130,6 +191,7 @@ pub struct Registry {
     cleared: Mutex<Cleared>,
     next: Mutex<u64>,
     changed: tokio::sync::Notify,
+    finished: Mutex<Option<FinishedHook>>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -161,6 +223,9 @@ impl Registry {
                         owner.clone(),
                         Task {
                             name: view.name,
+                            description: view.description,
+                            command: view.command,
+                            started_ms: view.started_ms,
                             state: if view.state == TaskState::Running {
                                 TaskState::Stopped
                             } else {
@@ -184,6 +249,7 @@ impl Registry {
             cleared: Mutex::new(BTreeMap::new()),
             next: Mutex::new(highest),
             changed: tokio::sync::Notify::new(),
+            finished: Mutex::new(None),
         }
     }
 
@@ -199,12 +265,10 @@ impl Registry {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let mut sessions: BTreeMap<String, Vec<TaskView>> = BTreeMap::new();
         for (id, (owner, task)) in tasks.iter() {
-            sessions.entry(owner.clone()).or_default().push(TaskView {
-                id: id.clone(),
-                name: task.name.clone(),
-                state: task.state,
-                bytes: task.output.len(),
-            });
+            sessions
+                .entry(owner.clone())
+                .or_default()
+                .push(task.view(id));
         }
         let Ok(text) = serde_json::to_string(&Stored { sessions }) else {
             return;
@@ -226,15 +290,36 @@ impl Registry {
 
 impl Registry {
     pub fn begin(&self, session: &str, name: &str) -> (String, CancellationToken) {
-        self.start(session, name, Retention::Disposable)
+        self.start(session, name, Retention::Disposable, None)
     }
 
     pub fn begin_transient(&self, session: &str, name: &str) -> (String, CancellationToken) {
-        self.start(session, name, Retention::Transient)
+        self.start(session, name, Retention::Transient, None)
     }
 
-    pub fn begin_background(&self, session: &str) -> (String, CancellationToken) {
-        self.start(session, "task_background", Retention::UntilRead)
+    pub fn begin_background(
+        &self,
+        session: &str,
+        command: &str,
+        description: Option<&str>,
+    ) -> (String, CancellationToken) {
+        let label = Label {
+            command: command.to_owned(),
+            description: description
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| text.chars().take(DESCRIPTION_LIMIT).collect()),
+        };
+        self.start(
+            session,
+            "task_background",
+            Retention::UntilRead,
+            Some(label),
+        )
+    }
+
+    pub fn on_finished(&self, hook: FinishedHook) {
+        *self.finished.lock().unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
     fn start(
@@ -242,6 +327,7 @@ impl Registry {
         session: &str,
         name: &str,
         retention: Retention,
+        label: Option<Label>,
     ) -> (String, CancellationToken) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let mut cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -266,6 +352,9 @@ impl Registry {
                 session.to_owned(),
                 Task {
                     name: name.to_owned(),
+                    description: label.as_ref().and_then(|label| label.description.clone()),
+                    command: label.as_ref().map(|label| label.command.clone()),
+                    started_ms: now_ms(),
                     state: TaskState::Running,
                     output: String::new(),
                     dropped: 0,
@@ -307,18 +396,43 @@ impl Registry {
     pub fn exit(&self, id: &str, code: Option<i32>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let mut persist = false;
-        if let Some((_, task)) = tasks.get_mut(id)
+        let mut finished = None;
+        if let Some((owner, task)) = tasks.get_mut(id)
             && task.state == TaskState::Running
         {
             task.state = TaskState::Exited { code };
             task.revision = task.revision.wrapping_add(1);
             persist = task.retention != Retention::Transient;
+            if task.retention == Retention::UntilRead {
+                finished = Some(FinishedTask {
+                    session: owner.clone(),
+                    id: id.to_owned(),
+                    description: task.description.clone(),
+                    command: task.command.clone(),
+                    state: task.state,
+                    tail: tail(&task.output, TAIL_LIMIT),
+                });
+            }
         }
         drop(tasks);
         if persist {
             self.persist();
         }
         self.changed.notify_one();
+        if let Some(finished) = finished {
+            self.announce(finished);
+        }
+    }
+
+    fn announce(&self, finished: FinishedTask) {
+        let hook = self
+            .finished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(finished);
+        }
     }
 
     pub fn stop(&self, session: &str, id: &str) -> bool {
@@ -406,12 +520,7 @@ impl Registry {
         tasks
             .iter()
             .filter(|(_, (owner, _))| owner == session)
-            .map(|(id, (_, task))| TaskView {
-                id: id.clone(),
-                name: task.name.clone(),
-                state: task.state,
-                bytes: task.output.len(),
-            })
+            .map(|(id, (_, task))| task.view(id))
             .collect()
     }
 
@@ -538,9 +647,58 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        MAX_CLEARED_PER_SESSION, MAX_UNREAD_PER_SESSION, RETAINED_RECORDS, ReadMiss, Registry,
-        TaskState, sequence,
+        DESCRIPTION_LIMIT, MAX_CLEARED_PER_SESSION, MAX_UNREAD_PER_SESSION, RETAINED_RECORDS,
+        ReadMiss, Registry, TaskState, sequence,
     };
+
+    fn announcements(
+        registry: &Registry,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<super::FinishedTask>>> {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        registry.on_finished(std::sync::Arc::new(move |finished| {
+            sink.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(finished);
+        }));
+        seen
+    }
+
+    #[test]
+    fn a_finished_background_task_is_announced_with_its_description() {
+        let registry = Registry::default();
+        let seen = announcements(&registry);
+        let long = "b".repeat(DESCRIPTION_LIMIT + 50);
+        let (id, _) = registry.begin_background("s-1", "cargo build", Some(&long));
+        registry.output(&id, "error: cannot find crate");
+        registry.exit(&id, Some(101));
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].session, "s-1");
+        assert_eq!(seen[0].id, id);
+        assert_eq!(seen[0].state, TaskState::Exited { code: Some(101) });
+        let expected = "b".repeat(DESCRIPTION_LIMIT);
+        assert_eq!(seen[0].description.as_deref(), Some(expected.as_str()));
+        assert_eq!(seen[0].command.as_deref(), Some("cargo build"));
+        assert!(seen[0].tail.contains("cannot find crate"));
+    }
+
+    #[test]
+    fn a_stopped_or_transient_task_is_not_announced() {
+        let registry = Registry::default();
+        let seen = announcements(&registry);
+        let (stopped, _) = registry.begin_background("s-1", "cargo test", None);
+        assert!(registry.stop("s-1", &stopped));
+        registry.exit(&stopped, None);
+        let (transient, _) = registry.begin("s-1", "read_file");
+        registry.exit(&transient, Some(0));
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(seen.is_empty());
+    }
 
     #[test]
     fn a_session_can_start_any_number_of_tasks() {
@@ -617,7 +775,7 @@ mod tests {
     #[test]
     fn a_finished_background_record_survives_until_its_output_is_read() {
         let registry = Registry::default();
-        let (background, _) = registry.begin_background("s-1");
+        let (background, _) = registry.begin_background("s-1", "cargo build", None);
         registry.output(&background, "build finished");
         registry.exit(&background, Some(0));
         for _ in 0..RETAINED_RECORDS {
@@ -638,7 +796,7 @@ mod tests {
     #[test]
     fn reading_a_running_background_job_does_not_release_its_record() {
         let registry = Registry::default();
-        let (background, _) = registry.begin_background("s-1");
+        let (background, _) = registry.begin_background("s-1", "cargo build", None);
         assert!(registry.read("s-1", &background, 0).is_ok());
         registry.exit(&background, Some(0));
         for _ in 0..RETAINED_RECORDS {
@@ -649,7 +807,7 @@ mod tests {
     }
 
     fn finished_background(registry: &Registry, session: &str, text: &str) -> String {
-        let (id, _) = registry.begin_background(session);
+        let (id, _) = registry.begin_background(session, "cargo build", None);
         registry.output(&id, text);
         registry.exit(&id, Some(0));
         id
@@ -723,10 +881,10 @@ mod tests {
     fn running_work_is_never_recycled_and_never_refuses_a_start() {
         let registry = Registry::default();
         for _ in 0..RETAINED_RECORDS {
-            registry.begin_background("s-1");
+            registry.begin_background("s-1", "cargo build", None);
         }
         registry.begin("s-2", "read_file");
-        registry.begin_background("s-1");
+        registry.begin_background("s-1", "cargo build", None);
         assert_eq!(registry.list("s-1").len(), RETAINED_RECORDS + 1);
         assert!(
             registry
@@ -860,7 +1018,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_wakes_as_soon_as_output_arrives() {
         let registry = Arc::new(Registry::default());
-        let (id, _) = registry.begin_background("s-1");
+        let (id, _) = registry.begin_background("s-1", "cargo build", None);
         let seen = registry.revision("s-1", &id).unwrap();
         let writer = Arc::clone(&registry);
         let written = id.clone();
@@ -885,7 +1043,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_times_out_without_new_output() {
         let registry = Registry::default();
-        let (id, _) = registry.begin_background("s-1");
+        let (id, _) = registry.begin_background("s-1", "cargo build", None);
         let seen = registry.revision("s-1", &id).unwrap();
         assert!(
             !registry
@@ -897,7 +1055,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_wakes_when_the_task_exits() {
         let registry = Arc::new(Registry::default());
-        let (id, _) = registry.begin_background("s-1");
+        let (id, _) = registry.begin_background("s-1", "cargo build", None);
         let seen = registry.revision("s-1", &id).unwrap();
         let writer = Arc::clone(&registry);
         let ended = id.clone();

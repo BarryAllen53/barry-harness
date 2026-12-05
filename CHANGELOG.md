@@ -2,45 +2,16 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-05
 
 ### Added
 
+- A background command now wakes the session when it finishes. Barry writes a one-line description of what the command does, the Tasks panel shows that line with the command and how long it has been running, and the reply can end as soon as the command starts. When the command lands, Barry picks the work back up with its exit state and the last part of its output, up to four times in a row without a message from you.
+- Settings > Extensions offers Bing as a search provider; the default asks DuckDuckGo first and falls back to Bing.
 - Barry now writes in a natural, human voice by default. Replies, summaries, commit messages and release notes use plain language, match the language you write in, and skip filler and stock phrases. Code and commands are never changed. You can turn this off in Settings, under Instructions.
 - A new Keep replies simple setting makes Barry lead with the result and leave out debugging steps, logs and technical detail unless you ask for them. Problems and risks are still reported. It is off by default.
 - Queued messages can be steered into the running response from the queue list, and text queues are offered to the agent at its next safe step automatically.
 - While a question is waiting for an answer, including a subagent question below its Stop button, only the question input is shown; the main composer returns after the question is answered or dismissed.
-
-### Changed
-
-- Older successful tool results are kept whole up to 8 KB, and a read that was trimmed can be fetched again instead of returning a stale range note.
-- `run_shell` now uses a 300 second default timeout, keeps its last working directory across a timeout, and retains a timed-out task record until its output is read.
-- Background commands run from a temporary script, so quotes, backslashes and Windows paths are no longer rewritten by shell escaping.
-- Shell file reads, text searches and name-only listings are refused consistently; listings that need sizes or timestamps still work.
-- `task_output` and `task_wait` return only output added since the previous read, with `full=true` for a trailing snapshot.
-- `project_check` supports NVGT runners and a `.barry/checks.json` override for any project.
-- `graphify` commands through `run_shell` honour their `--budget` for JSON output, and automatic graph context is truncated into valid JSON.
-
-### Fixed
-
-- `read_file` says when a path was not found and shows the absolute path it tried.
-- `grep` says where it searched and how many binary or oversized files it skipped.
-- `multi_edit` rejects unknown arguments and reports malformed edit items clearly.
-- A file written by Barry is fresh for the next write, and a stale write names the last read or write and the size change.
-- PowerShell `cd` also updates the .NET current directory, so `[IO.File]` reads the right file.
-- `read_external` reads an approved local file outside the project without copying it in.
-- The router treats conversion and migration requests as feature work instead of documentation changes.
-- `git` tools explain that a folder is not a repository instead of returning a raw exit 128.
-- The steer hint and button no longer stay active after a response ends, and a failed or interrupted stream clears the generating state.
-
-### Removed
-
-- The separate `bh` command-line client is gone. Barry is the desktop app only, and the release archive no longer carries a second executable.
-
-## [0.6.0] - 2026-12-04
-
-### Added
-
 - Prompt caching across providers. Anthropic gets cache breakpoints on the tools, the stable system prefix and the conversation anchor and tail, with one-hour retention for the stable prefix when enabled. OpenAI requests carry a stable, opaque `prompt_cache_key` per conversation so related requests keep hitting the same cache shard; compatible endpoints do not receive the field. Gemini keeps using its automatic prefix cache.
 - Settings > Extensions has a Prompt cache group to turn caching off or to drop the one-hour retention for short sessions.
 - The Context panel and the session details now show a Cache hit rate row next to the cache read and write tokens.
@@ -76,21 +47,17 @@ The main changes in each version are listed below. For the latest download, visi
 - The OpenAI tool-result image note now says the picture is attached in the next user message, so the model does not treat it as an unreadable placeholder.
 - Settings > Prompt cache has a "Send cache hints to compatible endpoints" switch, off by default. When on, Anthropic-compatible gateways receive cache breakpoints and OpenAI-compatible gateways receive the stable prompt cache key. Endpoints that reject unknown fields return a 400, so the switch stays off unless the gateway is known to forward cache hints.
 
-### Fixed
-
-- Pictures sent to a model are checked against their real content, not their file extension, so a text file named `.png` now raises a clear tool error instead of a provider `UnsupportedImageFormat` failure halfway through a turn.
-- Every outgoing picture is fitted to the provider limits: it is decoded, resized to at most 2000 pixels on the longest edge and re-encoded as PNG or JPEG. GIF and WebP files are converted to those formats, and pictures already stored in a conversation are repaired before the next request.
-- Vision support now follows the model list instead of being guessed, so image attachments and tool pictures work on every vision-capable model across OpenAI, Anthropic, Gemini and compatible gateways. A model that cannot see pictures receives a short note instead of an image it rejects.
-- Gemini receives tool result pictures inside the function response, as its API expects.
-- `task_wait` now returns as soon as a background task writes new output or exits, instead of sleeping until its timeout even when output is already available.
-- The project chosen for a conversation is saved as the active project, so a new chat and the next launch keep it instead of falling back to the first project.
-- Files attached to a message are saved with the message, stay available on later turns and after a restart, and appear in the sent message instead of only in the composer.
-- Pasting a file that only appears as a clipboard file entry now attaches it, and video, audio and other binary files are saved under the project's `.barry/attachments` folder so `view_media` can open them.
-- `view_media` also opens audio files and names nearby files when the requested path does not exist, including a note for files pasted into the chat.
-- Screenshots are written to the system temporary folder and removed when the turn finishes.
-
 ### Changed
 
+- Web search asks DuckDuckGo the way a browser does, and when it answers with a bot check, Bing answers instead. The result line names the engine that answered.
+- `task_background` takes an optional description and tells the model the reply can end right after the call instead of waiting for the command.
+- Older successful tool results are kept whole up to 8 KB, and a read that was trimmed can be fetched again instead of returning a stale range note.
+- `run_shell` now uses a 300 second default timeout, keeps its last working directory across a timeout, and retains a timed-out task record until its output is read.
+- Background commands run from a temporary script, so quotes, backslashes and Windows paths are no longer rewritten by shell escaping.
+- Shell file reads, text searches and name-only listings are refused consistently; listings that need sizes or timestamps still work.
+- `task_output` and `task_wait` return only output added since the previous read, with `full=true` for a trailing snapshot.
+- `project_check` supports NVGT runners and a `.barry/checks.json` override for any project.
+- `graphify` commands through `run_shell` honour their `--budget` for JSON output, and automatic graph context is truncated into valid JSON.
 - Tool descriptions now name their real limits, defaults, required arguments and side effects. This covers file reads and searches, shell timeouts and working directories, screenshots, background tasks, git and GitHub actions, project checks, MCP resources, subagent delegation, learning records and agent messages.
 - Shell commands now run in one persistent shell per conversation, so variables, functions and the working directory survive between calls and no new shell starts for every command.
 - File searches skip common generated folders, `diagnostics` uses the faster cargo check for Rust, transient tool records are no longer written to disk, and already-normalized pictures are not decoded again on later turns.
@@ -102,6 +69,34 @@ The main changes in each version are listed below. For the latest download, visi
 - The commit self check now runs `cargo machete` and `cargo deny`, so unused dependencies and license problems fail CI instead of the tools being installed and skipped.
 - The built-in browser uses `chromiumoxide`; the previous `headless_chrome` build dependency pulled in GPL-3.0 code that the license gate rejects.
 - The version is now 0.6.0.
+
+### Fixed
+
+- `web_search` no longer answers "No web results found" when an engine actually refused the request; it names what each engine did and only says there are no results when a page really had none.
+- A stopped background command no longer wakes the session.
+- `read_file` says when a path was not found and shows the absolute path it tried.
+- `grep` says where it searched and how many binary or oversized files it skipped.
+- `multi_edit` rejects unknown arguments and reports malformed edit items clearly.
+- A file written by Barry is fresh for the next write, and a stale write names the last read or write and the size change.
+- PowerShell `cd` also updates the .NET current directory, so `[IO.File]` reads the right file.
+- `read_external` reads an approved local file outside the project without copying it in.
+- The router treats conversion and migration requests as feature work instead of documentation changes.
+- `git` tools explain that a folder is not a repository instead of returning a raw exit 128.
+- The steer hint and button no longer stay active after a response ends, and a failed or interrupted stream clears the generating state.
+- Pictures sent to a model are checked against their real content, not their file extension, so a text file named `.png` now raises a clear tool error instead of a provider `UnsupportedImageFormat` failure halfway through a turn.
+- Every outgoing picture is fitted to the provider limits: it is decoded, resized to at most 2000 pixels on the longest edge and re-encoded as PNG or JPEG. GIF and WebP files are converted to those formats, and pictures already stored in a conversation are repaired before the next request.
+- Vision support now follows the model list instead of being guessed, so image attachments and tool pictures work on every vision-capable model across OpenAI, Anthropic, Gemini and compatible gateways. A model that cannot see pictures receives a short note instead of an image it rejects.
+- Gemini receives tool result pictures inside the function response, as its API expects.
+- `task_wait` now returns as soon as a background task writes new output or exits, instead of sleeping until its timeout even when output is already available.
+- The project chosen for a conversation is saved as the active project, so a new chat and the next launch keep it instead of falling back to the first project.
+- Files attached to a message are saved with the message, stay available on later turns and after a restart, and appear in the sent message instead of only in the composer.
+- Pasting a file that only appears as a clipboard file entry now attaches it, and video, audio and other binary files are saved under the project's `.barry/attachments` folder so `view_media` can open them.
+- `view_media` also opens audio files and names nearby files when the requested path does not exist, including a note for files pasted into the chat.
+- Screenshots are written to the system temporary folder and removed when the turn finishes.
+
+### Removed
+
+- The separate `bh` command-line client is gone. Barry is the desktop app only, and the release archive no longer carries a second executable.
 
 ## [0.5.0] - 2026-12-04
 

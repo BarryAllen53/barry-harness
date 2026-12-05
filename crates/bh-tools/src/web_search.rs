@@ -1,8 +1,9 @@
 use std::{
     sync::{Mutex, OnceLock, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use base64::Engine as _;
 use regex::Regex;
 use serde_json::Value;
 
@@ -10,6 +11,10 @@ use crate::guard::ToolError;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESULTS: u8 = 10;
+const COOLDOWN: Duration = Duration::from_secs(600);
+const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                     (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SNIPPET_LIMIT: usize = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -31,6 +36,11 @@ impl Default for Config {
 fn config() -> &'static Mutex<Config> {
     static CONFIG: OnceLock<Mutex<Config>> = OnceLock::new();
     CONFIG.get_or_init(|| Mutex::new(Config::default()))
+}
+
+fn cooldown() -> &'static Mutex<Option<Instant>> {
+    static COOLDOWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    COOLDOWN.get_or_init(|| Mutex::new(None))
 }
 
 pub fn configure(provider: &str, endpoint: &str, max_results: u8) {
@@ -74,64 +84,172 @@ pub async fn run(args: &Value) -> Result<String, ToolError> {
             "web search is disabled in Settings.",
         )),
         "searx" => searx(&current.endpoint, query, wanted).await,
-        _ => duckduckgo(query, wanted).await,
+        "bing" => one(Engine::Bing, query, wanted).await,
+        _ => chain(query, wanted).await,
     }
 }
 
-async fn duckduckgo(query: &str, wanted: u8) -> Result<String, ToolError> {
-    let client = client()?;
-    let mut url = reqwest::Url::parse("https://html.duckduckgo.com/html/").map_err(|error| {
-        ToolError::new(
-            bh_types::ErrorCode::Internal,
-            format!("the search address is invalid: {error}"),
-        )
-    })?;
-    url.query_pairs_mut().append_pair("q", query);
-    let body = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| failed(error, "DuckDuckGo"))?
-        .text()
-        .await
-        .map_err(|error| failed(error, "DuckDuckGo"))?;
-    let links = Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
-        .expect("the search link pattern is valid");
-    let snippets = Regex::new(r#"(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>"#)
-        .expect("the snippet pattern is valid");
-    let snippets: Vec<String> = snippets
-        .captures_iter(&body)
-        .map(|capture| text(&capture[1]))
-        .collect();
-    let mut found = Vec::new();
-    for (index, capture) in links.captures_iter(&body).enumerate() {
-        if found.len() >= usize::from(wanted) {
-            break;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    DuckDuckGo,
+    Bing,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Bing => "Bing",
         }
-        let url = direct_url(&capture[1]);
-        let title = text(&capture[2]);
-        if title.is_empty() || url.is_empty() {
-            continue;
+    }
+}
+
+enum Outcome {
+    Hits(Vec<Hit>),
+    Empty,
+    Blocked(Option<ToolError>),
+}
+
+struct Hit {
+    title: String,
+    url: String,
+    snippet: String,
+}
+
+async fn one(engine: Engine, query: &str, wanted: u8) -> Result<String, ToolError> {
+    match ask(engine, query, wanted).await? {
+        Outcome::Hits(hits) => Ok(render(query, engine.name(), &hits)),
+        Outcome::Empty => Ok(no_results(query)),
+        Outcome::Blocked(error) => Err(error.unwrap_or_else(|| blocked(engine.name()))),
+    }
+}
+
+async fn chain(query: &str, wanted: u8) -> Result<String, ToolError> {
+    let mut notes = Vec::new();
+    let mut refused = false;
+    if resting() {
+        notes.push("DuckDuckGo was asked again too soon after refusing a request".to_owned());
+        refused = true;
+    } else {
+        match ask(Engine::DuckDuckGo, query, wanted).await {
+            Ok(Outcome::Hits(hits)) => return Ok(render(query, Engine::DuckDuckGo.name(), &hits)),
+            Ok(Outcome::Empty) => notes.push("DuckDuckGo found nothing".to_owned()),
+            Ok(Outcome::Blocked(_)) => {
+                rest();
+                refused = true;
+                notes.push("DuckDuckGo answered with its bot check".to_owned());
+            }
+            Err(error) => {
+                refused = true;
+                notes.push(format!("DuckDuckGo failed: {}", error.message));
+            }
         }
-        let snippet = snippets
-            .get(index)
-            .cloned()
-            .unwrap_or_default()
-            .chars()
-            .take(300)
-            .collect::<String>();
-        found.push(format!(
-            "{}. {title}\n   {url}\n   {snippet}",
-            found.len() + 1
+    }
+    match ask(Engine::Bing, query, wanted).await {
+        Ok(Outcome::Hits(hits)) => return Ok(render(query, Engine::Bing.name(), &hits)),
+        Ok(Outcome::Empty) => notes.push("Bing found nothing".to_owned()),
+        Ok(Outcome::Blocked(_)) => {
+            refused = true;
+            notes.push("Bing answered with a bot check".to_owned());
+        }
+        Err(error) => {
+            refused = true;
+            notes.push(format!("Bing failed: {}", error.message));
+        }
+    }
+    if refused {
+        return Err(ToolError::new(
+            bh_types::ErrorCode::ToolFailed,
+            format!(
+                "Web search could not reach a working engine for \"{query}\". {}.",
+                notes.join("; ")
+            ),
         ));
     }
-    if found.is_empty() {
-        return Ok(format!("No web results found for \"{query}\"."));
+    Ok(no_results(query))
+}
+
+async fn ask(engine: Engine, query: &str, wanted: u8) -> Result<Outcome, ToolError> {
+    match engine {
+        Engine::DuckDuckGo => duckduckgo(query, wanted).await,
+        Engine::Bing => bing(query, wanted).await,
     }
-    Ok(format!(
-        "Web results for \"{query}\":\n\n{}",
-        found.join("\n\n")
-    ))
+}
+
+async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
+    let client = client()?;
+    let landing = client
+        .get(format!("https://duckduckgo.com/?q={}", encode(query)))
+        .header("accept-language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|error| failed(error, Engine::DuckDuckGo))?;
+    if landing.status().as_u16() != 200 {
+        return Ok(Outcome::Blocked(None));
+    }
+    let page = landing
+        .text()
+        .await
+        .map_err(|error| failed(error, Engine::DuckDuckGo))?;
+    let Some(token) = vqd_token(&page) else {
+        return Ok(Outcome::Blocked(None));
+    };
+    let response = client
+        .get(format!(
+            "https://html.duckduckgo.com/html/?q={}&vqd={}",
+            encode(query),
+            encode(&token)
+        ))
+        .header("accept-language", "en-US,en;q=0.9")
+        .header("referer", "https://duckduckgo.com/")
+        .send()
+        .await
+        .map_err(|error| failed(error, Engine::DuckDuckGo))?;
+    if response.status().as_u16() != 200 {
+        return Ok(Outcome::Blocked(None));
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|error| failed(error, Engine::DuckDuckGo))?;
+    if body.contains("anomaly") {
+        return Ok(Outcome::Blocked(None));
+    }
+    let hits = duckduckgo_hits(&body, wanted);
+    Ok(if hits.is_empty() {
+        Outcome::Empty
+    } else {
+        Outcome::Hits(hits)
+    })
+}
+
+async fn bing(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
+    let client = client()?;
+    let response = client
+        .get(format!(
+            "https://www.bing.com/search?q={}&setlang=en&count=10",
+            encode(query)
+        ))
+        .header("accept-language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|error| failed(error, Engine::Bing))?;
+    if response.status().as_u16() != 200 {
+        return Ok(Outcome::Blocked(None));
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|error| failed(error, Engine::Bing))?;
+    let hits = bing_hits(&body, wanted);
+    if !hits.is_empty() {
+        return Ok(Outcome::Hits(hits));
+    }
+    Ok(if body.contains("b_algo") || body.contains("b_no") {
+        Outcome::Empty
+    } else {
+        Outcome::Blocked(None)
+    })
 }
 
 async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolError> {
@@ -157,10 +275,10 @@ async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolEr
         .get(url)
         .send()
         .await
-        .map_err(|error| failed(error, "SearXNG"))?
+        .map_err(|error| failed(error, Engine::Bing))?
         .text()
         .await
-        .map_err(|error| failed(error, "SearXNG"))?;
+        .map_err(|error| failed(error, Engine::Bing))?;
     let parsed: Value = serde_json::from_str(&body).map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ProviderProtocol,
@@ -174,40 +292,146 @@ async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolEr
             results.iter().take(usize::from(wanted)).collect()
         });
     if results.is_empty() {
-        return Ok(format!("No web results found for \"{query}\"."));
+        return Ok(no_results(query));
     }
-    let lines = results
+    let hits = results
         .iter()
-        .enumerate()
-        .map(|(index, result)| {
-            format!(
-                "{}. {}\n   {}\n   {}",
-                index + 1,
-                result
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Untitled"),
-                result.get("url").and_then(Value::as_str).unwrap_or(""),
+        .map(|result| Hit {
+            title: result
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled")
+                .to_owned(),
+            url: result
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            snippet: clipped(
                 result
                     .get("content")
                     .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .chars()
-                    .take(300)
-                    .collect::<String>()
+                    .unwrap_or_default(),
+            ),
+        })
+        .collect::<Vec<_>>();
+    Ok(render(query, "SearXNG", &hits))
+}
+
+fn duckduckgo_hits(body: &str, wanted: u8) -> Vec<Hit> {
+    let links = Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+        .expect("the search link pattern is valid");
+    let snippets = Regex::new(r#"(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>"#)
+        .expect("the snippet pattern is valid");
+    let snippets: Vec<String> = snippets
+        .captures_iter(body)
+        .map(|capture| clipped(&text(&capture[1])))
+        .collect();
+    let mut found = Vec::new();
+    for (index, capture) in links.captures_iter(body).enumerate() {
+        if found.len() >= usize::from(wanted) {
+            break;
+        }
+        let url = direct_url(&capture[1]);
+        let title = text(&capture[2]);
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        found.push(Hit {
+            title,
+            url,
+            snippet: snippets.get(index).cloned().unwrap_or_default(),
+        });
+    }
+    found
+}
+
+fn bing_hits(body: &str, wanted: u8) -> Vec<Hit> {
+    let title = Regex::new(r#"(?s)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+        .expect("the Bing title pattern is valid");
+    let snippet = Regex::new(r#"(?s)<p[^>]*class="b_lineclamp[^"]*"[^>]*>(.*?)</p>"#)
+        .expect("the Bing snippet pattern is valid");
+    let mut found = Vec::new();
+    for block in body.split(r#"class="b_algo""#).skip(1) {
+        if found.len() >= usize::from(wanted) {
+            break;
+        }
+        let Some(capture) = title.captures(block) else {
+            continue;
+        };
+        let url = bing_url(&capture[1]);
+        let heading = text(&capture[2]);
+        if heading.is_empty() || url.is_empty() {
+            continue;
+        }
+        let snippet = snippet
+            .captures(block)
+            .map_or_default(|capture| clipped(&text(&capture[1])));
+        found.push(Hit {
+            title: heading,
+            url,
+            snippet,
+        });
+    }
+    found
+}
+
+fn vqd_token(page: &str) -> Option<String> {
+    let pattern =
+        Regex::new(r#"vqd["']?(?:\s*[:=,]\s*["']?|\s*["']?\s*value=["']?)([A-Za-z0-9_-]+)"#)
+            .expect("the vqd pattern is valid");
+    pattern
+        .captures(page)
+        .map(|capture| capture[1].to_owned())
+        .filter(|token| !token.is_empty())
+}
+
+fn resting() -> bool {
+    let until = *cooldown().lock().unwrap_or_else(PoisonError::into_inner);
+    until.is_some_and(|until| until > Instant::now())
+}
+
+fn rest() {
+    *cooldown().lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + COOLDOWN);
+}
+
+fn render(query: &str, engine: &str, hits: &[Hit]) -> String {
+    let lines = hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| {
+            format!(
+                "{}. {}\n   {}\n   {}",
+                index + 1,
+                hit.title,
+                hit.url,
+                hit.snippet
             )
         })
         .collect::<Vec<_>>();
-    Ok(format!(
-        "Web results for \"{query}\":\n\n{}",
+    format!(
+        "Web results for \"{query}\" ({engine}):\n\n{}",
         lines.join("\n\n")
-    ))
+    )
+}
+
+fn no_results(query: &str) -> String {
+    format!("No web results found for \"{query}\".")
+}
+
+fn blocked(engine: &str) -> ToolError {
+    ToolError::new(
+        bh_types::ErrorCode::ToolFailed,
+        format!(
+            "{engine} answered with a bot check instead of results. Try again in a few minutes, or set another provider in Settings."
+        ),
+    )
 }
 
 fn client() -> Result<reqwest::Client, ToolError> {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
-        .user_agent("BarryHarness/0.6 (web search)")
+        .user_agent(AGENT)
         .build()
         .map_err(|error| {
             ToolError::new(
@@ -217,15 +441,40 @@ fn client() -> Result<reqwest::Client, ToolError> {
         })
 }
 
-fn failed(error: reqwest::Error, provider: &str) -> ToolError {
+fn failed(error: reqwest::Error, engine: Engine) -> ToolError {
     ToolError::new(
         bh_types::ErrorCode::ToolFailed,
-        format!("{provider} could not be reached: {}", error.without_url()),
+        format!(
+            "{} could not be reached: {}",
+            engine.name(),
+            error.without_url()
+        ),
     )
 }
 
+fn clipped(value: &str) -> String {
+    value.chars().take(SNIPPET_LIMIT).collect()
+}
+
+fn encode(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(*byte));
+            }
+            b' ' => out.push('+'),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
 fn direct_url(raw: &str) -> String {
-    let decoded = decode_entities(raw);
+    let decoded = absolute(&decode_entities(raw));
     if let Ok(url) = reqwest::Url::parse(&decoded)
         && let Some(value) = url
             .query_pairs()
@@ -235,6 +484,43 @@ fn direct_url(raw: &str) -> String {
         return decode_entities(&value);
     }
     decoded
+}
+
+fn bing_url(raw: &str) -> String {
+    let decoded = absolute(&decode_entities(raw));
+    let Ok(url) = reqwest::Url::parse(&decoded) else {
+        return decoded;
+    };
+    if !url
+        .host_str()
+        .is_some_and(|host| host.ends_with("bing.com"))
+    {
+        return decoded;
+    }
+    let Some(target) = url
+        .query_pairs()
+        .find(|(key, _)| key == "u")
+        .map(|(_, value)| value.into_owned())
+    else {
+        return decoded;
+    };
+    bing_target(&target).unwrap_or(decoded)
+}
+
+fn bing_target(value: &str) -> Option<String> {
+    let encoded = value.strip_prefix("a1")?;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let bytes = engine.decode(encoded).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    text.starts_with("http").then_some(text)
+}
+
+fn absolute(raw: &str) -> String {
+    if raw.starts_with("//") {
+        format!("https:{raw}")
+    } else {
+        raw.to_owned()
+    }
 }
 
 fn text(html: &str) -> String {
@@ -257,7 +543,17 @@ fn decode_entities(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_entities, direct_url, text};
+    use base64::Engine as _;
+
+    use super::{
+        bing_hits, bing_target, bing_url, decode_entities, direct_url, encode, text, vqd_token,
+    };
+
+    #[test]
+    fn a_query_is_percent_encoded() {
+        assert_eq!(encode("rust asenkron & test"), "rust+asenkron+%26+test");
+        assert_eq!(encode("café"), "caf%C3%A9");
+    }
 
     #[test]
     fn html_is_reduced_to_readable_text() {
@@ -275,5 +571,71 @@ mod tests {
             direct_url("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&rut=x"),
             "https://example.com/a"
         );
+    }
+
+    #[test]
+    fn a_protocol_relative_duckduckgo_redirect_is_unwrapped() {
+        assert_eq!(
+            direct_url("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fb&rut=1"),
+            "https://example.com/b"
+        );
+    }
+
+    #[test]
+    fn the_vqd_token_is_read_from_the_landing_page() {
+        assert_eq!(
+            vqd_token(r#"<input name="vqd" value="4-1234567890123">"#).as_deref(),
+            Some("4-1234567890123")
+        );
+        assert_eq!(
+            vqd_token(r#"{ds="",sfq="",iar="",vqd="4-318909670005108161560604852107067529369",safe_ddg=0}"#)
+                .as_deref(),
+            Some("4-318909670005108161560604852107067529369")
+        );
+        assert_eq!(
+            vqd_token("https://duckduckgo.com/html/?q=rust&vqd=4-777&bing_market=en-US").as_deref(),
+            Some("4-777")
+        );
+        assert_eq!(vqd_token("<html>no token</html>"), None);
+    }
+
+    #[test]
+    fn bing_result_blocks_become_hits() {
+        let target = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode("https://example.com/bing-target");
+        let body = format!(
+            r#"<ol><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;u=a1{target}&amp;ntb=1">Rust <strong>search</strong></a></h2><div><p class="b_lineclamp4">A snippet about the page.</p></div></li><li class="b_algo"><h2><a href="https://second.example/">Second</a></h2></li></ol>"#
+        );
+        let hits = bing_hits(&body, 6);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Rust search");
+        assert_eq!(hits[0].url, "https://example.com/bing-target");
+        assert_eq!(hits[0].snippet, "A snippet about the page.");
+        assert_eq!(hits[1].url, "https://second.example/");
+    }
+
+    #[test]
+    fn bing_redirects_are_unwrapped_and_plain_links_are_kept() {
+        let target =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("https://example.com/a");
+        assert_eq!(
+            bing_url(&format!(
+                "https://www.bing.com/ck/a?!&amp;&amp;p=xyz&amp;u=a1{target}&amp;ntb=1"
+            )),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            bing_url("https://example.com/plain"),
+            "https://example.com/plain"
+        );
+    }
+
+    #[test]
+    fn a_redirect_without_a_target_is_left_alone() {
+        assert_eq!(
+            bing_url("https://www.bing.com/ck/a?!&amp;&amp;p=xyz"),
+            "https://www.bing.com/ck/a?!&&p=xyz"
+        );
+        assert_eq!(bing_target("x1https://example.com"), None);
     }
 }
