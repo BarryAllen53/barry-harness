@@ -596,6 +596,14 @@ impl Registry {
         }
     }
 
+    /// A task that never really started stays visible but does not wake the session.
+    pub fn demote(&self, id: &str) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, task)) = tasks.get_mut(id) {
+            task.retention = Retention::Disposable;
+        }
+    }
+
     fn miss(&self, session: &str, id: &str) -> ReadMiss {
         let cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
         if cleared
@@ -683,6 +691,25 @@ mod tests {
         assert_eq!(seen[0].description.as_deref(), Some(expected.as_str()));
         assert_eq!(seen[0].command.as_deref(), Some("cargo build"));
         assert!(seen[0].tail.contains("cannot find crate"));
+    }
+
+    #[test]
+    fn a_task_that_never_started_is_not_announced() {
+        let registry = Registry::default();
+        let seen = announcements(&registry);
+        let (id, _) = registry.begin_background("s-1", "cargo build", Some("build"));
+        registry.demote(&id);
+        registry.output(&id, "the shell could not be written\n");
+        registry.exit(&id, Some(1));
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(seen.is_empty());
+        assert_eq!(registry.list("s-1").len(), 1);
+        assert_eq!(
+            registry.status("s-1", &id),
+            Some(TaskState::Exited { code: Some(1) })
+        );
     }
 
     #[test]

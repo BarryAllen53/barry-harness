@@ -73,6 +73,9 @@ The main changes in each version are listed below. For the latest download, visi
 ### Fixed
 
 - `web_search` no longer answers "No web results found" when an engine actually refused the request; it names what each engine did and only says there are no results when a page really had none.
+- A search page that comes back in a shape Barry cannot read is now reported as an unreadable result page instead of "no results found".
+- A background command that finishes while a reply is still being written now waits for that reply to end and then wakes the session, instead of being dropped.
+- A background command that could not be started no longer wakes the session with its own error, because the error was already shown in the reply.
 - A stopped background command no longer wakes the session.
 - `read_file` says when a path was not found and shows the absolute path it tried.
 - `grep` says where it searched and how many binary or oversized files it skipped.

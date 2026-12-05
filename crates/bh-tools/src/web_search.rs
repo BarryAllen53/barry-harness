@@ -128,8 +128,7 @@ async fn chain(query: &str, wanted: u8) -> Result<String, ToolError> {
     let mut notes = Vec::new();
     let mut refused = false;
     if resting() {
-        notes.push("DuckDuckGo was asked again too soon after refusing a request".to_owned());
-        refused = true;
+        notes.push("DuckDuckGo is resting after it refused a request".to_owned());
     } else {
         match ask(Engine::DuckDuckGo, query, wanted).await {
             Ok(Outcome::Hits(hits)) => return Ok(render(query, Engine::DuckDuckGo.name(), &hits)),
@@ -216,6 +215,9 @@ async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
         return Ok(Outcome::Blocked(None));
     }
     let hits = duckduckgo_hits(&body, wanted);
+    if hits.is_empty() && body.contains("result__a") {
+        return Err(unparsed(Engine::DuckDuckGo));
+    }
     Ok(if hits.is_empty() {
         Outcome::Empty
     } else {
@@ -245,11 +247,24 @@ async fn bing(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     if !hits.is_empty() {
         return Ok(Outcome::Hits(hits));
     }
-    Ok(if body.contains("b_algo") || body.contains("b_no") {
+    if body.contains("b_algo") {
+        return Err(unparsed(Engine::Bing));
+    }
+    Ok(if body.contains("b_no") {
         Outcome::Empty
     } else {
         Outcome::Blocked(None)
     })
+}
+
+fn unparsed(engine: Engine) -> ToolError {
+    ToolError::new(
+        bh_types::ErrorCode::ToolFailed,
+        format!(
+            "{} answered, but this build could not read the result page; try again or pick another search provider in Settings",
+            engine.name()
+        ),
+    )
 }
 
 async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolError> {
@@ -637,5 +652,44 @@ mod tests {
             "https://www.bing.com/ck/a?!&&p=xyz"
         );
         assert_eq!(bing_target("x1https://example.com"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn a_live_duckduckgo_search_returns_numbered_results() {
+        super::configure("duckduckgo", "", 3);
+        let text = super::run(&serde_json::json!({ "query": "rust programming language" }))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(
+            text.contains("(DuckDuckGo)") || text.contains("(Bing)"),
+            "{text}"
+        );
+        assert!(text.contains("1. "), "{text}");
+        assert!(text.contains("   https://"), "{text}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn a_live_bing_search_returns_numbered_results() {
+        super::configure("bing", "", 3);
+        let text = super::run(&serde_json::json!({ "query": "rust programming language" }))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(text.contains("(Bing)"), "{text}");
+        assert!(text.contains("1. "), "{text}");
+        assert!(text.contains("   https://"), "{text}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn a_resting_duckduckgo_still_answers_through_bing() {
+        super::rest();
+        super::configure("duckduckgo", "", 3);
+        let text = super::run(&serde_json::json!({ "query": "rust programming language" }))
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(text.contains("(Bing)"), "{text}");
+        assert!(text.contains("1. "), "{text}");
     }
 }

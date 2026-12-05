@@ -90,6 +90,7 @@ struct Chat {
     restored: RwSignal<Option<QuestionCard>>,
     wakes: StoredValue<u32>,
     wake_blocked: StoredValue<bool>,
+    pending: StoredValue<Option<(String, String, String)>>,
     session: StoredValue<Option<String>>,
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
@@ -151,6 +152,7 @@ impl Chat {
         };
         self.wakes.set_value(0);
         self.wake_blocked.set_value(false);
+        self.pending.set_value(None);
         let attachment_names: Vec<String> = attachments.iter().map(attachment_name).collect();
         let user = Entry::User {
             id: self.allocate_id(),
@@ -162,14 +164,43 @@ impl Chat {
     }
 
     fn wake(self, session: &str, note: String, prompt: String) -> bool {
+        if self.session.get_value().as_deref() != Some(session) || self.wake_blocked.get_value() {
+            return false;
+        }
+        if self.generating.get_untracked() {
+            self.pending
+                .set_value(Some((session.to_owned(), note, prompt)));
+            return false;
+        }
+        if self.loading.get_untracked()
+            || self.compacting.get_untracked()
+            || self.stopping.get_untracked()
+            || self.restored.get_untracked().is_some()
+        {
+            return false;
+        }
+        self.resume(session, note, prompt)
+    }
+
+    fn drain(self) {
+        let Some((session, note, prompt)) = self.pending.get_value() else {
+            return;
+        };
         if self.generating.get_untracked()
             || self.loading.get_untracked()
             || self.compacting.get_untracked()
             || self.stopping.get_untracked()
-            || self.wake_blocked.get_value()
         {
-            return false;
+            return;
         }
+        self.pending.set_value(None);
+        if self.wake_blocked.get_value() || self.restored.get_untracked().is_some() {
+            return;
+        }
+        self.resume(&session, note, prompt);
+    }
+
+    fn resume(self, session: &str, note: String, prompt: String) -> bool {
         if self.session.get_value().as_deref() != Some(session) {
             return false;
         }
@@ -239,6 +270,7 @@ impl Chat {
             }
             if self.turn.get_value() == turn {
                 self.generating.set(false);
+                self.drain();
             }
         });
         true
@@ -353,6 +385,7 @@ impl Chat {
         self.inbox.set(Vec::new());
         self.restored.set(None);
         self.session.set_value(None);
+        self.pending.set_value(None);
     }
 
     fn stop(self, session: String) {
@@ -361,6 +394,7 @@ impl Chat {
         }
         self.stopping.set(true);
         self.wake_blocked.set_value(true);
+        self.pending.set_value(None);
         let announcements = self.announcements;
         spawn_local(async move {
             if let Err(error) = ipc::cancel_turn(session).await {
@@ -395,12 +429,21 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     let entries = replay(messages)
         .into_iter()
         .map(|item| match item {
-            Replayed::User { text, attachments } => Entry::User {
-                id: chat.allocate_id(),
-                stamp: Stamp::now(),
-                text,
-                attachments,
-            },
+            Replayed::User { text, attachments } => {
+                if attachments.is_empty() && text.trim() == CONTINUE_PROMPT {
+                    return Entry::Notice {
+                        id: chat.allocate_id(),
+                        stamp: Stamp::now(),
+                        text: "Resumed after a background task finished.".to_owned(),
+                    };
+                }
+                Entry::User {
+                    id: chat.allocate_id(),
+                    stamp: Stamp::now(),
+                    text,
+                    attachments,
+                }
+            }
             Replayed::Assistant(view) => {
                 let final_message = FinalMessage::assemble(&view);
                 Entry::Assistant {
@@ -442,6 +485,7 @@ pub fn App() -> impl IntoView {
         restored: RwSignal::new(None),
         wakes: StoredValue::new(0),
         wake_blocked: StoredValue::new(false),
+        pending: StoredValue::new(None),
         session: StoredValue::new(None),
         spoken: StoredValue::new(Spoken::default()),
         last: StoredValue::new(None),

@@ -1422,6 +1422,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let script = match shell.write_script(&command, &id) {
         Ok(path) => path,
         Err(error) => {
+            tasks.demote(&id);
             tasks.output(&id, &format!("{}\n", error.message));
             tasks.exit(&id, Some(1));
             return bh_tools::ToolOutcome {
@@ -1435,6 +1436,7 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         Ok(parts) => parts,
         Err(error) => {
             std::fs::remove_file(&script).ok();
+            tasks.demote(&id);
             tasks.output(&id, &format!("{}\n", error.message));
             tasks.exit(&id, Some(1));
             return bh_tools::ToolOutcome {
