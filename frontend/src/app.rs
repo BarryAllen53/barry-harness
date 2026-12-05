@@ -274,8 +274,6 @@ impl Chat {
                 self.apply_batch(state, &frames, turn);
             })
             .await;
-            // The turn runs on the backend after the invoke returns, so only a failed start
-            // ends it here; a real turn ends when its Closed frame arrives (see finish).
             if let Err(error) = result {
                 let closed = state
                     .try_update(|current| current.view.fail(error))

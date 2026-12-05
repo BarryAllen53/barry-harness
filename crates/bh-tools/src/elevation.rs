@@ -52,10 +52,6 @@ pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<St
 
 #[cfg(windows)]
 fn helper_works(helper: &str) -> bool {
-    // Windows ships its own `sudo.exe`, and it answers `--version` with a version string while
-    // sudo is switched off in Developer Settings; only the help text says it is unavailable.
-    // Probe both flags and reject a helper whose answer admits it cannot elevate, otherwise
-    // every command is wrapped in a `sudo` that fails with access denied.
     ["--version", "--help"].into_iter().all(|flag| {
         let mut command = std::process::Command::new(helper);
         bh_process::quiet_std(&mut command);
