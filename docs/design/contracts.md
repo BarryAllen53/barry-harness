@@ -544,7 +544,7 @@ Evaluation (full semantics in security.md): deny rules win over everything, then
 
 ## 5. AgentEvent (bh-agent output, persisted and streamed)
 
-`AgentEvent` is both the live stream to the UI/CLI and, for the persisted variants, the content of the append-only event log. One enum, a `persist()` classifier, no second representation.
+`AgentEvent` is both the live stream to the UI and, for the persisted variants, the content of the append-only event log. One enum, a `persist()` classifier, no second representation.
 
 ```rust
 #[derive(Clone, Serialize, Deserialize)]

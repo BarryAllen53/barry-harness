@@ -4,18 +4,16 @@ Status: design target. Release 0.1.0 keeps chat history in a JSON file (`%APPDAT
 
 ## 1. Decisions and assumptions
 
-- Single local user, single desktop process (plus the CLI, which may open the same database). Expected scale: tens of projects, thousands of sessions, up to ~100k events per large session, blobs up to hundreds of MB total. SQLite is more than sufficient; no server database.
+- Single local user, single desktop process. Expected scale: tens of projects, thousands of sessions, up to ~100k events per large session, blobs up to hundreds of MB total. SQLite is more than sufficient; no server database.
 - rusqlite 0.43 with the `bundled` feature (pinned SQLite, no system dependency on Windows). JSON1 and FTS5 enabled.
 - Append-only event log is the source of truth for sessions; other tables are indexes or projections that can be rebuilt from it, except `projects`, `blobs`, `media_jobs` and settings.
 - Secrets never touch SQLite or any file under the data directory. They live only in the OS keyring (section 7).
-- Data directory: `%LOCALAPPDATA%\BarryHarness\` containing `barry.db` (+ `-wal`, `-shm`), `blobs\` (content-addressed files), `logs\`, `backups\`. Overridable via `BH_DATA_DIR` for tests and the CLI. Config (non-secret, user-editable) lives in `%APPDATA%\BarryHarness\config.toml` and is owned by `bh-config`, not the database.
+- Data directory: `%LOCALAPPDATA%\BarryHarness\` containing `barry.db` (+ `-wal`, `-shm`), `blobs\` (content-addressed files), `logs\`, `backups\`. Overridable via `BH_DATA_DIR` for tests. Config (non-secret, user-editable) lives in `%APPDATA%\BarryHarness\config.toml` and is owned by `bh-config`, not the database.
 
 ## 2. Connection model
 
 - One dedicated writer thread owning a single `rusqlite::Connection`; all writes are sent over a bounded `tokio::sync::mpsc` (capacity 1024) as closures-free command enums, executed in batches inside one transaction (group commit: drain up to 256 commands or 5 ms). This removes `SQLITE_BUSY` between writers and gives backpressure to the agent when the disk stalls.
 - A read pool of N=4 read-only connections (`SQLITE_OPEN_READ_ONLY`) used through `spawn_blocking`. WAL lets reads proceed during writes.
-- The CLI, when run while the app is open, opens the database as another process: writes go through the same busy-timeout path (`busy_timeout = 5000`) and are short; a session is locked at the application level by `sessions.lock_owner` + `lock_heartbeat` (section 3.3) so two processes never drive the same session.
-
 Pragmas, applied on every connection open:
 
 ```sql
@@ -329,7 +327,6 @@ No N+1: the session list uses the denormalized totals; the history loader reads 
 ## 6. Integrity and recovery
 
 - On startup run `PRAGMA quick_check` (fast); if it fails, move the database aside to `backups\corrupt-<timestamp>.db`, restore the newest backup if present, else start empty and show a blocking dialog naming the preserved file. A weekly (on app start, if last run over 7 days) online backup to `backups\` keeps 3.
-- `bh doctor` (CLI) runs `integrity_check`, `foreign_key_check`, blob verification and projection rebuild verification (recompute `sessions` totals from events and diff).
 - Disk-full and read-only filesystem map to `StoreError::Io` -> `ErrorCode::StoreBusy`/`StoreCorrupt` banner; the agent pauses (writer backpressure) rather than losing events: if an append fails, the turn is aborted with `TurnFailed` kept in memory and retried once the writer recovers; if still failing, the UI shows the unsaved events and offers export.
 
 ## 7. Secrets: keyring only
@@ -337,7 +334,7 @@ No N+1: the session list uses the denormalized totals; the history loader reads 
 - `keyring` 4.2 with the Windows Credential Manager backend. Service name `BarryHarness`, account name `provider/<provider>/<account_id>` (the value stored in `provider_accounts.key_ref`). Value is the API key as a UTF-8 string (well under the Credential Manager blob limit).
 - Write path: the UI sends the key once through the `secret_set` command (ipc.md), the backend stores it in the keyring and immediately zeroizes the buffer (`zeroize` on the `String`/`SecretString`). The key is never returned to the frontend; the UI receives only `{ account_id, label, last_four }`.
 - Read path: `bh-config::SecretStore::get(&AccountId) -> SecretString` is called by the provider factory when constructing a client. The `SecretString` type (secrecy crate) has a redacting `Debug` and no `Serialize`; it is injected into the `Authorization`/`x-api-key` header via `HeaderValue::set_sensitive(true)` so it never shows in debug output.
-- Environment fallback: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` env vars are honoured by the CLI only when no stored account exists, and are never persisted.
+- Environment fallback: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` env vars are honoured only when no stored account exists, and are never persisted.
 - Not stored anywhere else: not in `config.toml`, not in `project.settings_json`, not in logs, not in events, not in crash dumps (panic hook scrubs; `RUST_BACKTRACE` output contains no secret because keys live only in `SecretString`). MCP server credentials follow the same rule: MCP server configs reference a keyring entry (`mcp/<server>/<var>`) for each secret env var or header, never the literal value. Exporting a project or session (backup, transcript) excludes `provider_accounts` and everything keyring-related by construction (export only reads `events`, `blobs`, `media_*`).
 - Keyring failure (locked, unavailable) yields `ErrorCode::KeyringUnavailable` with `UserAction::OpenSettings`; there is no plaintext fallback, deliberately.
 - A key removed from the keyring behind the app's back is detected at use (`NoEntry`) and surfaces `AuthMissing`.

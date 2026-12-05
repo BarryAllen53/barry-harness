@@ -6,7 +6,7 @@ Barry updates itself from GitHub releases. Only the per-user installer updates i
 
 Every `v*` tag runs `.github/workflows/release.yml`, which checks that the tag, `src-tauri/tauri.conf.json` and the workspace `Cargo.toml` carry the same version, then builds with `cargo tauri build --bundles nsis`. The release carries:
 
-- `barry-harness-<version>-windows-x64.zip` and its `.sha256`: the portable build with `barry.exe` and `bh.exe`.
+- `barry-harness-<version>-windows-x64.zip` and its `.sha256`: the portable build with `barry.exe`.
 - `barry-harness-<version>-windows-x64-setup.exe`: the NSIS installer. It installs for the current user, so no administrator prompt appears.
 - `barry-harness-<version>-windows-x64-setup.exe.sig`: the minisign signature of the installer.
 - `latest.json`: the manifest the app reads. It holds `version`, `notes` (the matching `CHANGELOG.md` section), `pub_date` and `platforms.windows-x86_64.{signature, url}`.

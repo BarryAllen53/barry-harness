@@ -348,18 +348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bh-cli"
-version = "0.6.0"
-dependencies = [
- "bh-anthropic",
- "bh-provider",
- "bh-types",
- "futures-util",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "bh-compat"
 version = "0.6.0"
 dependencies = [

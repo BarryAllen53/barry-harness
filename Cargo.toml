@@ -4,7 +4,6 @@ members = [
     "crates/bh-anthropic",
     "crates/bh-antigravity",
     "crates/bh-auth",
-    "crates/bh-cli",
     "crates/bh-compat",
     "crates/bh-config",
     "crates/bh-router",
@@ -28,13 +27,13 @@ edition = "2024"
 rust-version = "1.100.0"
 publish = false
 authors = ["Barry Harness contributors"]
-description = "Windows desktop chat client and command line for Claude, ChatGPT, Gemini and Antigravity models"
+description = "Windows desktop chat client for Claude, ChatGPT, Gemini and Antigravity models"
 license = "MIT"
 repository = "https://github.com/BarryAllen53/barry-harness"
 homepage = "https://github.com/BarryAllen53/barry-harness#readme"
 readme = "README.md"
 keywords = ["llm", "chat", "tauri", "leptos", "desktop"]
-categories = ["gui", "command-line-utilities"]
+categories = ["gui"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

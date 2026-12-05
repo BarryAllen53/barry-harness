@@ -54,9 +54,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: cargo tauri build --bundles nsis -- --locked
 
-      - name: Build the command line
-        run: cargo build --release --locked --package bh-cli
-
       - name: Package
         id: package
         shell: pwsh
@@ -67,7 +64,7 @@ jobs:
           $name = "barry-harness-$version-windows-x64"
           $staging = Join-Path $env:RUNNER_TEMP $name
           New-Item -ItemType Directory -Path $staging | Out-Null
-          Copy-Item target/release/barry.exe, target/release/bh.exe, LICENSE, README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md -Destination $staging
+          Copy-Item target/release/barry.exe, LICENSE, README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md -Destination $staging
           New-Item -ItemType Directory -Path (Join-Path $staging "docs") | Out-Null
           Copy-Item docs/google-sign-in.md -Destination (Join-Path $staging "docs")
           Copy-Item docs/design -Destination (Join-Path $staging "docs/design") -Recurse

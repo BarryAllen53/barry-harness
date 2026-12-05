@@ -81,7 +81,7 @@ trunk build --release --locked
 cargo build --release --locked --package bh-app --features tauri/custom-protocol
 ```
 
-The app is created at `target\release\barry.exe`. The release archive also includes `bh.exe`, a command-line client for the Anthropic API. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and checks, and [docs/design](docs/design) for technical details.
+The app is created at `target\release\barry.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and checks, and [docs/design](docs/design) for technical details.
 
 ## Help and contributions
 

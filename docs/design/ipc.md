@@ -257,9 +257,9 @@ Asset serving: blobs for images are served through a custom URI scheme protocol 
 
 - App state in Rust: `AppState { store, sessions: DashMap<SessionId, SessionRuntime>, providers, tools, policy, mcp, media }`, managed via `tauri::Manager::manage`. A `SessionRuntime` owns the agent task, broadcast sender, pending approvals map and cancellation token.
 - Window close: graceful shutdown cancels running turns (persist `TurnCancelled`), closes MCP child processes via the Job Object (security.md), flushes the writer queue, runs `wal_checkpoint(TRUNCATE)`. A hard 5 s cap then exit.
-- Single instance: `tauri-plugin-single-instance` so two app instances never fight over the database; second launch focuses the first. The CLI is the one sanctioned second process (session lock handles it).
+- Single instance: `tauri-plugin-single-instance` so two app instances never fight over the database; second launch focuses the first.
 - Reload safety: a webview reload (F5 disabled in release, but crashes happen) drops all channels; on boot the frontend calls `session_list`, then `session_subscribe(from_seq = 0 or last cached)`. Running turns continue in the backend uninterrupted, because the agent task is not tied to the subscription. Pending approvals persist in `SessionRuntime` and are re-announced to a new subscriber as `ApprovalRequested` replays (they are persisted events with no matching `ApprovalResolved`).
-- Approval timeout: pending approvals do not auto-expire in `Ask`/`AcceptEdits` modes (the turn simply waits, cancellable). In headless CLI use, approvals are answered on the TTY or the non-interactive default is deny.
+- Approval timeout: pending approvals do not auto-expire in `Ask`/`AcceptEdits` modes (the turn simply waits, cancellable).
 - Versioning: `app_info` returns `ipc_version: u32`. Frontend and backend ship in one bundle so mismatch cannot happen in production; the check exists to fail fast in dev when one side is stale.
 
 ## 7. Testing the contract

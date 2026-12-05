@@ -33,6 +33,10 @@ The main changes in each version are listed below. For the latest download, visi
 - `git` tools explain that a folder is not a repository instead of returning a raw exit 128.
 - The steer hint and button no longer stay active after a response ends, and a failed or interrupted stream clears the generating state.
 
+### Removed
+
+- The separate `bh` command-line client is gone. Barry is the desktop app only, and the release archive no longer carries a second executable.
+
 ## [0.6.0] - 2026-12-04
 
 ### Added
