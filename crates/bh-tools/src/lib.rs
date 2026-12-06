@@ -85,7 +85,7 @@ pub trait OutputSink: Sync {
 
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
-pub use extras::configure_tools;
+pub use extras::{configure_tools, memory_file};
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use shell_session::shutdown as shutdown_shells;

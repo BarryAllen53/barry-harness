@@ -311,7 +311,8 @@ pub async fn run(
             "the shell session is unavailable",
         ));
     };
-    let outcome = session.execute(command, timeout, cancel, sink).await;
+    let anchored = crate::shell::anchor_graph(command, &session.cwd, root);
+    let outcome = session.execute(&anchored, timeout, cancel, sink).await;
     match outcome {
         Outcome::Done {
             code,

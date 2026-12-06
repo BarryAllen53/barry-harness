@@ -2,6 +2,20 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
+## [Unreleased]
+
+### Changed
+
+- `project_check` overrides in `.barry/checks.json` can also name the folder to run in, and a Python project with no tests found now points you to the override.
+- The reviewer helper can now run commands, so it can run your tests itself.
+
+### Fixed
+
+- Files Barry has already read stay known across turns, so an edit no longer asks for a second read unless the file really changed.
+- `memory_read` and the memory shown at the start of a session come from the same file, and an empty memory now says that project instructions are loaded separately.
+- Shell commands written for bash, such as `if [ ... ]; then ... fi`, run in bash when it is installed instead of failing in PowerShell.
+- `graphify` queries find the project graph even when the shell is in a subfolder.
+
 ## [0.6.0] - 2026-12-05
 
 ### Added

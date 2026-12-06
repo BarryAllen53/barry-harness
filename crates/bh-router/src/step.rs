@@ -36,6 +36,7 @@ impl AgentRole {
     pub fn permits_tool(self, name: &str) -> bool {
         permits_read_tool(name)
             || (matches!(self, Self::Implementer | Self::Tester) && permits_write_tool(name))
+            || (self == Self::Reviewer && name == "run_shell")
     }
 
     pub fn permits_tool_with(self, name: &str, access: ToolAccess) -> bool {

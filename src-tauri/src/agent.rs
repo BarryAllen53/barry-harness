@@ -140,10 +140,6 @@ impl Agent<'_> {
     }
 
     fn conversation_scope(&self) -> &str {
-        self.run.map_or(self.session, |run| run.id.as_str())
-    }
-
-    fn compaction_scope(&self) -> &str {
         self.run
             .filter(|run| run.role.is_some())
             .map_or(self.session, |run| run.id.as_str())
@@ -242,7 +238,7 @@ pub async fn run(
     let mut bridge: Vec<Message> = Vec::new();
     let mut retried_empty = false;
     let mut reported_input = None;
-    let mut compacted = crate::context_compaction::cached_summary(agent.compaction_scope())
+    let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope())
         .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
     loop {
         if let Some(run) = agent.run {
@@ -567,7 +563,7 @@ async fn compact_if_needed(
     else {
         return;
     };
-    let scope = agent.compaction_scope();
+    let scope = agent.conversation_scope();
     if crate::context_compaction::failure_backoff_active(scope, payload_bytes) {
         return;
     }

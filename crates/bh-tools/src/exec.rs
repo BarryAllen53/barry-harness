@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use crate::{ToolContext, supervise};
 
@@ -20,7 +20,18 @@ pub(crate) async fn run(
     env: &[(&str, &str)],
     deadline: Duration,
 ) -> Result<Captured, Failure> {
-    let mut spec = supervise::Spec::new(program, context.root.to_path_buf(), deadline);
+    run_in(context, context.root, program, args, env, deadline).await
+}
+
+pub(crate) async fn run_in(
+    context: &ToolContext<'_>,
+    directory: &Path,
+    program: &str,
+    args: &[String],
+    env: &[(&str, &str)],
+    deadline: Duration,
+) -> Result<Captured, Failure> {
+    let mut spec = supervise::Spec::new(program, directory.to_path_buf(), deadline);
     spec.args = args.to_vec();
     spec.env = env
         .iter()

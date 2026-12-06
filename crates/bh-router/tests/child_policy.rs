@@ -14,7 +14,6 @@ fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
             "write_file",
             "edit_file",
             "multi_edit",
-            "run_shell",
             "task_background",
             "task_output",
             "task_stop",
@@ -29,7 +28,18 @@ fn read_only_roles_reject_hidden_writes_shell_network_and_delegation() {
                 role.name()
             );
         }
+        if role != AgentRole::Reviewer {
+            assert!(!role.permits_tool("run_shell"));
+        }
     }
+}
+
+#[test]
+fn the_reviewer_can_run_commands_but_not_edit_files() {
+    assert!(AgentRole::Reviewer.permits_tool("run_shell"));
+    assert!(!AgentRole::Reviewer.permits_tool("write_file"));
+    assert!(!AgentRole::Reviewer.permits_tool("edit_file"));
+    assert!(!AgentRole::Reviewer.permits_tool_with("run_shell", ToolAccess::ReadOnly));
 }
 
 #[test]

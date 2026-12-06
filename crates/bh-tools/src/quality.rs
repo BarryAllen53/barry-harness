@@ -1,4 +1,7 @@
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use bh_types::ErrorCode;
 use serde_json::Value;
@@ -89,7 +92,12 @@ fn shell_command(command: &str) -> Vec<String> {
     }
 }
 
-fn configured(root: &Path, kind: Kind) -> Result<Option<Vec<String>>, ToolError> {
+struct Configured {
+    argv: Vec<String>,
+    cwd: Option<String>,
+}
+
+fn configured(root: &Path, kind: Kind) -> Result<Option<Configured>, ToolError> {
     let path = root.join(".barry").join("checks.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -110,8 +118,43 @@ fn configured(root: &Path, kind: Kind) -> Result<Option<Vec<String>>, ToolError>
     let Some(entry) = value.get(kind_name(kind)) else {
         return Ok(None);
     };
+    if let Value::Object(object) = entry {
+        let command = object.get("command").ok_or_else(|| {
+            ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                format!(
+                    ".barry/checks.json {} needs a command next to its cwd",
+                    kind_name(kind)
+                ),
+            )
+        })?;
+        let cwd = match object.get("cwd") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(cwd)) => Some(cwd.clone()),
+            Some(_) => {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    format!(
+                        ".barry/checks.json {} cwd must be a string",
+                        kind_name(kind)
+                    ),
+                ));
+            }
+        };
+        return Ok(Some(Configured {
+            argv: configured_argv(command, kind)?,
+            cwd,
+        }));
+    }
+    Ok(Some(Configured {
+        argv: configured_argv(entry, kind)?,
+        cwd: None,
+    }))
+}
+
+fn configured_argv(entry: &Value, kind: Kind) -> Result<Vec<String>, ToolError> {
     match entry {
-        Value::String(command) => Ok(Some(shell_command(command))),
+        Value::String(command) => Ok(shell_command(command)),
         Value::Array(items) => {
             let mut argv = Vec::with_capacity(items.len());
             for item in items {
@@ -132,12 +175,12 @@ fn configured(root: &Path, kind: Kind) -> Result<Option<Vec<String>>, ToolError>
                     ),
                 ));
             }
-            Ok(Some(argv))
+            Ok(argv)
         }
         _ => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             format!(
-                ".barry/checks.json {} must be a string or an array of strings",
+                ".barry/checks.json {} must be a string, an array of strings or an object with command and cwd",
                 kind_name(kind)
             ),
         )),
@@ -200,9 +243,43 @@ fn cmd(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
 }
 
+pub struct Plan {
+    pub argv: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+pub fn plan(kind: Kind, root: &Path) -> Result<Plan, ToolError> {
+    if let Some(configured) = configured(root, kind)? {
+        let cwd = match configured.cwd {
+            Some(cwd) => {
+                let resolved = crate::guard::resolve(root, &cwd)?;
+                if !resolved.is_dir() {
+                    return Err(ToolError::new(
+                        ErrorCode::ToolInvalidInput,
+                        format!(
+                            ".barry/checks.json {} cwd {cwd} is not a folder in the project",
+                            kind_name(kind)
+                        ),
+                    ));
+                }
+                Some(resolved)
+            }
+            None => None,
+        };
+        return Ok(Plan {
+            argv: configured.argv,
+            cwd,
+        });
+    }
+    Ok(Plan {
+        argv: argv(kind, root)?,
+        cwd: None,
+    })
+}
+
 pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
-    if let Some(command) = configured(root, kind)? {
-        return Ok(command);
+    if let Some(configured) = configured(root, kind)? {
+        return Ok(configured.argv);
     }
     let ecosystem = ecosystem(root);
     match (ecosystem, kind) {
@@ -311,37 +388,65 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
 }
 
 pub async fn diagnostics(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let built = if context.root.join("Cargo.toml").is_file() {
-        cmd(&["cargo", "check", "--message-format=short"])
-    } else if configured(context.root, Kind::Lint)?.is_some() {
-        argv(Kind::Lint, context.root)?
-    } else if configured(context.root, Kind::Test)?.is_some()
-        || ecosystem(context.root) == Ecosystem::Nvgt
+    if context.root.join("Cargo.toml").is_file() {
+        let built = cmd(&["cargo", "check", "--message-format=short"]);
+        return execute(context, &built, None).await;
+    }
+    let kind = if configured(context.root, Kind::Lint)?.is_none()
+        && (configured(context.root, Kind::Test)?.is_some()
+            || ecosystem(context.root) == Ecosystem::Nvgt)
     {
-        argv(Kind::Test, context.root)?
+        Kind::Test
     } else {
-        argv(Kind::Lint, context.root)?
+        Kind::Lint
     };
-    execute(context, &built).await
+    run_plan(context, kind).await
 }
 
 pub async fn check(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let kind = Kind::parse(&string_arg(args, "kind")?)?;
-    let built = argv(kind, context.root)?;
-    execute(context, &built).await
+    run_plan(context, kind).await
+}
+
+async fn run_plan(context: &ToolContext<'_>, kind: Kind) -> Result<String, ToolError> {
+    let plan = plan(kind, context.root)?;
+    let guessed = configured(context.root, kind)?.is_none();
+    let result = execute(context, &plan.argv, plan.cwd.as_deref()).await;
+    match result {
+        Err(error)
+            if guessed
+                && kind == Kind::Test
+                && ecosystem(context.root) == Ecosystem::Python
+                && error.message.contains("exit 5") =>
+        {
+            Err(ToolError::new(
+                error.code,
+                format!(
+                    "{}\npytest collected no tests. If this project tests with something else, set the test command in .barry/checks.json, for example {{\"test\": {{\"command\": \"runner args\", \"cwd\": \"folder\"}}}}.",
+                    error.message
+                ),
+            ))
+        }
+        other => other,
+    }
 }
 
 pub async fn update(context: &ToolContext<'_>) -> Result<String, ToolError> {
     let built = update_argv(context.root)?;
-    execute(context, &built).await
+    execute(context, &built, None).await
 }
 
-async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
+async fn execute(
+    context: &ToolContext<'_>,
+    argv: &[String],
+    cwd: Option<&Path>,
+) -> Result<String, ToolError> {
     let Some((program, rest)) = argv.split_first() else {
         return Err(ToolError::new(ErrorCode::ToolFailed, "empty command"));
     };
-    let captured = match crate::exec::run(
+    let captured = match crate::exec::run_in(
         context,
+        cwd.unwrap_or(context.root),
         program,
         rest,
         &[("CARGO_TERM_COLOR", "never"), ("CI", "1")],
@@ -496,6 +601,40 @@ mod tests {
         assert_eq!(argv(Kind::Test, &root).unwrap().len(), 3);
         std::fs::write(root.join(".barry").join("checks.json"), "{").unwrap();
         assert!(argv(Kind::Test, &root).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_checks_file_can_run_a_check_from_a_subfolder() {
+        let root = scratch();
+        std::fs::create_dir_all(root.join(".barry")).unwrap();
+        std::fs::create_dir_all(root.join("nvgt").join("tests")).unwrap();
+        std::fs::write(
+            root.join("requirements.txt"),
+            "pytest
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":{"command":["runner","run_tests.nvgt"],"cwd":"nvgt/tests"}}"#,
+        )
+        .unwrap();
+        let plan = super::plan(Kind::Test, &root).unwrap();
+        assert_eq!(plan.argv, ["runner", "run_tests.nvgt"]);
+        assert!(plan.cwd.unwrap().ends_with("tests"));
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":{"command":"runner","cwd":"missing"}}"#,
+        )
+        .unwrap();
+        assert!(super::plan(Kind::Test, &root).is_err());
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":{"cwd":"nvgt"}}"#,
+        )
+        .unwrap();
+        assert!(super::plan(Kind::Test, &root).is_err());
         std::fs::remove_dir_all(root).ok();
     }
 

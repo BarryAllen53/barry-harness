@@ -247,17 +247,120 @@ impl Shell {
     }
 }
 
+const GRAPH_COMMANDS: [&str; 5] = ["query", "path", "explain", "affected", "god-nodes"];
+
+pub(crate) fn anchor_graph(command: &str, cwd: &Path, root: &Path) -> String {
+    let graph = |directory: &Path| directory.join("graphify-out").join("graph.json");
+    if !command.contains("graphify") || command.contains("--graph") || graph(cwd).is_file() {
+        return command.to_owned();
+    }
+    let Some(found) = cwd
+        .ancestors()
+        .take_while(|directory| directory.starts_with(root))
+        .map(graph)
+        .find(|candidate| candidate.is_file())
+    else {
+        return command.to_owned();
+    };
+    let flag = format!(" --graph \"{}\"", found.display());
+    let mut out = String::with_capacity(command.len() + flag.len());
+    let mut quote: Option<char> = None;
+    let mut pending = false;
+    let mut rest = command;
+    while let Some(character) = rest.chars().next() {
+        if quote.is_none()
+            && !pending
+            && let Some(after) = rest.strip_prefix("graphify ")
+        {
+            let word = after.trim_start();
+            pending = GRAPH_COMMANDS.iter().any(|name| {
+                word.strip_prefix(name)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+            });
+        }
+        match quote {
+            Some(open) if character == open => quote = None,
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if pending && matches!(character, '|' | ';' | '&' | '\n' | '\r') => {
+                out.push_str(&flag);
+                pending = false;
+            }
+            Some(_) | None => {}
+        }
+        out.push(character);
+        rest = &rest[character.len_utf8()..];
+    }
+    if pending {
+        out.push_str(&flag);
+    }
+    out
+}
+
+fn looks_posix(command: &str) -> bool {
+    if command.contains("/dev/null") {
+        return true;
+    }
+    command.lines().map(str::trim).any(|line| {
+        line.starts_with("#!")
+            || line == "fi"
+            || line == "done"
+            || line == "esac"
+            || line.starts_with("if [")
+            || line.starts_with("if !")
+            || line.starts_with("export ")
+            || line.starts_with("set -e")
+            || (line.starts_with("for ") && line.contains("; do"))
+            || (line.starts_with("while ") && line.contains("; do"))
+            || line.contains("; then")
+            || line.contains("<<'")
+            || line.contains("<<EOF")
+            || line.contains("<<-")
+    })
+}
+
+fn bash_is_usable() -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for directory in std::env::split_paths(&path) {
+        let found = if cfg!(windows) {
+            directory.join("bash.exe").is_file()
+        } else {
+            directory.join("bash").is_file()
+        };
+        if found {
+            return !directory
+                .to_string_lossy()
+                .to_lowercase()
+                .contains("system32");
+        }
+    }
+    false
+}
+
+fn shell_for(configured: Shell, command: &str) -> Shell {
+    let resolved = configured.resolve();
+    if configured == Shell::Auto
+        && resolved != Shell::Bash
+        && looks_posix(command)
+        && bash_is_usable()
+    {
+        Shell::Bash
+    } else {
+        resolved
+    }
+}
+
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let command = string_arg(args, "command")?;
-    if let Some(message) =
-        crate::shell_reads::refusal(&command, context.root, context.shell.resolve())
-    {
+    let shell = shell_for(context.shell, &command);
+    let cwd = working_directory(context.session, context.root);
+    if let Some(message) = crate::shell_reads::refusal(&command, context.root, shell) {
         return Err(ToolError::new(ErrorCode::ToolInvalidInput, message));
     }
     let timeout = number_arg(args, "timeout_ms")?
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
-    let shell = context.shell.resolve();
     if !crate::elevation::enabled() && !cfg!(test) {
         let result = crate::shell_session::run(
             context.session,
@@ -271,8 +374,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         .await;
         return result.map(|text| bound_graphify(&command, &text));
     }
-    let cwd = working_directory(context.session, context.root);
-    let command = with_directory(shell, &command);
+    let command = with_directory(shell, &anchor_graph(&command, &cwd, context.root));
     let (program, args) = shell.spawn_args(&command)?;
     let mut spec = crate::supervise::Spec::new(program, cwd, Duration::from_millis(timeout));
     spec.args = args;
@@ -364,7 +466,38 @@ fn graphify_budget(command: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shell, bound_graphify, graphify_budget};
+    #[test]
+    fn a_graph_query_from_a_subfolder_finds_the_project_graph() {
+        let root = std::env::temp_dir().join(format!("bh-anchor-{}", std::process::id()));
+        let inner = root.join("nvgt").join("tests");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(root.join("graphify-out")).unwrap();
+        std::fs::write(root.join("graphify-out").join("graph.json"), "{}").unwrap();
+        let anchored = anchor_graph("graphify query \"a b\" --budget 100 | more", &inner, &root);
+        assert!(anchored.contains("--graph \""));
+        assert!(anchored.ends_with("| more"));
+        assert_eq!(
+            anchor_graph("graphify query x --graph g.json", &inner, &root),
+            "graphify query x --graph g.json"
+        );
+        assert_eq!(
+            anchor_graph("graphify query x", &root, &root),
+            "graphify query x"
+        );
+        assert_eq!(anchor_graph("cargo test", &inner, &root), "cargo test");
+        assert!(anchor_graph("graphify query x", &inner, &root).ends_with('"'));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn bash_syntax_is_recognised_and_powershell_syntax_is_not() {
+        assert!(looks_posix("if [ ! -f a ]; then\n  echo x\nfi"));
+        assert!(looks_posix("cmd 2>/dev/null"));
+        assert!(!looks_posix("Get-ChildItem -Force | Select-Object Name"));
+        assert!(!looks_posix("cargo test --workspace"));
+    }
+
+    use super::{Shell, anchor_graph, bound_graphify, graphify_budget, looks_posix};
 
     #[test]
     fn every_shell_parses_and_keeps_its_argv() {

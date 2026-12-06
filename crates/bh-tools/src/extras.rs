@@ -162,13 +162,17 @@ pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 }
 
 pub fn memory_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let path = memory_path(context);
+    let path = memory_file(context.root);
+    let empty = || {
+        format!(
+            "no notes are saved in {} yet. Project instructions such as AGENTS.md are loaded into the system context separately and are not part of this memory.",
+            relative(context.root, &path)
+        )
+    };
     match std::fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => Ok("no project memory is saved yet".to_owned()),
+        Ok(text) if text.trim().is_empty() => Ok(empty()),
         Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok("no project memory is saved yet".to_owned())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(empty()),
         Err(error) => Err(invalid(format!("project memory cannot be read: {error}"))),
     }
 }
@@ -179,7 +183,7 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         return Err(invalid("project memory is limited to 32000 characters"));
     }
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("append");
-    let path = memory_path(context);
+    let path = memory_file(context.root);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             invalid(format!("project memory folder cannot be created: {error}"))
@@ -502,8 +506,8 @@ fn write_tracker(context: &ToolContext<'_>, items: &[Value]) -> Result<(), ToolE
     })
 }
 
-fn memory_path(context: &ToolContext<'_>) -> std::path::PathBuf {
-    context.root.join(".barry").join("memory.md")
+pub fn memory_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".barry").join("memory.md")
 }
 
 fn rfc3339(seconds: u64) -> String {
