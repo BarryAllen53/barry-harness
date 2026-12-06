@@ -20,9 +20,58 @@ pub fn quiet_std(command: &mut std::process::Command) {
 #[cfg(not(windows))]
 pub fn quiet_std(_command: &mut std::process::Command) {}
 
+#[cfg(windows)]
+pub fn resolve_program(program: &str) -> std::ffi::OsString {
+    let candidate = std::path::Path::new(program);
+    if candidate.extension().is_some() || candidate.components().count() > 1 {
+        return program.into();
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        return program.into();
+    };
+    for directory in std::env::split_paths(&path) {
+        for extension in ["exe", "cmd", "bat", "com"] {
+            let probe = directory.join(format!("{program}.{extension}"));
+            if probe.is_file() {
+                return probe.into_os_string();
+            }
+        }
+    }
+    program.into()
+}
+
+#[cfg(not(windows))]
+pub fn resolve_program(program: &str) -> std::ffi::OsString {
+    program.into()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{quiet, quiet_std};
+    use super::{quiet, quiet_std, resolve_program};
+
+    #[test]
+    fn an_unknown_program_is_left_alone() {
+        assert_eq!(
+            resolve_program("definitely-not-installed-xyz"),
+            std::ffi::OsString::from("definitely-not-installed-xyz")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_without_an_extension_resolves_to_its_file() {
+        let resolved = resolve_program("cmd");
+        assert!(
+            resolved
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("cmd.exe")
+        );
+        assert_eq!(
+            resolve_program("cmd.exe"),
+            std::ffi::OsString::from("cmd.exe")
+        );
+    }
 
     #[tokio::test]
     async fn quiet_keeps_pipes_working() {

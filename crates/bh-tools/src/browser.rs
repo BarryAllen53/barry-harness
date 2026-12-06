@@ -94,7 +94,7 @@ pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
                 .type_str(text.as_str())
                 .await
                 .map_err(|error| failed(format!("text could not be typed: {error}")))?;
-            if args.get("submit").and_then(Value::as_bool) == Some(true) {
+            if crate::flag_arg(args, "submit") {
                 element
                     .press_key("Enter")
                     .await
@@ -125,7 +125,7 @@ pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
 async fn attach(args: &Value) -> Result<String, ToolError> {
     let port = args
         .get("port")
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .unwrap_or(9_222)
         .clamp(1, 65_535);
     let version = http_get(port, "/json/version")?;
@@ -227,7 +227,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                 .type_str(text.as_str())
                 .await
                 .map_err(|error| failed(format!("text could not be typed: {error}")))?;
-            if args.get("submit").and_then(Value::as_bool) == Some(true) {
+            if crate::flag_arg(args, "submit") {
                 element
                     .press_key("Enter")
                     .await

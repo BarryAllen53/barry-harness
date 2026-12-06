@@ -12,7 +12,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
     let action = string_arg(args, "action")?;
     let cell = args
         .get("cell")
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .and_then(|value| usize::try_from(value).ok())
         .ok_or_else(|| {
             ToolError::new(

@@ -152,7 +152,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let options = WalkOptions::from_args(args);
     let context_lines = usize::try_from(
         args.get("context_lines")
-            .and_then(Value::as_u64)
+            .and_then(crate::lenient_u64)
             .unwrap_or(0)
             .min(10),
     )
@@ -328,14 +328,14 @@ fn limit_arg(args: &Value, default: usize, maximum: usize) -> usize {
     let ceiling = u64::try_from(maximum).unwrap_or(u64::MAX);
     let value = args
         .get("limit")
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .unwrap_or(fallback)
         .clamp(1, ceiling);
     usize::try_from(value).unwrap_or(default)
 }
 
 fn bool_arg(args: &Value, key: &str) -> Option<bool> {
-    args.get(key).and_then(Value::as_bool)
+    args.get(key).and_then(crate::lenient_bool)
 }
 
 #[cfg(test)]

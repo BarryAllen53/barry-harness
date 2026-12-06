@@ -368,7 +368,8 @@ mod tests {
     fn a_limit_is_checked_and_clamped() {
         assert_eq!(limit(&json!({ "limit": 500 })).unwrap(), "100");
         assert_eq!(limit(&json!({ "limit": 0 })).unwrap(), "1");
-        assert!(limit(&json!({ "limit": "50" })).is_err());
+        assert_eq!(limit(&json!({ "limit": "50" })).unwrap(), "50");
+        assert!(limit(&json!({ "limit": "many" })).is_err());
         assert!(limit(&json!({ "limit": -5 })).is_err());
     }
 

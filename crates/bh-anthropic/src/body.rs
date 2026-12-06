@@ -459,7 +459,7 @@ fn wire_tool_result(
             .map(|part| match part {
                 ToolResultPart::Text { text } => WireToolResultPart::Text(WireText {
                     kind: "text",
-                    text,
+                    text: if text.is_empty() { "(no output)" } else { text },
                     cache_control: None,
                 }),
                 ToolResultPart::Image(image) => WireToolResultPart::Image(WireImage {
@@ -571,5 +571,18 @@ mod tests {
         assert_eq!(wire["content"][1]["source"]["type"], "base64");
         assert_eq!(wire["content"][1]["source"]["media_type"], "image/png");
         assert_eq!(wire["content"][1]["source"]["data"], "iVBORw0KGgo=");
+    }
+
+    #[test]
+    fn an_empty_tool_result_is_never_sent_as_an_empty_text_block() {
+        let result = ToolResultBlock {
+            call_id: ToolCallId::new("c2"),
+            content: vec![ToolResultPart::Text {
+                text: String::new(),
+            }],
+            is_error: false,
+        };
+        let wire = serde_json::to_value(wire_tool_result(&result, None)).unwrap();
+        assert_eq!(wire["content"][0]["text"], "(no output)");
     }
 }

@@ -1,10 +1,12 @@
 use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::{ToolContext, guard::ToolError, number_arg, string_arg};
 
 const MAX_CODE_BYTES: usize = 200 * 1024;
+const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
@@ -61,38 +63,55 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     let timeout = number_arg(args, "timeout_ms")?
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
+    let via_stdin = code.len() > MAX_ARGUMENT_BYTES;
     let mut command = tokio::process::Command::new("node");
     bh_process::quiet(&mut command);
     if let Some(prelude) = prelude() {
         command.arg("--require").arg(prelude);
     }
+    if via_stdin {
+        command.arg("-").stdin(std::process::Stdio::piped());
+    } else {
+        command
+            .arg("-e")
+            .arg(&code)
+            .stdin(std::process::Stdio::null());
+    }
     command
-        .arg("-e")
-        .arg(&code)
         .current_dir(context.root)
         .env("NODE_NO_WARNINGS", "1")
         .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let child = command.spawn().map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         failed(format!(
             "Node.js could not start: {error}. Install Node.js and make sure node is on PATH."
         ))
     })?;
-    let output = match tokio::time::timeout(
-        Duration::from_millis(timeout),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return Err(failed(format!("the script could not finish: {error}"))),
-        Err(_) => {
-            return Err(failed(format!("the script was stopped after {timeout} ms")));
-        }
+    if via_stdin && let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(code.as_bytes()).await;
+    }
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let finished = async {
+        let (stdout, stderr) = tokio::join!(capture(stdout_pipe), capture(stderr_pipe));
+        (stdout, stderr, child.wait().await)
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (stdout, stderr, status) = tokio::select! {
+        () = context.cancel.cancelled() => {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::Cancelled,
+                "the script was cancelled",
+            ));
+        }
+        result = tokio::time::timeout(Duration::from_millis(timeout), finished) => match result {
+            Ok(result) => result,
+            Err(_) => return Err(failed(format!("the script was stopped after {timeout} ms"))),
+        },
+    };
+    let status = status.map_err(|error| failed(format!("the script could not finish: {error}")))?;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
     let mut text = String::new();
     if !stdout.trim().is_empty() {
         text.push_str("stdout:\n");
@@ -108,17 +127,27 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         text.push_str("the script printed nothing\n");
     }
     let text = truncate(text);
-    if output.status.success() {
+    if status.success() {
         Ok(text)
     } else {
         Err(failed(format!(
             "the script exited with {}.\n{text}",
-            output
-                .status
+            status
                 .code()
                 .map_or_else(|| "a signal".to_owned(), |code| code.to_string())
         )))
     }
+}
+
+async fn capture(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        let _ = pipe
+            .take(MAX_OUTPUT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await;
+    }
+    bytes
 }
 
 fn truncate(mut text: String) -> String {
@@ -180,6 +209,55 @@ mod tests {
         .await
         .unwrap();
         assert!(nested.contains("42"), "{nested}");
+        let padding = "x".repeat(40 * 1024);
+        let large = super::run(
+            &context,
+            &serde_json::json!({ "code": format!("const pad = '{padding}'; console.log(pad.length)") }),
+        )
+        .await
+        .unwrap();
+        assert!(large.contains("40960"), "{large}");
+        let flood = super::run(
+            &context,
+            &serde_json::json!({ "code": "for (let i = 0; i < 200000; i++) console.log('line ' + i)" }),
+        )
+        .await;
+        let flood = flood.unwrap_or_else(|error| error.message);
+        assert!(
+            flood.len() < super::MAX_OUTPUT_BYTES + 200,
+            "{}",
+            flood.len()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Node.js"]
+    async fn a_cancelled_turn_stops_the_script() {
+        let root = std::env::temp_dir().join(format!("bh-script-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let context = crate::ToolContext {
+            session: "script",
+            scope: "script",
+            root: &root,
+            shell: crate::Shell::Auto,
+            cancel: cancel.clone(),
+            output: None,
+        };
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            stopper.cancel();
+        });
+        let started = std::time::Instant::now();
+        let result = super::run(
+            &context,
+            &serde_json::json!({ "code": "setTimeout(() => {}, 60000)" }),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

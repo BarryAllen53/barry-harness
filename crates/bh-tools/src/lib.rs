@@ -793,7 +793,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         }
     };
     let outcome = match name {
-        "read_file" | "read_external" | "list_dir" | "glob" | "grep" => {
+        "read_file" | "read_external" | "list_dir" | "glob" | "grep" | "read_many_files"
+        | "read_document" | "tree" | "codebase_search" => {
             let name = name.to_owned();
             let session = context.session.to_owned();
             let scope = context.scope.to_owned();
@@ -816,7 +817,10 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                     "list_dir" => search::list_dir(&context, &worker_args),
                     "glob" => search::glob(&context, &worker_args),
                     "grep" => search::grep(&context, &worker_args),
-                    _ => unreachable!(),
+                    "read_many_files" => extras::read_many(&context, &worker_args),
+                    "read_document" => extras::read_document(&context, &worker_args),
+                    "tree" => extras::tree(&context, &worker_args),
+                    _ => extras::codebase_search(&context, &worker_args),
                 }
             })
             .await
@@ -860,16 +864,12 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "web_search" => web_search::run(&args).await,
         "current_time" => Ok(extras::current_time()),
         "sleep" => extras::sleep(&args).await,
-        "read_many_files" => extras::read_many(context, &args),
-        "read_document" => extras::read_document(context, &args),
-        "tree" => extras::tree(context, &args),
         "execute" => script::run(context, &args).await,
         "memory_read" => extras::memory_read(context),
         "memory_write" => extras::memory_write(context, &args),
         "tracker_read" => extras::tracker_read(context),
         "tracker_write" => extras::tracker_write(context, &args),
         "tracker_update" => extras::tracker_update(context, &args),
-        "codebase_search" => extras::codebase_search(context, &args),
         "tool_search" => extras::tool_search(&args),
         other if other.starts_with("lsp_") => {
             let name = other.to_owned();
@@ -1037,10 +1037,38 @@ pub(crate) fn optional_string(args: &Value, key: &str) -> Result<Option<String>,
     }
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn lenient_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| {
+            number
+                .as_f64()
+                .filter(|float| float.is_finite() && *float >= 0.0 && float.fract() == 0.0)
+                .map(|float| float as u64)
+        }),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+pub(crate) fn lenient_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::String(text) if text.trim().eq_ignore_ascii_case("true") => Some(true),
+        Value::String(text) if text.trim().eq_ignore_ascii_case("false") => Some(false),
+        Value::Number(number) => match number.as_u64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn number_arg(args: &Value, key: &str) -> Result<Option<u64>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+        Some(value) => lenient_u64(value).map(Some).ok_or_else(|| {
             ToolError::new(
                 ErrorCode::ToolInvalidInput,
                 format!("{key} must be a positive integer"),
@@ -1050,13 +1078,7 @@ pub(crate) fn number_arg(args: &Value, key: &str) -> Result<Option<u64>, ToolErr
 }
 
 pub(crate) fn flag_arg(args: &Value, key: &str) -> bool {
-    args.get(key).is_some_and(|value| {
-        value.as_bool() == Some(true)
-            || value
-                .as_str()
-                .is_some_and(|text| text.eq_ignore_ascii_case("true"))
-            || value.as_u64() == Some(1)
-    })
+    args.get(key).and_then(lenient_bool) == Some(true)
 }
 
 pub(crate) fn relative(root: &Path, path: &Path) -> String {
@@ -1103,8 +1125,23 @@ mod tests {
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    use super::{Shell, ToolContext, builtins, execute, note_read};
+    use super::{Shell, ToolContext, builtins, execute, lenient_bool, lenient_u64, note_read};
     use crate::guard::{link_leaves_the_computer, resolve};
+
+    #[test]
+    fn numbers_and_flags_sent_as_text_or_floats_are_understood() {
+        assert_eq!(lenient_u64(&json!(5)), Some(5));
+        assert_eq!(lenient_u64(&json!(5.0)), Some(5));
+        assert_eq!(lenient_u64(&json!(" 12 ")), Some(12));
+        assert_eq!(lenient_u64(&json!(5.5)), None);
+        assert_eq!(lenient_u64(&json!(-1)), None);
+        assert_eq!(lenient_u64(&json!("many")), None);
+        assert_eq!(lenient_bool(&json!(true)), Some(true));
+        assert_eq!(lenient_bool(&json!("False")), Some(false));
+        assert_eq!(lenient_bool(&json!("true")), Some(true));
+        assert_eq!(lenient_bool(&json!(0)), Some(false));
+        assert_eq!(lenient_bool(&json!("maybe")), None);
+    }
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);

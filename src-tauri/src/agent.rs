@@ -18,6 +18,7 @@ use crate::{
     turn::{self, FrameSink},
 };
 
+const EMPTY_RESULT: &str = "(no output)";
 const MALFORMED_ARGUMENTS: &str = "The arguments for this tool call were not a JSON object, so it was not run. Call the tool again with a JSON object.";
 const CANCELLED_RUNNING_CALL: &str =
     "The turn was cancelled while this tool was running, so its result was not recorded.";
@@ -1510,7 +1511,7 @@ fn result_of(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome) -> ContentBlo
         });
     }
     if parts.is_empty() {
-        parts.push(text_part(String::new()));
+        parts.push(text_part(EMPTY_RESULT));
     }
     result_parts(call, parts, outcome.is_error)
 }

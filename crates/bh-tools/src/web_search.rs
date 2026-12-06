@@ -70,7 +70,7 @@ pub async fn run(args: &Value) -> Result<String, ToolError> {
     }
     let wanted = args
         .get("max_results")
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .and_then(|value| u8::try_from(value).ok())
         .unwrap_or_else(|| config().lock().map_or(6, |config| config.max_results))
         .clamp(1, MAX_RESULTS);

@@ -114,11 +114,15 @@ pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
             return Err(invalid("each path must be a string"));
         };
         let _ = writeln!(out, "===== {path} =====");
-        let read = crate::read::read(
+        match crate::read::read(
             context,
             &serde_json::json!({ "path": path, "limit": limit }),
-        )?;
-        out.push_str(&read);
+        ) {
+            Ok(read) => out.push_str(&read),
+            Err(error) => {
+                let _ = write!(out, "[not read: {}]", error.message);
+            }
+        }
         out.push_str("\n\n");
     }
     Ok(out)
@@ -183,6 +187,9 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         return Err(invalid("project memory is limited to 32000 characters"));
     }
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("append");
+    if mode != "append" && mode != "replace" {
+        return Err(invalid("mode must be append or replace"));
+    }
     let path = memory_file(context.root);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -394,12 +401,23 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             .filter(|title| !title.is_empty())
             .ok_or_else(|| invalid(format!("task {index} needs a title")))?;
         let status = tracker_status(item.get("status").and_then(Value::as_str))?;
-        let id = item
+        let explicit = item
             .get("id")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map_or_else(|| slug(title), slug);
+            .filter(|id| !id.is_empty());
+        let mut id = explicit.map_or_else(|| slug(title), slug);
+        if normalized.iter().any(|known: &Value| known["id"] == id) {
+            if explicit.is_some() {
+                return Err(invalid(format!("the task id {id} is used more than once")));
+            }
+            let base = id.clone();
+            let mut next = 2;
+            while normalized.iter().any(|known: &Value| known["id"] == id) {
+                id = format!("{base}-{next}");
+                next += 1;
+            }
+        }
         let notes = item
             .get("notes")
             .and_then(Value::as_str)
@@ -541,7 +559,64 @@ fn invalid(message: impl Into<String>) -> ToolError {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil_from_days, rfc3339, tool_search};
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{civil_from_days, memory_write, rfc3339, tool_search, tracker_read, tracker_write};
+    use crate::{Shell, ToolContext};
+
+    fn context(root: &std::path::Path) -> ToolContext<'_> {
+        ToolContext {
+            session: "extras-test",
+            scope: "extras-test",
+            root,
+            shell: Shell::Auto,
+            cancel: CancellationToken::new(),
+            output: None,
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("bh-extras-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&path).ok();
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_unknown_memory_mode_is_refused_and_keeps_the_notes() {
+        let root = scratch("memory");
+        let context = context(&root);
+        memory_write(&context, &json!({ "text": "keep me" })).unwrap();
+        assert!(memory_write(&context, &json!({ "text": "x", "mode": "Append" })).is_err());
+        let saved = std::fs::read_to_string(super::memory_file(&root)).unwrap();
+        assert_eq!(saved, "keep me");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn tasks_with_the_same_title_get_distinct_ids() {
+        let root = scratch("tracker");
+        let context = context(&root);
+        tracker_write(
+            &context,
+            &json!({ "items": [{ "title": "Fix bug" }, { "title": "Fix bug" }] }),
+        )
+        .unwrap();
+        let listing = tracker_read(&context).unwrap();
+        assert!(
+            listing.contains("fix-bug:") && listing.contains("fix-bug-2:"),
+            "{listing}"
+        );
+        assert!(
+            tracker_write(
+                &context,
+                &json!({ "items": [{ "id": "a", "title": "x" }, { "id": "a", "title": "y" }] }),
+            )
+            .is_err()
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn dates_are_formatted_in_utc() {

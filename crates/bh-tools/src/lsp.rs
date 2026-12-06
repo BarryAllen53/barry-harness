@@ -62,7 +62,7 @@ pub fn run(
             line,
             column,
             args.get("include_declaration")
-                .and_then(Value::as_bool)
+                .and_then(crate::lenient_bool)
                 .unwrap_or(true),
         ),
         "lsp_hover" => client.hover(&path, line, column),
@@ -84,7 +84,7 @@ struct Client {
 
 impl Client {
     fn start(root: &Path, server: Server) -> Result<Self, ToolError> {
-        let mut command = Command::new(server.program);
+        let mut command = Command::new(bh_process::resolve_program(server.program));
         command
             .args(server.args)
             .current_dir(root)
@@ -539,7 +539,7 @@ fn path_from_uri(uri: &str) -> PathBuf {
 }
 
 fn number(args: &Value, key: &str) -> Option<u64> {
-    args.get(key).and_then(Value::as_u64)
+    args.get(key).and_then(crate::lenient_u64)
 }
 
 fn invalid(message: impl Into<String>) -> ToolError {

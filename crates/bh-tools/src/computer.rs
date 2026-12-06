@@ -77,7 +77,7 @@ fn read(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
 
 fn click(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
     let right = args.get("button").and_then(Value::as_str) == Some("right");
-    let double = args.get("double").and_then(Value::as_bool) == Some(true);
+    let double = crate::flag_arg(args, "double");
     if let (Some(x), Some(y)) = (number(args, "x"), number(args, "y")) {
         let image_x = f64::from(u32::try_from(x).unwrap_or(0));
         let image_y = f64::from(u32::try_from(y).unwrap_or(0));
@@ -379,7 +379,7 @@ fn depth(args: &Value) -> usize {
 }
 
 fn number(args: &Value, key: &str) -> Option<u64> {
-    args.get(key).and_then(Value::as_u64)
+    args.get(key).and_then(crate::lenient_u64)
 }
 
 #[allow(clippy::needless_pass_by_value)]

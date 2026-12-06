@@ -369,7 +369,7 @@ fn encode(image: &DynamicImage) -> Result<(String, Vec<u8>), ToolError> {
 fn coordinate(value: &Value, key: &str) -> Result<u32, ToolError> {
     value
         .get(key)
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .and_then(|number| u32::try_from(number).ok())
         .ok_or_else(|| invalid(format!("region.{key} must be a whole number")))
 }
@@ -377,7 +377,7 @@ fn coordinate(value: &Value, key: &str) -> Result<u32, ToolError> {
 fn positive(value: &Value, key: &str) -> Result<u32, ToolError> {
     value
         .get(key)
-        .and_then(Value::as_u64)
+        .and_then(crate::lenient_u64)
         .and_then(|number| u32::try_from(number).ok())
         .filter(|number| *number > 0)
         .ok_or_else(|| invalid(format!("region.{key} must be a positive whole number")))

@@ -93,7 +93,7 @@ impl Tally {
 }
 
 fn spawn(spec: &Spec, piped_stdin: bool) -> Result<Child, ToolError> {
-    let mut command = Command::new(&spec.program);
+    let mut command = Command::new(bh_process::resolve_program(&spec.program));
     bh_process::quiet(&mut command)
         .envs(
             spec.env
@@ -397,6 +397,27 @@ mod tests {
         assert!(all.contains("one"), "{all}");
         assert!(all.contains("two"), "{all}");
         assert!(output.stdout_bytes > 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_program_installed_as_a_cmd_shim_starts() {
+        if !crate::which("npm") {
+            return;
+        }
+        let mut spec = Spec::new("npm", std::env::temp_dir(), Duration::from_secs(60));
+        spec.args = vec!["--version".to_owned()];
+        let mut seen = String::new();
+        let (finished, output) = run(
+            &spec,
+            &CancellationToken::new(),
+            |_, text| seen.push_str(text),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(finished, Finished::Exited);
+        assert_eq!(output.code, Some(0), "{seen}");
     }
 
     #[cfg(windows)]
