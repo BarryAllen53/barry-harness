@@ -92,6 +92,7 @@ fn main() -> ExitCode {
             {
                 tracing::warn!(%error, "the webview cache could not be cleared");
             }
+            claude_account::move_old_selection(&app.state::<AppState>());
             let handle = app.handle().clone();
             app.state::<AppState>()
                 .messages()

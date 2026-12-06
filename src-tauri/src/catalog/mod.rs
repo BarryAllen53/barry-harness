@@ -280,7 +280,7 @@ fn claude_code_model(model: &CliModel) -> ModelInfo {
         id: model.value.clone(),
         label: model.display_name.clone(),
         efforts: if model.efforts.is_empty() {
-            efforts_for(providers::CLAUDE_CODE)
+            vec!["none".to_owned()]
         } else {
             model.efforts.clone()
         },
@@ -785,6 +785,19 @@ mod tests {
         ModelInfo, add_project, built_in_model, compatible_efforts, group_for, group_name,
         listed_model_info, supported_efforts,
     };
+
+    #[test]
+    fn a_claude_code_model_without_levels_offers_none() {
+        let model = bh_claude_cli::CliModel {
+            value: "haiku".to_owned(),
+            resolved: "claude-haiku-4-5".to_owned(),
+            display_name: "Haiku".to_owned(),
+            description: String::new(),
+            efforts: Vec::new(),
+            fast_mode: false,
+        };
+        assert_eq!(super::claude_code_model(&model).efforts, names(&["none"]));
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()

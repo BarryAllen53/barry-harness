@@ -14,6 +14,19 @@ const CODE_WINDOW: Duration = Duration::from_secs(30);
 
 static LOGIN: Mutex<Option<Login>> = Mutex::const_new(None);
 
+const CLAUDE_ALIASES: [&str; 5] = ["default", "opus", "sonnet", "haiku", "fable"];
+
+pub fn move_old_selection(state: &AppState) {
+    let mut settings = state.settings();
+    if settings.provider != "anthropic" || !CLAUDE_ALIASES.contains(&settings.model.as_str()) {
+        return;
+    }
+    CLAUDE_CODE.clone_into(&mut settings.provider);
+    if let Err(error) = state.replace_settings(settings) {
+        tracing::warn!(?error, "the saved Claude model could not be moved");
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeStatus {
