@@ -7,6 +7,7 @@ The main changes in each version are listed below. For the latest download, visi
 ### Added
 
 - Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Providers, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
+- A built-in `barry-harness` skill teaches the agent where skills, plugins, MCP servers, `AGENTS.md`, project memory and project checks live and how to create them, including that global skills sit outside the project and need `run_shell` to write.
 
 ### Removed
 
@@ -16,9 +17,27 @@ The main changes in each version are listed below. For the latest download, visi
 
 - `project_check` overrides in `.barry/checks.json` can also name the folder to run in, and a Python project with no tests found now points you to the override.
 - The reviewer helper can now run commands, so it can run your tests itself.
+- MCP servers declared by a plugin inside a project folder no longer start on their own, because opening a downloaded project must not run its commands. Add the server in Settings, or install the plugin globally, to run it.
+- The approval for installing a plugin now shows the address or folder, and only https, http, ssh and git addresses are accepted.
+- The built-in browser opens only http and https addresses and refuses link-local and cloud metadata addresses. `web_fetch` checks every redirect and every address a name resolves to, not only the first one.
+- Tool arguments sent as text or as decimals, such as `"true"`, `"50"` or `5.0`, are understood instead of being ignored.
 
 ### Fixed
 
+- Commands run through `run_shell` keep Turkish and other non-English letters in the command itself, in file names, in commit messages and in the output. A failing command now reports its real exit code, and a command with a syntax error fails cleanly instead of leaving the shell stuck.
+- Valid code is no longer refused when a write is checked: a `/**` comment containing `src/**`, a JavaScript regular expression such as `/[^/]+$/`, C `#if` and `#else` branches and a macro glued to a string no longer look like unbalanced brackets.
+- `apply_patch` asks for the same read-before-edit check as the other edit tools, checks the syntax before it writes and keeps CRLF line endings.
+- The Stop button now interrupts `task_wait` and the Node.js `execute` tool, and `execute` handles long scripts and long output.
+- `project_check`, `deps_update` and the language servers start on Windows when their program is a `.cmd` file such as `npm`, `npx` or `gradle`.
+- When your message could not be saved, the real reason is shown instead of a generic internal error.
+- `git` shows file names with non-English letters as they are, and `git_checkout` can switch to a branch that exists only on `origin`.
+- `memory_write` refuses an unknown mode instead of wiping the memory file, and tasks with the same title get separate ids in the tracker.
+- `web_search` no longer treats a results page that mentions the word anomaly as a bot check, and decodes `&amp;` and numeric entities correctly.
+- `view_media` accepts more MP4 files and AAC audio, and the language server tools handle paths with non-English letters.
+- `computer_type` no longer types into the focused window when the control you named is missing, `computer_wait` honours the name you give it, and coordinate clicks work on controls without their own window.
+- Skills with non-English names are listed instead of being skipped, a skill description written over several lines is read in full, and the `skill` tool also finds a skill when the name is typed with different capitals or spaces.
+- MCP servers that ping Barry or send requests with text ids get an answer, and several servers start at the same time.
+- `list_mcp_resources` and `read_mcp_resource` follow the permission mode and your tool rules.
 - Files Barry has already read stay known across turns, so an edit no longer asks for a second read unless the file really changed.
 - `memory_read` and the memory shown at the start of a session come from the same file, and an empty memory now says that project instructions are loaded separately.
 - Shell commands written for bash, such as `if [ ... ]; then ... fi`, run in bash when it is installed instead of failing in PowerShell.
