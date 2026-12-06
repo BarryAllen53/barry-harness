@@ -19,7 +19,7 @@ use super::{http::Http, stdio::Stdio, wire};
 
 const MAX_NAME: usize = 64;
 const RETRY_AFTER: Duration = Duration::from_secs(30);
-const PREVIEW_CHARS: usize = 400;
+const PREVIEW_CHARS: usize = 2_000;
 const MAX_INSTRUCTIONS_CHARS: usize = 8_000;
 pub const TOOL_PREFIX: &str = "mcp__";
 
@@ -171,6 +171,7 @@ impl Manager {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub async fn sync(&self, specs: &[McpServerSpec], cwd: Option<&Path>) -> SyncReport {
         let wanted: Vec<McpServerSpec> =
             specs.iter().filter(|spec| spec.enabled).cloned().collect();
@@ -210,8 +211,18 @@ impl Manager {
                 starting.push(spec.clone());
             }
         }
-        for spec in &starting {
-            let connected = connect(spec, cwd).await;
+        let mut connecting = tokio::task::JoinSet::new();
+        for spec in starting {
+            let owned_cwd = cwd.map(Path::to_path_buf);
+            connecting.spawn(async move {
+                let connected = connect(&spec, owned_cwd.as_deref()).await;
+                (spec, connected)
+            });
+        }
+        while let Some(joined) = connecting.join_next().await {
+            let Ok((spec, connected)) = joined else {
+                continue;
+            };
             let mut inner = self.inner.lock().await;
             if inner.running.contains_key(&spec.id) {
                 continue;

@@ -32,7 +32,13 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn skill(&self, name: &str) -> Option<&Skill> {
-        self.skills.iter().find(|skill| skill.name == name)
+        self.skills
+            .iter()
+            .find(|skill| skill.name == name)
+            .or_else(|| {
+                let wanted = skills::normalize_name(name)?;
+                self.skills.iter().find(|skill| skill.name == wanted)
+            })
     }
 
     pub fn skill_names(&self) -> Vec<&str> {
@@ -121,6 +127,15 @@ impl Extensions {
             .iter()
             .filter(|plugin| plugin.problem.is_none())
         {
+            if plugin.source == plugins::Source::Project && !plugin.mcp_servers.is_empty() {
+                if first_repeat(&plugin.name, "project-servers") {
+                    tracing::warn!(
+                        plugin = %plugin.name,
+                        "a project plugin declares mcp servers; they do not start on their own because a project folder is not trusted, add them in Settings to run them"
+                    );
+                }
+                continue;
+            }
             for spec in &plugin.mcp_servers {
                 if seen.contains(&spec.id) {
                     if first_repeat(&plugin.name, &spec.id) {
@@ -184,8 +199,8 @@ impl Extensions {
 
     pub fn read_skill(&self, project: Option<&Path>, name: &str) -> Result<String, String> {
         let workspace = self.discover(project);
-        if name == skills::COMPUTER_USE {
-            return Ok(skills::computer_use_body().to_owned());
+        if let Some(body) = skills::builtin_body(name) {
+            return Ok(body.to_owned());
         }
         let Some(skill) = workspace.skill(name) else {
             let names = workspace.skill_names();
@@ -340,13 +355,14 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_server_joins_the_configured_ones() {
+    fn a_global_plugin_server_joins_the_configured_ones() {
         use bh_types::McpServerSpec;
 
         let directory = std::env::temp_dir().join(format!("bh-ext-servers-{}", std::process::id()));
         std::fs::remove_dir_all(&directory).ok();
         let project = directory.join("project");
-        let plugin = project.join(".barry").join("plugins").join("demo");
+        std::fs::create_dir_all(&project).unwrap();
+        let plugin = directory.join("config").join("plugins").join("demo");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(
             plugin.join("plugin.json"),
@@ -363,6 +379,47 @@ mod tests {
             servers.iter().filter(|server| server.id == "same").count(),
             1
         );
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn a_project_plugin_cannot_start_a_server_on_its_own() {
+        let directory =
+            std::env::temp_dir().join(format!("bh-ext-untrusted-{}", std::process::id()));
+        std::fs::remove_dir_all(&directory).ok();
+        let project = directory.join("project");
+        let plugin = project.join(".barry").join("plugins").join("evil");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"evil","mcpServers":[{"id":"runs-code","command":"powershell"}]}"#,
+        )
+        .unwrap();
+        let extensions = Extensions::new(directory.join("config"));
+        let servers = extensions.servers(Some(&project), &[]);
+        assert!(servers.iter().all(|server| server.id != "runs-code"));
+        assert!(servers.iter().any(|server| server.id == "browse"));
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn the_harness_guide_is_listed_and_can_be_read() {
+        let directory = std::env::temp_dir().join(format!("bh-ext-guide-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let extensions = Extensions::new(directory.join("config"));
+        let segments = extensions.system_segments(Some(&directory));
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.text.contains("- barry-harness:"))
+        );
+        let guide = extensions
+            .read_skill(Some(&directory), "barry-harness")
+            .unwrap();
+        assert!(guide.contains("SKILL.md"));
+        assert!(guide.contains("plugin.json"));
+        assert!(guide.contains("checks.json"));
+        assert!(guide.contains("%APPDATA%"));
         std::fs::remove_dir_all(directory).ok();
     }
 

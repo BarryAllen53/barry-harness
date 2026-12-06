@@ -14,8 +14,20 @@ pub const COMPUTER_USE: &str = "computer-use";
 pub const COMPUTER_USE_DESCRIPTION: &str = "Windows desktop control: screenshot to click coordinate mapping, real SendInput clicks, foreground checks, UI Automation limits and Chrome CDP.";
 const COMPUTER_USE_BODY: &str = include_str!("../assets/computer-use.md");
 
+pub const HARNESS_GUIDE: &str = "barry-harness";
+pub const HARNESS_GUIDE_DESCRIPTION: &str = "How Barry itself works: where skills, plugins, MCP servers, AGENTS.md, project memory and project checks live and their exact file formats. Read it before you create or edit a skill, plugin, MCP server, AGENTS.md, memory or checks.json, and when asked how Barry works.";
+const HARNESS_GUIDE_BODY: &str = include_str!("../assets/barry-harness.md");
+
 pub fn computer_use_body() -> &'static str {
     COMPUTER_USE_BODY
+}
+
+pub fn builtin_body(name: &str) -> Option<&'static str> {
+    match name {
+        COMPUTER_USE => Some(COMPUTER_USE_BODY),
+        HARNESS_GUIDE => Some(HARNESS_GUIDE_BODY),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,12 +47,20 @@ pub struct Skill {
 }
 
 pub fn discover(global: &Path, project: Option<&Path>, plugins: &[Plugin]) -> Vec<Skill> {
-    let mut skills: Vec<Skill> = vec![Skill {
-        name: COMPUTER_USE.to_owned(),
-        description: COMPUTER_USE_DESCRIPTION.to_owned(),
-        path: PathBuf::new(),
-        source: Source::Builtin,
-    }];
+    let mut skills: Vec<Skill> = vec![
+        Skill {
+            name: COMPUTER_USE.to_owned(),
+            description: COMPUTER_USE_DESCRIPTION.to_owned(),
+            path: PathBuf::new(),
+            source: Source::Builtin,
+        },
+        Skill {
+            name: HARNESS_GUIDE.to_owned(),
+            description: HARNESS_GUIDE_DESCRIPTION.to_owned(),
+            path: PathBuf::new(),
+            source: Source::Builtin,
+        },
+    ];
     for (directory, source) in roots(global, project, plugins) {
         collect(&directory, &source, &mut skills);
         if skills.len() >= MAX_SKILLS {
@@ -153,23 +173,35 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
 }
 
 fn field(header: &str, key: &str) -> Option<String> {
-    for line in header.lines() {
+    let lines: Vec<&str> = header.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         if name.trim() != key {
             continue;
         }
-        let value = value
+        let value = value.trim();
+        let continuation: Vec<&str> = lines[index + 1..]
+            .iter()
+            .take_while(|next| next.trim().is_empty() || next.starts_with([' ', '\t']))
+            .map(|next| next.trim())
+            .filter(|next| !next.is_empty())
+            .collect();
+        let joined = if value.starts_with(['|', '>']) {
+            continuation.join(" ")
+        } else if continuation.is_empty() {
+            value.to_owned()
+        } else {
+            format!("{value} {}", continuation.join(" "))
+        };
+        let cleaned = joined
             .trim()
             .trim_matches('"')
             .trim_matches('\'')
             .trim()
             .to_owned();
-        if value.is_empty() {
-            return None;
-        }
-        return Some(value);
+        return (!cleaned.is_empty()).then_some(cleaned);
     }
     None
 }
@@ -183,15 +215,22 @@ fn first_line(body: &str) -> String {
 
 pub fn normalize_name(raw: &str) -> Option<String> {
     let mut name = String::new();
-    for character in raw.trim().to_lowercase().chars() {
-        if character.is_ascii_alphanumeric() {
-            name.push(character);
-        } else if !name.ends_with('-') {
-            name.push('-');
+    for character in raw.trim().chars() {
+        let lowered: String = if character == '\u{130}' {
+            "i".to_owned()
+        } else {
+            character.to_lowercase().collect()
+        };
+        for letter in lowered.chars() {
+            if letter.is_alphanumeric() {
+                name.push(letter);
+            } else if !name.ends_with('-') {
+                name.push('-');
+            }
         }
     }
     let name = name.trim_matches('-').to_owned();
-    if name.is_empty() || name.len() > MAX_NAME_CHARS {
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return None;
     }
     Some(name)
@@ -287,6 +326,41 @@ mod tests {
         );
         assert_eq!(normalize_name("  --x--  "), Some("x".to_owned()));
         assert_eq!(normalize_name("###"), None);
+    }
+
+    #[test]
+    fn a_turkish_name_keeps_its_letters() {
+        assert_eq!(
+            normalize_name("Kitap Çekme"),
+            Some("kitap-çekme".to_owned())
+        );
+        assert_eq!(normalize_name("İş Akışı"), Some("iş-akışı".to_owned()));
+        assert_eq!(normalize_name("çğışöü"), Some("çğışöü".to_owned()));
+    }
+
+    #[test]
+    fn a_block_scalar_description_is_read_whole() {
+        let root = scratch("block");
+        let global = root.join("config");
+        write_skill(
+            &global.join("skills"),
+            "folded",
+            "---\nname: folded\ndescription: >-\n  Does the first thing\n  and the second thing.\n---\nbody\n",
+        );
+        write_skill(
+            &global.join("skills"),
+            "plain",
+            "---\ndescription: one line\nother: x\n---\nbody\n",
+        );
+        let skills = discover(&global, None, &[]);
+        let folded = skills.iter().find(|skill| skill.name == "folded").unwrap();
+        assert_eq!(
+            folded.description,
+            "Does the first thing and the second thing."
+        );
+        let plain = skills.iter().find(|skill| skill.name == "plain").unwrap();
+        assert_eq!(plain.description, "one line");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

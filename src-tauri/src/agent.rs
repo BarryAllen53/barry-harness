@@ -2361,6 +2361,12 @@ async fn resources_call(
             true,
         ));
     };
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if matches!(decision, ToolDecision::Deny) {
+        return CallOutcome::Result(result(call, "the operator denied this tool call", true));
+    }
     let mut parts = Vec::new();
     let mut is_error = false;
     if call.name == "list_mcp_resources" {
@@ -2698,19 +2704,44 @@ async fn image_call(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn plugin_call(
     agent: &Agent<'_>,
     index: u32,
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
-    let preview = ToolPreview {
-        title: if call.name == "plugin_list" {
-            "List plugins".to_owned()
-        } else {
-            "Install a plugin".to_owned()
-        },
-        ..ToolPreview::default()
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let preview = if call.name == "plugin_list" {
+        ToolPreview {
+            title: "List plugins".to_owned(),
+            ..ToolPreview::default()
+        }
+    } else {
+        let text = |key: &str| {
+            args.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let url = text("url");
+        let local = text("path");
+        let scope = text("scope").unwrap_or_else(|| "global".to_owned());
+        ToolPreview {
+            title: format!(
+                "Install a plugin from {}",
+                url.as_deref()
+                    .or(local.as_deref())
+                    .unwrap_or("an unknown source")
+            ),
+            command: url.as_ref().map(|url| format!("git clone {url}")),
+            path: local,
+            note: Some(format!(
+                "Scope: {scope}. An installed plugin can add skills, instructions and tool servers that run on this computer."
+            )),
+            ..ToolPreview::default()
+        }
     };
     if !emit(
         sink,
@@ -2726,7 +2757,6 @@ async fn plugin_call(
     let Some(extensions) = agent.extensions else {
         return CallOutcome::Result(result(call, "the extension list is unavailable", true));
     };
-    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     let outcome = if call.name == "plugin_list" {
         let workspace = extensions.discover(agent.project);
         let mut out = String::new();
@@ -2773,6 +2803,7 @@ async fn plugin_call(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn install_plugin(
     extensions: &bh_ext::Extensions,
     project: Option<&Path>,
@@ -2822,13 +2853,19 @@ async fn install_plugin(
     std::fs::create_dir_all(&root)
         .map_err(|error| format!("{} cannot be created: {error}", root.display()))?;
     if let Some(url) = url {
+        if !["https://", "http://", "ssh://", "git@"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+        {
+            return Err("the url must start with https://, http://, ssh:// or git@".to_owned());
+        }
         let destination = target.clone();
         let url = url.to_owned();
         let clone = tokio::task::spawn_blocking(move || {
             let mut command = std::process::Command::new("git");
             bh_process::quiet_std(&mut command);
             let status = command
-                .args(["clone", "--depth", "1", &url])
+                .args(["clone", "--depth", "1", "--", &url])
                 .arg(&destination)
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .status()
@@ -2841,8 +2878,14 @@ async fn install_plugin(
         });
         match tokio::time::timeout(Duration::from_secs(120), clone).await {
             Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(message))) => return Err(message),
-            Ok(Err(error)) => return Err(format!("the installer stopped: {error}")),
+            Ok(Ok(Err(message))) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(message);
+            }
+            Ok(Err(error)) => {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(format!("the installer stopped: {error}"));
+            }
             Err(_) => {
                 let _ = std::fs::remove_dir_all(&target);
                 return Err("git clone did not finish within 120 seconds".to_owned());

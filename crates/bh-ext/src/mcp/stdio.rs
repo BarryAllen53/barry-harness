@@ -327,24 +327,29 @@ async fn write_line(stdin: &AsyncMutex<ChildStdin>, message: &Value) -> Result<(
 }
 
 async fn handle(message: &Value, pending: &Mutex<PendingInner>, stdin: &AsyncMutex<ChildStdin>) {
-    let Some(id) = message.get("id").and_then(Value::as_u64) else {
-        if message.get("method").is_some() {
+    if let Some(method) = message.get("method").and_then(Value::as_str) {
+        if let Some(request_id) = message.get("id") {
+            let response = if method == "ping" {
+                json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {
+                        "code": -32601,
+                        "message": "this client only answers tool calls"
+                    }
+                })
+            };
+            let _ = write_line(stdin, &response).await;
+        } else {
             tracing::debug!("an mcp server sent a notification");
         }
         return;
-    };
-    if message.get("method").is_some() {
-        let response = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": "this client only answers tool calls"
-            }
-        });
-        let _ = write_line(stdin, &response).await;
-        return;
     }
+    let Some(id) = message.get("id").and_then(Value::as_u64) else {
+        return;
+    };
     let result = if let Some((code, message, data)) = wire::error_of(message) {
         Err(ExtError::Rpc {
             code,

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::{Agent, CallOutcome, result};
 
 const MAX_QUEUED: usize = 32;
-const MAX_TEXT: usize = 8 * 1024;
+const MAX_TEXT_CHARS: usize = 8_000;
 const MAX_ID: usize = 128;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -384,7 +384,7 @@ pub fn execute(agent: &Agent<'_>, call: &ToolUseBlock) -> CallOutcome {
         Ok(target) => target,
         Err(error) => return CallOutcome::Result(result(call, &error, true)),
     };
-    if arguments.text.trim().is_empty() || arguments.text.len() > MAX_TEXT {
+    if arguments.text.trim().is_empty() || arguments.text.chars().count() > MAX_TEXT_CHARS {
         return CallOutcome::Result(result(call, "The message text is empty or too long.", true));
     }
     if target.len() > MAX_ID || arguments.kind.len() > 32 {
