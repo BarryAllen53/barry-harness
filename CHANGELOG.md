@@ -28,6 +28,10 @@ The main changes in each version are listed below. For the latest download, visi
 - Valid code is no longer refused when a write is checked: a `/**` comment containing `src/**`, a JavaScript regular expression such as `/[^/]+$/`, C `#if` and `#else` branches and a macro glued to a string no longer look like unbalanced brackets.
 - `apply_patch` asks for the same read-before-edit check as the other edit tools, checks the syntax before it writes and keeps CRLF line endings.
 - The Stop button now interrupts `task_wait` and the Node.js `execute` tool, and `execute` handles long scripts and long output.
+- The token counter in the chat no longer drops to zero when you send the next message. It keeps the last count until the new reply reports its own.
+- The input token count now includes cached tokens, so it matches the cache figures shown next to it.
+- Long chats are no longer summarised too early. Barry now remembers how many tokens the last reply reported instead of guessing again at the start of each message.
+- Messages that change the task type no longer throw away the cached system prompt and tools. The text that depends on your latest message now sits at the end of the prompt, so the stable part can be reused.
 - `project_check`, `deps_update` and the language servers start on Windows when their program is a `.cmd` file such as `npm`, `npx` or `gradle`.
 - When your message could not be saved, the real reason is shown instead of a generic internal error.
 - `git` shows file names with non-English letters as they are, and `git_checkout` can switch to a branch that exists only on `origin`.

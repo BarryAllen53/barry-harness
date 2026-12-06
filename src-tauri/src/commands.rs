@@ -302,13 +302,17 @@ fn turn_system_for(
         .iter()
         .position(|segment| segment.stability != Stability::Static)
         .unwrap_or(system.segments.len());
-    system.segments.splice(at..at, extra);
+    let (volatile, stable): (Vec<_>, Vec<_>) = extra
+        .into_iter()
+        .partition(|segment| segment.stability == Stability::Session);
+    system.segments.splice(at..at, stable);
     if text_tools {
         system.segments.push(SystemSegment {
             text: crate::tool_text::instructions(tool_list),
             stability: Stability::Static,
         });
     }
+    system.segments.extend(volatile);
     system
 }
 
@@ -1303,6 +1307,34 @@ mod tests {
                 .segments
                 .iter()
                 .all(|segment| segment.text != TASK_GUIDANCE)
+        );
+    }
+
+    #[test]
+    fn a_segment_that_changes_every_turn_goes_last_so_the_stable_prompt_stays_cached() {
+        let extra = vec![
+            SystemSegment {
+                text: "per message routing".to_owned(),
+                stability: Stability::Session,
+            },
+            SystemSegment {
+                text: "AGENTS.md rules".to_owned(),
+                stability: Stability::Project,
+            },
+        ];
+        let prompt = turn_system_for(&Settings::default(), &open(), true, true, &[], extra);
+        let last = prompt.segments.last().expect("the prompt has segments");
+        assert_eq!(last.text, "per message routing");
+        let stable = prompt
+            .segments
+            .iter()
+            .rposition(|segment| segment.stability <= Stability::Project)
+            .expect("a stable segment exists");
+        assert_eq!(stable + 2, prompt.segments.len());
+        assert!(
+            prompt.segments[..stable]
+                .iter()
+                .all(|segment| segment.text != "per message routing")
         );
     }
 

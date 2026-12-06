@@ -59,7 +59,7 @@ pub fn decide_segment(
     }
     Some(SystemSegment {
         text,
-        stability: Stability::Project,
+        stability: Stability::Session,
     })
 }
 

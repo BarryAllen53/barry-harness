@@ -881,7 +881,7 @@ fn context_details(
                 <dd>
                     {move || {
                         tokens()
-                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.input_tokens))
+                            .map_or_else(|| "—".to_owned(), |tokens| number(tokens.total_input()))
                     }}
                 </dd>
             </div>

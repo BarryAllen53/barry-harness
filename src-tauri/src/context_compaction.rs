@@ -24,6 +24,30 @@ pub const SUMMARY_INSTRUCTIONS: &str = "Create a faithful handoff for an ongoing
 type CachedSummary = ([u8; 32], usize, String);
 static SUMMARIES: OnceLock<Mutex<HashMap<String, CachedSummary>>> = OnceLock::new();
 static FAILURES: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+static REPORTED: OnceLock<Mutex<HashMap<String, ReportedInput>>> = OnceLock::new();
+
+pub fn cached_reported(session: &str) -> Option<ReportedInput> {
+    REPORTED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(session)
+        .copied()
+}
+
+pub fn remember_reported(session: &str, reported: ReportedInput) {
+    let mut cache = REPORTED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= MAX_TRACKED_SESSIONS
+        && !cache.contains_key(session)
+        && let Some(key) = cache.keys().next().cloned()
+    {
+        cache.remove(&key);
+    }
+    cache.insert(session.to_owned(), reported);
+}
 
 pub fn cached_summary(session: &str) -> Option<CachedSummary> {
     SUMMARIES
@@ -51,6 +75,12 @@ pub fn remember_summary(session: &str, digest: [u8; 32], cut: usize, summary: &s
 pub fn forget_summary(session: &str) {
     if let Some(cache) = SUMMARIES.get() {
         cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+    if let Some(reported) = REPORTED.get() {
+        reported
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(session);
@@ -332,6 +362,28 @@ pub fn project(plan: &Plan, summary: &str, messages: &mut Vec<Message>) -> bool 
         }],
     );
     true
+}
+
+#[cfg(test)]
+mod reported_tests {
+    use super::{ReportedInput, cached_reported, forget_summary, remember_reported};
+
+    #[test]
+    fn the_last_reported_input_is_kept_for_the_next_turn_until_the_session_is_forgotten() {
+        let session = "reported-input-memory-test";
+        assert!(cached_reported(session).is_none());
+        remember_reported(
+            session,
+            ReportedInput {
+                tokens: 117_000,
+                payload_bytes: 400_000,
+            },
+        );
+        let kept = cached_reported(session).expect("the report is kept");
+        assert_eq!(kept.tokens, 117_000);
+        forget_summary(session);
+        assert!(cached_reported(session).is_none());
+    }
 }
 
 #[cfg(test)]

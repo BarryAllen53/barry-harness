@@ -261,7 +261,6 @@ impl Chat {
             .set_value(Some((text.clone(), attachments.clone())));
         self.entries
             .update(|entries| entries.extend([first, assistant]));
-        self.usage.set(None);
         self.throughput.set(None);
         self.spoken.set_value(Spoken::default());
         self.turn.update_value(|turn| *turn += 1);
@@ -349,7 +348,9 @@ impl Chat {
             self.plan_requested.set(true);
         }
         if self.turn.get_value() == turn {
-            self.usage.set(usage);
+            if usage.is_some() {
+                self.usage.set(usage);
+            }
             self.throughput.set(throughput);
             if let Some(asked) = asked {
                 self.alert(alerts::Kind::Question, &asked);

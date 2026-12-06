@@ -238,7 +238,7 @@ pub async fn run(
     let mut messages: Vec<Message> = Vec::new();
     let mut bridge: Vec<Message> = Vec::new();
     let mut retried_empty = false;
-    let mut reported_input = None;
+    let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope())
         .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
     loop {
@@ -333,10 +333,12 @@ pub async fn run(
         if let (Some(payload_bytes), Some(usage)) = (sent_bytes, outcome.usage)
             && usage.total_input() > 0
         {
-            reported_input = Some(crate::context_compaction::ReportedInput {
+            let reported = crate::context_compaction::ReportedInput {
                 tokens: usage.total_input(),
                 payload_bytes,
-            });
+            };
+            crate::context_compaction::remember_reported(agent.conversation_scope(), reported);
+            reported_input = Some(reported);
         }
         apply_text_tools(agent, &mut outcome, sink);
         match outcome.close {

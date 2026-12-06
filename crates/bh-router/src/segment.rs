@@ -30,7 +30,7 @@ pub fn segment(routing: &Routing) -> bh_types::SystemSegment {
     }
     bh_types::SystemSegment {
         text,
-        stability: Stability::Project,
+        stability: Stability::Session,
     }
 }
 
@@ -135,7 +135,7 @@ mod tests {
             )],
         };
         let built = segment(&routing);
-        assert_eq!(built.stability, Stability::Project);
+        assert_eq!(built.stability, Stability::Session);
         assert!(!built.text.contains("phase"));
     }
 }
