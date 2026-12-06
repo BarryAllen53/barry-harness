@@ -28,7 +28,7 @@ struct Rule {
 }
 
 pub struct Ignore {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     rules: Vec<Rule>,
 }
 
@@ -73,8 +73,15 @@ impl Ignore {
     }
 
     pub fn parse(root: &Path, text: &str) -> Self {
+        let mut roots = vec![root.to_path_buf()];
+        if let Ok(canonical) = root.canonicalize() {
+            let canonical = crate::guard::plain(&canonical);
+            if !roots.contains(&canonical) {
+                roots.push(canonical);
+            }
+        }
         Self {
-            root: root.to_path_buf(),
+            roots,
             rules: text.lines().filter_map(compile).collect(),
         }
     }
@@ -87,7 +94,11 @@ impl Ignore {
         if self.rules.is_empty() {
             return false;
         }
-        let Ok(relative) = path.strip_prefix(&self.root) else {
+        let Some(relative) = self
+            .roots
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())
+        else {
             return false;
         };
         let parts: Vec<String> = relative
@@ -155,6 +166,19 @@ mod tests {
         let rules = "*.md\n!README.md\n";
         assert!(check(rules, "docs/guide.md", false));
         assert!(!check(rules, "README.md", false));
+    }
+
+    #[test]
+    fn a_root_spelled_another_way_still_matches_the_canonical_paths_the_tools_use() {
+        let base = std::env::temp_dir().join(format!("bh-ignore-root-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        let spelled = base.join("sub").join("..");
+        let ignore = Ignore::parse(&spelled, "secret.txt");
+        let canonical = crate::guard::plain(&base.canonicalize().unwrap());
+        assert!(ignore.is_ignored(&canonical.join("secret.txt"), false));
+        assert!(ignore.is_ignored(&spelled.join("secret.txt"), false));
+        assert!(!ignore.is_ignored(&canonical.join("open.txt"), false));
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[test]
