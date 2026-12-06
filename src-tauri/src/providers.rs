@@ -9,6 +9,7 @@ use bh_auth::{
     Refresher, TokenVault, Tokens,
 };
 use bh_claude_cli::ClaudeCliProvider;
+use bh_codex_cli::CodexCliProvider;
 use bh_compat::{KeyState, canonical_origin, key_for, presets};
 use bh_config::Settings;
 use bh_gemini::{GeminiConfig, GeminiProvider};
@@ -27,9 +28,11 @@ pub const OPENAI_KEY_VARIABLE: &str = "OPENAI_API_KEY";
 pub const GEMINI_KEY_VARIABLE: &str = "GEMINI_API_KEY";
 pub const ANTIGRAVITY: &str = "antigravity";
 pub const CLAUDE_CODE: &str = "claude_code";
+pub const CODEX: &str = "codex";
 
-const BUILT_IN: [(&str, &str); 5] = [
+const BUILT_IN: [(&str, &str); 6] = [
     (CLAUDE_CODE, "Claude"),
+    (CODEX, "ChatGPT"),
     ("anthropic", "Anthropic"),
     ("openai", "OpenAI"),
     ("gemini", "Google"),
@@ -107,6 +110,7 @@ pub fn adopt(settings: &mut Settings) {
     let id = settings.provider.clone();
     if id == ANTIGRAVITY
         || id == CLAUDE_CODE
+        || id == CODEX
         || provider_id(&id).is_some()
         || spec_for(settings, &id).is_some()
     {
@@ -119,7 +123,7 @@ pub fn adopt(settings: &mut Settings) {
 
 pub fn provider_group(id: &str) -> &'static str {
     match id {
-        CLAUDE_CODE | "anthropic" | "openai" | "gemini" => "lab",
+        CLAUDE_CODE | CODEX | "anthropic" | "openai" | "gemini" => "lab",
         ANTIGRAVITY => "local",
         _ => "custom",
     }
@@ -206,6 +210,13 @@ pub async fn resolve(
     if settings.provider == CLAUDE_CODE {
         return Ok(Resolved {
             provider: claude_code()?,
+            signed_in: None,
+            images: None,
+        });
+    }
+    if settings.provider == CODEX {
+        return Ok(Resolved {
+            provider: codex()?,
             signed_in: None,
             images: None,
         });
@@ -343,14 +354,11 @@ fn key_variable(id: ProviderId) -> &'static str {
 
 fn build(id: ProviderId, access: &Access) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     match (id, access) {
-        (ProviderId::Anthropic, Access::OAuth(_)) => Err(missing(id)),
+        (ProviderId::Anthropic | ProviderId::OpenAi, Access::OAuth(_)) => Err(missing(id)),
         (ProviderId::Anthropic, Access::ApiKey(key)) => boxed(AnthropicProvider::new(
             &ApiKey::new(key.clone()).map_err(provider_envelope)?,
             &AnthropicConfig::default(),
         )),
-        (ProviderId::OpenAi, Access::OAuth(tokens)) => {
-            boxed(OpenAiProvider::new(&chatgpt_config(tokens)?))
-        }
         (ProviderId::OpenAi, Access::ApiKey(key)) => {
             boxed(OpenAiProvider::new(&OpenAiConfig::api_key(key)))
         }
@@ -439,21 +447,6 @@ pub fn environment_key(name: &str) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-fn chatgpt_config(tokens: &Tokens) -> Result<OpenAiConfig, ErrorEnvelope> {
-    let Some(account_id) = tokens.account_id.clone() else {
-        return Err(ErrorEnvelope {
-            code: ErrorCode::AuthInvalid,
-            message: "The ChatGPT sign-in did not include an account id. Sign in to ChatGPT again."
-                .to_owned(),
-            retryable: false,
-            user_action: Some(UserAction::AddApiKey),
-            request_id: None,
-            correlation_id: "auth".to_owned(),
-        });
-    };
-    Ok(OpenAiConfig::chatgpt(&tokens.access, &account_id))
-}
-
 fn claude_code() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     let Some(program) = bh_claude_cli::locate() else {
         return Err(ErrorEnvelope {
@@ -467,6 +460,20 @@ fn claude_code() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
         });
     };
     Ok(Arc::new(ClaudeCliProvider::new(program)))
+}
+
+fn codex() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    let Some(program) = bh_codex_cli::locate() else {
+        return Err(ErrorEnvelope {
+            code: ErrorCode::AuthMissing,
+            message: "Codex is not installed. Install it from Settings, then sign in.".to_owned(),
+            retryable: false,
+            user_action: Some(UserAction::OpenSettings),
+            request_id: None,
+            correlation_id: "auth".to_owned(),
+        });
+    };
+    Ok(Arc::new(CodexCliProvider::new(program)))
 }
 
 async fn antigravity() -> Result<Arc<dyn Provider>, ErrorEnvelope> {

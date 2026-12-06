@@ -5,6 +5,7 @@ members = [
     "crates/bh-antigravity",
     "crates/bh-auth",
     "crates/bh-claude-cli",
+    "crates/bh-codex-cli",
     "crates/bh-compat",
     "crates/bh-config",
     "crates/bh-router",
@@ -53,6 +54,7 @@ bh-anthropic = { path = "crates/bh-anthropic" }
 bh-antigravity = { path = "crates/bh-antigravity" }
 bh-auth = { path = "crates/bh-auth" }
 bh-claude-cli = { path = "crates/bh-claude-cli" }
+bh-codex-cli = { path = "crates/bh-codex-cli" }
 bh-compat = { path = "crates/bh-compat" }
 bh-config = { path = "crates/bh-config" }
 bh-ext = { path = "crates/bh-ext" }

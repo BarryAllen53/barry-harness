@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-codex-sign-in-wait"
+description = "Enables the codex_sign_in_wait command without any pre-configured scope."
+commands.allow = ["codex_sign_in_wait"]
+
+[[permission]]
+identifier = "deny-codex-sign-in-wait"
+description = "Denies the codex_sign_in_wait command without any pre-configured scope."
+commands.deny = ["codex_sign_in_wait"]

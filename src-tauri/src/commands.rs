@@ -71,7 +71,7 @@ impl AppState {
             close_guard_ready: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             settings: Mutex::new(bh_config::Config::open()),
-            store: without_claude_sign_in(CredentialStore::new()),
+            store: without_retired_sign_ins(CredentialStore::new()),
             refresher: Refresher::new(),
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
@@ -1071,9 +1071,11 @@ fn busy() -> ErrorEnvelope {
     )
 }
 
-fn without_claude_sign_in(store: CredentialStore) -> CredentialStore {
-    if let Err(error) = store.delete(ProviderId::Anthropic, Mode::OAuth) {
-        tracing::warn!(kind = ?error.kind, "an old Claude sign-in could not be removed");
+fn without_retired_sign_ins(store: CredentialStore) -> CredentialStore {
+    for provider in [ProviderId::Anthropic, ProviderId::OpenAi] {
+        if let Err(error) = store.delete(provider, Mode::OAuth) {
+            tracing::warn!(kind = ?error.kind, "an old sign-in could not be removed");
+        }
     }
     store
 }

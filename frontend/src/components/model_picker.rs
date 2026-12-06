@@ -39,6 +39,7 @@ struct ProviderTab {
 fn builtin_provider_name(provider: &str) -> String {
     match provider {
         "claude_code" => "Claude".to_owned(),
+        "codex" => "ChatGPT".to_owned(),
         "anthropic" => "Anthropic".to_owned(),
         "openai" => "OpenAI".to_owned(),
         "gemini" => "Google".to_owned(),

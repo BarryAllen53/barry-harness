@@ -19,6 +19,7 @@ use bh_auth::{
     Credential, FingerprintSalt, Mode, ProviderId, account_fingerprint, compatible_fingerprint,
 };
 use bh_claude_cli::CliModel;
+use bh_codex_cli::CodexModel;
 use bh_compat::{KeyState, ListedModel, family_of, presets};
 use bh_config::{ProjectEntry, Settings};
 use bh_types::{
@@ -131,7 +132,7 @@ fn note_for(provider: &str, free: bool) -> Option<String> {
 
 fn group_for(provider: &str) -> &'static str {
     match provider {
-        providers::CLAUDE_CODE | "anthropic" | "openai" | "gemini" => "lab",
+        providers::CLAUDE_CODE | providers::CODEX | "anthropic" | "openai" | "gemini" => "lab",
         providers::ANTIGRAVITY => "local",
         _ => "custom",
     }
@@ -150,7 +151,7 @@ fn efforts_for(provider: &str) -> Vec<String> {
     let scale: &[&str] = match provider {
         "anthropic" => &["none", "low", "medium", "high", "xhigh"],
         providers::ANTIGRAVITY => &["none"],
-        providers::CLAUDE_CODE => &["low", "medium", "high", "xhigh", "max"],
+        providers::CLAUDE_CODE | providers::CODEX => &["low", "medium", "high", "xhigh", "max"],
         _ => &["none", "low", "medium", "high"],
     };
     scale.iter().map(|value| (*value).to_owned()).collect()
@@ -278,6 +279,59 @@ fn claude_code_model(model: &CliModel) -> ModelInfo {
         group: "lab".to_owned(),
         family: family_of(&model.resolved).to_owned(),
         id: model.value.clone(),
+        label: model.display_name.clone(),
+        efforts: if model.efforts.is_empty() {
+            vec!["none".to_owned()]
+        } else {
+            model.efforts.clone()
+        },
+        context_window: None,
+        max_output: None,
+        free: false,
+        note: Some(model.description.clone()).filter(|note| !note.is_empty()),
+        stale: false,
+        tools: None,
+        vision: None,
+    }
+}
+
+async fn codex_listing() -> Result<Listing, Failure> {
+    let Some(program) = bh_codex_cli::locate() else {
+        return Err(Failure::Failed(
+            "Codex is not installed on this computer.".to_owned(),
+        ));
+    };
+    let status = bh_codex_cli::status(&program).await.map_err(|error| {
+        tracing::debug!(%error, "the codex sign-in state is not available");
+        Failure::Failed("Codex did not answer. Try again.".to_owned())
+    })?;
+    if !status.signed_in {
+        return Err(Failure::NeedsLogin(
+            "Sign in to Codex from Settings to list models.".to_owned(),
+        ));
+    }
+    let models = bh_codex_cli::models(&program).await.map_err(|error| {
+        tracing::debug!(%error, "codex models are not available");
+        Failure::Failed("Codex could not list its models. Try again.".to_owned())
+    })?;
+    let models: Vec<ModelInfo> = models.iter().map(codex_model).collect();
+    let notice = models
+        .is_empty()
+        .then(|| format!("{} lists no models.", built_in_name(providers::CODEX)));
+    Ok(Listing {
+        models,
+        account: status.email,
+        notice,
+    })
+}
+
+fn codex_model(model: &CodexModel) -> ModelInfo {
+    ModelInfo {
+        provider: providers::CODEX.to_owned(),
+        provider_name: built_in_name(providers::CODEX),
+        group: "lab".to_owned(),
+        family: family_of(&model.id).to_owned(),
+        id: model.id.clone(),
         label: model.display_name.clone(),
         efforts: if model.efforts.is_empty() {
             vec!["none".to_owned()]
@@ -433,6 +487,7 @@ enum Source {
     Account(ProviderId),
     Antigravity,
     ClaudeCode,
+    Codex,
     Compatible {
         spec: Box<ProviderSpec>,
         key: Result<Option<String>, Failure>,
@@ -517,6 +572,16 @@ fn active(state: &AppState) -> Vec<(Target, Source)> {
             Source::ClaudeCode,
         ));
     }
+    if bh_codex_cli::locate().is_some() {
+        active.push((
+            Target {
+                provider: providers::CODEX.to_owned(),
+                name: built_in_name(providers::CODEX),
+                account: Some("local".to_owned()),
+            },
+            Source::Codex,
+        ));
+    }
     active.push((
         Target {
             provider: providers::ANTIGRAVITY.to_owned(),
@@ -572,6 +637,7 @@ async fn fetch(
         }
         Source::Antigravity => antigravity_listing().await,
         Source::ClaudeCode => claude_code_listing().await,
+        Source::Codex => codex_listing().await,
         Source::Compatible { spec, key } => {
             let key = key.clone()?;
             let models = compatible_models(state, spec, key.as_deref()).await?;
@@ -646,6 +712,7 @@ async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, Er
         openai = count("openai"),
         gemini = count("gemini"),
         claude_code = count(providers::CLAUDE_CODE),
+        codex = count(providers::CODEX),
         antigravity = count(providers::ANTIGRAVITY),
         compatible,
         stale = models.iter().filter(|model| model.stale).count(),
@@ -797,6 +864,23 @@ mod tests {
             fast_mode: false,
         };
         assert_eq!(super::claude_code_model(&model).efforts, names(&["none"]));
+    }
+
+    #[test]
+    fn a_codex_model_keeps_the_levels_the_command_reports() {
+        let model = bh_codex_cli::CodexModel {
+            id: "gpt-5.6-luna".to_owned(),
+            display_name: "GPT-5.6-Luna".to_owned(),
+            description: String::new(),
+            efforts: names(&["low", "max"]),
+            default_effort: "medium".to_owned(),
+            is_default: false,
+            vision: true,
+        };
+        let info = super::codex_model(&model);
+        assert_eq!(info.efforts, names(&["low", "max"]));
+        assert_eq!(info.provider, super::providers::CODEX);
+        assert_eq!(info.label, "GPT-5.6-Luna");
     }
 
     fn names(list: &[&str]) -> Vec<String> {

@@ -496,16 +496,16 @@ mod persistence_tests {
         };
         let original = oauth("🔐".repeat(1500));
         first
-            .set(ProviderId::OpenAi, Mode::OAuth, &original)
+            .set(ProviderId::Anthropic, Mode::OAuth, &original)
             .unwrap();
         let reopened = CredentialStore {
             backend: Box::new(Arc::clone(&backend)),
         };
         assert_eq!(
-            reopened.get(ProviderId::OpenAi, Mode::OAuth).unwrap(),
+            reopened.get(ProviderId::Anthropic, Mode::OAuth).unwrap(),
             Some(original)
         );
-        reopened.delete(ProviderId::OpenAi, Mode::OAuth).unwrap();
+        reopened.delete(ProviderId::Anthropic, Mode::OAuth).unwrap();
         assert!(backend.values.lock().unwrap().is_empty());
     }
 
@@ -517,16 +517,16 @@ mod persistence_tests {
         };
         let original = oauth("previous".to_owned());
         store
-            .set(ProviderId::OpenAi, Mode::OAuth, &original)
+            .set(ProviderId::Anthropic, Mode::OAuth, &original)
             .unwrap();
         *backend.fail_main_write.lock().unwrap() = true;
         assert!(
             store
-                .set(ProviderId::OpenAi, Mode::OAuth, &oauth("x".repeat(4000)))
+                .set(ProviderId::Anthropic, Mode::OAuth, &oauth("x".repeat(4000)))
                 .is_err()
         );
         assert_eq!(
-            store.get(ProviderId::OpenAi, Mode::OAuth).unwrap(),
+            store.get(ProviderId::Anthropic, Mode::OAuth).unwrap(),
             Some(original)
         );
         assert_eq!(backend.values.lock().unwrap().len(), 1);

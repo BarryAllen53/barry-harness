@@ -11,6 +11,7 @@ mod catalog;
 mod checkpoints;
 mod claude_account;
 mod coalescer;
+mod codex_account;
 mod commands;
 #[cfg(test)]
 mod conformance_tests;
@@ -184,6 +185,11 @@ fn main() -> ExitCode {
             claude_account::claude_sign_in_code,
             claude_account::claude_sign_out,
             claude_account::claude_install,
+            codex_account::codex_status,
+            codex_account::codex_sign_in,
+            codex_account::codex_sign_in_wait,
+            codex_account::codex_sign_out,
+            codex_account::codex_install,
             catalog::models_list,
             catalog::models_refresh,
             catalog::provider_status,

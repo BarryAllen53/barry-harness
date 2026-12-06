@@ -81,7 +81,6 @@ pub async fn exchange(
     code: &str,
     verifier: &str,
     redirect_uri: &str,
-    state: &str,
     client_secret: Option<&str>,
 ) -> Result<Tokens, AuthError> {
     let mut form = vec![
@@ -91,13 +90,10 @@ pub async fn exchange(
         ("client_id", endpoints.client_id),
         ("redirect_uri", redirect_uri),
     ];
-    if matches!(endpoints.token_format, crate::endpoints::TokenFormat::Json) {
-        form.push(("state", state));
-    }
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = post(endpoints, endpoints.token, &form).await?;
+    let response = post(endpoints.token, &form).await?;
     Tokens::from_response(response)
 }
 
@@ -105,17 +101,17 @@ pub async fn refresh(
     endpoints: &Endpoints,
     token_url: &str,
     refresh_token: &str,
+    client_secret: Option<&str>,
 ) -> Result<Tokens, AuthError> {
-    let client_secret = endpoints.refresh_secret()?;
     let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
         ("client_id", endpoints.client_id),
     ];
-    if let Some(secret) = client_secret.as_deref() {
+    if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = post(endpoints, token_url, &form).await?;
+    let response = post(token_url, &form).await?;
     let mut tokens = Tokens::from_response(response)?;
     if tokens.refresh.is_none() {
         tokens.refresh = Some(refresh_token.to_owned());
@@ -123,35 +119,12 @@ pub async fn refresh(
     Ok(tokens)
 }
 
-async fn post(
-    endpoints: &Endpoints,
-    token_url: &str,
-    form: &[(&str, &str)],
-) -> Result<TokenResponse, AuthError> {
-    let (body, content_type) = match endpoints.token_format {
-        crate::endpoints::TokenFormat::Form => (
-            form.iter()
-                .map(|(key, value)| format!("{}={}", key, urlencoding::encode(value)))
-                .collect::<Vec<_>>()
-                .join("&"),
-            "application/x-www-form-urlencoded",
-        ),
-        crate::endpoints::TokenFormat::Json => {
-            let object = form
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        (*key).to_owned(),
-                        serde_json::Value::String((*value).to_owned()),
-                    )
-                })
-                .collect::<serde_json::Map<String, serde_json::Value>>();
-            let body = serde_json::to_string(&object).map_err(|error| {
-                AuthError::network(format!("token request could not be encoded: {error}"))
-            })?;
-            (body, "application/json")
-        }
-    };
+async fn post(token_url: &str, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
+    let body = form
+        .iter()
+        .map(|(key, value)| format!("{}={}", key, urlencoding::encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
     let mut builder = reqwest::Client::builder()
         .timeout(TOKEN_REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none());
@@ -167,7 +140,7 @@ async fn post(
     let response = client
         .post(token_url)
         .header("accept", "application/json")
-        .header("content-type", content_type)
+        .header("content-type", "application/x-www-form-urlencoded")
         .body(body)
         .send()
         .await
@@ -249,10 +222,7 @@ impl Tokens {
         };
         let lifetime = response.expires_in.unwrap_or(3_600);
         let claims = response.id_token.as_deref().and_then(claims);
-        let account_id = claims
-            .as_ref()
-            .and_then(chatgpt_account_id)
-            .or(account_uuid);
+        let account_id = account_uuid;
         Ok(Self {
             access,
             refresh: response.refresh_token.filter(|value| !value.is_empty()),
@@ -273,14 +243,6 @@ fn account_label(claims: &serde_json::Value) -> Option<String> {
     ["email", "preferred_username", "sub"]
         .into_iter()
         .find_map(|key| claims.get(key).and_then(|value| value.as_str()))
-        .map(str::to_owned)
-}
-
-fn chatgpt_account_id(claims: &serde_json::Value) -> Option<String> {
-    claims
-        .get("https://api.openai.com/auth")
-        .and_then(|auth| auth.get("chatgpt_account_id"))
-        .and_then(|value| value.as_str())
         .map(str::to_owned)
 }
 

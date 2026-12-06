@@ -6,6 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- ChatGPT now works through Codex on your computer. Sign in with a code from Settings > Providers, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.
 - Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Providers, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
 - A built-in `barry-harness` skill teaches the agent where skills, plugins, MCP servers, `AGENTS.md`, project memory and project checks live and how to create them, including that global skills sit outside the project and need `run_shell` to write.
 - Your own slash commands. A markdown file in `.barry/commands` (this project) or `%APPDATA%\BarryHarness\commands` (every project) becomes a `/command` in the message box, with `$ARGUMENTS` and `$1` to `$9` for what you type after it. Typing `/` lists the commands, and Tab completes the first one.
@@ -22,6 +23,7 @@ The main changes in each version are listed below. For the latest download, visi
 ### Removed
 
 - The old Claude sign-in that identified itself as Claude Code is gone, and any sign-in saved by it is removed when Barry starts. The Anthropic API key option stays.
+- The old ChatGPT sign-in that identified itself as Codex is gone, and any sign-in saved by it is removed when Barry starts. The OpenAI API key option stays.
 
 ### Changed
 

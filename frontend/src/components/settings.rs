@@ -201,6 +201,8 @@ pub fn SettingsView(
     let claude = RwSignal::new(None::<ipc::ClaudeStatus>);
     let claude_url = RwSignal::new(String::new());
     let claude_code = RwSignal::new(String::new());
+    let codex = RwSignal::new(None::<ipc::CodexStatus>);
+    let codex_link = RwSignal::new(None::<ipc::CodexSignIn>);
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
     let initial = draft.get_untracked();
     let providers = RwSignal::new(Vec::<ipc::ProviderInfo>::new());
@@ -291,6 +293,15 @@ pub fn SettingsView(
         });
     };
     Effect::new(move |_| refresh_claude());
+    let refresh_codex = move || {
+        spawn_local(async move {
+            match ipc::codex_status().await {
+                Ok(status) => codex.set(Some(status)),
+                Err(error) => message.set(Some(error.message)),
+            }
+        });
+    };
+    Effect::new(move |_| refresh_codex());
     let finish_claude = move |status: ipc::ClaudeStatus| {
         claude_url.set(String::new());
         claude_code.set(String::new());
@@ -810,6 +821,133 @@ pub fn SettingsView(
                             </div>
                         </Show>
                     </div>
+                    <div class="account">
+                        <h2 class="account-name">"ChatGPT"</h2>
+                        <p class="account-status" role="status">
+                            {move || match codex.get() {
+                                None => "Checking Codex".to_owned(),
+                                Some(status) if !status.installed => {
+                                    "Codex is not installed".to_owned()
+                                }
+                                Some(status) if status.signed_in => {
+                                    let who = status
+                                        .email
+                                        .unwrap_or_else(|| "this account".to_owned());
+                                    match status.plan {
+                                        Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
+                                        None => format!("Signed in as {who}"),
+                                    }
+                                }
+                                Some(_) => "Not signed in".to_owned(),
+                            }}
+                        </p>
+                        <Show when=move || codex.get().is_some_and(|status| !status.installed)>
+                            <p class="settings-note">
+                                "ChatGPT runs through Codex on your computer, so your own ChatGPT plan is used. Install Codex, then check again."
+                            </p>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button button-primary"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            if let Err(error) = ipc::codex_install().await {
+                                                message.set(Some(error.message));
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Install Codex"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| refresh_codex()
+                                >
+                                    "Check again"
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when=move || {
+                            codex.get().is_some_and(|status| status.installed && !status.signed_in)
+                        }>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button button-primary"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            match ipc::codex_sign_in().await {
+                                                Ok(started) => {
+                                                    codex_link.set(Some(started));
+                                                    message.set(Some(
+                                                        "Open the page, then enter the code to finish signing in."
+                                                            .to_owned(),
+                                                    ));
+                                                    let outcome = ipc::codex_sign_in_wait().await;
+                                                    codex_link.set(None);
+                                                    match outcome {
+                                                        Ok(status) if status.signed_in => {
+                                                            codex.set(Some(status));
+                                                            message.set(Some("Signed in.".to_owned()));
+                                                            catalog.retry(None);
+                                                        }
+                                                        Ok(status) => {
+                                                            codex.set(Some(status));
+                                                            message.set(Some("The sign-in did not finish.".to_owned()));
+                                                        }
+                                                        Err(error) => message.set(Some(error.message)),
+                                                    }
+                                                }
+                                                Err(error) => message.set(Some(error.message)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Sign in with ChatGPT"
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when=move || codex_link.get().is_some()>
+                            <div class="settings-link">
+                                <p>
+                                    "Your one-time code: "
+                                    <strong>
+                                        {move || codex_link.get().map_or_else(String::new, |link| link.code)}
+                                    </strong>
+                                </p>
+                                <a
+                                    href=move || codex_link.get().map_or_else(String::new, |link| link.url)
+                                    target="_blank"
+                                    rel="noreferrer"
+                                >
+                                    "Open the sign-in page"
+                                </a>
+                            </div>
+                        </Show>
+                        <Show when=move || codex.get().is_some_and(|status| status.signed_in)>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            match ipc::codex_sign_out().await {
+                                                Ok(status) => {
+                                                    codex.set(Some(status));
+                                                    message.set(Some("Signed out.".to_owned()));
+                                                    catalog.retry(None);
+                                                }
+                                                Err(error) => message.set(Some(error.message)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Sign out"
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
                     {PROVIDERS
                         .into_iter()
                         .filter(|(provider, _)| *provider != LOCAL_HUB_PROVIDER)
@@ -817,7 +955,7 @@ pub fn SettingsView(
                             let key_input = RwSignal::new(String::new());
                             let provider_name = provider.to_owned();
                             let remove_name = provider.to_owned();
-                            let signs_in = provider != "anthropic";
+                            let signs_in = provider == "gemini";
                             let sign_in_name = provider.to_owned();
                             let code_name = provider.to_owned();
                             view! {

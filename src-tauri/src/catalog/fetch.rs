@@ -18,7 +18,6 @@ pub enum ListError {
     Refused { status: u16 },
     Unreadable,
     Credential,
-    SignInIncomplete,
     BadAddress,
 }
 

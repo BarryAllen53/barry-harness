@@ -9,12 +9,10 @@ use std::{
 
 use bh_provider::{
     BlockKind, CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError,
-    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay,
+    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, plain_system,
+    plain_transcript,
 };
-use bh_types::{
-    ContentBlock, Effort, ErrorCode, Message, ProviderKind, Role, StopReason, SystemPrompt,
-    TextBlock, Usage,
-};
+use bh_types::{ContentBlock, Effort, ErrorCode, ProviderKind, StopReason, TextBlock, Usage};
 use futures_util::{StreamExt, future::BoxFuture, stream};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -64,57 +62,6 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-fn system_text(system: &SystemPrompt) -> String {
-    system
-        .segments
-        .iter()
-        .map(|segment| segment.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-fn message_text(message: &Message) -> String {
-    message
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text(text) => Some(text.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn transcript(messages: &[Message]) -> String {
-    let turns: Vec<(&'static str, String)> = messages
-        .iter()
-        .map(|message| {
-            let role = match message.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            };
-            (role, message_text(message))
-        })
-        .filter(|(_, text)| !text.trim().is_empty())
-        .collect();
-    match turns.as_slice() {
-        [] => String::new(),
-        [("user", only)] => only.clone(),
-        _ => {
-            let mut text = String::from("Conversation so far:\n\n");
-            for (role, body) in &turns {
-                text.push_str("<turn role=\"");
-                text.push_str(role);
-                text.push_str("\">\n");
-                text.push_str(body);
-                text.push_str("\n</turn>\n\n");
-            }
-            text.push_str("Reply to the last user turn as the assistant. Do not write a turn tag.");
-            text
-        }
     }
 }
 
@@ -315,17 +262,18 @@ impl Provider for ClaudeCliProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let prompt = transcript(&request.messages);
+            let prompt = plain_transcript(&request.messages);
             if prompt.is_empty() {
                 return Err(ProviderError::InvalidRequest {
                     reason: "there is no message to send".to_owned(),
                 });
             }
-            let system_file = TempFile::create(&system_text(&request.system)).map_err(|error| {
-                ProviderError::Transport {
-                    message: format!("the system prompt could not be written: {error}"),
-                }
-            })?;
+            let system_file =
+                TempFile::create(&plain_system(&request.system)).map_err(|error| {
+                    ProviderError::Transport {
+                        message: format!("the system prompt could not be written: {error}"),
+                    }
+                })?;
             let config = SessionConfig {
                 program: self.program.clone(),
                 cwd: std::env::temp_dir(),
@@ -370,7 +318,7 @@ impl Provider for ClaudeCliProvider {
 mod tests {
     use bh_types::{ContentBlock, Message, Role, TextBlock};
 
-    use super::{cli_effort, failure, stop_of, transcript};
+    use super::{cli_effort, failure, stop_of};
     use bh_provider::ProviderError;
     use bh_types::{Effort, StopReason};
 
@@ -427,23 +375,6 @@ mod tests {
         }
         assert!(stopped);
         assert_eq!(text.trim(), "PINEAPPLE");
-    }
-
-    #[test]
-    fn a_single_user_message_is_sent_as_it_is() {
-        assert_eq!(transcript(&[message(Role::User, "hello")]), "hello");
-    }
-
-    #[test]
-    fn a_longer_conversation_is_sent_as_tagged_turns() {
-        let text = transcript(&[
-            message(Role::User, "one"),
-            message(Role::Assistant, "two"),
-            message(Role::User, "three"),
-        ]);
-        assert!(text.contains("<turn role=\"user\">\none\n</turn>"));
-        assert!(text.contains("<turn role=\"assistant\">\ntwo\n</turn>"));
-        assert!(text.ends_with("Do not write a turn tag."));
     }
 
     #[test]

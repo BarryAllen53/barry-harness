@@ -18,12 +18,6 @@ pub struct Redirect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenFormat {
-    Form,
-    Json,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoints {
     pub provider: ProviderId,
     pub authorize: &'static str,
@@ -33,7 +27,6 @@ pub struct Endpoints {
     pub redirect: Redirect,
     pub scopes: &'static [&'static str],
     pub extra: &'static [(&'static str, &'static str)],
-    pub token_format: TokenFormat,
 }
 
 impl Endpoints {
@@ -106,24 +99,6 @@ impl ProviderId {
     }
 }
 
-pub const OPENAI: Endpoints = Endpoints {
-    provider: ProviderId::OpenAi,
-    authorize: "https://auth.openai.com/oauth/authorize",
-    token: "https://auth.openai.com/oauth/token",
-    client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
-    client_secret_variable: None,
-    redirect: Redirect {
-        port: Some(1455),
-        path: "/auth/callback",
-    },
-    scopes: &["openid", "profile", "email", "offline_access"],
-    extra: &[
-        ("codex_cli_simplified_flow", "true"),
-        ("id_token_add_organizations", "true"),
-    ],
-    token_format: TokenFormat::Json,
-};
-
 pub const GEMINI: Endpoints = Endpoints {
     provider: ProviderId::Gemini,
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -140,13 +115,11 @@ pub const GEMINI: Endpoints = Endpoints {
         "https://www.googleapis.com/auth/userinfo.profile",
     ],
     extra: &[("access_type", "offline"), ("prompt", "consent")],
-    token_format: TokenFormat::Form,
 };
 
 pub fn get(provider: ProviderId) -> Option<&'static Endpoints> {
     match provider {
-        ProviderId::Anthropic => None,
-        ProviderId::OpenAi => Some(&OPENAI),
+        ProviderId::Anthropic | ProviderId::OpenAi => None,
         ProviderId::Gemini => Some(&GEMINI),
     }
 }

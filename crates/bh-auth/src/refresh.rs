@@ -73,6 +73,7 @@ impl Slot {
 
 pub struct Refresher {
     token_url: Option<String>,
+    client_secret: Option<String>,
     slots: [Mutex<Slot>; 3],
     revoked: [AtomicBool; 3],
 }
@@ -95,6 +96,7 @@ impl Refresher {
     pub fn new() -> Self {
         Self {
             token_url: None,
+            client_secret: None,
             slots: Default::default(),
             revoked: Default::default(),
         }
@@ -105,6 +107,12 @@ impl Refresher {
             token_url: Some(token_url.into()),
             ..Self::new()
         }
+    }
+
+    #[must_use]
+    pub fn with_client_secret(mut self, client_secret: impl Into<String>) -> Self {
+        self.client_secret = Some(client_secret.into());
+        self
     }
 
     pub async fn tokens(
@@ -242,12 +250,21 @@ impl Refresher {
             return Err(revoked(provider));
         };
         let token_url = self.token_url.as_deref().unwrap_or(endpoints.token);
-        let refreshed = token::refresh(endpoints, token_url, refresh_token)
-            .await
-            .map_err(|error| match error.kind {
-                AuthErrorKind::Provider => revoked(provider),
-                _ => error,
-            })?;
+        let client_secret = match &self.client_secret {
+            Some(secret) => Some(secret.clone()),
+            None => endpoints.refresh_secret()?,
+        };
+        let refreshed = token::refresh(
+            endpoints,
+            token_url,
+            refresh_token,
+            client_secret.as_deref(),
+        )
+        .await
+        .map_err(|error| match error.kind {
+            AuthErrorKind::Provider => revoked(provider),
+            _ => error,
+        })?;
         let merged = Tokens {
             access: refreshed.access,
             refresh: refreshed.refresh.or_else(|| current.refresh.clone()),
@@ -371,10 +388,10 @@ mod tests {
     #[tokio::test]
     async fn a_token_that_is_still_fresh_is_used_without_a_request() {
         let (url, hits) = token_server("200 OK", FRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", 3_600));
         let got = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap()
             .unwrap();
@@ -385,10 +402,10 @@ mod tests {
     #[tokio::test]
     async fn a_token_close_to_expiry_is_refreshed_and_saved() {
         let (url, hits) = token_server("200 OK", FRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", 60));
         let got = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap()
             .unwrap();
@@ -402,10 +419,10 @@ mod tests {
     #[tokio::test]
     async fn a_renewal_without_a_new_refresh_token_keeps_the_old_one() {
         let (url, hits) = token_server("200 OK", KEPT_REFRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", 60));
         let got = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap()
             .unwrap();
@@ -419,11 +436,11 @@ mod tests {
     #[tokio::test]
     async fn concurrent_callers_share_one_refresh() {
         let (url, hits) = token_server("200 OK", FRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", -10));
         let (first, second) = tokio::join!(
-            refresher.tokens(&vault, ProviderId::OpenAi),
-            refresher.tokens(&vault, ProviderId::OpenAi)
+            refresher.tokens(&vault, ProviderId::Gemini),
+            refresher.tokens(&vault, ProviderId::Gemini)
         );
         assert_eq!(first.unwrap().unwrap().access, "access-2");
         assert_eq!(second.unwrap().unwrap().access, "access-2");
@@ -433,16 +450,16 @@ mod tests {
     #[tokio::test]
     async fn a_rejected_token_is_renewed_once_for_every_caller() {
         let (url, hits) = token_server("200 OK", FRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let rejected = tokens("access-1", 3_600);
         let vault = MemoryVault::holding(rejected.clone());
         let renewed = refresher
-            .renew(&vault, ProviderId::OpenAi, &rejected)
+            .renew(&vault, ProviderId::Gemini, &rejected)
             .await
             .unwrap();
         assert_eq!(renewed.access, "access-2");
         let again = refresher
-            .renew(&vault, ProviderId::OpenAi, &rejected)
+            .renew(&vault, ProviderId::Gemini, &rejected)
             .await
             .unwrap();
         assert_eq!(again.access, "access-2");
@@ -452,10 +469,10 @@ mod tests {
     #[tokio::test]
     async fn a_refused_refresh_asks_for_a_new_sign_in() {
         let (url, _) = token_server("400 Bad Request", r#"{"error":"invalid_grant"}"#).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", -10));
         let error = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Revoked);
@@ -470,7 +487,7 @@ mod tests {
         expired.refresh = None;
         let vault = MemoryVault::holding(expired);
         let error = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Revoked);
@@ -479,10 +496,10 @@ mod tests {
     #[tokio::test]
     async fn a_passing_outage_keeps_a_token_that_has_not_expired_yet() {
         let (url, _) = token_server("503 Service Unavailable", "{}").await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", 60));
         let got = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap()
             .unwrap();
@@ -492,10 +509,10 @@ mod tests {
     #[tokio::test]
     async fn a_passing_outage_with_an_expired_token_is_a_network_error() {
         let (url, _) = token_server("503 Service Unavailable", "{}").await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", -10));
         let error = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Network);
@@ -504,7 +521,7 @@ mod tests {
     #[tokio::test]
     async fn replacing_a_sign_in_is_what_the_next_caller_reads() {
         let (url, _) = token_server("200 OK", FRESH).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", 3_600));
         refresher.tokens(&vault, ProviderId::Gemini).await.unwrap();
         refresher
@@ -563,14 +580,14 @@ connection: close
 
     async fn while_a_refresh_is_in_flight(replacement: Option<Tokens>) -> MemoryVault {
         let (url, hits, release) = held_token_server().await;
-        let refresher = Arc::new(Refresher::with_token_url(url));
+        let refresher = Arc::new(Refresher::with_token_url(url).with_client_secret("test-secret"));
         let vault = Arc::new(MemoryVault::holding(tokens("access-old", -10)));
         let refreshing = {
             let refresher = Arc::clone(&refresher);
             let vault = Arc::clone(&vault);
             tokio::spawn(async move {
                 refresher
-                    .tokens(vault.as_ref(), ProviderId::OpenAi)
+                    .tokens(vault.as_ref(), ProviderId::Gemini)
                     .await
                     .unwrap()
             })
@@ -583,7 +600,7 @@ connection: close
             let vault = Arc::clone(&vault);
             tokio::spawn(async move {
                 refresher
-                    .replace(vault.as_ref(), ProviderId::OpenAi, replacement.as_ref())
+                    .replace(vault.as_ref(), ProviderId::Gemini, replacement.as_ref())
                     .await
                     .unwrap();
             })
@@ -593,7 +610,7 @@ connection: close
         refreshing.await.unwrap();
         replacing.await.unwrap();
         let after = refresher
-            .tokens(vault.as_ref(), ProviderId::OpenAi)
+            .tokens(vault.as_ref(), ProviderId::Gemini)
             .await
             .unwrap();
         assert_eq!(
@@ -627,11 +644,11 @@ connection: close
     #[tokio::test]
     async fn a_revoked_sign_in_is_not_sent_to_the_token_endpoint_again() {
         let (url, hits) = token_server("400 Bad Request", REFUSED).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", -10));
         for _ in 0..3 {
             let error = refresher
-                .tokens(&vault, ProviderId::OpenAi)
+                .tokens(&vault, ProviderId::Gemini)
                 .await
                 .unwrap_err();
             assert_eq!(error.kind, AuthErrorKind::Revoked);
@@ -641,7 +658,7 @@ connection: close
         elsewhere.refresh = Some("refresh-2".to_owned());
         *vault.tokens.lock().unwrap() = Some(elsewhere);
         refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap_err();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
@@ -650,40 +667,40 @@ connection: close
     #[tokio::test]
     async fn a_rejected_token_whose_renewal_is_refused_stays_revoked() {
         let (url, hits) = token_server("400 Bad Request", REFUSED).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let rejected = tokens("access-1", 3_600);
         let vault = MemoryVault::holding(rejected.clone());
         let error = refresher
-            .renew(&vault, ProviderId::OpenAi, &rejected)
+            .renew(&vault, ProviderId::Gemini, &rejected)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Revoked);
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(refresher.is_revoked(ProviderId::Gemini));
         let again = refresher
-            .tokens(&vault, ProviderId::OpenAi)
+            .tokens(&vault, ProviderId::Gemini)
             .await
             .unwrap_err();
         assert_eq!(again.kind, AuthErrorKind::Revoked);
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(refresher.is_revoked(ProviderId::Gemini));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn a_revoked_sign_in_is_remembered_until_it_is_replaced() {
         let (url, _) = token_server("400 Bad Request", r#"{"error":"invalid_grant"}"#).await;
-        let refresher = Refresher::with_token_url(url);
+        let refresher = Refresher::with_token_url(url).with_client_secret("test-secret");
         let vault = MemoryVault::holding(tokens("access-1", -10));
-        assert!(!refresher.is_revoked(ProviderId::OpenAi));
-        refresher
-            .tokens(&vault, ProviderId::OpenAi)
-            .await
-            .unwrap_err();
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
         assert!(!refresher.is_revoked(ProviderId::Gemini));
         refresher
-            .replace(&vault, ProviderId::OpenAi, Some(&tokens("access-2", 3_600)))
+            .tokens(&vault, ProviderId::Gemini)
+            .await
+            .unwrap_err();
+        assert!(refresher.is_revoked(ProviderId::Gemini));
+        assert!(!refresher.is_revoked(ProviderId::Anthropic));
+        refresher
+            .replace(&vault, ProviderId::Gemini, Some(&tokens("access-2", 3_600)))
             .await
             .unwrap();
-        assert!(!refresher.is_revoked(ProviderId::OpenAi));
+        assert!(!refresher.is_revoked(ProviderId::Gemini));
     }
 }

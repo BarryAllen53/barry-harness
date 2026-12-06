@@ -25,14 +25,11 @@ use bh_types::{Effort, ProviderKind, ReasoningStyle};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     RequestBuilder, Response, Url,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-pub const CHATGPT_USER_AGENT: &str = "codex_cli_rs/0.172.0";
-const CHATGPT_HEADERS: [&str; 3] = ["chatgpt-account-id", "originator", "session_id"];
 const RESERVED_HEADERS: [&str; 13] = [
     "authorization",
     "content-type",
@@ -53,14 +50,7 @@ const FORWARDED_PREFIX: &str = "x-forwarded-";
 #[derive(Clone)]
 pub enum OpenAiAuth {
     ApiKey(String),
-    ChatGpt {
-        access_token: String,
-        account_id: String,
-    },
-    Header {
-        name: String,
-        key: String,
-    },
+    Header { name: String, key: String },
     None,
 }
 
@@ -71,10 +61,6 @@ impl std::fmt::Debug for OpenAiAuth {
                 .debug_tuple("ApiKey")
                 .field(&"<redacted>")
                 .finish(),
-            Self::ChatGpt { .. } => formatter
-                .debug_struct("ChatGpt")
-                .field("access_token", &"<redacted>")
-                .finish_non_exhaustive(),
             Self::Header { name, .. } => formatter
                 .debug_struct("Header")
                 .field("name", name)
@@ -164,16 +150,6 @@ impl OpenAiConfig {
         Self::with_auth(DEFAULT_BASE_URL, OpenAiAuth::ApiKey(key.to_owned()))
     }
 
-    pub fn chatgpt(access_token: &str, account_id: &str) -> Self {
-        Self::with_auth(
-            CHATGPT_BASE_URL,
-            OpenAiAuth::ChatGpt {
-                access_token: access_token.to_owned(),
-                account_id: account_id.to_owned(),
-            },
-        )
-    }
-
     fn with_auth(base_url: &str, auth: OpenAiAuth) -> Self {
         Self {
             base_url: base_url.to_owned(),
@@ -194,14 +170,7 @@ impl OpenAiConfig {
 
 enum Credential {
     Bearer(String),
-    ChatGpt {
-        access_token: String,
-        account_id: String,
-    },
-    Header {
-        name: HeaderName,
-        key: String,
-    },
+    Header { name: HeaderName, key: String },
     None,
 }
 
@@ -209,7 +178,6 @@ impl Credential {
     fn secret(&self) -> Option<&str> {
         match self {
             Self::Bearer(key) | Self::Header { key, .. } => Some(key),
-            Self::ChatGpt { access_token, .. } => Some(access_token),
             Self::None => None,
         }
     }
@@ -222,10 +190,6 @@ impl std::fmt::Debug for Credential {
                 .debug_tuple("Bearer")
                 .field(&"<redacted>")
                 .finish(),
-            Self::ChatGpt { .. } => formatter
-                .debug_struct("ChatGpt")
-                .field("access_token", &"<redacted>")
-                .finish_non_exhaustive(),
             Self::Header { name, .. } => formatter
                 .debug_struct("Header")
                 .field("name", name)
@@ -267,11 +231,6 @@ impl std::fmt::Debug for OpenAiProvider {
 impl OpenAiProvider {
     pub fn new(config: &OpenAiConfig) -> Result<Self, ProviderError> {
         let path = match (config.protocol, &config.auth) {
-            (OpenAiProtocol::Chat, OpenAiAuth::ChatGpt { .. }) => {
-                return Err(invalid(
-                    "the chatgpt subscription only speaks the responses protocol".to_owned(),
-                ));
-            }
             (OpenAiProtocol::Chat, _) => "chat/completions",
             (OpenAiProtocol::Responses, _) => "responses",
         };
@@ -359,15 +318,6 @@ impl OpenAiProvider {
     fn authorize(&self, request: RequestBuilder) -> Result<RequestBuilder, ProviderError> {
         Ok(match &self.credential {
             Credential::Bearer(key) => request.header(AUTHORIZATION, bearer_header(key)?),
-            Credential::ChatGpt {
-                access_token,
-                account_id,
-            } => request
-                .header(AUTHORIZATION, bearer_header(access_token)?)
-                .header("chatgpt-account-id", account_id)
-                .header("originator", "codex_cli_rs")
-                .header("session_id", session_id())
-                .header("user-agent", CHATGPT_USER_AGENT),
             Credential::Header { name, key } => request.header(name, sensitive_header(key)?),
             Credential::None => request,
         })
@@ -399,13 +349,6 @@ fn invalid(reason: String) -> ProviderError {
 fn credential(auth: &OpenAiAuth) -> Result<Credential, ProviderError> {
     Ok(match auth {
         OpenAiAuth::ApiKey(key) => Credential::Bearer(key.clone()),
-        OpenAiAuth::ChatGpt {
-            access_token,
-            account_id,
-        } => Credential::ChatGpt {
-            access_token: access_token.clone(),
-            account_id: account_id.clone(),
-        },
         OpenAiAuth::Header { name, key } => {
             let header_name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| invalid(format!("auth header name {name:?} is not valid")))?;
@@ -430,10 +373,6 @@ fn extra_headers(
     let mut reserved = Vec::new();
     match credential {
         Credential::Header { name, .. } => reserved.push(name.clone()),
-        Credential::ChatGpt { .. } => {
-            reserved.push(USER_AGENT);
-            reserved.extend(CHATGPT_HEADERS.map(HeaderName::from_static));
-        }
         Credential::Bearer(_) | Credential::None => {}
     }
     let mut headers = HeaderMap::with_capacity(configured.len());
@@ -454,16 +393,6 @@ fn extra_headers(
 
 fn is_reserved(name: &HeaderName) -> bool {
     RESERVED_HEADERS.contains(&name.as_str()) || name.as_str().starts_with(FORWARDED_PREFIX)
-}
-
-fn session_id() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{nanos:032x}{count:016x}")
 }
 
 impl Provider for OpenAiProvider {

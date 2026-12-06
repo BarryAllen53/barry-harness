@@ -38,7 +38,6 @@ const OPENAI_NOISE: [&str; 11] = [
 pub struct Sources {
     pub anthropic: String,
     pub openai: String,
-    pub chatgpt: String,
     pub gemini: String,
     pub cloud_code: String,
     pub retry: RetryPolicy,
@@ -49,7 +48,6 @@ impl Default for Sources {
         Self {
             anthropic: bh_anthropic::ANTHROPIC_API_URL.to_owned(),
             openai: "https://api.openai.com".to_owned(),
-            chatgpt: "https://chatgpt.com".to_owned(),
             gemini: bh_gemini::API_BASE_URL.to_owned(),
             cloud_code: bh_gemini::CLOUD_CODE_BASE_URL.to_owned(),
             retry: RetryPolicy {
@@ -193,7 +191,7 @@ impl Accounts {
         match (provider, access) {
             (ProviderId::Anthropic, access) => self.anthropic(access).await,
             (ProviderId::OpenAi, Access::ApiKey(key)) => self.openai(key).await,
-            (ProviderId::OpenAi, Access::OAuth(tokens)) => self.chatgpt(tokens).await,
+            (ProviderId::OpenAi, Access::OAuth(_)) => Err(ListError::Credential),
             (ProviderId::Gemini, Access::ApiKey(key)) => self.gemini(key).await,
             (ProviderId::Gemini, Access::OAuth(tokens)) => self.cloud_code(tokens).await,
         }
@@ -232,28 +230,6 @@ impl Accounts {
         })
         .await?;
         openai_models(&body)
-    }
-
-    async fn chatgpt(&self, tokens: &Tokens) -> Result<Vec<Listed>, ListError> {
-        let account = tokens
-            .account_id
-            .as_deref()
-            .ok_or(ListError::SignInIncomplete)?;
-        let client = fetch::client(&self.sources.chatgpt)?;
-        let url = fetch::endpoint(
-            &self.sources.chatgpt,
-            "/backend-api/codex/models",
-            &[("client_version", codex_client_version())],
-        )?;
-        let body = fetch::json("openai", &self.sources.retry, BODY_LIMIT, || {
-            let request = fetch::bearer(client.get(url.clone()), &tokens.access)?;
-            Ok(fetch::secret(request, "chatgpt-account-id", account)?
-                .header("originator", "codex_cli_rs")
-                .header("user-agent", bh_openai::CHATGPT_USER_AGENT)
-                .header("session_id", codex_session_id()))
-        })
-        .await?;
-        chatgpt_models(&body)
     }
 
     async fn gemini(&self, key: &str) -> Result<Vec<Listed>, ListError> {
@@ -376,9 +352,6 @@ fn list_failure(name: &str, error: ListError, access: &Access) -> Failure {
         ListError::Credential => Failure::Failed(format!(
             "The saved {name} credential cannot be sent. Save it again."
         )),
-        ListError::SignInIncomplete => Failure::NeedsLogin(format!(
-            "The {name} sign-in did not include an account id. Sign in again."
-        )),
         ListError::BadAddress => {
             Failure::Failed(format!("The {name} model list address is not valid."))
         }
@@ -397,23 +370,6 @@ fn anthropic_request(
         Access::OAuth(_) => Err(ListError::Credential),
         Access::ApiKey(key) => fetch::secret(request, "x-api-key", key),
     }
-}
-
-fn codex_client_version() -> &'static str {
-    bh_openai::CHATGPT_USER_AGENT
-        .rsplit('/')
-        .next()
-        .unwrap_or(bh_openai::CHATGPT_USER_AGENT)
-}
-
-fn codex_session_id() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{nanos:032x}{count:016x}")
 }
 
 fn items<'body>(body: &'body Value, key: &str) -> Result<&'body Vec<Value>, ListError> {
@@ -523,29 +479,6 @@ fn openai_models(body: &Value) -> Result<Vec<Listed>, ListError> {
         .collect())
 }
 
-fn chatgpt_models(body: &Value) -> Result<Vec<Listed>, ListError> {
-    let mut listed: Vec<(i64, Listed)> = items(body, "models")?
-        .iter()
-        .filter(|item| text(item, "visibility") == Some("list"))
-        .filter_map(|item| {
-            let mut listed = Listed::new(text(item, "slug")?);
-            listed.label = text(item, "display_name").map(str::to_owned);
-            listed.context_window = fetch::number(item, "context_window");
-            listed.efforts = item
-                .get("supported_reasoning_levels")
-                .and_then(Value::as_array)
-                .and_then(|levels| with_none(level_names(levels)));
-            let priority = item
-                .get("priority")
-                .and_then(Value::as_i64)
-                .unwrap_or(i64::MAX);
-            Some((priority, listed))
-        })
-        .collect();
-    listed.sort_by_key(|(priority, _)| *priority);
-    Ok(listed.into_iter().map(|(_, listed)| listed).collect())
-}
-
 fn is_gemini_chat(id: &str) -> bool {
     !GEMINI_NOISE.iter().any(|noise| id.contains(noise))
 }
@@ -638,8 +571,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Accounts, Listed, Sources, anthropic_page, chatgpt_models, cloud_code_models, gemini_page,
-        openai_models,
+        Accounts, Listed, Sources, anthropic_page, cloud_code_models, gemini_page, openai_models,
     };
     use crate::catalog::{
         fetch::ListError,
@@ -688,7 +620,6 @@ mod tests {
             Sources {
                 anthropic: base.to_owned(),
                 openai: base.to_owned(),
-                chatgpt: base.to_owned(),
                 gemini: base.to_owned(),
                 cloud_code: base.to_owned(),
                 retry: RetryPolicy {
@@ -715,14 +646,22 @@ mod tests {
         )
     }
 
-    fn gpt_list() -> Reply {
-        Reply::json(
-            200,
-            &json!({
-                "models": [{ "slug": "gpt-5", "visibility": "list" }],
-                "data": [{ "id": "gpt-5" }]
-            }),
-        )
+    fn code_assist(path: &str) -> Reply {
+        match path {
+            "/v1internal:loadCodeAssist" => Reply::json(200, &json!({})),
+            "/v1internal:fetchAvailableModels" => Reply::json(
+                200,
+                &json!({ "models": { "gemini-3-pro": { "displayName": "Gemini 3 Pro" } } }),
+            ),
+            _ => Reply::json(
+                200,
+                &json!({ "models": [{
+                    "name": "models/gemini-3-pro",
+                    "displayName": "Gemini 3 Pro",
+                    "supportedGenerationMethods": ["generateContent"]
+                }] }),
+            ),
+        }
     }
 
     fn no_public_catalog(request: &Request) -> Option<Reply> {
@@ -738,25 +677,26 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                "/backend-api/codex/models"
+                "/v1internal:loadCodeAssist" | "/v1internal:fetchAvailableModels"
                     if request.header("authorization") == Some("Bearer access-2") =>
                 {
-                    gpt_list()
+                    code_assist(request.path())
                 }
                 _ => Reply::json(401, &json!({})),
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", -30);
         let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .expect("the list arrives after a refresh")
             .models;
-        assert_eq!(ids(&models), ["gpt-5"]);
+        assert_eq!(ids(&models), ["gemini-3-pro"]);
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
+        assert_eq!(server.hits_on("/v1internal:fetchAvailableModels"), 1);
         assert_eq!(vault.0.lock().unwrap().as_ref().unwrap().access, "access-2");
     }
 
@@ -765,25 +705,26 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                "/backend-api/codex/models"
+                "/v1internal:loadCodeAssist" | "/v1internal:fetchAvailableModels"
                     if request.header("authorization") == Some("Bearer access-2") =>
                 {
-                    gpt_list()
+                    code_assist(request.path())
                 }
                 _ => Reply::json(401, &json!({})),
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", 3_600);
         let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .expect("the list arrives after one renewal")
             .models;
-        assert_eq!(ids(&models), ["gpt-5"]);
+        assert_eq!(ids(&models), ["gemini-3-pro"]);
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 2);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 2);
     }
 
     #[tokio::test]
@@ -791,37 +732,38 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
-                "/v1/models" if request.header("authorization") == Some("Bearer sk-ant-1") => {
-                    gpt_list()
+                "/v1beta/models" if request.header("x-goog-api-key") == Some("sk-ant-1") => {
+                    code_assist("/v1beta/models")
                 }
                 _ => Reply::json(401, &json!({})),
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", 3_600);
         let accounts = accounts(&server.base);
         let failure = accounts
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::NeedsLogin(_)));
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(refresher.is_revoked(ProviderId::Gemini));
         let listed = accounts
             .models(
                 &refresher,
                 &vault,
-                ProviderId::OpenAi,
+                ProviderId::Gemini,
                 Some("sk-ant-1".to_owned()),
             )
             .await
             .expect("the api key lists the models");
         assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
         assert!(listed.notice.is_some());
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(refresher.is_revoked(ProviderId::Gemini));
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
-        assert_eq!(server.hits_on("/v1/models"), 1);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 1);
+        assert_eq!(server.hits_on("/v1beta/models"), 1);
     }
 
     #[tokio::test]
@@ -833,15 +775,16 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", 3_600);
         let failure = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::NeedsLogin(_)));
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 2);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 2);
     }
 
     #[tokio::test]
@@ -853,10 +796,11 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", -30);
         let failure = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .unwrap_err();
         let Failure::NeedsLogin(message) = failure else {
@@ -864,7 +808,7 @@ mod tests {
         };
         assert!(message.contains("Sign in again"));
         assert!(!message.contains("refresh-1"));
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 0);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 0);
     }
 
     #[tokio::test]
@@ -877,7 +821,8 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", -30);
         let models = accounts(&server.base)
             .models(
@@ -898,7 +843,8 @@ mod tests {
             no_public_catalog(request).unwrap_or_else(|| Reply::json(401, &json!({})))
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let failure = accounts(&server.base)
             .models(
@@ -924,7 +870,8 @@ mod tests {
             no_public_catalog(request).unwrap_or_else(|| Reply::json(503, &json!({})))
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let failure = accounts(&server.base)
             .models(
@@ -957,7 +904,8 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1003,7 +951,8 @@ mod tests {
             _ => Reply::json(200, &json!({ "data": [], "has_more": false })),
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1032,7 +981,8 @@ mod tests {
             ),
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1073,7 +1023,8 @@ mod tests {
             _ => Reply::json(401, &json!({})),
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1088,28 +1039,7 @@ mod tests {
         assert_eq!(ids(&models), ["gpt-5.5"]);
         assert_eq!(models[0].label, "GPT-5.5");
         assert_eq!(models[0].context_window, Some(400_000));
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 0);
-    }
-
-    #[tokio::test]
-    async fn the_chatgpt_list_is_not_retired_by_the_public_catalog() {
-        let server = serve(|request| match request.path() {
-            "/api.json" => public_catalog(),
-            _ => Reply::json(
-                200,
-                &json!({ "models": [{ "slug": "gpt-5.5-codex", "visibility": "list" }] }),
-            ),
-        })
-        .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
-        let vault = signed_in("access-1", 3_600);
-        let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
-            .await
-            .unwrap()
-            .models;
-        assert_eq!(ids(&models), ["gpt-5.5-codex"]);
-        assert_eq!(server.hits_on("/v1/models"), 0);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 0);
     }
 
     #[tokio::test]
@@ -1137,7 +1067,8 @@ mod tests {
             _ => Reply::json(401, &json!({})),
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1180,7 +1111,8 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let models = accounts(&server.base)
             .models(
@@ -1203,37 +1135,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_chatgpt_list_names_the_client_version_and_the_account() {
-        let server = serve(|request| {
-            no_public_catalog(request).unwrap_or_else(|| {
-                Reply::json(
-                    200,
-                    &json!({ "models": [
-                        { "slug": "gpt-5.5-codex", "display_name": "GPT-5.5 Codex", "visibility": "list", "priority": 1 }
-                    ] }),
-                )
-            })
-        })
-        .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
-        let vault = signed_in("access-1", 3_600);
-        let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
-            .await
-            .unwrap()
-            .models;
-        assert_eq!(ids(&models), ["gpt-5.5-codex"]);
-        let requests = server.requests.lock().unwrap();
-        let listed = requests
-            .iter()
-            .find(|request| request.path() == "/backend-api/codex/models")
-            .unwrap();
-        assert!(listed.target.contains("client_version="));
-        assert_eq!(listed.header("chatgpt-account-id"), Some("account-1"));
-        assert_eq!(listed.method, "GET");
-    }
-
-    #[tokio::test]
     async fn a_google_sign_in_lists_the_code_assist_models_of_its_project() {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
@@ -1250,7 +1151,8 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", 3_600);
         let models = accounts(&server.base)
             .models(&refresher, &vault, ProviderId::Gemini, None)
@@ -1271,10 +1173,11 @@ mod tests {
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", 3_600);
         let failure = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .unwrap_err();
         let Failure::Failed(message) = failure else {
@@ -1282,7 +1185,7 @@ mod tests {
         };
         assert!(message.contains("403"));
         assert_eq!(server.hits_on("/token"), 0);
-        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
+        assert_eq!(server.hits_on("/v1internal:loadCodeAssist"), 1);
     }
 
     #[tokio::test]
@@ -1290,17 +1193,18 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
-                _ => gpt_list(),
+                _ => code_assist(request.path()),
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", -30);
         let listed = accounts(&server.base)
             .models(
                 &refresher,
                 &vault,
-                ProviderId::OpenAi,
+                ProviderId::Gemini,
                 Some("sk-ant-1".to_owned()),
             )
             .await
@@ -1311,7 +1215,7 @@ mod tests {
                 .is_some_and(|notice| notice.contains("API key"))
         );
         assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
-        assert!(refresher.is_revoked(ProviderId::OpenAi));
+        assert!(refresher.is_revoked(ProviderId::Gemini));
     }
 
     #[tokio::test]
@@ -1319,14 +1223,15 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                _ => gpt_list(),
+                _ => code_assist(request.path()),
             })
         })
         .await;
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = signed_in("access-1", -30);
         let listed = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::OpenAi, None)
+            .models(&refresher, &vault, ProviderId::Gemini, None)
             .await
             .unwrap();
         assert_eq!(listed.notice, None);
@@ -1346,7 +1251,8 @@ mod tests {
         let server = serve(|_| claude_list()).await;
         let mut accounts = accounts(&server.base);
         accounts.public = PublicCatalog::new(silent_url);
-        let refresher = Refresher::with_token_url(format!("{}/token", server.base));
+        let refresher = Refresher::with_token_url(format!("{}/token", server.base))
+            .with_client_secret("test-secret");
         let vault = MemoryVault(Mutex::new(None));
         let started = std::time::Instant::now();
         let models = accounts
@@ -1366,49 +1272,8 @@ mod tests {
         drop(silent);
     }
 
-    #[test]
-    fn the_codex_client_version_is_a_current_release() {
-        let version = super::codex_client_version();
-        assert_eq!(version, "0.172.0");
-        assert!(
-            version
-                .split('.')
-                .all(|part| !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit()))
-        );
-    }
-
     fn listed_ids(listed: &[Listed]) -> Vec<&str> {
         listed.iter().map(|model| model.id.as_str()).collect()
-    }
-
-    #[test]
-    fn the_chatgpt_list_keeps_listed_slugs_in_priority_order() {
-        let body = json!({ "models": [
-            { "slug": "gpt-5.5", "display_name": "GPT-5.5", "visibility": "list", "priority": 3,
-              "context_window": 400_000,
-              "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "medium" }, { "effort": "high" }] },
-            { "slug": "gpt-5.5-codex", "visibility": "list", "priority": 1 },
-            { "slug": "gpt-internal", "visibility": "hide", "priority": 0 },
-            { "slug": "gpt-retired", "visibility": "none", "priority": 2 },
-            { "id": "no-slug", "visibility": "list" }
-        ] });
-        let listed = chatgpt_models(&body).unwrap();
-        assert_eq!(listed_ids(&listed), ["gpt-5.5-codex", "gpt-5.5"]);
-        assert_eq!(listed[1].label.as_deref(), Some("GPT-5.5"));
-        assert_eq!(listed[1].context_window, Some(400_000));
-        assert_eq!(
-            listed[1].efforts.as_deref(),
-            Some(
-                ["none", "low", "medium", "high"]
-                    .map(str::to_owned)
-                    .as_slice()
-            )
-        );
-        assert_eq!(listed[0].efforts, None);
-        assert_eq!(
-            chatgpt_models(&json!({ "data": [] })),
-            Err(ListError::Unreadable)
-        );
     }
 
     #[test]

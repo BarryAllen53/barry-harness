@@ -127,7 +127,6 @@ impl Pending {
             &code,
             &self.verifier,
             &self.redirect_uri,
-            &self.state,
             self.client_secret.as_deref(),
         )
         .await;

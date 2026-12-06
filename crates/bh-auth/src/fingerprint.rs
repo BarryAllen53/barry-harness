@@ -155,13 +155,13 @@ mod tests {
         let print = |provider, credential: &Credential| {
             account_fingerprint(&salt, provider, credential).expect("an account is named")
         };
-        let first = print(ProviderId::OpenAi, &signed_in(Some("acct-1"), None));
-        let other = print(ProviderId::OpenAi, &signed_in(Some("acct-2"), None));
+        let first = print(ProviderId::Anthropic, &signed_in(Some("acct-1"), None));
+        let other = print(ProviderId::Anthropic, &signed_in(Some("acct-2"), None));
         let elsewhere = print(ProviderId::Gemini, &signed_in(Some("acct-1"), None));
         assert_eq!(
             first,
             print(
-                ProviderId::OpenAi,
+                ProviderId::Anthropic,
                 &signed_in(Some("acct-1"), Some("person"))
             )
         );
@@ -242,7 +242,7 @@ mod tests {
         let first = FingerprintSalt::load_or_create(&path);
         let again = FingerprintSalt::load_or_create(&path);
         let print = |salt: &FingerprintSalt| {
-            account_fingerprint(salt, ProviderId::OpenAi, &credential).unwrap()
+            account_fingerprint(salt, ProviderId::Anthropic, &credential).unwrap()
         };
         assert_eq!(std::fs::read(&path).unwrap().len(), 32);
         assert_eq!(print(&first), print(&again));

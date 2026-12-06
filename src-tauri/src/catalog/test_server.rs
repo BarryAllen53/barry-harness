@@ -6,7 +6,6 @@ use tokio::{
 };
 
 pub struct Request {
-    pub method: String,
     pub target: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
@@ -71,7 +70,7 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Request> {
     let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
     let mut lines = head.split("\r\n");
     let mut start = lines.next()?.split(' ');
-    let method = start.next()?.to_owned();
+    start.next()?;
     let target = start.next()?.to_owned();
     let headers: Vec<(String, String)> = lines
         .filter_map(|line| line.split_once(':'))
@@ -91,7 +90,6 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Request> {
     }
     let body = String::from_utf8_lossy(&buffer[header_end..]).into_owned();
     Some(Request {
-        method,
         target,
         headers,
         body,

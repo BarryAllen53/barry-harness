@@ -1079,6 +1079,21 @@ pub struct ClaudeSignIn {
     pub url: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexStatus {
+    pub installed: bool,
+    pub signed_in: bool,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct CodexSignIn {
+    pub url: String,
+    pub code: String,
+}
+
 pub async fn settings_get() -> Result<Settings, ErrorEnvelope> {
     invoke_value("settings_get", &()).await
 }
@@ -1286,6 +1301,26 @@ pub async fn claude_sign_out() -> Result<ClaudeStatus, ErrorEnvelope> {
 
 pub async fn claude_install() -> Result<(), ErrorEnvelope> {
     invoke("claude_install", &()).await
+}
+
+pub async fn codex_status() -> Result<CodexStatus, ErrorEnvelope> {
+    invoke_value("codex_status", &()).await
+}
+
+pub async fn codex_sign_in() -> Result<CodexSignIn, ErrorEnvelope> {
+    invoke_value("codex_sign_in", &()).await
+}
+
+pub async fn codex_sign_in_wait() -> Result<CodexStatus, ErrorEnvelope> {
+    invoke_value("codex_sign_in_wait", &()).await
+}
+
+pub async fn codex_sign_out() -> Result<CodexStatus, ErrorEnvelope> {
+    invoke_value("codex_sign_out", &()).await
+}
+
+pub async fn codex_install() -> Result<(), ErrorEnvelope> {
+    invoke("codex_install", &()).await
 }
 
 pub async fn sign_out(provider: &str) -> Result<SignInStatus, ErrorEnvelope> {

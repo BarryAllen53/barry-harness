@@ -27,7 +27,17 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
                 "plan": "pro"
             }))
         }
-        "claude_install" => Ok(serde_json::json!(null)),
+        "claude_install" | "codex_install" => Ok(serde_json::json!(null)),
+        "codex_status" | "codex_sign_in_wait" | "codex_sign_out" => Ok(serde_json::json!({
+            "installed": true,
+            "signedIn": true,
+            "email": "you@example.com",
+            "plan": "plus"
+        })),
+        "codex_sign_in" => Ok(serde_json::json!({
+            "url": "https://auth.openai.com/codex/device",
+            "code": "ABCD-EFGH1"
+        })),
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),
         "provider_status" => serde_json::to_value(provider_status()),
@@ -790,12 +800,7 @@ fn provider_status() -> Vec<ProviderStatus> {
             ListState::Ok,
             Some("Using your saved API key because the sign-in was revoked."),
         ),
-        (
-            "openai",
-            "",
-            ListState::NeedsLogin,
-            Some("Your sign-in was refused. Sign in again to list models."),
-        ),
+        ("openai", "", ListState::Ok, None),
         (
             "gemini",
             "",
@@ -823,6 +828,7 @@ fn provider_status() -> Vec<ProviderStatus> {
 fn providers() -> Vec<ProviderInfo> {
     let built_in = [
         "claude_code",
+        "codex",
         "anthropic",
         "openai",
         "gemini",

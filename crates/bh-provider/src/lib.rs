@@ -2,6 +2,7 @@ mod capabilities;
 mod error;
 mod event;
 pub mod http;
+mod plain;
 mod request;
 mod retry;
 mod secret;
@@ -14,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 pub use capabilities::{CacheCapabilities, CacheMode, ProviderCapabilities};
 pub use error::{ProviderError, RateLimitInfo, TimeoutPhase, parse_retry_after, redact_secrets};
 pub use event::{BlockKind, ProviderEvent};
+pub use plain::{plain_system, plain_transcript};
 pub use request::{
     Breakpoint, BreakpointAt, CachePlan, CacheTtl, ProviderRequest, ReasoningConfig,
     ReasoningDisplay, cache_key,

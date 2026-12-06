@@ -1,0 +1,539 @@
+use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+
+use bh_provider::{
+    BlockKind, CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError,
+    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, plain_system,
+    plain_transcript,
+};
+use bh_types::{ContentBlock, Effort, ErrorCode, ProviderKind, StopReason, TextBlock, Usage};
+use futures_util::{StreamExt, future::BoxFuture, stream};
+use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{AppServer, CodexError, DISABLED_FEATURES, Incoming};
+
+const CONTEXT_WINDOW: u64 = 258_000;
+const MAX_OUTPUT_TOKENS: u32 = 64_000;
+const CLI_EFFORTS: [Effort; 5] = [
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
+];
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const REFUSAL: &str = "Tools are handled by the app, not by Codex.";
+
+pub struct CodexCliProvider {
+    program: std::path::PathBuf,
+}
+
+impl CodexCliProvider {
+    pub fn new(program: std::path::PathBuf) -> Self {
+        Self { program }
+    }
+}
+
+fn cli_effort(effort: Effort) -> Option<String> {
+    CLI_EFFORTS
+        .contains(&effort)
+        .then(|| effort.name().to_owned())
+}
+
+fn number(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+pub(crate) fn usage_of(breakdown: &Value) -> Usage {
+    let cached = number(breakdown, "cachedInputTokens");
+    let written = number(breakdown, "cacheWriteInputTokens");
+    Usage {
+        input_tokens: number(breakdown, "inputTokens")
+            .saturating_sub(cached)
+            .saturating_sub(written),
+        output_tokens: number(breakdown, "outputTokens"),
+        cache_read_tokens: cached,
+        cache_write_5m_tokens: written,
+        cache_write_1h_tokens: 0,
+        reasoning_tokens: number(breakdown, "reasoningOutputTokens"),
+    }
+}
+
+pub(crate) fn failure(text: &str) -> ProviderError {
+    let lowered = text.to_lowercase();
+    if lowered.contains("usage limit")
+        || lowered.contains("usage_limit")
+        || lowered.contains("rate limit")
+        || lowered.contains("rate_limit")
+    {
+        return ProviderError::UsageLimit {
+            message: text.to_owned(),
+            reset_at: None,
+        };
+    }
+    if lowered.contains("not logged in")
+        || lowered.contains("not signed in")
+        || lowered.contains("unauthorized")
+        || lowered.contains("log in")
+        || lowered.contains("sign in")
+        || lowered.contains("authentication")
+    {
+        return ProviderError::Auth {
+            message: "Codex is not signed in. Run codex login, then try again.".to_owned(),
+        };
+    }
+    ProviderError::Reported {
+        code: ErrorCode::ProviderProtocol,
+        message: if text.is_empty() {
+            "Codex ended the turn with an error.".to_owned()
+        } else {
+            text.to_owned()
+        },
+    }
+}
+
+fn transport(error: &CodexError) -> ProviderError {
+    match error {
+        CodexError::Rejected(message) => failure(message),
+        other => ProviderError::Transport {
+            message: other.to_string(),
+        },
+    }
+}
+
+pub(crate) fn thread_config(mcp_servers: &[String]) -> Value {
+    let mut features = Map::new();
+    for feature in DISABLED_FEATURES {
+        features.insert((*feature).to_owned(), Value::Bool(false));
+    }
+    let mut servers = Map::new();
+    for name in mcp_servers {
+        servers.insert(name.clone(), json!({ "enabled": false }));
+    }
+    json!({
+        "web_search": "disabled",
+        "tools": {
+            "experimental_request_user_input": { "enabled": false },
+            "update_plan": { "enabled": false }
+        },
+        "features": features,
+        "mcp_servers": servers
+    })
+}
+
+async fn configured_mcp_servers(server: &AppServer) -> Vec<String> {
+    server
+        .request(
+            "config/read",
+            json!({ "includeLayers": false }),
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .ok()
+        .and_then(|response| {
+            response
+                .get("config")
+                .and_then(|config| config.get("mcp_servers"))
+                .and_then(Value::as_object)
+                .map(|servers| servers.keys().cloned().collect())
+        })
+        .unwrap_or_default()
+}
+
+struct State {
+    events: mpsc::Receiver<Incoming>,
+    server: Arc<AppServer>,
+    thread_id: String,
+    turn_id: String,
+    items: Vec<String>,
+    started: Vec<u32>,
+    usage: Usage,
+    pending: VecDeque<Result<ProviderEvent, ProviderError>>,
+    finished: bool,
+    cancel: CancellationToken,
+}
+
+impl State {
+    fn index_of(&mut self, item_id: &str) -> u32 {
+        let position = self
+            .items
+            .iter()
+            .position(|known| known == item_id)
+            .unwrap_or_else(|| {
+                self.items.push(item_id.to_owned());
+                self.items.len() - 1
+            });
+        u32::try_from(position).unwrap_or(u32::MAX)
+    }
+
+    fn open(&mut self, index: u32, kind: BlockKind) {
+        if !self.started.contains(&index) {
+            self.started.push(index);
+            self.pending
+                .push_back(Ok(ProviderEvent::BlockStart { index, kind }));
+        }
+    }
+
+    fn finish(&mut self, turn: &Value) {
+        self.finished = true;
+        match turn.get("status").and_then(Value::as_str) {
+            Some("completed") => {
+                let usage = self.usage;
+                self.pending
+                    .push_back(Ok(ProviderEvent::UsageUpdate { usage }));
+                self.pending.push_back(Ok(ProviderEvent::MessageStop {
+                    stop_reason: StopReason::EndTurn,
+                    raw_stop: None,
+                    usage,
+                }));
+            }
+            Some("interrupted") => self.pending.push_back(Err(ProviderError::Cancelled)),
+            _ => {
+                let message = turn
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let detail = turn
+                    .get("error")
+                    .and_then(|error| error.get("codexErrorInfo"))
+                    .map_or_else(String::new, Value::to_string);
+                self.pending
+                    .push_back(Err(failure(format!("{message} {detail}").trim())));
+            }
+        }
+    }
+
+    fn notification(&mut self, method: &str, params: &Value) {
+        match method {
+            "item/agentMessage/delta" => {
+                let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
+                let index = self.index_of(item);
+                self.open(index, BlockKind::Text);
+                let text = params
+                    .get("delta")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                self.pending
+                    .push_back(Ok(ProviderEvent::TextDelta { index, text }));
+            }
+            "item/reasoning/summaryTextDelta" => {
+                let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
+                let index = self.index_of(item);
+                self.open(index, BlockKind::Reasoning);
+                let text = params
+                    .get("delta")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                self.pending
+                    .push_back(Ok(ProviderEvent::ReasoningSummaryDelta { index, text }));
+            }
+            "item/completed" => {
+                let item = params.get("item").unwrap_or(&Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("agentMessage") {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                    let text = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let index = self.index_of(id);
+                    self.open(index, BlockKind::Text);
+                    self.pending.push_back(Ok(ProviderEvent::BlockDone {
+                        index,
+                        block: ContentBlock::Text(TextBlock { text }),
+                    }));
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                if let Some(last) = params.get("tokenUsage").and_then(|usage| usage.get("last")) {
+                    self.usage = usage_of(last);
+                }
+            }
+            "turn/completed" => {
+                if let Some(turn) = params.get("turn") {
+                    self.finish(turn);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
+        loop {
+            if let Some(item) = self.pending.pop_front() {
+                return Some(item);
+            }
+            if self.finished {
+                return None;
+            }
+            let event = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => {
+                    self.finished = true;
+                    let _ = self
+                        .server
+                        .request(
+                            "turn/interrupt",
+                            json!({ "threadId": self.thread_id, "turnId": self.turn_id }),
+                            Duration::from_secs(5),
+                        )
+                        .await;
+                    return Some(Err(ProviderError::Cancelled));
+                }
+                event = self.events.recv() => event,
+            };
+            match event {
+                None | Some(Incoming::Closed) => {
+                    self.finished = true;
+                    return Some(Err(ProviderError::TruncatedStream));
+                }
+                Some(Incoming::Request { id, .. }) => {
+                    let _ = self.server.refuse(&id, REFUSAL).await;
+                }
+                Some(Incoming::Notification { method, params }) => {
+                    self.notification(&method, &params);
+                }
+            }
+        }
+    }
+}
+
+async fn open_turn(
+    program: &Path,
+    request: &ProviderRequest,
+    prompt: &str,
+) -> Result<State, ProviderError> {
+    let (server, events) = AppServer::connect(program)
+        .await
+        .map_err(|error| transport(&error))?;
+    let mcp_servers = configured_mcp_servers(&server).await;
+    let thread = server
+        .request(
+            "thread/start",
+            json!({
+                "ephemeral": true,
+                "baseInstructions": plain_system(&request.system),
+                "environments": [],
+                "approvalPolicy": "untrusted",
+                "sandbox": "read-only",
+                "model": request.model,
+                "cwd": std::env::temp_dir().to_string_lossy(),
+                "config": thread_config(&mcp_servers)
+            }),
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|error| transport(&error))?;
+    let thread_id = thread
+        .get("thread")
+        .and_then(|thread| thread.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProviderError::Transport {
+            message: "Codex did not return a thread.".to_owned(),
+        })?
+        .to_owned();
+    let mut params = json!({
+        "threadId": thread_id,
+        "input": [{ "type": "text", "text": prompt, "text_elements": [] }]
+    });
+    if let Some(effort) = cli_effort(request.reasoning.effort) {
+        params["effort"] = Value::String(effort);
+    }
+    let turn = server
+        .request("turn/start", params, REQUEST_TIMEOUT)
+        .await
+        .map_err(|error| transport(&error))?;
+    let turn_id = turn
+        .get("turn")
+        .and_then(|turn| turn.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut state = State {
+        events,
+        server,
+        thread_id: thread_id.clone(),
+        turn_id,
+        items: Vec::new(),
+        started: Vec::new(),
+        usage: Usage::default(),
+        pending: VecDeque::new(),
+        finished: false,
+        cancel: CancellationToken::new(),
+    };
+    state.pending.push_back(Ok(ProviderEvent::MessageStart {
+        id: thread_id,
+        model: request.model.clone(),
+        usage: Usage::default(),
+    }));
+    Ok(state)
+}
+
+impl Provider for CodexCliProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::OpenAi
+    }
+
+    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+        ProviderCapabilities {
+            context_window: Some(CONTEXT_WINDOW),
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            efforts: CLI_EFFORTS.to_vec(),
+            reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
+            tools: false,
+            parallel_tool_calls: false,
+            vision_input: false,
+            cache: CacheCapabilities {
+                mode: CacheMode::AutomaticPrefixWithKey,
+                max_breakpoints: 0,
+                min_prefix_tokens: 0,
+                ttls: Vec::new(),
+                lookback_blocks: 0,
+            },
+            streaming_tool_args: false,
+        }
+    }
+
+    fn stream(
+        &self,
+        request: ProviderRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
+        Box::pin(async move {
+            let prompt = plain_transcript(&request.messages);
+            if prompt.is_empty() {
+                return Err(ProviderError::InvalidRequest {
+                    reason: "there is no message to send".to_owned(),
+                });
+            }
+            let mut state = open_turn(&self.program, &request, &prompt).await?;
+            state.cancel = cancel;
+            let events = stream::unfold(state, |mut state| async move {
+                state.next().await.map(|item| (item, state))
+            });
+            Ok(events.boxed())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bh_provider::ProviderError;
+    use bh_types::{ContentBlock, Effort, Message, Role, TextBlock};
+    use serde_json::json;
+
+    use super::{cli_effort, failure, thread_config, usage_of};
+
+    fn message(role: Role, text: &str) -> Message {
+        Message {
+            role,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: text.to_owned(),
+            })],
+            origin: None,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Codex installed and signed in"]
+    async fn the_installed_command_streams_a_reply_through_the_provider() {
+        use bh_provider::{
+            CachePlan, Provider, ProviderEvent, ProviderRequest, ReasoningConfig, ReasoningDisplay,
+        };
+        use bh_types::{Stability, SystemPrompt, SystemSegment};
+        use futures_util::StreamExt;
+        use tokio_util::sync::CancellationToken;
+
+        let program = crate::locate().expect("codex is installed");
+        let model = crate::models(&program)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("a model is listed")
+            .id;
+        let provider = super::CodexCliProvider::new(program);
+        let request = ProviderRequest {
+            model,
+            system: SystemPrompt {
+                segments: vec![SystemSegment {
+                    text: "Always answer with exactly the word PINEAPPLE.".to_owned(),
+                    stability: Stability::Static,
+                }],
+            },
+            messages: vec![message(Role::User, "hi")],
+            tools: Vec::new(),
+            max_output_tokens: 1000,
+            reasoning: ReasoningConfig {
+                effort: Effort::Low,
+                display: ReasoningDisplay::Omitted,
+            },
+            cache: CachePlan::default(),
+        };
+        let mut events = provider
+            .stream(request, CancellationToken::new())
+            .await
+            .unwrap();
+        let mut text = String::new();
+        let mut stopped = false;
+        while let Some(event) = events.next().await {
+            match event.unwrap() {
+                ProviderEvent::TextDelta { text: part, .. } => text.push_str(&part),
+                ProviderEvent::MessageStop { .. } => stopped = true,
+                _ => {}
+            }
+        }
+        assert!(stopped);
+        assert_eq!(text.trim(), "PINEAPPLE");
+    }
+
+    #[test]
+    fn cached_tokens_are_not_counted_twice_in_the_input() {
+        let usage = usage_of(&json!({
+            "inputTokens": 100,
+            "cachedInputTokens": 60,
+            "cacheWriteInputTokens": 10,
+            "outputTokens": 25,
+            "reasoningOutputTokens": 5
+        }));
+        assert_eq!(usage.input_tokens, 30);
+        assert_eq!(usage.cache_read_tokens, 60);
+        assert_eq!(usage.cache_write_5m_tokens, 10);
+        assert_eq!(usage.output_tokens, 25);
+        assert_eq!(usage.reasoning_tokens, 5);
+        assert_eq!(usage.total_input(), 100);
+    }
+
+    #[test]
+    fn only_the_levels_the_command_knows_are_passed() {
+        assert_eq!(cli_effort(Effort::Max).as_deref(), Some("max"));
+        assert_eq!(cli_effort(Effort::None), None);
+        assert_eq!(cli_effort(Effort::Minimal), None);
+    }
+
+    #[test]
+    fn a_failed_turn_maps_to_the_right_error() {
+        assert!(matches!(
+            failure("You have hit your usage limit"),
+            ProviderError::UsageLimit { .. }
+        ));
+        assert!(matches!(
+            failure("Please log in again"),
+            ProviderError::Auth { .. }
+        ));
+        assert!(matches!(failure(""), ProviderError::Reported { .. }));
+    }
+
+    #[test]
+    fn the_thread_turns_off_every_tool_and_every_configured_mcp_server() {
+        let config = thread_config(&["rea".to_owned()]);
+        assert_eq!(config["web_search"], "disabled");
+        assert_eq!(config["features"]["unified_exec"], false);
+        assert_eq!(config["features"]["apps"], false);
+        assert_eq!(config["mcp_servers"]["rea"]["enabled"], false);
+    }
+}

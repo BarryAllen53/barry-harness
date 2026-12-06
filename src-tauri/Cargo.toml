@@ -28,6 +28,7 @@ base64.workspace = true
 bh-anthropic.workspace = true
 bh-antigravity.workspace = true
 bh-claude-cli.workspace = true
+bh-codex-cli.workspace = true
 bh-auth.workspace = true
 bh-compat.workspace = true
 bh-config.workspace = true
