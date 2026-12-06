@@ -7,6 +7,8 @@ The main changes in each version are listed below. For the latest download, visi
 ### Fixed
 
 - Changing a setting no longer fails with "Barry Harness could not reach its backend". The log, slash command, rewind, fork and export commands were missing from the window's permissions, so every call to them was refused. A test now checks that every command has a permission.
+- A reply no longer stops dead after a background task such as a build. Barry now tells the model to carry on with its work when a task finishes instead of only reporting the result, and automatic continuation allows 25 background wake-ups instead of 4. If the limit is reached, a visible notice appears in the chat.
+- With the Claude provider, the context details now show the real model (for example `claude-sonnet-5-5` instead of `sonnet`) and the real context window, which was wrongly fixed at 200,000 tokens. They also show how much of your 5-hour and weekly Claude limits is used and when each one resets. These two rows appear only for Claude.
 - Claude can now read screenshots and other images. They are passed to Claude Code instead of being dropped.
 
 ### Added

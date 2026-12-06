@@ -185,10 +185,7 @@ pub async fn drive(
 ) -> TurnRun {
     let started = std::time::Instant::now();
     let mut collector = BlockCollector::default();
-    let context_window = provider
-        .capabilities(&request.model)
-        .context_window
-        .and_then(|value| u32::try_from(value).ok());
+    let model = request.model.clone();
     let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
         Ok(events) => {
             tracing::info!(
@@ -224,6 +221,10 @@ pub async fn drive(
             }
         }
     };
+    let context_window = provider
+        .capabilities(&model)
+        .context_window
+        .and_then(|value| u32::try_from(value).ok());
     let usage = collector.usage;
     let malformed = std::mem::take(&mut collector.malformed);
     let raw_stop = collector.raw_stop.take();

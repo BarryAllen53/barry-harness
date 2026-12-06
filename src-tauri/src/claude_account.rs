@@ -92,6 +92,38 @@ pub async fn claude_status() -> Result<ClaudeStatus, ErrorEnvelope> {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeWindow {
+    pub percent: u8,
+    pub resets_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLiveInfo {
+    pub model: Option<String>,
+    pub five_hour: Option<ClaudeWindow>,
+    pub seven_day: Option<ClaudeWindow>,
+}
+
+fn window(source: Option<bh_claude_cli::LimitWindow>) -> Option<ClaudeWindow> {
+    source.map(|window| ClaudeWindow {
+        percent: (window.utilization * 100.0).round().clamp(0.0, 100.0) as u8,
+        resets_at: window.resets_at,
+    })
+}
+
+#[tauri::command]
+pub fn claude_live() -> ClaudeLiveInfo {
+    let live = bh_claude_cli::live();
+    ClaudeLiveInfo {
+        model: live.model,
+        five_hour: window(live.five_hour),
+        seven_day: window(live.seven_day),
+    }
+}
+
 #[tauri::command]
 pub async fn claude_sign_in() -> Result<ClaudeSignIn, ErrorEnvelope> {
     let program = locate().ok_or_else(not_installed)?;

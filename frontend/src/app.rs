@@ -53,7 +53,7 @@ fn slash_action(text: &str) -> Option<&'static str> {
     }
 }
 
-const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and continue in one short turn: say what landed, then stop unless more work is now needed. Do not wait or poll for the task again.";
+const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and carry on with the work you were doing before you started it. If that work is now complete, say what landed in a short summary. Do not wait or poll for the task again.";
 
 fn finished_note(task: &ipc::FinishedTask) -> String {
     let what = task
@@ -81,7 +81,7 @@ fn focus_message_box() {
     }
 }
 
-const MAX_WAKES: u32 = 4;
+const MAX_WAKES: u32 = 25;
 
 #[derive(Clone, Copy)]
 struct Chat {
@@ -232,10 +232,16 @@ impl Chat {
         if wakes >= MAX_WAKES {
             if wakes == MAX_WAKES {
                 self.wakes.set_value(wakes + 1);
-                self.announcements.say(
-                    "Automatic continuation stopped after four turns. Write a message to let the session continue.",
-                    Urgency::Lifecycle,
+                let text = format!(
+                    "Automatic continuation stopped after {MAX_WAKES} background wake-ups. Write a message to let the session continue."
                 );
+                self.announcements.say(text.clone(), Urgency::Lifecycle);
+                let notice = Entry::Notice {
+                    id: self.allocate_id(),
+                    stamp: Stamp::now(),
+                    text,
+                };
+                self.entries.update(|entries| entries.push(notice));
             }
             return false;
         }

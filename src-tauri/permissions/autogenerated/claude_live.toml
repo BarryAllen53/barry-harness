@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claude-live"
+description = "Enables the claude_live command without any pre-configured scope."
+commands.allow = ["claude_live"]
+
+[[permission]]
+identifier = "deny-claude-live"
+description = "Denies the claude_live command without any pre-configured scope."
+commands.deny = ["claude_live"]

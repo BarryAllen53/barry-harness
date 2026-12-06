@@ -17,9 +17,39 @@ use futures_util::{StreamExt, future::BoxFuture, stream};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{CliEvent, CliEventKind, CliUsage, PermissionAnswer, Session, SessionConfig};
+use crate::{
+    CliEvent, CliEventKind, CliUsage, PermissionAnswer, Session, SessionConfig, event::LimitWindow,
+};
 
 static FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// What Claude Code last told us about the model in use and the plan limits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClaudeLive {
+    pub model: Option<String>,
+    pub requested: Option<String>,
+    pub context_window: Option<u64>,
+    pub five_hour: Option<LimitWindow>,
+    pub seven_day: Option<LimitWindow>,
+}
+
+static LIVE: std::sync::Mutex<ClaudeLive> = std::sync::Mutex::new(ClaudeLive {
+    model: None,
+    requested: None,
+    context_window: None,
+    five_hour: None,
+    seven_day: None,
+});
+
+pub fn live() -> ClaudeLive {
+    LIVE.lock().map(|live| live.clone()).unwrap_or_default()
+}
+
+fn update_live(change: impl FnOnce(&mut ClaudeLive)) {
+    if let Ok(mut live) = LIVE.lock() {
+        change(&mut live);
+    }
+}
 
 const CONTEXT_WINDOW: u64 = 200_000;
 const MAX_OUTPUT_TOKENS: u32 = 64_000;
@@ -136,6 +166,7 @@ struct State {
     events: mpsc::Receiver<CliEvent>,
     session: Arc<Session>,
     _system_file: TempFile,
+    requested: String,
     pending: VecDeque<Result<ProviderEvent, ProviderError>>,
     started: Vec<u32>,
     finished: bool,
@@ -154,6 +185,7 @@ impl State {
     fn translate(&mut self, event: CliEventKind) {
         match event {
             CliEventKind::Started { session_id, model } => {
+                update_live(|live| live.model = Some(model.clone()));
                 self.pending.push_back(Ok(ProviderEvent::MessageStart {
                     id: session_id,
                     model,
@@ -182,9 +214,20 @@ impl State {
                 text,
                 stop_reason,
                 usage,
+                model,
+                context_window,
                 ..
             } => {
                 self.finished = true;
+                update_live(|live| {
+                    if model.is_some() {
+                        live.model = model;
+                    }
+                    if context_window.is_some() {
+                        live.context_window = context_window;
+                        live.requested = Some(self.requested.clone());
+                    }
+                });
                 if ok {
                     let usage = usage_of(usage);
                     self.pending
@@ -198,6 +241,17 @@ impl State {
                     self.pending.push_back(Err(failure(&text)));
                 }
             }
+            CliEventKind::RateLimit {
+                five_hour,
+                seven_day,
+            } => update_live(|live| {
+                if five_hour.is_some() {
+                    live.five_hour = five_hour;
+                }
+                if seven_day.is_some() {
+                    live.seven_day = seven_day;
+                }
+            }),
             CliEventKind::Closed => {
                 self.finished = true;
                 self.pending.push_back(Err(ProviderError::TruncatedStream));
@@ -254,9 +308,14 @@ impl Provider for ClaudeCliProvider {
         ProviderKind::Anthropic
     }
 
-    fn capabilities(&self, _model: &str) -> ProviderCapabilities {
+    fn capabilities(&self, model: &str) -> ProviderCapabilities {
+        let seen = live();
+        let window = seen
+            .context_window
+            .filter(|_| seen.requested.as_deref() == Some(model))
+            .unwrap_or(CONTEXT_WINDOW);
         ProviderCapabilities {
-            context_window: Some(CONTEXT_WINDOW),
+            context_window: Some(window),
             max_output_tokens: MAX_OUTPUT_TOKENS,
             efforts: CLI_EFFORTS.to_vec(),
             reasoning_display: vec![ReasoningDisplay::Omitted],
@@ -324,6 +383,7 @@ impl Provider for ClaudeCliProvider {
                 events,
                 session,
                 _system_file: system_file,
+                requested: request.model.clone(),
                 pending: VecDeque::new(),
                 started: Vec::new(),
                 finished: false,

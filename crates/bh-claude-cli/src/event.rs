@@ -58,8 +58,54 @@ pub enum CliEventKind {
         stop_reason: Option<String>,
         usage: CliUsage,
         cost_usd: f64,
+        model: Option<String>,
+        context_window: Option<u64>,
+    },
+    RateLimit {
+        five_hour: Option<LimitWindow>,
+        seven_day: Option<LimitWindow>,
     },
     Closed,
+}
+
+/// How much of a Claude plan window is used (0.0 to 1.0) and when it resets (Unix seconds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitWindow {
+    pub utilization: f64,
+    pub resets_at: i64,
+}
+
+fn limit_window(value: Option<&Value>) -> Option<LimitWindow> {
+    let value = value?;
+    Some(LimitWindow {
+        utilization: value.get("utilization").and_then(Value::as_f64)?,
+        resets_at: value.get("resetsAt").and_then(Value::as_i64)?,
+    })
+}
+
+fn rate_limit(object: &Value) -> Vec<CliEvent> {
+    let Some(info) = object.get("rate_limit_info") else {
+        return Vec::new();
+    };
+    let windows = info.get("unifiedWindows");
+    let named = |name: &str| {
+        limit_window(windows.and_then(|windows| windows.get(name))).or_else(|| {
+            (info.get("rateLimitType").and_then(Value::as_str) == Some(name))
+                .then(|| limit_window(Some(info)))
+                .flatten()
+        })
+    };
+    let (five_hour, seven_day) = (named("five_hour"), named("seven_day"));
+    if five_hour.is_none() && seven_day.is_none() {
+        return Vec::new();
+    }
+    vec![CliEvent {
+        parent: None,
+        kind: CliEventKind::RateLimit {
+            five_hour,
+            seven_day,
+        },
+    }]
 }
 
 fn text_of(value: &Value) -> String {
@@ -206,6 +252,10 @@ fn permission(request_id: &str, request: &Value) -> Vec<CliEvent> {
 
 fn finished(object: &Value) -> Vec<CliEvent> {
     let usage = object.get("usage").unwrap_or(&Value::Null);
+    let used = object
+        .get("modelUsage")
+        .and_then(Value::as_object)
+        .and_then(|models| models.iter().next());
     let ok = object.get("subtype").and_then(Value::as_str) == Some("success")
         && !object
             .get("is_error")
@@ -234,6 +284,10 @@ fn finished(object: &Value) -> Vec<CliEvent> {
                 .get("total_cost_usd")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0),
+            model: used.map(|(name, _)| name.clone()),
+            context_window: used
+                .and_then(|(_, usage)| usage.get("contextWindow"))
+                .and_then(Value::as_u64),
         },
     }]
 }
@@ -277,6 +331,7 @@ pub fn parse_line(line: &str) -> Vec<CliEvent> {
             object.get("request").unwrap_or(&Value::Null),
         ),
         Some("result") => finished(&object),
+        Some("rate_limit_event") => rate_limit(&object),
         _ => Vec::new(),
     }
 }
@@ -390,9 +445,17 @@ mod tests {
                     cache_read_tokens: 5,
                     cache_write_tokens: 6
                 },
-                cost_usd: 0.5
+                cost_usd: 0.5,
+                model: None,
+                context_window: None
             }
         );
+        let modelled = json!({"type":"result","subtype":"success","modelUsage":{"claude-sonnet-5-5":{"contextWindow":1_000_000}}});
+        assert!(matches!(
+            one(&modelled.to_string()),
+            CliEventKind::Finished { model: Some(model), context_window: Some(1_000_000), .. }
+                if model == "claude-sonnet-5-5"
+        ));
         let failed = json!({"type":"result","subtype":"error_during_execution","is_error":true});
         assert!(matches!(
             one(&failed.to_string()),
@@ -413,5 +476,19 @@ mod tests {
         );
         assert_eq!(parse_line("not json"), Vec::new());
         assert_eq!(parse_line(r#"{"type":"rate_limit_event"}"#), Vec::new());
+    }
+
+    #[test]
+    fn a_rate_limit_event_reports_both_plan_windows() {
+        let line = json!({"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.91,"resetsAt":100,"unifiedWindows":{"five_hour":{"utilization":0.91,"resetsAt":100},"seven_day":{"utilization":0.2,"resetsAt":900}}}});
+        let CliEventKind::RateLimit {
+            five_hour,
+            seven_day,
+        } = one(&line.to_string())
+        else {
+            panic!("not a rate limit event");
+        };
+        assert_eq!(five_hour.unwrap().resets_at, 100);
+        assert!((seven_day.unwrap().utilization - 0.2).abs() < 1e-9);
     }
 }

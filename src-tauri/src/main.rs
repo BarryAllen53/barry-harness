@@ -180,6 +180,7 @@ fn main() -> ExitCode {
             account::sign_in,
             account::sign_out,
             claude_account::claude_status,
+            claude_account::claude_live,
             claude_account::claude_sign_in,
             claude_account::claude_sign_in_wait,
             claude_account::claude_sign_in_code,

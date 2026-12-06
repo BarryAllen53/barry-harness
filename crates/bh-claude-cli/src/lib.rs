@@ -19,8 +19,8 @@ use tokio::{
     time::timeout,
 };
 
-pub use event::{CliEvent, CliEventKind, CliUsage, parse_line};
-pub use provider::ClaudeCliProvider;
+pub use event::{CliEvent, CliEventKind, CliUsage, LimitWindow, parse_line};
+pub use provider::{ClaudeCliProvider, ClaudeLive, live};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use crate::{
-    ipc::{SessionSummary, Settings},
+    ipc::{self, SessionSummary, Settings},
     logic::usage::{ContextMeter, Throughput, measure},
 };
 
@@ -17,6 +17,20 @@ pub fn StatusBar(
     on_compact: Callback<()>,
 ) -> impl IntoView {
     let details = RwSignal::new(true);
+    let live = RwSignal::new(None::<ipc::ClaudeLive>);
+    Effect::new(move |_| {
+        usage.track();
+        if settings
+            .get()
+            .is_some_and(|settings| settings.provider == "claude_code")
+        {
+            leptos::task::spawn_local(async move {
+                if let Ok(info) = ipc::claude_live().await {
+                    live.set(Some(info));
+                }
+            });
+        }
+    });
     let meter = Memo::new(move |_| measure(usage.get()));
     let pressure = move |name: &str| {
         meter
@@ -97,7 +111,7 @@ pub fn StatusBar(
                 >
                     {move || if compacting.get() { "Compacting…" } else { "Compact context" }}
                 </button>
-                <Show when=move || details.get()>{context_facts(usage, settings, summary)}</Show>
+                <Show when=move || details.get()>{context_facts(usage, settings, summary, live)}</Show>
             </div>
         </div>
     }
@@ -108,7 +122,13 @@ fn context_facts(
     usage: RwSignal<Option<RequestUsage>>,
     settings: RwSignal<Option<Settings>>,
     summary: Signal<Option<SessionSummary>>,
+    live: RwSignal<Option<ipc::ClaudeLive>>,
 ) -> impl IntoView {
+    let claude = move || {
+        settings
+            .get()
+            .is_some_and(|settings| settings.provider == "claude_code")
+    };
     let tokens = move || usage.get().and_then(|request| request.usage);
     let window = move || {
         usage
@@ -141,9 +161,13 @@ fn context_facts(
                 <dt>"Provider"</dt>
                 <dd>
                     {move || {
-                        settings
-                            .get()
-                            .map_or_else(|| "—".to_owned(), |settings| settings.provider.clone())
+                        if claude() {
+                            "Claude".to_owned()
+                        } else {
+                            settings
+                                .get()
+                                .map_or_else(|| "—".to_owned(), |settings| settings.provider.clone())
+                        }
                     }}
                 </dd>
             </div>
@@ -151,12 +175,42 @@ fn context_facts(
                 <dt>"Model"</dt>
                 <dd>
                     {move || {
-                        settings
-                            .get()
-                            .map_or_else(|| "—".to_owned(), |settings| settings.model.clone())
+                        let reported = live.get().and_then(|live| live.model).filter(|_| claude());
+                        reported
+                            .or_else(|| settings.get().map(|settings| settings.model.clone()))
+                            .unwrap_or_else(|| "—".to_owned())
                     }}
                 </dd>
             </div>
+            {move || {
+                claude()
+                    .then(|| {
+                        view! {
+                            <div>
+                                <dt>"5-hour limit"</dt>
+                                <dd>
+                                    {move || {
+                                        window_label(
+                                            live.get().and_then(|live| live.five_hour).as_ref(),
+                                            false,
+                                        )
+                                    }}
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>"Weekly limit"</dt>
+                                <dd>
+                                    {move || {
+                                        window_label(
+                                            live.get().and_then(|live| live.seven_day).as_ref(),
+                                            true,
+                                        )
+                                    }}
+                                </dd>
+                            </div>
+                        }
+                    })
+            }}
             <div>
                 <dt>"Context limit"</dt>
                 <dd>{move || window().map_or_else(|| "Unknown".to_owned(), number)}</dd>
@@ -304,6 +358,39 @@ fn timestamp(seconds: i64) -> String {
         date.to_date_string().as_string().unwrap_or_default(),
         date.to_time_string().as_string().unwrap_or_default()
     )
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn window_label(window: Option<&ipc::ClaudeWindow>, with_day: bool) -> String {
+    let Some(window) = window else {
+        return "Not reported yet".to_owned();
+    };
+    let left = window.resets_at - (js_sys::Date::now() / 1000.0) as i64;
+    let reset = if left <= 0 {
+        "resetting now".to_owned()
+    } else {
+        let (days, hours, minutes) = (left / 86_400, left % 86_400 / 3_600, left % 3_600 / 60);
+        let remaining = match (days, hours) {
+            (0, 0) => format!("{minutes}m"),
+            (0, _) => format!("{hours}h {minutes}m"),
+            _ => format!("{days}d {hours}h"),
+        };
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
+            window.resets_at as f64 * 1000.0,
+        ));
+        let day = if with_day {
+            let text = date.to_date_string().as_string().unwrap_or_default();
+            format!("{} ", text.chars().take(10).collect::<String>())
+        } else {
+            String::new()
+        };
+        format!(
+            "resets in {remaining} ({day}{:02}:{:02})",
+            date.get_hours(),
+            date.get_minutes()
+        )
+    };
+    format!("{}% used · {reset}", window.percent)
 }
 
 fn detail(meter: &ContextMeter) -> String {

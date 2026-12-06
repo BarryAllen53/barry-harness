@@ -1075,6 +1075,21 @@ pub struct ClaudeStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeWindow {
+    pub percent: u8,
+    pub resets_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLive {
+    pub model: Option<String>,
+    pub five_hour: Option<ClaudeWindow>,
+    pub seven_day: Option<ClaudeWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ClaudeSignIn {
     pub url: String,
 }
@@ -1277,6 +1292,10 @@ pub async fn credential_delete(provider: &str) -> Result<SignInStatus, ErrorEnve
 
 pub async fn sign_in(provider: &str) -> Result<SignInOutcome, ErrorEnvelope> {
     invoke_value("sign_in", &serde_json::json!({ "provider": provider })).await
+}
+
+pub async fn claude_live() -> Result<ClaudeLive, ErrorEnvelope> {
+    invoke_value("claude_live", &()).await
 }
 
 pub async fn claude_status() -> Result<ClaudeStatus, ErrorEnvelope> {
