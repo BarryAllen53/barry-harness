@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-turn-running"
+description = "Enables the turn_running command without any pre-configured scope."
+commands.allow = ["turn_running"]
+
+[[permission]]
+identifier = "deny-turn-running"
+description = "Denies the turn_running command without any pre-configured scope."
+commands.deny = ["turn_running"]

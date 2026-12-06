@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rewind-list"
+description = "Enables the rewind_list command without any pre-configured scope."
+commands.allow = ["rewind_list"]
+
+[[permission]]
+identifier = "deny-rewind-list"
+description = "Denies the rewind_list command without any pre-configured scope."
+commands.deny = ["rewind_list"]

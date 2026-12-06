@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rewind-apply"
+description = "Enables the rewind_apply command without any pre-configured scope."
+commands.allow = ["rewind_apply"]
+
+[[permission]]
+identifier = "deny-rewind-apply"
+description = "Denies the rewind_apply command without any pre-configured scope."
+commands.deny = ["rewind_apply"]

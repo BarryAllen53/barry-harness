@@ -379,6 +379,14 @@ impl Session {
         .await
     }
 
+    pub async fn send_user_blocks(&self, content: Vec<Value>) -> Result<(), CliError> {
+        self.write(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": content }
+        }))
+        .await
+    }
+
     pub async fn answer(&self, request_id: &str, answer: PermissionAnswer) -> Result<(), CliError> {
         let response = match answer {
             PermissionAnswer::Allow { input } => {

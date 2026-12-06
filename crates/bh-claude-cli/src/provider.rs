@@ -65,6 +65,24 @@ impl Drop for TempFile {
     }
 }
 
+fn image_blocks(messages: &[bh_types::Message]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            ContentBlock::Image(image) => Some(serde_json::json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type,
+                    "data": image.data,
+                }
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
 fn cli_effort(effort: Effort) -> Option<String> {
     CLI_EFFORTS
         .contains(&effort)
@@ -244,7 +262,7 @@ impl Provider for ClaudeCliProvider {
             reasoning_display: vec![ReasoningDisplay::Omitted],
             tools: false,
             parallel_tool_calls: false,
-            vision_input: false,
+            vision_input: true,
             cache: CacheCapabilities {
                 mode: CacheMode::ExplicitBreakpoints,
                 max_breakpoints: 0,
@@ -291,12 +309,17 @@ impl Provider for ClaudeCliProvider {
                 Session::start(&config).map_err(|error| ProviderError::Transport {
                     message: error.to_string(),
                 })?;
-            session
-                .send_user(&prompt)
-                .await
-                .map_err(|error| ProviderError::Transport {
-                    message: error.to_string(),
-                })?;
+            let images = image_blocks(&request.messages);
+            let sent = if images.is_empty() {
+                session.send_user(&prompt).await
+            } else {
+                let mut content = vec![serde_json::json!({ "type": "text", "text": prompt })];
+                content.extend(images);
+                session.send_user_blocks(content).await
+            };
+            sent.map_err(|error| ProviderError::Transport {
+                message: error.to_string(),
+            })?;
             let state = State {
                 events,
                 session,

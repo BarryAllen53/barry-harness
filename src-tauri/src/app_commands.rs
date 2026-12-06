@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 68] = [
+pub const APP_COMMANDS: [&str; 79] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -67,6 +67,17 @@ pub const APP_COMMANDS: [&str; 68] = [
     "update_status",
     "update_check",
     "update_install",
+    "slash_list",
+    "log_frontend",
+    "log_open_folder",
+    "logs_recent",
+    "logs_info",
+    "logs_clear",
+    "rewind_list",
+    "rewind_apply",
+    "session_fork",
+    "session_export",
+    "turn_running",
 ];
 
 #[cfg(test)]
@@ -89,6 +100,22 @@ mod tests {
                 block.contains(command),
                 "{command} is not in generate_handler! in main.rs"
             );
+        }
+    }
+
+    #[test]
+    fn every_registered_handler_is_listed_in_app_commands() {
+        let source = include_str!("main.rs");
+        let start = source.find("generate_handler![").unwrap();
+        let end = source[start..].find("])").map(|offset| start + offset).unwrap();
+        for entry in source[start + "generate_handler![".len()..end].split(',') {
+            let name = entry.trim().rsplit("::").next().unwrap_or_default();
+            if !name.is_empty() {
+                assert!(
+                    APP_COMMANDS.contains(&name),
+                    "{name} is in generate_handler! but not in APP_COMMANDS, so the window cannot call it"
+                );
+            }
         }
     }
 

@@ -4,6 +4,11 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Fixed
+
+- Changing a setting no longer fails with "Barry Harness could not reach its backend". The log, slash command, rewind, fork and export commands were missing from the window's permissions, so every call to them was refused. A test now checks that every command has a permission.
+- Claude can now read screenshots and other images. They are passed to Claude Code instead of being dropped.
+
 ### Added
 
 - ChatGPT now works through Codex on your computer. Sign in with a code from Settings > Providers, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.
