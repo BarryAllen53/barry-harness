@@ -17,7 +17,13 @@ pub const MAX_PREVIEW_CHARS: u16 = 400;
 const DEFAULT_PREVIEW_CHARS: u16 = 120;
 
 const DEFAULT_PROVIDER: &str = "anthropic";
-const BUILT_IN_PROVIDERS: [&str; 4] = ["anthropic", "openai", "gemini", "antigravity"];
+const BUILT_IN_PROVIDERS: [&str; 5] = [
+    "anthropic",
+    "openai",
+    "gemini",
+    "antigravity",
+    "claude_code",
+];
 const MAX_PROVIDER_ID_LEN: usize = 40;
 const MAX_CUSTOM_PROVIDERS: usize = 64;
 const MAX_ENABLED_PROVIDERS: usize = 128;
@@ -408,7 +414,7 @@ fn sanitized_enabled_providers(ids: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
     for (index, id) in ids.into_iter().enumerate() {
-        if !is_provider_id(&id) {
+        if !is_provider_id(&id) && !BUILT_IN_PROVIDERS.contains(&id.as_str()) {
             tracing::warn!(
                 index,
                 "dropping an enabled provider entry that is not a valid id"
@@ -608,6 +614,18 @@ mod tests {
             .share_mode(share)
             .open(path)
             .unwrap()
+    }
+
+    #[test]
+    fn the_claude_code_provider_survives_sanitizing() {
+        let settings = Settings {
+            provider: "claude_code".to_owned(),
+            enabled_providers: vec!["claude_code".to_owned()],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.provider, "claude_code");
+        assert_eq!(settings.enabled_providers, vec!["claude_code".to_owned()]);
     }
 
     fn prompted(text: &str) -> Settings {

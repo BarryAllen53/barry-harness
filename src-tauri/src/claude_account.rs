@@ -22,6 +22,7 @@ pub fn move_old_selection(state: &AppState) {
         return;
     }
     CLAUDE_CODE.clone_into(&mut settings.provider);
+    crate::providers::adopt(&mut settings);
     if let Err(error) = state.replace_settings(settings) {
         tracing::warn!(?error, "the saved Claude model could not be moved");
     }
