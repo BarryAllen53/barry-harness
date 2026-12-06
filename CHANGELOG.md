@@ -15,6 +15,8 @@ The main changes in each version are listed below. For the latest download, visi
 - Hooks. `%APPDATA%\BarryHarness\hooks.json` can run your own commands before a tool runs, after it ran, when you send a message and when a response ends. A hook receives the event as JSON, and exit code 2 or a `block` answer stops the action and tells you why. Hooks from a project's `.barry\hooks.json` only run when `trustProjectHooks` is true in your own file.
 - A `.barryignore` file in the project folder, written like `.gitignore`, keeps files away from Barry. They cannot be read and they do not appear in `grep`, `glob`, `list_dir`, `tree` or `codebase_search`.
 - Fallback models in Settings. When the chosen model is rate limited, over its quota, overloaded or unreachable before it answers, Barry continues the same turn with the next model on your list.
+- A much fuller log. Every line now says where it came from, and the lines of one message turn carry the session, provider and model. Each turn ends with a summary of how it finished, how many model and tool calls it made, how long it took and how many tokens it used. Every failed tool call names the tool and what it worked on. Every failure is explained in plain words with a way to fix it, next to the provider's own error text. A crash of any part of Barry, in the app or in the window, is written with its place in the code. Errors from the window itself, such as a failed action or a script error, now reach the same file. Keys, tokens and passwords are hidden, and file contents are never written.
+- A Logs tab in Settings. Choose the detail level (only errors, errors and warnings, normal, detailed or everything), whether tool calls and window errors are recorded, how big one log file may grow and how many older files are kept. The tab also opens the log folder, deletes older log files and lists the most recent problems, newest first. Changes apply at once.
 - Barry can remember things about you across projects, not only about one project. Notes start with a tag (`[user]`, `[feedback]`, `[project]` or `[reference]`), and a new Settings switch turns the automatic saving off.
 
 ### Removed
@@ -56,6 +58,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Shell commands written for bash, such as `if [ ... ]; then ... fi`, run in bash when it is installed instead of failing in PowerShell.
 - `graphify` queries find the project graph even when the shell is in a subfolder.
 - Choosing Claude now sticks. The choice used to switch back to Anthropic every time Barry started, and an older saved Claude choice is moved to the new Claude connection, so the model name and the effort picker show up again.
+- The log no longer grows without limit. It rolls over at 5 MB by default and keeps five older files.
 - A Claude model that offers no effort levels, such as Haiku 4.5, no longer shows a made-up list of them.
 
 ## [0.6.0] - 2026-12-05

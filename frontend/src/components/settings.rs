@@ -28,7 +28,25 @@ enum Tab {
     Extensions,
     Appearance,
     Notifications,
+    Logs,
     About,
+}
+
+const LOG_LEVELS: [(&str, &str); 5] = [
+    ("errors", "Only errors"),
+    ("warnings", "Errors and warnings"),
+    ("normal", "Normal"),
+    ("detailed", "Detailed (recommended)"),
+    ("everything", "Everything (very large)"),
+];
+
+#[allow(clippy::cast_precision_loss)]
+fn log_size(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
 }
 
 const THEMES: [(&str, &str); 4] = [
@@ -150,6 +168,7 @@ pub fn SettingsView(
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
         NodeRef::<Button>::new(),
+        NodeRef::<Button>::new(),
     ];
     let order = [
         Tab::Providers,
@@ -157,9 +176,28 @@ pub fn SettingsView(
         Tab::Extensions,
         Tab::Appearance,
         Tab::Notifications,
+        Tab::Logs,
         Tab::About,
     ];
     let message = RwSignal::new(None::<String>);
+    let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
+    let log_info = RwSignal::new(None::<ipc::LogInfo>);
+    let log_note = RwSignal::new(None::<String>);
+    let refresh_logs = move || {
+        spawn_local(async move {
+            if let Ok(list) = ipc::logs_recent(40).await {
+                log_entries.set(list);
+            }
+            if let Ok(info) = ipc::logs_info().await {
+                log_info.set(Some(info));
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if tab.get() == Tab::Logs {
+            refresh_logs();
+        }
+    });
     let claude = RwSignal::new(None::<ipc::ClaudeStatus>);
     let claude_url = RwSignal::new(String::new());
     let claude_code = RwSignal::new(String::new());
@@ -448,11 +486,24 @@ pub fn SettingsView(
                     type="button"
                     class="button button-quiet"
                     role="tab"
+                    id="settings-tab-logs"
+                    aria-controls="settings-panel-logs"
+                    aria-selected=move || (tab.get() == Tab::Logs).to_string()
+                    tabindex=move || if tab.get() == Tab::Logs { "0" } else { "-1" }
+                    node_ref=tab_buttons[5]
+                    on:click=move |_| tab.set(Tab::Logs)
+                >
+                    "Logs"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    role="tab"
                     id="settings-tab-about"
                     aria-controls="settings-panel-about"
                     aria-selected=move || (tab.get() == Tab::About).to_string()
                     tabindex=move || if tab.get() == Tab::About { "0" } else { "-1" }
-                    node_ref=tab_buttons[5]
+                    node_ref=tab_buttons[6]
                     on:click=move |_| tab.set(Tab::About)
                 >
                     "About"
@@ -2103,6 +2154,178 @@ pub fn SettingsView(
                 </fieldset>
             </div>
 
+            <div role="tabpanel" id="settings-panel-logs" aria-labelledby="settings-tab-logs" hidden=move || tab.get() != Tab::Logs>
+                <fieldset class="settings-group">
+                    <legend>"What Barry writes to the log"</legend>
+                    <label class="field">
+                        <span>"Detail level"</span>
+                        <select
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.logs.level = value);
+                            }
+                        >
+                            {LOG_LEVELS
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    view! { <option value=value selected=move || draft.get().logs.level == value>{label}</option> }
+                                })
+                                .collect_view()}
+                        </select>
+                    </label>
+                    <p class="settings-note">
+                        {move || match draft.get().logs.level.as_str() {
+                            "errors" => "Only things that went wrong badly enough to stop work.",
+                            "warnings" => "Problems Barry worked around, plus errors.",
+                            "normal" => "Start-up, every message turn and how it ended, plus problems.",
+                            "everything" => "Adds very fine-grained traces from Barry and the libraries it uses. Files grow fast; use it only while reproducing a problem.",
+                            _ => "Everything in Normal, plus every tool call, what it touched and how long it took, and the decisions Barry makes inside a turn. Best for finding out why something failed.",
+                        }}
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().logs.tool_details
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.logs.tool_details = value);
+                            }
+                        />
+                        <span>"Record tool calls and what they touched"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Shows the command, file or address a tool worked on. File contents are never written, and keys, tokens and passwords are hidden. When this is off, only failed tool calls are logged, without their details."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().logs.frontend
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.logs.frontend = value);
+                            }
+                        />
+                        <span>"Record errors from the window itself"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Failed actions, crashes of the interface and script errors are sent to the log, so one file holds the whole story."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Size and number of files"</legend>
+                    <label class="field">
+                        <span>"Largest size of one log file (MB)"</span>
+                        <input
+                            type="number"
+                            min="1"
+                            max="100"
+                            prop:value=move || draft.get().logs.max_file_mb.to_string()
+                            on:input=move |event| {
+                                if let Ok(value) = event_target_value(&event).parse::<u32>() {
+                                    draft.update(|current| current.logs.max_file_mb = value.clamp(1, 100));
+                                }
+                            }
+                        />
+                    </label>
+                    <label class="field">
+                        <span>"Older log files to keep"</span>
+                        <input
+                            type="number"
+                            min="1"
+                            max="20"
+                            prop:value=move || draft.get().logs.files_kept.to_string()
+                            on:input=move |event| {
+                                if let Ok(value) = event_target_value(&event).parse::<u32>() {
+                                    draft.update(|current| current.logs.files_kept = value.clamp(1, 20));
+                                }
+                            }
+                        />
+                    </label>
+                    <p class="settings-note">
+                        {move || {
+                            let logs = draft.get().logs;
+                            format!(
+                                "When the current file reaches {} MB it becomes the newest older file, and the oldest one is deleted. The logs use at most about {} MB.",
+                                logs.max_file_mb,
+                                logs.max_file_mb * (logs.files_kept + 1)
+                            )
+                        }}
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Log files"</legend>
+                    <p class="settings-note">
+                        {move || match log_info.get() {
+                            Some(info) if info.files > 0 => format!(
+                                "{} file(s), {} in {}",
+                                info.files,
+                                log_size(info.bytes),
+                                info.directory
+                            ),
+                            Some(info) => format!("No log files yet in {}", info.directory),
+                            None => "Looking for the log files".to_owned(),
+                        }}
+                    </p>
+                    <div class="rewind-actions">
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                spawn_local(async move {
+                                    if let Err(error) = ipc::log_open_folder().await {
+                                        log_note.set(Some(error.message));
+                                    }
+                                });
+                            }
+                        >
+                            "Open the log folder"
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                spawn_local(async move {
+                                    match ipc::logs_clear().await {
+                                        Ok(count) => {
+                                            log_note.set(Some(format!("Deleted {count} older log file(s). The current log is kept.")));
+                                            refresh_logs();
+                                        }
+                                        Err(error) => log_note.set(Some(error.message)),
+                                    }
+                                });
+                            }
+                        >
+                            "Delete older log files"
+                        </button>
+                        <button type="button" class="button button-quiet" on:click=move |_| refresh_logs()>
+                            "Refresh"
+                        </button>
+                    </div>
+                    <Show when=move || log_note.get().is_some()>
+                        <p class="settings-note" role="status">{move || log_note.get().unwrap_or_default()}</p>
+                    </Show>
+                    <p class="settings-note">
+                        "Set the BARRY_LOG environment variable to errors, warn, info, debug or trace to override the detail level without opening Settings."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Recent problems"</legend>
+                    <Show
+                        when=move || !log_entries.with(Vec::is_empty)
+                        fallback=|| view! { <p class="settings-note">"No problems recorded recently."</p> }
+                    >
+                        <ul class="log-list">
+                            <For each=move || log_entries.get() key=|entry| format!("{}{}", entry.time, entry.text) let:entry>
+                                <li class="log-entry">
+                                    <span class="log-level" data-level=entry.level.clone()>{entry.level.clone()}</span>
+                                    <time class="log-time">{entry.time.clone()}</time>
+                                    <span class="log-text">{entry.text.clone()}</span>
+                                </li>
+                            </For>
+                        </ul>
+                    </Show>
+                </fieldset>
+            </div>
             <div role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden=move || tab.get() != Tab::About>
                 <section class="settings-group" aria-label="Data and about">
                     <h2 class="screen-title">"About Barry"</h2>

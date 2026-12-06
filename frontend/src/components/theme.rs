@@ -1,4 +1,4 @@
-use leptos::{logging, prelude::*};
+use leptos::prelude::*;
 
 use crate::components::icon::{Icon, IconName};
 
@@ -61,7 +61,7 @@ fn stored_theme() -> Theme {
 
 fn apply(theme: Theme) {
     let Some(root) = document().document_element() else {
-        logging::error!("the document has no root element");
+        report_error!("the document has no root element");
         return;
     };
     let applied = match theme {
@@ -69,11 +69,11 @@ fn apply(theme: Theme) {
         other => root.set_attribute("data-theme", other.value()),
     };
     if let Err(error) = applied {
-        logging::error!("could not apply the theme: {error:?}");
+        report_error!("could not apply the theme: {error:?}");
     }
     let stored = local_storage().map(|storage| storage.set_item(STORAGE_KEY, theme.value()));
     if let Some(Err(error)) = stored {
-        logging::warn!("the theme choice could not be saved: {error:?}");
+        report_warn!("the theme choice could not be saved: {error:?}");
     }
 }
 

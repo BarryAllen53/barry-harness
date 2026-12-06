@@ -213,7 +213,12 @@ pub async fn drive(
         Err(_) if cancel.is_cancelled() => CloseReason::Cancelled,
         Err(ProviderError::Cancelled) => CloseReason::Cancelled,
         Err(error) => {
-            tracing::warn!(correlation_id, code = error.code().as_str(), %error, "turn failed");
+            crate::logging::failure(
+                "the model request failed",
+                error.code(),
+                &error.to_string(),
+                correlation_id,
+            );
             CloseReason::Failed {
                 error: errors::from_provider(&error, correlation_id),
             }

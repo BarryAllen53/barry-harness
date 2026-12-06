@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bh_types::ipc::ErrorEnvelope;
-use leptos::{logging, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 
 use crate::ipc;
 
@@ -102,11 +102,11 @@ impl Catalog {
         }
         match models {
             Ok(list) => self.models.set(list),
-            Err(error) => logging::warn!("models could not be listed: {}", error.message),
+            Err(error) => report_warn!("models could not be listed: {}", error.message),
         }
         match states {
             Ok(list) => self.states.set(list),
-            Err(error) => logging::warn!("provider status unavailable: {}", error.message),
+            Err(error) => report_warn!("provider status unavailable: {}", error.message),
         }
     }
 }

@@ -16,6 +16,7 @@ use bh_types::{
     },
 };
 use tauri::{Emitter, Manager, Window, ipc::Channel};
+use tracing::Instrument;
 
 use crate::{
     agent::{self, Agent, AgentStore, PermissionMode, Renew},
@@ -190,7 +191,10 @@ impl AppState {
             None => current.replace(settings),
         };
         match outcome {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                crate::logging::apply(&current.settings().logs);
+                Ok(())
+            }
             Err(bh_config::Refused::Stale) => Err(ErrorEnvelope {
                 code: bh_types::ErrorCode::StoreBusy,
                 message: "The settings changed since this window loaded them, so this change was not saved. The current settings were read again; try the change once more.".to_owned(),
@@ -744,179 +748,191 @@ async fn start_turn(
     }
     let app = window.app_handle().clone();
     let renew = renewal(app.clone(), resolved.signed_in);
-    tauri::async_runtime::spawn(async move {
-        let managed = app.state::<AppState>();
-        let bus = Arc::clone(managed.messages());
-        let _bus_guard = bus.open_root(&session, guard.correlation_id(), ticket.cancel.clone());
-        let mut request = request;
-        if permission != PermissionMode::Deny
-            && let Some(root) = project.as_deref()
-            && let Some(text) = crate::graphify::bounded_context(
-                root,
-                &session,
-                &user_text,
-                &ticket.cancel,
-                managed.settings().graphify_auto,
-            )
-            .await
-        {
-            request.system.segments.push(SystemSegment {
-                text,
-                stability: Stability::Session,
-            });
-        }
-        let learning = crate::learning::turn(&delegation_settings, project.as_deref(), &user_text);
-        let tree_before = match project.as_deref().filter(|_| learning.is_some()) {
-            Some(root) => crate::learning::working_tree(root).await,
-            None => None,
-        };
-        let mut run_context =
-            crate::run_context::RunContext::root(guard.correlation_id().to_owned());
-        run_context.set_context_limit(context_limit);
-        run_context.compact_tokens = delegation_settings.compact_tokens;
-        run_context.tool_access =
-            bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);
-        run_context.bus = Some(Arc::clone(&bus));
-        run_context.learning = learning.clone();
-        if let Some(store) = managed.history()
-            && let Ok(inbox) = store.take_inbox(&session)
-        {
-            request
-                .messages
-                .extend(inbox.iter().map(crate::messaging::message_for_model));
-        }
-        let resolver_app = app.clone();
-        let resolve: crate::subagents::RoleResolver = Arc::new(move |chosen, conversation| {
-            let app = resolver_app.clone();
-            Box::pin(async move {
-                let state = app.state::<AppState>();
-                if state
-                    .settings()
-                    .disabled_providers
-                    .contains(&chosen.provider)
-                {
-                    return Err(errors::invalid_request(
-                        "The selected role provider is disabled.",
-                        &conversation,
-                    ));
-                }
-                let resolved = providers::resolve(&state, &chosen, &conversation).await?;
-                let output_limit = state
-                    .catalog()
-                    .output_limit(&chosen.provider, &chosen.model)
-                    .unwrap_or_else(|| {
-                        resolved
-                            .provider
-                            .capabilities(&chosen.model)
-                            .max_output_tokens
-                    });
-                let efforts = state.catalog().supported_efforts(
-                    &chosen.provider,
-                    &chosen.model,
-                    &resolved.provider.capabilities(&chosen.model).efforts,
-                );
-                let context_limit = state
-                    .catalog()
-                    .context_limit(&chosen.provider, &chosen.model);
-                Ok(crate::subagents::ResolvedChild {
-                    provider: resolved.provider,
-                    output_limit,
-                    context_limit,
-                    efforts,
-                    renew: renewal(app.clone(), resolved.signed_in),
-                })
-            })
-        });
-        let fallback_targets: Vec<(String, String)> = delegation_settings
-            .fallback_models
-            .iter()
-            .filter_map(|entry| bh_config::fallback_target(entry))
-            .filter(|(provider, model)| {
-                (*provider, *model)
-                    != (
-                        delegation_settings.provider.as_str(),
-                        delegation_settings.model.as_str(),
-                    )
-            })
-            .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
-            .collect();
-        if !fallback_targets.is_empty() && permission != PermissionMode::Deny {
-            run_context.fallback = Some(Arc::new(crate::run_context::Fallback {
-                targets: fallback_targets,
-                settings: delegation_settings.clone(),
-                resolve: Arc::clone(&resolve),
-            }));
-        }
-        if delegation_settings.trio.enabled
-            && delegation_settings.trio.agents.enabled
-            && project.is_some()
-            && permission != PermissionMode::Deny
-        {
-            run_context.delegates = Some(Arc::new(crate::subagents::Runtime {
-                settings: delegation_settings,
-                resolve,
-                learning: learning.clone(),
-                children: std::sync::Mutex::default(),
-            }));
-        }
-        let agent = Agent {
-            session: &session,
-            project: project.as_deref(),
-            permission,
-            shell,
-            approvals: managed.approvals(),
-            cancel: ticket.cancel,
-            correlation: guard.correlation_id(),
-            store: store.as_ref(),
-            tasks: Some(managed.tasks()),
-            todos: Some(managed.todos()),
-            extensions: Some(managed.extensions()),
-            text_tools,
-            run: Some(&run_context),
-        };
-        let sink = crate::subagents::RunSink {
-            target: guard.sink(),
-            context: &run_context,
-        };
-        let run = agent::run(provider.as_ref(), request, &agent, &sink, &renew).await;
-        drop(agent);
-        crate::trio::record_turn(&managed.settings(), project.as_deref(), &run.messages);
-        if let Some(learning) = &learning {
-            let (model_calls, tool_calls) = run_context.counts();
-            let tree_after = match project.as_deref() {
+    let span = tracing::info_span!(
+        "turn",
+        session = %session,
+        provider = %delegation_settings.provider,
+        model = %delegation_settings.model,
+        correlation = %guard.correlation_id()
+    );
+    tauri::async_runtime::spawn(
+        async move {
+            let managed = app.state::<AppState>();
+            let bus = Arc::clone(managed.messages());
+            let _bus_guard = bus.open_root(&session, guard.correlation_id(), ticket.cancel.clone());
+            let mut request = request;
+            if permission != PermissionMode::Deny
+                && let Some(root) = project.as_deref()
+                && let Some(text) = crate::graphify::bounded_context(
+                    root,
+                    &session,
+                    &user_text,
+                    &ticket.cancel,
+                    managed.settings().graphify_auto,
+                )
+                .await
+            {
+                request.system.segments.push(SystemSegment {
+                    text,
+                    stability: Stability::Session,
+                });
+            }
+            let learning =
+                crate::learning::turn(&delegation_settings, project.as_deref(), &user_text);
+            let tree_before = match project.as_deref().filter(|_| learning.is_some()) {
                 Some(root) => crate::learning::working_tree(root).await,
                 None => None,
             };
-            learning.run(learning.summary(crate::learning::Facts {
-                run_id: run_context.id.clone(),
-                role: None,
-                close: run.close.clone(),
-                model_calls: Some(u64::try_from(model_calls).unwrap_or(u64::MAX)),
-                tool_calls: Some(u64::try_from(tool_calls).unwrap_or(u64::MAX)),
-                active_ms: Some(
-                    u64::try_from(run_context.clock.elapsed().as_millis()).unwrap_or(u64::MAX),
-                ),
-                usages: run_context.usages(),
-                working_tree_changes: crate::learning::changed(
-                    tree_before.as_ref(),
-                    tree_after.as_ref(),
-                ),
-            }));
-        }
-        let close = run.close.clone();
-        guard.settle(run);
-        crate::hooks::Hooks::load(project.as_deref())
-            .run(
-                crate::hooks::STOP,
-                "",
-                serde_json::json!({ "session_id": session }),
+            let mut run_context =
+                crate::run_context::RunContext::root(guard.correlation_id().to_owned());
+            run_context.set_context_limit(context_limit);
+            run_context.compact_tokens = delegation_settings.compact_tokens;
+            run_context.tool_access =
+                bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);
+            run_context.bus = Some(Arc::clone(&bus));
+            run_context.learning = learning.clone();
+            if let Some(store) = managed.history()
+                && let Ok(inbox) = store.take_inbox(&session)
+            {
+                request
+                    .messages
+                    .extend(inbox.iter().map(crate::messaging::message_for_model));
+            }
+            let resolver_app = app.clone();
+            let resolve: crate::subagents::RoleResolver = Arc::new(move |chosen, conversation| {
+                let app = resolver_app.clone();
+                Box::pin(async move {
+                    let state = app.state::<AppState>();
+                    if state
+                        .settings()
+                        .disabled_providers
+                        .contains(&chosen.provider)
+                    {
+                        return Err(errors::invalid_request(
+                            "The selected role provider is disabled.",
+                            &conversation,
+                        ));
+                    }
+                    let resolved = providers::resolve(&state, &chosen, &conversation).await?;
+                    let output_limit = state
+                        .catalog()
+                        .output_limit(&chosen.provider, &chosen.model)
+                        .unwrap_or_else(|| {
+                            resolved
+                                .provider
+                                .capabilities(&chosen.model)
+                                .max_output_tokens
+                        });
+                    let efforts = state.catalog().supported_efforts(
+                        &chosen.provider,
+                        &chosen.model,
+                        &resolved.provider.capabilities(&chosen.model).efforts,
+                    );
+                    let context_limit = state
+                        .catalog()
+                        .context_limit(&chosen.provider, &chosen.model);
+                    Ok(crate::subagents::ResolvedChild {
+                        provider: resolved.provider,
+                        output_limit,
+                        context_limit,
+                        efforts,
+                        renew: renewal(app.clone(), resolved.signed_in),
+                    })
+                })
+            });
+            let fallback_targets: Vec<(String, String)> = delegation_settings
+                .fallback_models
+                .iter()
+                .filter_map(|entry| bh_config::fallback_target(entry))
+                .filter(|(provider, model)| {
+                    (*provider, *model)
+                        != (
+                            delegation_settings.provider.as_str(),
+                            delegation_settings.model.as_str(),
+                        )
+                })
+                .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
+                .collect();
+            if !fallback_targets.is_empty() && permission != PermissionMode::Deny {
+                run_context.fallback = Some(Arc::new(crate::run_context::Fallback {
+                    targets: fallback_targets,
+                    settings: delegation_settings.clone(),
+                    resolve: Arc::clone(&resolve),
+                }));
+            }
+            if delegation_settings.trio.enabled
+                && delegation_settings.trio.agents.enabled
+                && project.is_some()
+                && permission != PermissionMode::Deny
+            {
+                run_context.delegates = Some(Arc::new(crate::subagents::Runtime {
+                    settings: delegation_settings,
+                    resolve,
+                    learning: learning.clone(),
+                    children: std::sync::Mutex::default(),
+                }));
+            }
+            let agent = Agent {
+                session: &session,
+                project: project.as_deref(),
+                permission,
                 shell,
-                project.as_deref(),
-            )
-            .await;
-        titles::name(&app, &title_settings, &session, first_exchange, &close).await;
-        crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
-    });
+                approvals: managed.approvals(),
+                cancel: ticket.cancel,
+                correlation: guard.correlation_id(),
+                store: store.as_ref(),
+                tasks: Some(managed.tasks()),
+                todos: Some(managed.todos()),
+                extensions: Some(managed.extensions()),
+                text_tools,
+                run: Some(&run_context),
+            };
+            let sink = crate::subagents::RunSink {
+                target: guard.sink(),
+                context: &run_context,
+            };
+            let run = agent::run(provider.as_ref(), request, &agent, &sink, &renew).await;
+            drop(agent);
+            crate::logging::turn_finished(&run.close, &run_context, guard.correlation_id());
+            crate::trio::record_turn(&managed.settings(), project.as_deref(), &run.messages);
+            if let Some(learning) = &learning {
+                let (model_calls, tool_calls) = run_context.counts();
+                let tree_after = match project.as_deref() {
+                    Some(root) => crate::learning::working_tree(root).await,
+                    None => None,
+                };
+                learning.run(learning.summary(crate::learning::Facts {
+                    run_id: run_context.id.clone(),
+                    role: None,
+                    close: run.close.clone(),
+                    model_calls: Some(u64::try_from(model_calls).unwrap_or(u64::MAX)),
+                    tool_calls: Some(u64::try_from(tool_calls).unwrap_or(u64::MAX)),
+                    active_ms: Some(
+                        u64::try_from(run_context.clock.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    ),
+                    usages: run_context.usages(),
+                    working_tree_changes: crate::learning::changed(
+                        tree_before.as_ref(),
+                        tree_after.as_ref(),
+                    ),
+                }));
+            }
+            let close = run.close.clone();
+            guard.settle(run);
+            crate::hooks::Hooks::load(project.as_deref())
+                .run(
+                    crate::hooks::STOP,
+                    "",
+                    serde_json::json!({ "session_id": session }),
+                    shell,
+                    project.as_deref(),
+                )
+                .await;
+            titles::name(&app, &title_settings, &session, first_exchange, &close).await;
+            crate::graphify::schedule(project.as_deref(), managed.settings().graphify_auto);
+        }
+        .instrument(span),
+    );
     Ok(())
 }
 

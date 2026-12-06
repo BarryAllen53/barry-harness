@@ -133,7 +133,7 @@ impl Updates {
             match ipc::update_status().await {
                 Ok(status) => self.apply(status),
                 Err(error) => {
-                    leptos::logging::warn!("update status could not be read: {}", error.message);
+                    report_warn!("update status could not be read: {}", error.message);
                 }
             }
         });
@@ -189,7 +189,7 @@ pub fn UpdateBanner(updates: Updates) -> impl IntoView {
         if let Some(element) = root.get_untracked()
             && let Err(error) = element.focus()
         {
-            leptos::logging::warn!("could not focus the update banner: {error:?}");
+            report_warn!("could not focus the update banner: {error:?}");
         }
     };
     view! {

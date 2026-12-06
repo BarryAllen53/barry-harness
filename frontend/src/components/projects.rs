@@ -26,7 +26,7 @@ fn ProjectRow(
                     reload.run(());
                 }
                 Err(error) => {
-                    leptos::logging::warn!("project could not be renamed: {}", error.message);
+                    report_warn!("project could not be renamed: {}", error.message);
                 }
             }
         });
@@ -64,7 +64,7 @@ fn ProjectRow(
                                         reload.run(());
                                     }
                                     Err(error) => {
-                                        leptos::logging::warn!(
+                                        report_warn!(
                                             "project could not be removed: {}",
                                             error.message
                                         );
@@ -124,7 +124,7 @@ pub fn ProjectsView(
                     settings.set(Some(loaded));
                 }
                 Err(error) => {
-                    leptos::logging::warn!("settings could not be loaded: {}", error.message);
+                    report_warn!("settings could not be loaded: {}", error.message);
                 }
             }
         });
@@ -138,16 +138,15 @@ pub fn ProjectsView(
                     if let Some(open) = session.get_untracked() {
                         match ipc::session_set_project(&open, Some(&picked.id)).await {
                             Ok(view) => session_project.set(view.project.clone()),
-                            Err(error) => leptos::logging::warn!(
-                                "project could not be bound: {}",
-                                error.message
-                            ),
+                            Err(error) => {
+                                report_warn!("project could not be bound: {}", error.message);
+                            }
                         }
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    leptos::logging::warn!("project could not be added: {}", error.message);
+                    report_warn!("project could not be added: {}", error.message);
                 }
             }
         });

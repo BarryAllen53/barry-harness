@@ -84,6 +84,8 @@ pub struct Settings {
     pub notifications: NotificationsSettings,
     #[serde(default)]
     pub cache: CacheSettings,
+    #[serde(default)]
+    pub logs: LogSettings,
     #[serde(default = "humanizer_by_default")]
     pub humanizer: bool,
     #[serde(default)]
@@ -162,6 +164,42 @@ impl Default for NotificationsSettings {
             preview: true,
             preview_chars: DEFAULT_PREVIEW_CHARS,
         }
+    }
+}
+
+pub const LOG_LEVELS: [&str; 5] = ["errors", "warnings", "normal", "detailed", "everything"];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LogSettings {
+    pub level: String,
+    pub max_file_mb: u32,
+    pub files_kept: u32,
+    pub tool_details: bool,
+    pub frontend: bool,
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        Self {
+            level: "detailed".to_owned(),
+            max_file_mb: 5,
+            files_kept: 5,
+            tool_details: true,
+            frontend: true,
+        }
+    }
+}
+
+impl LogSettings {
+    fn sanitized(mut self) -> Self {
+        if !LOG_LEVELS.contains(&self.level.as_str()) {
+            tracing::warn!("the log level is unknown, using detailed");
+            "detailed".clone_into(&mut self.level);
+        }
+        self.max_file_mb = self.max_file_mb.clamp(1, 100);
+        self.files_kept = self.files_kept.clamp(1, 20);
+        self
     }
 }
 
@@ -303,6 +341,7 @@ impl Default for Settings {
             web_search: WebSearchSettings::default(),
             notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
+            logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,
             compact_tokens: None,
@@ -357,6 +396,7 @@ impl Settings {
         self.web_search.endpoint = self.web_search.endpoint.trim().chars().take(500).collect();
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.fallback_models = sanitized_fallbacks(self.fallback_models);
+        self.logs = self.logs.sanitized();
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
         let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
@@ -651,6 +691,25 @@ mod tests {
             .share_mode(share)
             .open(path)
             .unwrap()
+    }
+
+    #[test]
+    fn log_settings_are_clamped_and_an_unknown_level_falls_back() {
+        let settings = Settings {
+            logs: super::LogSettings {
+                level: "loud".to_owned(),
+                max_file_mb: 0,
+                files_kept: 500,
+                ..super::LogSettings::default()
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.logs.level, "detailed");
+        assert_eq!(settings.logs.max_file_mb, 1);
+        assert_eq!(settings.logs.files_kept, 20);
+        let kept = Settings::default().sanitized();
+        assert_eq!(kept.logs, super::LogSettings::default());
     }
 
     #[test]

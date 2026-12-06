@@ -121,7 +121,7 @@ impl<S: FrameSink> Drop for TurnGuard<S> {
         }
         tracing::error!(
             correlation_id = self.correlation_id,
-            "turn ended without settling"
+            "A turn stopped unexpectedly before it could report a result. A background task panicked or was dropped; look for a panic line just above this one. The user sees a generic internal error."
         );
         let error = errors::internal(&self.correlation_id);
         self.close(Vec::new(), CloseReason::Failed { error });

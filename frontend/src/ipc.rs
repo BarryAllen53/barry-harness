@@ -9,7 +9,6 @@ use bh_types::{
     ipc::{ErrorEnvelope, StreamFrame},
 };
 use leptos::{
-    logging,
     prelude::{request_animation_frame, set_timeout},
     task::spawn_local,
 };
@@ -129,11 +128,11 @@ pub async fn send_prompt(
                     index, end: true, ..
                 }) => stream.accept(index, Packet::End),
                 Ok(ChannelPacket { index, .. }) => {
-                    logging::error!("stream packet {index} carried no frame");
+                    report_error!("stream packet {index} carried no frame");
                     stream.malformed()
                 }
                 Err(error) => {
-                    logging::error!("malformed stream frame: {error}");
+                    report_error!("malformed stream frame: {error}");
                     stream.malformed()
                 }
             }
@@ -578,13 +577,58 @@ async fn invoke(command: &str, args: &impl Serialize) -> Result<(), ErrorEnvelop
         tauri_invoke(command, payload).map_err(|raw| internal_error(&format!("{raw:?}")))?;
     match JsFuture::from(promise).await {
         Ok(_) => Ok(()),
-        Err(raw) => Err(serde_wasm_bindgen::from_value::<ErrorEnvelope>(raw.clone())
-            .unwrap_or_else(|_| internal_error(&format!("{raw:?}")))),
+        Err(raw) => Err(failed(command, &raw)),
+    }
+}
+
+fn failed(command: &str, raw: &JsValue) -> ErrorEnvelope {
+    let error = serde_wasm_bindgen::from_value::<ErrorEnvelope>(raw.clone())
+        .unwrap_or_else(|_| internal_error(&format!("{raw:?}")));
+    report_failure(command, &error);
+    error
+}
+
+fn report_failure(command: &str, error: &ErrorEnvelope) {
+    if command == "log_frontend" || error.code == ErrorCode::Cancelled {
+        return;
+    }
+    let request = error
+        .request_id
+        .as_ref()
+        .map_or_else(String::new, |id| format!(" | request id {id}"));
+    let line = format!(
+        "the command {command} failed with {} ({}): {}{request} | correlation id {} | How to fix: {}.",
+        error.code.as_str(),
+        error.code.explanation(),
+        error.message,
+        error.correlation_id,
+        error.code.fix()
+    );
+    let level = if error.code == ErrorCode::Internal {
+        "error"
+    } else {
+        "warn"
+    };
+    forward_log(level, &line);
+}
+
+pub fn forward_log(level: &str, message: &str) {
+    if in_browser_only() {
+        return;
+    }
+    let payload = serde_json::json!({ "level": level, "message": message });
+    let Ok(value) = payload.serialize(&serde_wasm_bindgen::Serializer::json_compatible()) else {
+        return;
+    };
+    if let Ok(promise) = tauri_invoke("log_frontend", value) {
+        spawn_local(async move {
+            let _ = JsFuture::from(promise).await;
+        });
     }
 }
 
 fn internal_error(detail: &str) -> ErrorEnvelope {
-    logging::error!("IPC failure: {detail}");
+    report_error!("IPC failure: {detail}");
     ErrorEnvelope {
         code: ErrorCode::Internal,
         message: "Barry Harness could not reach its backend. Restart the app.".to_owned(),
@@ -596,7 +640,7 @@ fn internal_error(detail: &str) -> ErrorEnvelope {
 }
 
 fn unreadable_reply(detail: &str) -> ErrorEnvelope {
-    logging::error!("IPC reply could not be read: {detail}");
+    report_error!("IPC reply could not be read: {detail}");
     ErrorEnvelope {
         code: ErrorCode::Internal,
         message: "Barry could not open this. Try again, or restart the app if it keeps happening."
@@ -651,6 +695,8 @@ pub struct Settings {
     pub notifications: NotificationsSettings,
     #[serde(default)]
     pub cache: CacheSettings,
+    #[serde(default)]
+    pub logs: LogSettings,
     #[serde(default)]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
@@ -712,6 +758,58 @@ impl Default for NotificationsSettings {
             preview_chars: 120,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LogSettings {
+    pub level: String,
+    pub max_file_mb: u32,
+    pub files_kept: u32,
+    pub tool_details: bool,
+    pub frontend: bool,
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        Self {
+            level: "detailed".to_owned(),
+            max_file_mb: 5,
+            files_kept: 5,
+            tool_details: true,
+            frontend: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LogEntry {
+    pub time: String,
+    pub level: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LogInfo {
+    pub directory: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+pub async fn logs_recent(limit: usize) -> Result<Vec<LogEntry>, ErrorEnvelope> {
+    invoke_value("logs_recent", &serde_json::json!({ "limit": limit })).await
+}
+
+pub async fn logs_info() -> Result<LogInfo, ErrorEnvelope> {
+    invoke_value("logs_info", &()).await
+}
+
+pub async fn logs_clear() -> Result<usize, ErrorEnvelope> {
+    invoke_value("logs_clear", &()).await
+}
+
+pub async fn log_open_folder() -> Result<(), ErrorEnvelope> {
+    invoke("log_open_folder", &()).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -929,6 +1027,7 @@ impl Default for Settings {
             web_search: WebSearchSettings::default(),
             notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
+            logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,
             compact_tokens: None,
@@ -1243,8 +1342,7 @@ async fn invoke_raw(command: &str, args: &impl Serialize) -> Result<JsValue, Err
         tauri_invoke(command, payload).map_err(|raw| internal_error(&format!("{raw:?}")))?;
     match JsFuture::from(promise).await {
         Ok(value) => Ok(value),
-        Err(raw) => Err(serde_wasm_bindgen::from_value::<ErrorEnvelope>(raw.clone())
-            .unwrap_or_else(|_| internal_error(&format!("{raw:?}")))),
+        Err(raw) => Err(failed(command, &raw)),
     }
 }
 
@@ -1325,7 +1423,7 @@ fn unlisten(event: &'static str, registration: u32) {
     let args = serde_json::json!({ "event": event, "eventId": registration });
     spawn_local(async move {
         if let Err(error) = invoke_raw("plugin:event|unlisten", &args).await {
-            logging::error!(
+            report_error!(
                 "the {event} listener could not be removed: {}",
                 error.message
             );
@@ -1339,7 +1437,7 @@ fn listen_event(event: &'static str, handler: impl Fn(JsValue) + 'static) -> Opt
     }
     let callback = Closure::<dyn FnMut(JsValue)>::new(handler);
     let Ok(id) = transform_callback(callback.as_ref().unchecked_ref(), false) else {
-        logging::error!("the {event} listener could not be registered");
+        report_error!("the {event} listener could not be registered");
         return None;
     };
     let listener = Listener {
@@ -1372,10 +1470,10 @@ fn listen_event(event: &'static str, handler: impl Fn(JsValue) + 'static) -> Opt
                 if event == "app-close-requested"
                     && let Err(error) = invoke_raw("close_guard_ready", &()).await
                 {
-                    logging::error!("the close guard could not be enabled: {}", error.message);
+                    report_error!("the close guard could not be enabled: {}", error.message);
                 }
             }
-            Err(error) => logging::error!("the {event} listener was rejected: {}", error.message),
+            Err(error) => report_error!("the {event} listener was rejected: {}", error.message),
         }
     });
     Some(listener)
@@ -1388,7 +1486,7 @@ fn listen_payload<T: DeserializeOwned>(
     listen_event(event, move |raw| {
         match serde_wasm_bindgen::from_value::<EventEnvelope<T>>(raw) {
             Ok(envelope) => handler(envelope.payload),
-            Err(error) => logging::error!("malformed {event} event: {error}"),
+            Err(error) => report_error!("malformed {event} event: {error}"),
         }
     })
 }

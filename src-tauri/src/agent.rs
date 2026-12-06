@@ -1279,6 +1279,7 @@ async fn run_tool_unhooked(
         && let Some(hook) = agent.approvals.hook()
         && let Err(message) = run_tool_hook(agent, call, &hook).await
     {
+        tracing::warn!(tool = %call.name, "the tool hook from Settings refused a tool: {message}");
         return bh_tools::ToolOutcome {
             content: message,
             is_error: true,
@@ -1291,6 +1292,7 @@ async fn run_tool_unhooked(
         &call.name,
         call.arguments.as_str(),
     );
+    let started = std::time::Instant::now();
     if call.name == "task_background" {
         return start_background(agent, call, root);
     }
@@ -1340,7 +1342,39 @@ async fn run_tool_unhooked(
         }
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
     }
+    log_tool(call, &outcome, started.elapsed());
     outcome
+}
+
+fn log_tool(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome, took: Duration) {
+    let details = crate::logging::tool_details();
+    if !details && !outcome.is_error {
+        return;
+    }
+    let arguments = if details {
+        crate::logging::tool_summary(call.arguments.as_str())
+    } else {
+        String::from("hidden by the log settings")
+    };
+    let duration_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    if outcome.is_error {
+        tracing::warn!(
+            tool = %call.name,
+            call_id = call.call_id.as_str(),
+            duration_ms,
+            arguments = %arguments,
+            "a tool failed: {}",
+            crate::logging::first_lines(&outcome.content, 3, 400)
+        );
+    } else {
+        tracing::debug!(
+            tool = %call.name,
+            call_id = call.call_id.as_str(),
+            duration_ms,
+            arguments = %arguments,
+            "a tool finished"
+        );
+    }
 }
 
 pub(crate) async fn decide(

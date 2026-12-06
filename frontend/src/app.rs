@@ -794,7 +794,7 @@ pub fn App() -> impl IntoView {
                 Err(error) => {
                     if session_list_generation.get_untracked() == generation {
                         session_error.set(Some(error.message.clone()));
-                        leptos::logging::warn!("sessions could not be listed: {}", error.message);
+                        report_warn!("sessions could not be listed: {}", error.message);
                     }
                 }
             }
@@ -888,10 +888,7 @@ pub fn App() -> impl IntoView {
                         Ok(_) => match ipc::session_new(None).await {
                             Ok(view) => Some(view.id),
                             Err(error) => {
-                                leptos::logging::warn!(
-                                    "session could not be created: {}",
-                                    error.message
-                                );
+                                report_warn!("session could not be created: {}", error.message);
                                 session_error.set(Some(error.message));
                                 None
                             }
@@ -956,10 +953,7 @@ pub fn App() -> impl IntoView {
                                 );
                             }
                             Err(error) => {
-                                leptos::logging::warn!(
-                                    "conversation could not be loaded: {}",
-                                    error.message
-                                );
+                                report_warn!("conversation could not be loaded: {}", error.message);
                                 missing.set(Some(error.message));
                             }
                         }
@@ -1028,7 +1022,7 @@ pub fn App() -> impl IntoView {
         if let Some(element) = input.get_untracked()
             && let Err(error) = element.focus()
         {
-            leptos::logging::warn!("could not focus the message box: {error:?}");
+            report_warn!("could not focus the message box: {error:?}");
         }
     };
     Effect::new(move |_| {
@@ -1053,7 +1047,7 @@ pub fn App() -> impl IntoView {
                     refresh_sessions();
                 }
                 Err(error) => {
-                    leptos::logging::warn!("session could not be created: {}", error.message);
+                    report_warn!("session could not be created: {}", error.message);
                 }
             }
         });
@@ -1147,7 +1141,7 @@ pub fn App() -> impl IntoView {
             concat!("Barry Harness, version ", env!("CARGO_PKG_VERSION")),
             Urgency::Terminal,
         ),
-        other => leptos::logging::warn!("unknown menu action: {other}"),
+        other => report_warn!("unknown menu action: {other}"),
     }));
     let close_settings = Callback::new(move |()| {
         navigate(route, router::chat_route(active.get_untracked()));

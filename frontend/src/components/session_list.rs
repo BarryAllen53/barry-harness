@@ -19,7 +19,7 @@ fn save(
                 editing.set(false);
             }
             Err(error) => {
-                leptos::logging::warn!("session could not be renamed: {}", error.message);
+                report_warn!("session could not be renamed: {}", error.message);
             }
         }
     });
@@ -78,7 +78,7 @@ fn SessionRow(
                                         }
                                     }
                                     Err(error) => {
-                                        leptos::logging::warn!(
+                                        report_warn!(
                                             "session could not be deleted: {}",
                                             error.message
                                         );
@@ -226,7 +226,7 @@ pub fn SessionRail(
                 }
                 Err(error) => {
                     session_error.set(Some(error.message.clone()));
-                    leptos::logging::warn!("session could not be created: {}", error.message);
+                    report_warn!("session could not be created: {}", error.message);
                 }
             }
         });

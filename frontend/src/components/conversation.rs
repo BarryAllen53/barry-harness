@@ -569,7 +569,7 @@ fn copy_text(text: String) {
         };
         let promise = clipboard.write_text(&text);
         if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
-            leptos::logging::warn!("the text could not be copied");
+            report_warn!("the text could not be copied");
         }
     });
 }

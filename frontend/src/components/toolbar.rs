@@ -337,7 +337,7 @@ pub fn ProjectBar(
                     focus_composer();
                 }
                 Err(error) => {
-                    leptos::logging::warn!("project could not be changed: {}", error.message);
+                    report_warn!("project could not be changed: {}", error.message);
                 }
             }
         });

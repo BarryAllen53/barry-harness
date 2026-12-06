@@ -118,6 +118,9 @@ fn main() -> ExitCode {
                     tracing::warn!(%error, "the finished task event was not delivered");
                 }
             }));
+            let started_with = app.state::<AppState>().settings();
+            logging::apply(&started_with.logs);
+            logging::banner(&started_with);
             std::thread::spawn(checkpoints::prune);
             maintenance::spawn(app.handle().clone());
             notifications::register_app_id();
@@ -137,6 +140,11 @@ fn main() -> ExitCode {
             commands::steer_prompt,
             commands::compact_session,
             slash::slash_list,
+            logging::log_frontend,
+            logging::log_open_folder,
+            logging::logs_recent,
+            logging::logs_info,
+            logging::logs_clear,
             sessions::rewind_list,
             sessions::rewind_apply,
             sessions::session_fork,
