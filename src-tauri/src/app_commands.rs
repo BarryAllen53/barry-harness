@@ -108,7 +108,10 @@ mod tests {
     fn every_registered_handler_is_listed_in_app_commands() {
         let source = include_str!("main.rs");
         let start = source.find("generate_handler![").unwrap();
-        let end = source[start..].find("])").map(|offset| start + offset).unwrap();
+        let end = source[start..]
+            .find("])")
+            .map(|offset| start + offset)
+            .unwrap();
         for entry in source[start + "generate_handler![".len()..end].split(',') {
             let name = entry.trim().rsplit("::").next().unwrap_or_default();
             if !name.is_empty() {

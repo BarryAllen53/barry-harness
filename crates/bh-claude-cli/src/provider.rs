@@ -23,7 +23,6 @@ use crate::{
 
 static FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// What Claude Code last told us about the model in use and the plan limits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClaudeLive {
     pub model: Option<String>,
@@ -42,7 +41,10 @@ static LIVE: std::sync::Mutex<ClaudeLive> = std::sync::Mutex::new(ClaudeLive {
 });
 
 pub fn live() -> ClaudeLive {
-    LIVE.lock().map(|live| live.clone()).unwrap_or_default()
+    LIVE.lock().map_or_else(
+        |poisoned| poisoned.into_inner().clone(),
+        |live| live.clone(),
+    )
 }
 
 fn update_live(change: impl FnOnce(&mut ClaudeLive)) {

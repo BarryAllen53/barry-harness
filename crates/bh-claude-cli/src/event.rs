@@ -68,7 +68,6 @@ pub enum CliEventKind {
     Closed,
 }
 
-/// How much of a Claude plan window is used (0.0 to 1.0) and when it resets (Unix seconds).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimitWindow {
     pub utilization: f64,

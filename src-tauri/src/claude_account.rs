@@ -107,6 +107,7 @@ pub struct ClaudeLiveInfo {
     pub seven_day: Option<ClaudeWindow>,
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn window(source: Option<bh_claude_cli::LimitWindow>) -> Option<ClaudeWindow> {
     source.map(|window| ClaudeWindow {
         percent: (window.utilization * 100.0).round().clamp(0.0, 100.0) as u8,
