@@ -14,6 +14,9 @@ const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_PAGER", "cat"),
     ("GIT_ASKPASS", "echo"),
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.quotepath"),
+    ("GIT_CONFIG_VALUE_0", "false"),
 ];
 
 pub fn is_read_only(name: &str) -> bool {
@@ -32,9 +35,7 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
     execute(context, &built).await
 }
 
-async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(), ToolError> {
-    let branch = safe_name(&string_arg(input, "branch")?, "branch")?;
-    let revision = format!("{branch}^{{commit}}");
+async fn resolves(context: &ToolContext<'_>, revision: String) -> Result<bool, ToolError> {
     let captured = crate::exec::run(
         context,
         "git",
@@ -58,14 +59,20 @@ async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(),
             "git ran longer than 180 seconds and was stopped",
         ),
     })?;
-    if captured.code == Some(0) {
-        Ok(())
-    } else {
-        Err(ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            format!("there is no branch or commit named {branch}"),
-        ))
+    Ok(captured.code == Some(0))
+}
+
+async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(), ToolError> {
+    let branch = safe_name(&string_arg(input, "branch")?, "branch")?;
+    if resolves(context, format!("{branch}^{{commit}}")).await?
+        || resolves(context, format!("refs/remotes/origin/{branch}^{{commit}}")).await?
+    {
+        return Ok(());
     }
+    Err(ToolError::new(
+        ErrorCode::ToolInvalidInput,
+        format!("there is no branch or commit named {branch}"),
+    ))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -345,6 +352,53 @@ mod tests {
         let root = std::env::temp_dir();
         let built = argv("git_push", &context(&root), &json!({})).unwrap();
         assert_eq!(built, ["push", "origin"]);
+    }
+
+    #[tokio::test]
+    async fn non_ascii_file_names_are_not_quoted_and_a_remote_only_branch_can_be_checked_out() {
+        if !crate::which("git") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("bh-git-unicode-{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let origin = base.join("origin");
+        let clone = base.join("clone");
+        std::fs::create_dir_all(&origin).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a.txt"), "a").unwrap();
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-q", "-m", "one"]);
+        git(&origin, &["branch", "feature"]);
+        git(&base, &["clone", "-q", origin.to_str().unwrap(), "clone"]);
+        std::fs::write(clone.join("türkçe dosya.txt"), "x").unwrap();
+        let status = run("git_status", &context(&clone), &json!({}))
+            .await
+            .unwrap();
+        assert!(status.contains("türkçe dosya.txt"), "{status}");
+        let switched = run(
+            "git_checkout",
+            &context(&clone),
+            &json!({ "branch": "feature" }),
+        )
+        .await;
+        assert!(switched.is_ok(), "{switched:?}");
+        let missing = run(
+            "git_checkout",
+            &context(&clone),
+            &json!({ "branch": "nowhere" }),
+        )
+        .await;
+        assert!(missing.is_err());
+        std::fs::remove_dir_all(base).ok();
     }
 
     #[tokio::test]

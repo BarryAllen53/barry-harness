@@ -154,11 +154,13 @@ fn read_head(path: &Path) -> Result<Vec<u8>, ToolError> {
 
 fn video_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
-        [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => match &bytes[8..12] {
+        [0, 0, _, _, b'f', b't', b'y', b'p', ..] => match bytes.get(8..12)? {
             b"qt  " => Some("video/quicktime"),
-            b"isom" | b"mp41" | b"mp42" | b"avc1" | b"M4V " => Some("video/mp4"),
-            b"M4A " | b"M4A\0" => Some("audio/mp4"),
-            _ => None,
+            b"M4A " | b"M4A\0" | b"M4B " => Some("audio/mp4"),
+            b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+            | b"avif" | b"avis" => None,
+            brand if brand.starts_with(b"3g") => Some("video/3gpp"),
+            _ => Some("video/mp4"),
         },
         [0x1A, 0x45, 0xDF, 0xA3, ..] => Some("video/webm"),
         _ => None,
@@ -167,7 +169,8 @@ fn video_type(bytes: &[u8]) -> Option<&'static str> {
 
 fn audio_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
-        [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xF3 | 0xF2, ..] => Some("audio/mpeg"),
+        [0xFF, 0xF1 | 0xF9, ..] => Some("audio/aac"),
+        [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xFA | 0xF3 | 0xF2 | 0xE3, ..] => Some("audio/mpeg"),
         [
             b'R',
             b'I',
@@ -202,6 +205,26 @@ mod tests {
         );
         assert_eq!(video_type(&[0x1A, 0x45, 0xDF, 0xA3, 0]), Some("video/webm"));
         assert_eq!(video_type(b"not really an mp4"), None);
+    }
+
+    #[test]
+    fn common_mp4_brands_and_adts_audio_are_recognised() {
+        let boxed = |brand: &[u8; 4]| {
+            let mut bytes = vec![0, 0, 0, 0x20, b'f', b't', b'y', b'p'];
+            bytes.extend_from_slice(brand);
+            bytes
+        };
+        assert_eq!(video_type(&boxed(b"iso5")), Some("video/mp4"));
+        assert_eq!(video_type(&boxed(b"dash")), Some("video/mp4"));
+        assert_eq!(video_type(&boxed(b"3gp4")), Some("video/3gpp"));
+        assert_eq!(video_type(&boxed(b"M4A ")), Some("audio/mp4"));
+        assert_eq!(video_type(&boxed(b"heic")), None);
+        assert_eq!(
+            video_type(&[0, 0, 1, 0, b'f', b't', b'y', b'p', b'i']),
+            None
+        );
+        assert_eq!(audio_type(&[0xFF, 0xF1, 0x50, 0x80]), Some("audio/aac"));
+        assert_eq!(audio_type(&[0xFF, 0xFA, 0x90]), Some("audio/mpeg"));
     }
 
     #[test]

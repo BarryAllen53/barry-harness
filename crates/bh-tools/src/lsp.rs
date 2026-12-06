@@ -80,6 +80,7 @@ struct Client {
     responses: Receiver<Value>,
     next_id: u64,
     root: PathBuf,
+    opened: bool,
 }
 
 impl Client {
@@ -116,6 +117,7 @@ impl Client {
             responses,
             next_id: 1,
             root: root.to_path_buf(),
+            opened: false,
         };
         let root_uri = file_uri(root);
         let _ = client.request(
@@ -219,17 +221,20 @@ impl Client {
         let text = std::fs::read_to_string(path)
             .map_err(|error| failed(format!("{} cannot be read: {error}", path.display())))?;
         let uri = file_uri(path);
-        self.notify(
-            "textDocument/didOpen",
-            json!({
-                "textDocument": {
-                    "uri": uri,
-                    "languageId": server_language(path),
-                    "version": 1,
-                    "text": text,
-                }
-            }),
-        )?;
+        if !self.opened {
+            self.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": server_language(path),
+                        "version": 1,
+                        "text": text,
+                    }
+                }),
+            )?;
+            self.opened = true;
+        }
         let mut params = json!({
             "textDocument": { "uri": uri },
             "position": { "line": line.saturating_sub(1), "character": column.saturating_sub(1) },
@@ -514,12 +519,7 @@ fn file_uri(path: &Path) -> String {
 
 fn path_from_uri(uri: &str) -> PathBuf {
     let text = uri.strip_prefix("file://").unwrap_or(uri);
-    let text = text.strip_prefix('/').filter(|rest| {
-        let bytes = rest.as_bytes();
-        bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    });
-    let text = text.unwrap_or_else(|| uri.strip_prefix("file://").unwrap_or(uri));
-    let mut decoded = String::new();
+    let mut decoded: Vec<u8> = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(byte) = bytes.next() {
         if byte == b'%' {
@@ -529,13 +529,22 @@ fn path_from_uri(uri: &str) -> PathBuf {
                 && let Ok(value) =
                     u8::from_str_radix(&format!("{}{}", char::from(high), char::from(low)), 16)
             {
-                decoded.push(char::from(value));
+                decoded.push(value);
                 continue;
             }
+            decoded.push(byte);
+            decoded.extend(high);
+            decoded.extend(low);
+            continue;
         }
-        decoded.push(char::from(byte));
+        decoded.push(byte);
     }
-    PathBuf::from(decoded)
+    let decoded = String::from_utf8_lossy(&decoded).into_owned();
+    let windows_drive = decoded.strip_prefix('/').filter(|rest| {
+        let bytes = rest.as_bytes();
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    });
+    PathBuf::from(windows_drive.unwrap_or(&decoded))
 }
 
 fn number(args: &Value, key: &str) -> Option<u64> {
@@ -559,6 +568,23 @@ mod tests {
         assert_eq!(
             super::path_from_uri(&uri),
             std::path::PathBuf::from(r"C:\work dir\main.rs")
+        );
+    }
+
+    #[test]
+    fn non_ascii_and_encoded_drive_uris_become_paths() {
+        assert_eq!(
+            super::path_from_uri("file:///c%3A/Users/o%C4%9Fuz/t%C3%BCrk%C3%A7e.rs"),
+            std::path::PathBuf::from("c:/Users/oğuz/türkçe.rs")
+        );
+        let there_and_back = super::file_uri(std::path::Path::new(r"C:\proje\çğış.rs"));
+        assert_eq!(
+            super::path_from_uri(&there_and_back),
+            std::path::PathBuf::from(r"C:\proje\çğış.rs")
+        );
+        assert_eq!(
+            super::path_from_uri("file:///home/user/a%20b.rs"),
+            std::path::PathBuf::from("/home/user/a b.rs")
         );
     }
 

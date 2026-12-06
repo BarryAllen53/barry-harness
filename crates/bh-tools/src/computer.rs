@@ -12,7 +12,11 @@ use crate::guard::ToolError;
 const MAX_NODES: usize = 400;
 const MAX_DEPTH: usize = 6;
 
-pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
+pub fn run(
+    name: &str,
+    args: &Value,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
     let automation = UIAutomation::new()
         .map_err(|error| failed(format!("UI Automation could not start: {error}")))?;
     match name {
@@ -23,7 +27,7 @@ pub fn run(name: &str, args: &Value) -> Result<String, ToolError> {
         "computer_key" => keys(&automation, args),
         "computer_focus" => focus(&automation, args),
         "computer_scroll" => scroll(&automation, args),
-        "computer_wait" => wait_for(&automation, args),
+        "computer_wait" => wait_for(&automation, args, cancel),
         _ => Err(failed(format!("there is no computer tool named {name}"))),
     }
 }
@@ -152,10 +156,23 @@ fn focus_element(element: &UIElement) -> Result<(), ToolError> {
 
 #[cfg(windows)]
 fn focus_window_at(automation: &UIAutomation, x: i32, y: i32) -> Result<(), ToolError> {
-    let element = automation
+    let mut element = automation
         .element_from_point(Point::new(x, y))
         .map_err(uia)?;
-    focus_element(&element)
+    let walker = automation.get_control_view_walker().map_err(uia)?;
+    for _ in 0..64 {
+        if element
+            .get_native_window_handle()
+            .is_ok_and(|handle| isize::from(handle) != 0)
+        {
+            return focus_element(&element);
+        }
+        match walker.get_parent(&element) {
+            Ok(parent) => element = parent,
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 fn type_text(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
@@ -163,9 +180,10 @@ fn type_text(automation: &UIAutomation, args: &Value) -> Result<String, ToolErro
         .get("text")
         .and_then(Value::as_str)
         .ok_or_else(|| failed("text must be a string"))?;
-    let target = find_target(automation, args);
-    let element = match target {
+    let names_a_target = args.get("name").is_some() || args.get("automation_id").is_some();
+    let element = match find_target(automation, args) {
         Ok(element) => element,
+        Err(error) if names_a_target => return Err(error),
         Err(_) => automation.get_focused_element().map_err(uia)?,
     };
     element.set_focus().ok();
@@ -210,7 +228,11 @@ fn scroll(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> 
     Ok(format!("scrolled {direction} {amount} page(s)"))
 }
 
-fn wait_for(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
+fn wait_for(
+    automation: &UIAutomation,
+    args: &Value,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
     let timeout = Duration::from_millis(number(args, "timeout_ms").unwrap_or(10_000).min(60_000));
     let wanted = args
         .get("window")
@@ -221,9 +243,16 @@ fn wait_for(automation: &UIAutomation, args: &Value) -> Result<String, ToolError
     if wanted.is_empty() {
         return Err(failed("window or name must be set"));
     }
+    let lookup = serde_json::json!({ "window": wanted });
     let started = Instant::now();
     while started.elapsed() < timeout {
-        if find_window(automation, args).is_ok() {
+        if cancel.is_cancelled() {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::Cancelled,
+                "the wait was stopped",
+            ));
+        }
+        if find_window(automation, &lookup).is_ok() {
             return Ok(format!(
                 "found \"{wanted}\" after {} ms",
                 started.elapsed().as_millis()
@@ -397,7 +426,12 @@ mod tests {
     #[test]
     #[ignore = "reads the real desktop"]
     fn windows_are_listed() {
-        let output = super::run("computer_windows", &serde_json::json!({})).unwrap();
+        let output = super::run(
+            "computer_windows",
+            &serde_json::json!({}),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
         assert_ne!(output, "");
     }
 }

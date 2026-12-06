@@ -177,8 +177,10 @@ impl Shell {
             self.script_extension()
         ));
         let body = match self {
-            Self::PowerShell | Self::Pwsh | Self::Auto => format!("\u{feff}{command}\n"),
-            Self::Cmd => format!("@echo off\r\n{command}\r\n"),
+            Self::PowerShell | Self::Pwsh | Self::Auto => format!(
+                "\u{feff}try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}\n{command}\n"
+            ),
+            Self::Cmd => format!("@echo off\r\nchcp 65001 >nul\r\n{command}\r\n"),
             Self::Bash => format!("#!/usr/bin/env bash\n{command}\n"),
         };
         std::fs::write(&path, body).map_err(|error| {
@@ -542,6 +544,7 @@ mod tests {
         let path = Shell::Pwsh.write_script(command, "script-test").unwrap();
         let body = std::fs::read_to_string(&path).unwrap();
         assert!(body.contains(command), "{body}");
+        assert!(body.contains("OutputEncoding"), "{body}");
         let (program, args) = Shell::Pwsh.script_program_args(&path);
         assert_eq!(program, "pwsh");
         assert!(args.contains(&"-File".to_owned()));

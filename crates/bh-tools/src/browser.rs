@@ -40,6 +40,7 @@ pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
         return attach(args).await;
     }
     let url = string(args, "url")?;
+    check_url(&url)?;
     let mut guard = session().lock().await;
     if guard.is_none() {
         let (browser, page, handler) = launch().await?;
@@ -74,7 +75,7 @@ pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
                 .click()
                 .await
                 .map_err(|error| failed(format!("{selector} could not be clicked: {error}")))?;
-            std::thread::sleep(Duration::from_millis(400));
+            tokio::time::sleep(Duration::from_millis(400)).await;
             wait_ready(&held.page, &selector).await?;
             Ok(page_text(&held.page).await)
         }
@@ -99,7 +100,7 @@ pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
                     .press_key("Enter")
                     .await
                     .map_err(|error| failed(format!("Enter could not be pressed: {error}")))?;
-                std::thread::sleep(Duration::from_millis(500));
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 wait_ready(&held.page, &selector).await?;
             }
             Ok(page_text(&held.page).await)
@@ -192,6 +193,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
         "read" => Ok(page_text(&page).await),
         "navigate" => {
             let url = string(args, "url")?;
+            check_url(&url)?;
             page.goto(url.clone())
                 .await
                 .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
@@ -208,7 +210,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                 .click()
                 .await
                 .map_err(|error| failed(format!("{selector} could not be clicked: {error}")))?;
-            std::thread::sleep(Duration::from_millis(400));
+            tokio::time::sleep(Duration::from_millis(400)).await;
             wait_ready(&page, &selector).await?;
             Ok(page_text(&page).await)
         }
@@ -232,7 +234,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                     .press_key("Enter")
                     .await
                     .map_err(|error| failed(format!("Enter could not be pressed: {error}")))?;
-                std::thread::sleep(Duration::from_millis(500));
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 wait_ready(&page, &selector).await?;
             }
             Ok(page_text(&page).await)
@@ -300,7 +302,7 @@ async fn wait_ready(page: &Page, label: &str) -> Result<(), ToolError> {
             }
             Err(error) => last_error = error.to_string(),
         }
-        std::thread::sleep(Duration::from_millis(250));
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
@@ -339,7 +341,46 @@ async fn page_text(page: &Page) -> String {
         .unwrap_or_default();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let kept: String = text.chars().take(MAX_TEXT).collect();
-    format!("{title}\n{url}\n\n{kept}")
+    let note = if kept.len() < text.len() {
+        format!("\n\n[the page text was cut at {MAX_TEXT} characters]")
+    } else {
+        String::new()
+    };
+    format!("{title}\n{url}\n\n{kept}{note}")
+}
+
+fn check_url(raw: &str) -> Result<(), ToolError> {
+    let denied = |message: String| ToolError::new(bh_types::ErrorCode::PolicyDenied, message);
+    let url = reqwest::Url::parse(raw)
+        .map_err(|error| failed(format!("{raw} is not a usable address: {error}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(denied(
+            "the browser opens only http and https addresses".to_owned(),
+        ));
+    }
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    let link_local = host == "metadata.google.internal"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| match address {
+                std::net::IpAddr::V4(address) => address.is_link_local(),
+                std::net::IpAddr::V6(address) => {
+                    address.segments()[0] & 0xffc0 == 0xfe80
+                        || address
+                            .to_ipv4_mapped()
+                            .is_some_and(|mapped| mapped.is_link_local())
+                }
+            });
+    if link_local {
+        return Err(denied(format!(
+            "{host} is a link-local or cloud metadata address, so the browser does not open it"
+        )));
+    }
+    Ok(())
 }
 
 fn describe(value: Option<&serde_json::Value>) -> String {
@@ -380,6 +421,21 @@ fn failed(message: impl Into<String>) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    use super::check_url;
+
+    #[test]
+    fn only_web_addresses_outside_the_metadata_range_are_opened() {
+        assert!(check_url("https://example.com/page").is_ok());
+        assert!(check_url("http://localhost:3000").is_ok());
+        assert!(check_url("file:///C:/Users/someone/secret.txt").is_err());
+        assert!(check_url("javascript:alert(1)").is_err());
+        assert!(check_url("chrome://settings").is_err());
+        assert!(check_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(check_url("http://[::ffff:169.254.169.254]/").is_err());
+        assert!(check_url("http://[fe80::1]/").is_err());
+        assert!(check_url("not a url").is_err());
+    }
+
     #[tokio::test]
     #[ignore = "starts a real headless browser"]
     async fn a_page_can_be_opened_and_reused() {

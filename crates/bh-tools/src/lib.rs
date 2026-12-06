@@ -20,7 +20,11 @@ mod computer {
 
     use crate::guard::ToolError;
 
-    pub fn run(_name: &str, _args: &Value) -> Result<String, ToolError> {
+    pub fn run(
+        _name: &str,
+        _args: &Value,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<String, ToolError> {
         Err(ToolError::new(
             bh_types::ErrorCode::ToolFailed,
             "computer control is only available on Windows",
@@ -931,7 +935,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         other if other.starts_with("computer_") => {
             let name = other.to_owned();
             let args = args.clone();
-            tokio::task::spawn_blocking(move || computer::run(&name, &args))
+            let cancel = context.cancel.clone();
+            tokio::task::spawn_blocking(move || computer::run(&name, &args, &cancel))
                 .await
                 .unwrap_or_else(|error| {
                     Err(ToolError::new(

@@ -93,6 +93,7 @@ pub async fn run(args: &Value) -> Result<String, ToolError> {
 enum Engine {
     DuckDuckGo,
     Bing,
+    Searx,
 }
 
 impl Engine {
@@ -100,6 +101,7 @@ impl Engine {
         match self {
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Bing => "Bing",
+            Self::Searx => "SearXNG",
         }
     }
 }
@@ -171,7 +173,7 @@ async fn chain(query: &str, wanted: u8) -> Result<String, ToolError> {
 async fn ask(engine: Engine, query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     match engine {
         Engine::DuckDuckGo => duckduckgo(query, wanted).await,
-        Engine::Bing => bing(query, wanted).await,
+        Engine::Bing | Engine::Searx => bing(query, wanted).await,
     }
 }
 
@@ -211,7 +213,7 @@ async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
         .text()
         .await
         .map_err(|error| failed(error, Engine::DuckDuckGo))?;
-    if body.contains("anomaly") {
+    if body.contains("anomaly") && !body.contains("result__a") {
         return Ok(Outcome::Blocked(None));
     }
     let hits = duckduckgo_hits(&body, wanted);
@@ -290,10 +292,10 @@ async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolEr
         .get(url)
         .send()
         .await
-        .map_err(|error| failed(error, Engine::Bing))?
+        .map_err(|error| failed(error, Engine::Searx))?
         .text()
         .await
-        .map_err(|error| failed(error, Engine::Bing))?;
+        .map_err(|error| failed(error, Engine::Searx))?;
     let parsed: Value = serde_json::from_str(&body).map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ProviderProtocol,
@@ -547,13 +549,26 @@ fn text(html: &str) -> String {
 }
 
 fn decode_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
+    let numeric = Regex::new(r"&#([xX][0-9a-fA-F]+|[0-9]+);").expect("the entity pattern is valid");
+    let numbers = numeric.replace_all(text, |capture: &regex::Captures<'_>| {
+        let digits = &capture[1];
+        let code = digits.strip_prefix(['x', 'X']).map_or_else(
+            || digits.parse().ok(),
+            |hex| u32::from_str_radix(hex, 16).ok(),
+        );
+        code.and_then(char::from_u32)
+            .map_or_else(|| capture[0].to_owned(), String::from)
+    });
+    numbers
+        .replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#x27;", "'")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+        .replace("&apos;", "'")
+        .replace("&hellip;", "\u{2026}")
+        .replace("&ndash;", "\u{2013}")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -578,6 +593,19 @@ mod tests {
     #[test]
     fn entities_are_decoded() {
         assert_eq!(decode_entities("&lt;a&gt;&quot;b&quot;"), "<a>\"b\"");
+    }
+
+    #[test]
+    fn an_ampersand_is_decoded_last_and_numeric_entities_are_read() {
+        assert_eq!(decode_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(
+            decode_entities("it&#8217;s &#x2014; &#350;"),
+            "it\u{2019}s \u{2014} \u{15e}"
+        );
+        assert_eq!(
+            decode_entities("&#99999999999; stays"),
+            "&#99999999999; stays"
+        );
     }
 
     #[test]
