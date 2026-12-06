@@ -200,7 +200,7 @@ fn read_for_edit(context: &ToolContext<'_>, path: &Path, name: &str) -> Result<S
     Ok(original)
 }
 
-fn changed_error(
+pub(crate) fn changed_error(
     context: &ToolContext<'_>,
     path: &Path,
     name: &str,

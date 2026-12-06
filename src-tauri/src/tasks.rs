@@ -390,7 +390,7 @@ impl Registry {
             task.read_offset = task.read_offset.saturating_sub(cut);
         }
         drop(tasks);
-        self.changed.notify_one();
+        self.changed.notify_waiters();
     }
 
     pub fn exit(&self, id: &str, code: Option<i32>) {
@@ -418,7 +418,7 @@ impl Registry {
         if persist {
             self.persist();
         }
-        self.changed.notify_one();
+        self.changed.notify_waiters();
         if let Some(finished) = finished {
             self.announce(finished);
         }
@@ -451,7 +451,7 @@ impl Registry {
         if persist {
             self.persist();
         }
-        self.changed.notify_one();
+        self.changed.notify_waiters();
         true
     }
 

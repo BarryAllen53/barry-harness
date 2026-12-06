@@ -7,6 +7,7 @@ use crate::{ToolOutcome, guard::ToolError, number_arg, string_arg};
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHARS: usize = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_REDIRECTS: usize = 5;
 
 pub async fn run(args: &Value) -> ToolOutcome {
     let raw = match string_arg(args, "url") {
@@ -32,38 +33,56 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
             "only http and https addresses can be fetched",
         ));
     }
-    let host = url.host_str().unwrap_or_default();
-    if host.is_empty() || !public_host(host) {
-        return Err(ToolError::new(
-            bh_types::ErrorCode::PolicyDenied,
-            format!("{host} is a local or private address, so it is not fetched"),
-        ));
-    }
-    let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent("BarryHarness/0.5 (local desktop agent)")
-        .build()
-        .map_err(|error| {
+    let mut url = url;
+    let mut hops = 0;
+    let mut response = loop {
+        let (host, addresses) = vet(&url).await?;
+        let mut builder = reqwest::Client::builder()
+            .timeout(TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("BarryHarness/0.5 (local desktop agent)");
+        if host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(&host, &addresses);
+        }
+        let client = builder.build().map_err(|error| {
             ToolError::new(
                 bh_types::ErrorCode::Internal,
                 format!("the web client could not start: {error}"),
             )
         })?;
-    let mut response = client
-        .get(url.clone())
-        .header(
-            reqwest::header::ACCEPT,
-            "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            ToolError::new(
-                bh_types::ErrorCode::ToolFailed,
-                format!("{url} could not be fetched: {error}"),
+        let response = client
+            .get(url.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
             )
-        })?;
+            .send()
+            .await
+            .map_err(|error| {
+                ToolError::new(
+                    bh_types::ErrorCode::ToolFailed,
+                    format!("{url} could not be fetched: {error}"),
+                )
+            })?;
+        if !response.status().is_redirection() {
+            break response;
+        }
+        let next = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|location| url.join(location).ok());
+        hops += 1;
+        match next {
+            Some(next) if hops <= MAX_REDIRECTS => url = next,
+            _ => {
+                return Err(ToolError::new(
+                    bh_types::ErrorCode::ToolFailed,
+                    format!("{url} redirected too many times or to an unusable address"),
+                ));
+            }
+        }
+    };
     let status = response.status();
     let content_type = response
         .headers()
@@ -142,6 +161,40 @@ fn content_type_if_any(content_type: &str) -> String {
     }
 }
 
+async fn vet(url: &reqwest::Url) -> Result<(String, Vec<std::net::SocketAddr>), ToolError> {
+    let denied = |host: &str| {
+        ToolError::new(
+            bh_types::ErrorCode::PolicyDenied,
+            format!("{host} is a local or private address, so it is not fetched"),
+        )
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ToolError::new(
+            bh_types::ErrorCode::ToolInvalidInput,
+            "only http and https addresses can be fetched",
+        ));
+    }
+    let host = url.host_str().unwrap_or_default().to_owned();
+    if host.is_empty() || !public_host(&host) {
+        return Err(denied(&host));
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let bare = host.trim_matches(|character| character == '[' || character == ']');
+    let addresses: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare, port))
+        .await
+        .map_err(|error| {
+            ToolError::new(
+                bh_types::ErrorCode::ToolFailed,
+                format!("{host} could not be resolved: {error}"),
+            )
+        })?
+        .collect();
+    if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
+        return Err(denied(&host));
+    }
+    Ok((host, addresses))
+}
+
 fn public_host(host: &str) -> bool {
     let host = host
         .trim_matches(|character| character == '[' || character == ']')
@@ -154,9 +207,10 @@ fn public_host(host: &str) -> bool {
     {
         return false;
     }
-    let Ok(address) = host.parse::<IpAddr>() else {
-        return true;
-    };
+    host.parse::<IpAddr>().map_or(true, public_ip)
+}
+
+fn public_ip(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => {
             !(address.is_loopback()
@@ -168,6 +222,9 @@ fn public_host(host: &str) -> bool {
                 || address.octets()[0] == 100 && (64..128).contains(&address.octets()[1]))
         }
         IpAddr::V6(address) => {
+            if let Some(mapped) = address.to_ipv4_mapped() {
+                return public_ip(IpAddr::V4(mapped));
+            }
             !(address.is_loopback()
                 || address.is_unspecified()
                 || address.is_multicast()

@@ -30,7 +30,7 @@ regex.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-util.workspace = true
 walkdir.workspace = true
 xcap = "0.9.11"

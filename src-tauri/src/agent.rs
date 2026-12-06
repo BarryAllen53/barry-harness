@@ -2161,9 +2161,15 @@ async fn task_call(
                 .and_then(serde_json::Value::as_u64)
                 .map_or(30_000, |value| value.clamp(1_000, 600_000));
             if let Some(seen) = tasks.revision(agent.session, task) {
-                tasks
-                    .changed_since(agent.session, task, seen, Duration::from_millis(timeout))
-                    .await;
+                tokio::select! {
+                    _ = tasks.changed_since(
+                        agent.session,
+                        task,
+                        seen,
+                        Duration::from_millis(timeout),
+                    ) => {}
+                    () = agent.cancel.cancelled() => return CallOutcome::Stopped,
+                }
             }
         }
         if call.name == "task_input" {

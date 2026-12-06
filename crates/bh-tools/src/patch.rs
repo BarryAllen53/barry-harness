@@ -67,7 +67,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             }
             Operation::Delete { path } => {
                 let target = resolve(context.root, &path)?;
-                if staged(&overlay, &target)?.is_none() {
+                if staged_checked(context, &overlay, &target, &path, "deleting")?.is_none() {
                     return Err(invalid(format!("{path} does not exist")));
                 }
                 overlay.insert(target, None);
@@ -79,7 +79,8 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 hunks,
             } => {
                 let target = resolve(context.root, &path)?;
-                let Some(mut body) = staged(&overlay, &target)? else {
+                let Some(mut body) = staged_checked(context, &overlay, &target, &path, "patching")?
+                else {
                     return Err(invalid(format!("{path} does not exist")));
                 };
                 apply_hunks(&mut body, &hunks)
@@ -98,6 +99,11 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 };
                 overlay.insert(destination, Some(body));
             }
+        }
+    }
+    for (path, body) in &overlay {
+        if let Some(body) = body {
+            crate::syntax::check(path, body)?;
         }
     }
     for (path, body) in &overlay {
@@ -142,6 +148,29 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
         }
     }
     Ok(format!("{}.", touched.join("; ")))
+}
+
+fn staged_checked(
+    context: &ToolContext<'_>,
+    overlay: &BTreeMap<PathBuf, Option<String>>,
+    path: &Path,
+    name: &str,
+    action: &str,
+) -> Result<Option<String>, ToolError> {
+    let body = staged(overlay, path)?;
+    if !overlay.contains_key(path)
+        && let Some(text) = &body
+        && !crate::was_read(context.scope, path, text)
+    {
+        return Err(crate::write::changed_error(
+            context,
+            path,
+            name,
+            text.len(),
+            action,
+        ));
+    }
+    Ok(body)
 }
 
 fn staged(
@@ -309,6 +338,11 @@ fn join(lines: &[String]) -> String {
 }
 
 fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
+    let separator = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut lines: Vec<String> = content
         .split('\n')
         .map(|line| line.trim_end_matches('\r').to_owned())
@@ -356,7 +390,7 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
         lines.splice(position..end, new);
         cursor = position;
     }
-    *content = join(&lines);
+    *content = lines.join(separator);
     Ok(())
 }
 
@@ -480,6 +514,17 @@ mod tests {
             )),
         );
         assert_eq!(result, "ALPHA\nbeta\n");
+    }
+
+    #[test]
+    fn crlf_line_endings_are_preserved() {
+        let result = applied(
+            "a\r\nb\r\nc\r\n",
+            hunks(update(
+                "*** Begin Patch\n*** Update File: f.txt\n@@\n-b\n+B\n*** End Patch\n",
+            )),
+        );
+        assert_eq!(result, "a\r\nB\r\nc\r\n");
     }
 
     #[test]
