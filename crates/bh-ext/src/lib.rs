@@ -420,6 +420,9 @@ mod tests {
         assert!(guide.contains("plugin.json"));
         assert!(guide.contains("checks.json"));
         assert!(guide.contains("%APPDATA%"));
+        assert!(guide.contains("hooks.json"));
+        assert!(guide.contains(".barryignore"));
+        assert!(guide.contains("/rewind"));
         std::fs::remove_dir_all(directory).ok();
     }
 

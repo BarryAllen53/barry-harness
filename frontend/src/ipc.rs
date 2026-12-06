@@ -469,6 +469,59 @@ pub async fn session_rename(id: &str, title: &str) -> Result<Vec<SessionSummary>
     .await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub action: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RewindPoint {
+    pub index: usize,
+    pub prompt: String,
+    pub files: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RewindOutcome {
+    pub prompt: String,
+    pub restored: usize,
+}
+
+pub async fn slash_list(session: &str) -> Result<Vec<SlashCommand>, ErrorEnvelope> {
+    invoke_value("slash_list", &serde_json::json!({ "session": session })).await
+}
+
+pub async fn rewind_list(session: &str) -> Result<Vec<RewindPoint>, ErrorEnvelope> {
+    invoke_value("rewind_list", &serde_json::json!({ "session": session })).await
+}
+
+pub async fn rewind_apply(
+    session: &str,
+    index: usize,
+    mode: &str,
+) -> Result<RewindOutcome, ErrorEnvelope> {
+    invoke_value(
+        "rewind_apply",
+        &serde_json::json!({ "session": session, "index": index, "mode": mode }),
+    )
+    .await
+}
+
+pub async fn session_fork(id: &str) -> Result<SessionView, ErrorEnvelope> {
+    invoke_value(
+        "session_fork",
+        &serde_json::json!({ "id": id, "index": serde_json::Value::Null }),
+    )
+    .await
+}
+
+pub async fn session_export(id: &str) -> Result<String, ErrorEnvelope> {
+    invoke_value("session_export", &serde_json::json!({ "id": id })).await
+}
+
 pub async fn session_set_project(
     id: &str,
     project: Option<&str>,
@@ -578,6 +631,10 @@ pub struct Settings {
     pub tool_rules: Vec<String>,
     #[serde(default)]
     pub tool_hook: String,
+    #[serde(default = "enabled_by_default")]
+    pub auto_memory: bool,
+    #[serde(default)]
+    pub fallback_models: Vec<String>,
     #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "enabled_by_default")]
@@ -864,6 +921,8 @@ impl Default for Settings {
             plan_mode: false,
             tool_rules: Vec::new(),
             tool_hook: String::new(),
+            auto_memory: true,
+            fallback_models: Vec::new(),
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,

@@ -40,6 +40,7 @@ mod extras;
 mod git;
 mod github;
 mod guard;
+pub mod ignore_file;
 pub mod image_fit;
 mod lsp;
 mod media;
@@ -89,7 +90,7 @@ pub trait OutputSink: Sync {
 
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
-pub use extras::{configure_tools, memory_file};
+pub use extras::{configure_tools, memory_file, user_memory_file};
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use shell_session::shutdown as shutdown_shells;
@@ -344,13 +345,13 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "memory_read",
-            "Read the durable project memory saved in .barry/memory.md. Use it at the start of work in an unfamiliar project to recover accepted preferences and decisions.",
+            "Read the durable memory: the project notes in .barry/memory.md and the notes about the user that apply to every project. Use it at the start of work in an unfamiliar project to recover accepted preferences and decisions.",
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         ),
         (
             "memory_write",
             "Save a durable project fact, preference, decision or correction to .barry/memory.md. Do this proactively, without waiting for the user to ask, whenever something will still matter in a later session. Use append (default) for a new note or replace to rewrite the whole file. Keep each note short and specific, and do not store secrets, raw chat, tool output or temporary task state (use tracker_write for that).",
-            r#"{"type":"object","properties":{"text":{"type":"string","description":"The memory text, up to 32000 characters."},"mode":{"type":"string","enum":["append","replace"],"description":"Append a note or replace the whole memory file. Defaults to append."}},"required":["text"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"text":{"type":"string","description":"The memory text, up to 32000 characters."},"mode":{"type":"string","enum":["append","replace"],"description":"Append a note or replace the whole memory file. Defaults to append."},"scope":{"type":"string","enum":["project","user"],"description":"project saves for this project only. user saves for every project, for facts about the user such as their role, language or working style. Defaults to project."}},"required":["text"],"additionalProperties":false}"#,
         ),
         (
             "tracker_read",
@@ -1172,6 +1173,64 @@ mod tests {
 
     fn clean(root: &Path) {
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn memory_is_saved_per_project_and_an_unknown_scope_is_refused() {
+        let root = scratch();
+        let context = context(&root);
+        let saved = execute(
+            "memory_write",
+            r#"{"text":"[project] release on Fridays"}"#,
+            &context,
+        )
+        .await;
+        assert!(!saved.is_error, "{}", saved.content);
+        let read = execute("memory_read", "{}", &context).await;
+        assert!(
+            read.content.contains("release on Fridays"),
+            "{}",
+            read.content
+        );
+        let refused = execute(
+            "memory_write",
+            r#"{"text":"x","scope":"everywhere"}"#,
+            &context,
+        )
+        .await;
+        assert!(refused.is_error);
+        assert!(refused.content.contains("scope"), "{}", refused.content);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn a_barryignore_file_hides_paths_from_the_read_and_search_tools() {
+        let root = scratch();
+        std::fs::write(root.join(".barryignore"), "secret.txt\nprivate/\n").unwrap();
+        std::fs::write(root.join("secret.txt"), "needle token").unwrap();
+        std::fs::create_dir_all(root.join("private")).unwrap();
+        std::fs::write(root.join("private").join("a.txt"), "needle token").unwrap();
+        std::fs::write(root.join("open.txt"), "needle token").unwrap();
+        let context = context(&root);
+        let read = execute("read_file", r#"{"path":"secret.txt"}"#, &context).await;
+        assert!(read.is_error);
+        assert!(read.content.contains(".barryignore"), "{}", read.content);
+        let open = execute("read_file", r#"{"path":"open.txt"}"#, &context).await;
+        assert!(!open.is_error, "{}", open.content);
+        let grep = execute("grep", r#"{"pattern":"needle"}"#, &context).await;
+        assert!(grep.content.contains("open.txt"), "{}", grep.content);
+        assert!(!grep.content.contains("secret.txt"), "{}", grep.content);
+        assert!(!grep.content.contains("private"), "{}", grep.content);
+        let listing = execute("list_dir", r#"{"path":"."}"#, &context).await;
+        assert!(
+            !listing.content.contains("secret.txt"),
+            "{}",
+            listing.content
+        );
+        assert!(!listing.content.contains("private"), "{}", listing.content);
+        let tree = execute("tree", r#"{"path":"."}"#, &context).await;
+        assert!(!tree.content.contains("secret.txt"), "{}", tree.content);
+        clean(&root);
     }
 
     #[test]

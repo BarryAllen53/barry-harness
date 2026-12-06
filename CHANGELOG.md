@@ -8,6 +8,14 @@ The main changes in each version are listed below. For the latest download, visi
 
 - Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Providers, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
 - A built-in `barry-harness` skill teaches the agent where skills, plugins, MCP servers, `AGENTS.md`, project memory and project checks live and how to create them, including that global skills sit outside the project and need `run_shell` to write.
+- Your own slash commands. A markdown file in `.barry/commands` (this project) or `%APPDATA%\BarryHarness\commands` (every project) becomes a `/command` in the message box, with `$ARGUMENTS` and `$1` to `$9` for what you type after it. Typing `/` lists the commands, and Tab completes the first one.
+- `/review` reviews your uncommitted changes, a commit (`/review commit <id>`) or a branch (`/review branch <base>`) without changing any file, and `/init` creates or improves the `AGENTS.md` of the project.
+- `/rewind` goes back to an earlier message. You can rewind the conversation, the files, or both. Barry keeps the original of a file before the first write, edit, patch or notebook change of each message. Changes made by shell commands are not tracked, and kept copies are removed after 30 days.
+- `/fork` continues from the current conversation in a new one, and `/export` saves the conversation as a Markdown file in your Downloads folder.
+- Hooks. `%APPDATA%\BarryHarness\hooks.json` can run your own commands before a tool runs, after it ran, when you send a message and when a response ends. A hook receives the event as JSON, and exit code 2 or a `block` answer stops the action and tells you why. Hooks from a project's `.barry\hooks.json` only run when `trustProjectHooks` is true in your own file.
+- A `.barryignore` file in the project folder, written like `.gitignore`, keeps files away from Barry. They cannot be read and they do not appear in `grep`, `glob`, `list_dir`, `tree` or `codebase_search`.
+- Fallback models in Settings. When the chosen model is rate limited, over its quota, overloaded or unreachable before it answers, Barry continues the same turn with the next model on your list.
+- Barry can remember things about you across projects, not only about one project. Notes start with a tag (`[user]`, `[feedback]`, `[project]` or `[reference]`), and a new Settings switch turns the automatic saving off.
 
 ### Removed
 
@@ -21,6 +29,7 @@ The main changes in each version are listed below. For the latest download, visi
 - The approval for installing a plugin now shows the address or folder, and only https, http, ssh and git addresses are accepted.
 - The built-in browser opens only http and https addresses and refuses link-local and cloud metadata addresses. `web_fetch` checks every redirect and every address a name resolves to, not only the first one.
 - Tool arguments sent as text or as decimals, such as `"true"`, `"50"` or `5.0`, are understood instead of being ignored.
+- A tool rule can start with `?` to always ask first, even when tools are allowed, and a rule pattern accepts `*` and `?` anywhere instead of only at the end. An ask rule beats an allow rule, and a deny rule still beats both.
 
 ### Fixed
 
@@ -46,6 +55,8 @@ The main changes in each version are listed below. For the latest download, visi
 - `memory_read` and the memory shown at the start of a session come from the same file, and an empty memory now says that project instructions are loaded separately.
 - Shell commands written for bash, such as `if [ ... ]; then ... fi`, run in bash when it is installed instead of failing in PowerShell.
 - `graphify` queries find the project graph even when the shell is in a subfolder.
+- Choosing Claude now sticks. The choice used to switch back to Anthropic every time Barry started, and an older saved Claude choice is moved to the new Claude connection, so the model name and the effort picker show up again.
+- A Claude model that offers no effort levels, such as Haiku 4.5, no longer shows a made-up list of them.
 
 ## [0.6.0] - 2026-12-05
 

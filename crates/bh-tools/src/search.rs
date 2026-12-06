@@ -9,6 +9,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::{
     ToolContext,
     guard::{ToolError, resolve},
+    ignore_file::Ignore,
     optional_string, relative, string_arg,
 };
 
@@ -46,6 +47,7 @@ pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolE
             format!("{} is not a directory", relative(context.root, &path)),
         ));
     }
+    let ignore = Ignore::load(context.root);
     let mut entries = Vec::new();
     let listing = std::fs::read_dir(&path).map_err(|error| {
         ToolError::new(
@@ -65,6 +67,9 @@ pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolE
             )
         })?;
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if ignore.is_ignored(&entry.path(), is_dir) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         entries.push((is_dir, if is_dir { format!("{name}/") } else { name }));
     }
@@ -97,7 +102,7 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let limit = limit_arg(args, MAX_GLOB, 2_000);
     let options = WalkOptions::from_args(args);
     let mut found = Vec::new();
-    for entry in walk(&base, options) {
+    for entry in walk(&base, options, Ignore::load(context.root)) {
         check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
@@ -162,7 +167,7 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let mut hits = 0;
     let mut searched = 0_usize;
     let mut skipped = 0_usize;
-    'files: for entry in walk(&base, options) {
+    'files: for entry in walk(&base, options, Ignore::load(context.root)) {
         check_cancel(context)?;
         if !entry.file_type().is_file() {
             continue;
@@ -302,10 +307,17 @@ impl WalkOptions {
     }
 }
 
-fn walk(base: &std::path::Path, options: WalkOptions) -> impl Iterator<Item = DirEntry> {
+fn walk(
+    base: &std::path::Path,
+    options: WalkOptions,
+    ignore: Ignore,
+) -> impl Iterator<Item = DirEntry> {
     WalkDir::new(base)
         .into_iter()
-        .filter_entry(move |entry| !is_skipped(entry, options))
+        .filter_entry(move |entry| {
+            !is_skipped(entry, options)
+                && !ignore.is_ignored(entry.path(), entry.file_type().is_dir())
+        })
         .filter_map(Result::ok)
 }
 

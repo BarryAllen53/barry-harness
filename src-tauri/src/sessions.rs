@@ -170,6 +170,177 @@ pub async fn session_rename(
     rename(&store, &id, &title)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPoint {
+    pub index: usize,
+    pub prompt: String,
+    pub files: usize,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindOutcome {
+    pub prompt: String,
+    pub restored: usize,
+}
+
+#[tauri::command]
+pub async fn rewind_list(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<Vec<RewindPoint>, ErrorEnvelope> {
+    let messages = open(&state)?
+        .messages(&session)
+        .map_err(|error| store_error(&error))?;
+    let counts = crate::checkpoints::counts(&session);
+    Ok(messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == "user")
+        .map(|(index, message)| RewindPoint {
+            index,
+            prompt: message.text.chars().take(160).collect(),
+            files: counts.get(&index).copied().unwrap_or(0),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn rewind_apply(
+    state: State<'_, AppState>,
+    session: String,
+    index: usize,
+    mode: String,
+) -> Result<RewindOutcome, ErrorEnvelope> {
+    if state.session_running(&session) {
+        return Err(invalid(
+            "Wait for the current response to finish before rewinding.",
+        ));
+    }
+    if !matches!(mode.as_str(), "both" | "conversation" | "code") {
+        return Err(invalid("Choose what to rewind."));
+    }
+    let store = open(&state)?;
+    let messages = store
+        .messages(&session)
+        .map_err(|error| store_error(&error))?;
+    let Some(target) = messages.get(index).filter(|message| message.role == "user") else {
+        return Err(invalid("That message is no longer in this conversation."));
+    };
+    let prompt = target.text.clone();
+    let mut restored = 0;
+    if mode != "conversation"
+        && let Some(root) = crate::commands::project_context(&state, &session).root()
+    {
+        restored = crate::checkpoints::restore(&session, &root, index);
+    }
+    if mode != "code" {
+        store
+            .truncate_messages(&session, index)
+            .map_err(|error| store_error(&error))?;
+        state.seed_session(&session, &messages[..index]);
+    }
+    crate::checkpoints::forget_from(&session, index);
+    Ok(RewindOutcome { prompt, restored })
+}
+
+#[tauri::command]
+pub async fn session_fork(
+    state: State<'_, AppState>,
+    id: String,
+    index: Option<usize>,
+) -> Result<SessionView, ErrorEnvelope> {
+    let store = open(&state)?;
+    let source = load(&store, &id)?;
+    let new_id = store.new_session_id();
+    let title: String = format!("{} (branch)", source.title)
+        .chars()
+        .take(TITLE_MAX)
+        .collect();
+    store
+        .fork_session(&id, &new_id, &title, index)
+        .map_err(|error| store_error(&error))?;
+    let view = load(&store, &new_id)?;
+    state.seed_session(&view.id, &view.messages);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn session_export(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, ErrorEnvelope> {
+    let store = open(&state)?;
+    let view = load(&store, &id)?;
+    let folder = std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Downloads"))
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let path = free_path(&folder, &file_stem(&view.title));
+    std::fs::write(&path, export_markdown(&view))
+        .map_err(|error| invalid(&format!("The conversation could not be saved: {error}")))?;
+    Ok(path.display().to_string())
+}
+
+fn file_stem(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|symbol| {
+            if symbol.is_control() || "<>:\"/\\|?*".contains(symbol) {
+                ' '
+            } else {
+                symbol
+            }
+        })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned: String = cleaned.chars().take(80).collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').to_owned();
+    if cleaned.is_empty() {
+        "Barry conversation".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn free_path(folder: &Path, stem: &str) -> PathBuf {
+    let first = folder.join(format!("{stem}.md"));
+    if !first.exists() {
+        return first;
+    }
+    (2..1000)
+        .map(|number| folder.join(format!("{stem} ({number}).md")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(first)
+}
+
+fn export_markdown(view: &SessionView) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("# {}\n", view.title);
+    for message in &view.messages {
+        let heading = if message.role == "assistant" {
+            "Barry"
+        } else {
+            "You"
+        };
+        let _ = write!(out, "\n## {heading}\n\n{}\n", message.text.trim());
+        let tools: Vec<&str> = message
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|block| match block {
+                bh_types::ContentBlock::ToolUse(call) => Some(call.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !tools.is_empty() {
+            let _ = write!(out, "\n_Tools used: {}_\n", tools.join(", "));
+        }
+    }
+    out
+}
+
 fn rename(store: &Store, id: &str, title: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let title: String = title.trim().chars().take(TITLE_MAX).collect();
     if title.is_empty() {
@@ -328,6 +499,57 @@ mod tests {
             path: folder.display().to_string(),
         });
         settings
+    }
+
+    #[test]
+    fn an_exported_conversation_lists_both_sides_and_the_tools_used() {
+        let view = bh_store::SessionView {
+            id: "s-1".to_owned(),
+            title: "Fix the build".to_owned(),
+            project: None,
+            messages: vec![
+                bh_store::StoredMessage {
+                    role: "user".to_owned(),
+                    text: "Why does it fail?".to_owned(),
+                    blocks: None,
+                },
+                bh_store::StoredMessage {
+                    role: "assistant".to_owned(),
+                    text: "A missing import.".to_owned(),
+                    blocks: Some(vec![bh_types::ContentBlock::ToolUse(
+                        bh_types::ToolUseBlock {
+                            call_id: bh_types::ToolCallId::new("c1".to_owned()),
+                            name: "read_file".to_owned(),
+                            arguments: bh_types::JsonText::new("{}".to_owned()).unwrap(),
+                            provider_item_id: None,
+                        },
+                    )]),
+                },
+            ],
+            usage: None,
+            throughput: None,
+            pending_question: None,
+            inbox: Vec::new(),
+        };
+        let text = super::export_markdown(&view);
+        assert!(text.starts_with("# Fix the build\n"));
+        assert!(text.contains("## You\n\nWhy does it fail?"));
+        assert!(text.contains("## Barry\n\nA missing import."));
+        assert!(text.contains("_Tools used: read_file_"));
+    }
+
+    #[test]
+    fn an_export_file_name_is_safe_and_never_overwrites() {
+        assert_eq!(super::file_stem("What is a/b: c?"), "What is a b c");
+        assert_eq!(super::file_stem("   "), "Barry conversation");
+        let folder = std::env::temp_dir().join(format!("bh-export-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let first = super::free_path(&folder, "Chat");
+        std::fs::write(&first, "x").unwrap();
+        let second = super::free_path(&folder, "Chat");
+        assert_ne!(first, second);
+        assert!(second.to_string_lossy().contains("Chat (2).md"));
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]

@@ -27,6 +27,7 @@ const BUILT_IN_PROVIDERS: [&str; 5] = [
 const MAX_PROVIDER_ID_LEN: usize = 40;
 const MAX_CUSTOM_PROVIDERS: usize = 64;
 const MAX_ENABLED_PROVIDERS: usize = 128;
+const MAX_FALLBACKS: usize = 5;
 pub const SHELLS: [&str; 5] = ["auto", "powershell", "pwsh", "cmd", "bash"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +64,14 @@ pub struct Settings {
     pub tool_rules: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool_hook: String,
+    #[serde(default = "auto_memory_by_default")]
+    pub auto_memory: bool,
+    #[serde(
+        default,
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub fallback_models: Vec<String>,
     #[serde(default)]
     pub auto_update: bool,
     #[serde(default = "auto_check_updates_by_default")]
@@ -286,6 +295,8 @@ impl Default for Settings {
             plan_mode: false,
             tool_rules: Vec::new(),
             tool_hook: String::new(),
+            auto_memory: true,
+            fallback_models: Vec::new(),
             auto_update: false,
             auto_check_updates: true,
             graphify_auto: true,
@@ -345,6 +356,7 @@ impl Settings {
             .clamp(MIN_PREVIEW_CHARS, MAX_PREVIEW_CHARS);
         self.web_search.endpoint = self.web_search.endpoint.trim().chars().take(500).collect();
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
+        self.fallback_models = sanitized_fallbacks(self.fallback_models);
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
         let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
@@ -378,6 +390,10 @@ fn auto_check_updates_by_default() -> bool {
     true
 }
 
+fn auto_memory_by_default() -> bool {
+    true
+}
+
 fn humanizer_by_default() -> bool {
     true
 }
@@ -405,6 +421,27 @@ fn sanitized_custom_providers(specs: Vec<ProviderSpec>) -> Vec<ProviderSpec> {
             tracing::warn!(index, "dropping a custom provider beyond the limit");
         } else {
             kept.push(spec);
+        }
+    }
+    kept
+}
+
+pub fn fallback_target(entry: &str) -> Option<(&str, &str)> {
+    let (provider, model) = entry.trim().split_once('/')?;
+    let valid = !provider.is_empty()
+        && !model.trim().is_empty()
+        && entry.len() <= 256
+        && !entry.chars().any(char::is_control);
+    valid.then_some((provider.trim(), model.trim()))
+}
+
+fn sanitized_fallbacks(entries: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry = entry.trim().to_owned();
+        if fallback_target(&entry).is_some() && !kept.contains(&entry) && kept.len() < MAX_FALLBACKS
+        {
+            kept.push(entry);
         }
     }
     kept
@@ -614,6 +651,29 @@ mod tests {
             .share_mode(share)
             .open(path)
             .unwrap()
+    }
+
+    #[test]
+    fn fallback_models_keep_only_valid_unique_provider_model_pairs() {
+        let settings = Settings {
+            fallback_models: vec![
+                " openai/gpt-5 ".to_owned(),
+                "openai/gpt-5".to_owned(),
+                "no-slash".to_owned(),
+                "/model".to_owned(),
+                "openrouter/anthropic/claude-sonnet".to_owned(),
+            ],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(
+            settings.fallback_models,
+            vec!["openai/gpt-5", "openrouter/anthropic/claude-sonnet"]
+        );
+        assert_eq!(
+            super::fallback_target("openrouter/anthropic/claude-sonnet"),
+            Some(("openrouter", "anthropic/claude-sonnet"))
+        );
     }
 
     #[test]

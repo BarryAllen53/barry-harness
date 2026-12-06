@@ -18,6 +18,7 @@ const MAX_RESULT_BYTES: usize = 64 * 1024;
 
 pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
+    crate::ignore_file::refuse(context.root, &path)?;
     let name = relative(context.root, &path);
     read_path(context, &path, &name, args)
 }

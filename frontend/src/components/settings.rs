@@ -554,7 +554,7 @@ pub fn SettingsView(
                         ></textarea>
                     </label>
                     <p class="settings-note">
-                        "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Start a rule with ! to refuse it. An allow rule runs without asking; a deny rule always wins."
+                        "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Use * for any text and ? for one character. Start a rule with ! to refuse it, or with ? to always ask first, even when tools are allowed. An allow rule runs without asking; an ask rule beats an allow rule, and a deny rule always wins."
                     </p>
                     <label class="field">
                         <span>"Before a tool runs (command)"</span>
@@ -570,6 +570,50 @@ pub fn SettingsView(
                     </label>
                     <p class="settings-note">
                         "Runs before tools that change files or start commands. BH_TOOL and BH_TOOL_ARGS name the tool and its arguments; a non-zero exit refuses the tool."
+                    </p>
+                    <p class="settings-note">
+                        "For hooks on more events, create hooks.json in %APPDATA%\\BarryHarness. Events are PreToolUse, PostToolUse, UserPromptSubmit and Stop. Each hook receives a JSON description of the event on standard input, and exit code 2 blocks the action and shows what the hook wrote to standard error. Hooks from a project's .barry\\hooks.json only run after you set trustProjectHooks to true in that file."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Memory, fallback and ignored files"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().auto_memory
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.auto_memory = value);
+                            }
+                        />
+                        <span>"Let Barry remember things on its own"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Barry saves preferences, corrections and decisions that will matter later, for this project and about you across projects. Turn this off and it saves only when you ask. Notes stay on your computer in .barry\\memory.md and %APPDATA%\\BarryHarness\\memory.md."
+                    </p>
+                    <label class="field">
+                        <span>"Fallback models (one per line, provider/model)"</span>
+                        <textarea
+                            rows="3"
+                            prop:value=move || draft.get().fallback_models.join("\n")
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| {
+                                    current.fallback_models = value
+                                        .lines()
+                                        .map(str::trim)
+                                        .filter(|line| !line.is_empty())
+                                        .map(str::to_owned)
+                                        .collect();
+                                });
+                            }
+                        ></textarea>
+                    </label>
+                    <p class="settings-note">
+                        "When the chosen model is rate limited, over quota, overloaded or unreachable before it answers, Barry continues the turn with the next model in this list, for example openai/gpt-5. At most five are used. The switch is written to the log."
+                    </p>
+                    <p class="settings-note">
+                        "To keep files away from Barry's read and search tools, list them in a .barryignore file in the project folder, one pattern per line, like .gitignore."
                     </p>
                 </fieldset>
             </div>

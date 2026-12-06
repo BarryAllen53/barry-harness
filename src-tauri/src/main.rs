@@ -8,6 +8,7 @@ mod approvals;
 mod attachments;
 mod bounded;
 mod catalog;
+mod checkpoints;
 mod claude_account;
 mod coalescer;
 mod commands;
@@ -19,6 +20,7 @@ mod errors;
 mod extensions;
 mod graphify;
 mod guard;
+mod hooks;
 mod humanizer;
 mod images;
 mod learning;
@@ -32,6 +34,7 @@ mod providers;
 mod run_context;
 mod session;
 mod sessions;
+mod slash;
 mod subagents;
 mod tasks;
 #[cfg(test)]
@@ -115,6 +118,7 @@ fn main() -> ExitCode {
                     tracing::warn!(%error, "the finished task event was not delivered");
                 }
             }));
+            std::thread::spawn(checkpoints::prune);
             maintenance::spawn(app.handle().clone());
             notifications::register_app_id();
             updater::spawn_startup_check(app.handle().clone());
@@ -132,6 +136,11 @@ fn main() -> ExitCode {
             commands::send_prompt,
             commands::steer_prompt,
             commands::compact_session,
+            slash::slash_list,
+            sessions::rewind_list,
+            sessions::rewind_apply,
+            sessions::session_fork,
+            sessions::session_export,
             commands::close_guard_ready,
             commands::finish_close,
             commands::cancel_turn,

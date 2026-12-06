@@ -138,13 +138,15 @@ pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         .unwrap_or(2)
         .clamp(1, u64::try_from(MAX_TREE_DEPTH).unwrap_or(6));
     let mut out = String::new();
+    let ignore = crate::ignore_file::Ignore::load(context.root);
     for (shown, entry) in walkdir::WalkDir::new(&root)
         .max_depth(usize::try_from(depth).unwrap_or(2))
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
-                || !entry.file_type().is_dir()
-                || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())
+                || (!ignore.is_ignored(entry.path(), entry.file_type().is_dir())
+                    && (!entry.file_type().is_dir()
+                        || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())))
         })
         .filter_map(Result::ok)
         .enumerate()
@@ -167,18 +169,30 @@ pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 
 pub fn memory_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
     let path = memory_file(context.root);
-    let empty = || {
-        format!(
+    let project = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(invalid(format!("project memory cannot be read: {error}"))),
+    };
+    let user = std::fs::read_to_string(user_memory_file()).unwrap_or_default();
+    let mut out = String::new();
+    if !project.trim().is_empty() {
+        out.push_str(project.trim());
+    }
+    if !user.trim().is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str("Notes about the user that apply to every project:\n\n");
+        out.push_str(user.trim());
+    }
+    if out.is_empty() {
+        return Ok(format!(
             "no notes are saved in {} yet. Project instructions such as AGENTS.md are loaded into the system context separately and are not part of this memory.",
             relative(context.root, &path)
-        )
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) if text.trim().is_empty() => Ok(empty()),
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(empty()),
-        Err(error) => Err(invalid(format!("project memory cannot be read: {error}"))),
+        ));
     }
+    Ok(out)
 }
 
 pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -190,7 +204,18 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
     if mode != "append" && mode != "replace" {
         return Err(invalid("mode must be append or replace"));
     }
-    let path = memory_file(context.root);
+    let scope = args
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("project");
+    let (path, shown) = match scope {
+        "project" => (
+            memory_file(context.root),
+            relative(context.root, &memory_file(context.root)),
+        ),
+        "user" => (user_memory_file(), "your user memory".to_owned()),
+        _ => return Err(invalid("scope must be project or user")),
+    };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             invalid(format!("project memory folder cannot be created: {error}"))
@@ -215,10 +240,7 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
     }
     file.write_all(text.as_bytes())
         .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
-    Ok(format!(
-        "saved project memory to {}",
-        relative(context.root, &path)
-    ))
+    Ok(format!("saved memory to {shown}"))
 }
 
 pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -235,12 +257,14 @@ pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String
     let wanted = number_arg(args, "max_results")?.unwrap_or(10).clamp(1, 30);
     let mut hits: Vec<(usize, String)> = Vec::new();
     let mut seen = 0;
+    let ignore = crate::ignore_file::Ignore::load(context.root);
     for entry in walkdir::WalkDir::new(context.root)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
-                || !entry.file_type().is_dir()
-                || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())
+                || (!ignore.is_ignored(entry.path(), entry.file_type().is_dir())
+                    && (!entry.file_type().is_dir()
+                        || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())))
         })
         .filter_map(Result::ok)
     {
@@ -522,6 +546,12 @@ fn write_tracker(context: &ToolContext<'_>, items: &[Value]) -> Result<(), ToolE
             relative(context.root, &path)
         ))
     })
+}
+
+pub fn user_memory_file() -> std::path::PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
+    base.join("BarryHarness").join("memory.md")
 }
 
 pub fn memory_file(root: &std::path::Path) -> std::path::PathBuf {

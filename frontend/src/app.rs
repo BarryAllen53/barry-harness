@@ -14,6 +14,7 @@ use crate::{
         marketplace::{CatalogScreen, Kind as MarketplaceKind},
         projects::ProjectsView,
         question::QuestionCardView,
+        rewind::RewindPanel,
         session_list::SessionRail,
         settings::{SettingsView, apply_font_scale},
         status_bar::StatusBar,
@@ -42,6 +43,15 @@ use crate::{
     },
     router::{self, Route, navigate},
 };
+
+fn slash_action(text: &str) -> Option<&'static str> {
+    match text.trim() {
+        "/rewind" => Some("rewind"),
+        "/fork" => Some("fork"),
+        "/export" => Some("export"),
+        _ => None,
+    }
+}
 
 const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and continue in one short turn: say what landed, then stop unless more work is now needed. Do not wait or poll for the task again.";
 
@@ -558,6 +568,10 @@ pub fn App() -> impl IntoView {
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
     let tasks = RwSignal::new(Vec::<ipc::TaskView>::new());
     let draft = RwSignal::new(String::new());
+    let commands = RwSignal::new(Vec::<ipc::SlashCommand>::new());
+    let rewind_open = RwSignal::new(false);
+    let reload = RwSignal::new(0_u64);
+    let seen_reload = StoredValue::new(0_u64);
     let files = RwSignal::new(Vec::<bh_types::ipc::Attachment>::new());
     let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
     let retry = Callback::new(move |()| {
@@ -679,6 +693,23 @@ pub fn App() -> impl IntoView {
         draft_key.set_value(next);
         draft.set(restored);
         files.set(restored_files);
+    });
+    let slash_typed = Memo::new(move |_| {
+        draft.with(|text| text.starts_with('/') && !text.contains(char::is_whitespace))
+    });
+    Effect::new(move |_| {
+        let id = active.get();
+        if !slash_typed.get() {
+            return;
+        }
+        let Some(session) = id else {
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(list) = ipc::slash_list(&session).await {
+                commands.set(list);
+            }
+        });
     });
     let rail = RwSignal::new(true);
     let workspace_open = RwSignal::new(true);
@@ -845,92 +876,98 @@ pub fn App() -> impl IntoView {
             });
         }
     });
-    Effect::new(move || match route.get() {
-        Route::Root => {
-            spawn_local(async move {
-                let open = match ipc::session_list().await {
-                    Ok(list) if !list.is_empty() => Some(list[0].id.clone()),
-                    Ok(_) => match ipc::session_new(None).await {
-                        Ok(view) => Some(view.id),
+    Effect::new(move || {
+        let tick = reload.get();
+        let forced = tick != seen_reload.get_value();
+        seen_reload.set_value(tick);
+        match route.get() {
+            Route::Root => {
+                spawn_local(async move {
+                    let open = match ipc::session_list().await {
+                        Ok(list) if !list.is_empty() => Some(list[0].id.clone()),
+                        Ok(_) => match ipc::session_new(None).await {
+                            Ok(view) => Some(view.id),
+                            Err(error) => {
+                                leptos::logging::warn!(
+                                    "session could not be created: {}",
+                                    error.message
+                                );
+                                session_error.set(Some(error.message));
+                                None
+                            }
+                        },
                         Err(error) => {
-                            leptos::logging::warn!(
-                                "session could not be created: {}",
-                                error.message
-                            );
                             session_error.set(Some(error.message));
                             None
                         }
-                    },
-                    Err(error) => {
-                        session_error.set(Some(error.message));
-                        None
-                    }
-                };
-                if let Some(id) = open {
-                    router::redirect(route, Route::Conversation(id));
-                }
-            });
-        }
-        Route::Conversation(id) => {
-            let previous = active.get_untracked();
-            let known = previous.as_deref() == Some(id.as_str());
-            active.set(Some(id.clone()));
-            if !known {
-                if let Some(previous) = previous {
-                    chat.stop(previous);
-                }
-                chat.leave();
-                session_project.set(None);
-                missing.set(None);
-                loads.update_value(|load| *load += 1);
-                let load = loads.get_value();
-                spawn_local(async move {
-                    let loaded = ipc::session_load(&id).await;
-                    if loads.get_value() != load {
-                        return;
-                    }
-                    chat.loading.set(false);
-                    match loaded {
-                        Ok(view) => {
-                            missing.set(None);
-                            session_project.set(view.project.clone());
-                            hydrate(chat, &view.messages);
-                            chat.session.set_value(Some(id.clone()));
-                            chat.usage.set(view.usage);
-                            chat.inbox.set(
-                                view.inbox
-                                    .into_iter()
-                                    .filter(|message| message.kind != "task")
-                                    .collect(),
-                            );
-                            chat.throughput
-                                .set(view.throughput.map(|throughput| Throughput {
-                                    tokens: throughput.tokens,
-                                    elapsed_ms: throughput.elapsed_ms,
-                                    live: false,
-                                }));
-                            chat.restored
-                                .set(view.pending_question.map(|pending| QuestionCard {
-                                    call_id: pending.call_id,
-                                    questions: pending.questions,
-                                }));
-                            leptos::prelude::set_timeout(
-                                refresh_sessions,
-                                std::time::Duration::from_millis(0),
-                            );
-                        }
-                        Err(error) => {
-                            leptos::logging::warn!(
-                                "conversation could not be loaded: {}",
-                                error.message
-                            );
-                            missing.set(Some(error.message));
-                        }
+                    };
+                    if let Some(id) = open {
+                        router::redirect(route, Route::Conversation(id));
                     }
                 });
             }
+            Route::Conversation(id) => {
+                let previous = active.get_untracked();
+                let known = !forced && previous.as_deref() == Some(id.as_str());
+                active.set(Some(id.clone()));
+                if !known {
+                    if let Some(previous) = previous {
+                        chat.stop(previous);
+                    }
+                    chat.leave();
+                    session_project.set(None);
+                    missing.set(None);
+                    loads.update_value(|load| *load += 1);
+                    let load = loads.get_value();
+                    spawn_local(async move {
+                        let loaded = ipc::session_load(&id).await;
+                        if loads.get_value() != load {
+                            return;
+                        }
+                        chat.loading.set(false);
+                        match loaded {
+                            Ok(view) => {
+                                missing.set(None);
+                                session_project.set(view.project.clone());
+                                hydrate(chat, &view.messages);
+                                chat.session.set_value(Some(id.clone()));
+                                chat.usage.set(view.usage);
+                                chat.inbox.set(
+                                    view.inbox
+                                        .into_iter()
+                                        .filter(|message| message.kind != "task")
+                                        .collect(),
+                                );
+                                chat.throughput
+                                    .set(view.throughput.map(|throughput| Throughput {
+                                        tokens: throughput.tokens,
+                                        elapsed_ms: throughput.elapsed_ms,
+                                        live: false,
+                                    }));
+                                chat.restored.set(view.pending_question.map(|pending| {
+                                    QuestionCard {
+                                        call_id: pending.call_id,
+                                        questions: pending.questions,
+                                    }
+                                }));
+                                leptos::prelude::set_timeout(
+                                    refresh_sessions,
+                                    std::time::Duration::from_millis(0),
+                                );
+                            }
+                            Err(error) => {
+                                leptos::logging::warn!(
+                                    "conversation could not be loaded: {}",
+                                    error.message
+                                );
+                                missing.set(Some(error.message));
+                            }
+                        }
+                    });
+                }
+            }
+            Route::Projects | Route::Skills | Route::Plugins | Route::Mcps | Route::Settings => {}
         }
-        Route::Projects | Route::Skills | Route::Plugins | Route::Mcps | Route::Settings => {}
     });
     Effect::new(move || {
         let generating = chat.generating.get();
@@ -1049,6 +1086,58 @@ pub fn App() -> impl IntoView {
             }
             compacting.set(false);
         });
+    });
+    let run_action = Callback::new(move |action: &'static str| {
+        let Some(session) = active.get_untracked() else {
+            chat.announcements
+                .say("Open a conversation first.", Urgency::Terminal);
+            return;
+        };
+        if chat.generating.get_untracked() {
+            chat.announcements.say(
+                "Wait for the current response to finish first.",
+                Urgency::Terminal,
+            );
+            return;
+        }
+        let announcements = chat.announcements;
+        match action {
+            "rewind" => rewind_open.set(true),
+            "fork" => spawn_local(async move {
+                match ipc::session_fork(&session).await {
+                    Ok(view) => {
+                        navigate(route, Route::Conversation(view.id));
+                        refresh_sessions();
+                        announcements.say("Continued in a new conversation.", Urgency::Terminal);
+                    }
+                    Err(error) => {
+                        announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
+                    }
+                }
+            }),
+            "export" => spawn_local(async move {
+                match ipc::session_export(&session).await {
+                    Ok(path) => announcements.say(format!("Saved to {path}"), Urgency::Terminal),
+                    Err(error) => {
+                        announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
+                    }
+                }
+            }),
+            _ => {}
+        }
+    });
+    let rewound = Callback::new(move |(outcome, mode): (ipc::RewindOutcome, &'static str)| {
+        if mode != "code" {
+            draft.set(outcome.prompt);
+            reload.update(|tick| *tick += 1);
+        }
+        let note = match (mode, outcome.restored) {
+            ("conversation", _) | (_, 0) => "Went back to that message.".to_owned(),
+            (_, 1) => "Went back and restored 1 file.".to_owned(),
+            (_, count) => format!("Went back and restored {count} files."),
+        };
+        chat.announcements.say(note, Urgency::Terminal);
+        focus_input();
     });
     StoredValue::new_local(ipc::listen_menu(move |action| match action.as_str() {
         "settings" => open_settings(),
@@ -1374,6 +1463,10 @@ pub fn App() -> impl IntoView {
                                     loading=chat.loading.into()
                                     input=input
                                     on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        if let Some(action) = slash_action(&text) {
+                                            run_action.run(action);
+                                            return true;
+                                        }
                                         let accepted = chat.send(active.get_untracked(), text, attachments);
                                         if accepted {
                                             focus_input();
@@ -1386,6 +1479,10 @@ pub fn App() -> impl IntoView {
                                         accepted
                                     })
                                     on_queue=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        if let Some(action) = slash_action(&text) {
+                                            run_action.run(action);
+                                            return true;
+                                        }
                                         let accepted = chat.queue(text, attachments);
                                         if accepted {
                                             chat.announcements.say(
@@ -1454,8 +1551,10 @@ pub fn App() -> impl IntoView {
                                     on_stop=Callback::new(move |()| stop())
                                     draft=draft
                                     files=files
+                                    commands=commands
                                 />
                                 </Show>
+                                <RewindPanel session=active open=rewind_open on_done=rewound />
                                 <ComposerToolbar
                                     settings=settings
                                     catalog=catalog

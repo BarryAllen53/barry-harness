@@ -11,6 +11,12 @@ use tokio::time::Instant;
 
 const MAX_RECORDED_USAGES: usize = 50;
 
+pub struct Fallback {
+    pub targets: Vec<(String, String)>,
+    pub settings: bh_config::Settings,
+    pub resolve: crate::subagents::RoleResolver,
+}
+
 pub struct RunContext {
     pub id: String,
     pub parent_id: Option<String>,
@@ -23,6 +29,7 @@ pub struct RunContext {
     pub compact_tokens: Option<u32>,
     pub tool_access: bh_router::ToolAccess,
     pub bus: Option<Arc<crate::messaging::AgentBus>>,
+    pub fallback: Option<Arc<Fallback>>,
     iterations: AtomicUsize,
     calls: AtomicUsize,
     usage: Mutex<Vec<bh_types::ipc::RequestUsage>>,
@@ -42,6 +49,7 @@ impl RunContext {
             compact_tokens: None,
             tool_access: bh_router::ToolAccess::Role,
             bus: None,
+            fallback: None,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -133,6 +141,7 @@ impl StartClaim<'_> {
             compact_tokens: self.parent.compact_tokens,
             tool_access: self.parent.tool_access,
             bus: self.parent.bus.clone(),
+            fallback: None,
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),

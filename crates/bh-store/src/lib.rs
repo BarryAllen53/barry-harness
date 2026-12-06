@@ -541,6 +541,71 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn truncate_messages(&self, session: &str, keep: usize) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let change = data.next_change();
+        let Some(entry) = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        entry.messages.truncate(keep);
+        entry.pending_question = None;
+        entry.change = change;
+        entry.updated_at = now();
+        self.commit(&mut data, previous)
+    }
+
+    pub fn fork_session(
+        &self,
+        source: &str,
+        id: &str,
+        title: &str,
+        keep: Option<usize>,
+    ) -> Result<(), StoreError> {
+        let now = now();
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let Some(origin) = data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == source && entry.deleted_at.is_none())
+        else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {source}"
+            )));
+        };
+        let take = keep.unwrap_or(origin.messages.len());
+        let messages: Vec<StoredMessage> = origin.messages.iter().take(take).cloned().collect();
+        let project = origin.project.clone();
+        let detached = origin.detached;
+        let previous = data.clone();
+        let change = data.next_change();
+        data.sessions.push(Session {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            title_source: TitleSource::User,
+            created_at: now,
+            updated_at: now,
+            change,
+            project,
+            detached,
+            deleted_at: None,
+            messages,
+            usage: None,
+            throughput: None,
+            pending_question: None,
+            inbox: Vec::new(),
+        });
+        self.commit(&mut data, previous)
+    }
+
     pub fn auto_title(&self, session: &str, title: &str) -> Result<bool, StoreError> {
         let title = title.trim();
         if title.is_empty() {
@@ -754,6 +819,54 @@ mod tests {
         ContentBlock::Text(TextBlock {
             text: text.to_owned(),
         })
+    }
+
+    #[test]
+    fn truncating_keeps_only_the_first_messages() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "First", None).unwrap();
+        for (role, text) in [("user", "a"), ("assistant", "b"), ("user", "c")] {
+            store
+                .append_message("s-1", "First", role, text, None)
+                .unwrap();
+        }
+        store.truncate_messages("s-1", 2).unwrap();
+        let kept: Vec<String> = store
+            .messages("s-1")
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        assert_eq!(kept, vec!["a", "b"]);
+        assert!(store.truncate_messages("s-404", 0).is_err());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_forked_session_copies_the_messages_and_the_project_without_touching_the_source() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store
+            .create_session("s-1", "First", Some("C:/work"))
+            .unwrap();
+        for (role, text) in [("user", "a"), ("assistant", "b"), ("user", "c")] {
+            store
+                .append_message("s-1", "First", role, text, None)
+                .unwrap();
+        }
+        store
+            .fork_session("s-1", "s-2", "First (branch)", Some(2))
+            .unwrap();
+        let fork = store.view("s-2").unwrap().unwrap();
+        assert_eq!(fork.title, "First (branch)");
+        assert_eq!(fork.messages.len(), 2);
+        assert_eq!(fork.project.as_deref(), Some("C:/work"));
+        assert_eq!(store.view("s-1").unwrap().unwrap().messages.len(), 3);
+        store.fork_session("s-1", "s-3", "All", None).unwrap();
+        assert_eq!(store.view("s-3").unwrap().unwrap().messages.len(), 3);
+        assert!(store.fork_session("s-404", "s-4", "x", None).is_err());
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

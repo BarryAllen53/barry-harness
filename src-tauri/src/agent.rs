@@ -210,6 +210,38 @@ pub struct AgentRun {
     pub close: CloseReason,
 }
 
+fn fallback_eligible(code: bh_types::ErrorCode) -> bool {
+    matches!(
+        code,
+        bh_types::ErrorCode::RateLimited
+            | bh_types::ErrorCode::Overloaded
+            | bh_types::ErrorCode::QuotaExceeded
+            | bh_types::ErrorCode::ModelUnavailable
+            | bh_types::ErrorCode::NetworkUnreachable
+            | bh_types::ErrorCode::Timeout
+    )
+}
+
+async fn next_fallback(
+    agent: &Agent<'_>,
+    tried: &mut usize,
+) -> Option<(String, crate::subagents::ResolvedChild)> {
+    let plan = agent.run?.fallback.as_ref()?;
+    while let Some((provider, model)) = plan.targets.get(*tried) {
+        *tried += 1;
+        let mut chosen = plan.settings.clone();
+        chosen.provider.clone_from(provider);
+        chosen.model.clone_from(model);
+        match (plan.resolve)(chosen, agent.correlation.to_owned()).await {
+            Ok(next) => return Some((model.clone(), next)),
+            Err(error) => {
+                tracing::warn!(provider = %provider, model = %model, reason = %error.message, "a fallback model could not be set up");
+            }
+        }
+    }
+    None
+}
+
 pub(crate) enum CallOutcome {
     Result(ContentBlock),
     Stopped,
@@ -241,7 +273,14 @@ pub async fn run(
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope())
         .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
+    let (primary, primary_renew) = (provider, renew);
+    let mut standby: Option<crate::subagents::ResolvedChild> = None;
+    let mut tried_fallbacks = 0;
     loop {
+        let provider: &dyn Provider = standby
+            .as_ref()
+            .map_or(primary, |next| next.provider.as_ref());
+        let renew: &Renew = standby.as_ref().map_or(primary_renew, |next| &next.renew);
         if let Some(run) = agent.run {
             run.note_iteration();
         }
@@ -341,6 +380,23 @@ pub async fn run(
             reported_input = Some(reported);
         }
         apply_text_tools(agent, &mut outcome, sink);
+        if let CloseReason::Failed { error } = &outcome.close
+            && is_blank(&outcome.blocks)
+            && fallback_eligible(error.code)
+            && let Some((model, next)) = next_fallback(agent, &mut tried_fallbacks).await
+        {
+            tracing::warn!(
+                correlation_id = agent.correlation,
+                code = ?error.code,
+                model = %model,
+                "the model failed, continuing with the next fallback model"
+            );
+            request.model = model;
+            request.reasoning.effort = request.reasoning.effort.clamp_to(&next.efforts);
+            request.max_output_tokens = next.output_limit;
+            standby = Some(next);
+            continue;
+        }
         match outcome.close {
             CloseReason::Cancelled | CloseReason::Failed { .. } if is_blank(&outcome.blocks) => {
                 return AgentRun {
@@ -1162,6 +1218,63 @@ async fn run_tool(
     root: &Path,
     sink: &impl FrameSink,
 ) -> bh_tools::ToolOutcome {
+    let hooks = crate::hooks::Hooks::load(agent.project);
+    if hooks.is_empty() {
+        return run_tool_unhooked(agent, call, root, sink).await;
+    }
+    let input: serde_json::Value =
+        serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let before = hooks
+        .run(
+            crate::hooks::PRE_TOOL,
+            &call.name,
+            serde_json::json!({
+                "session_id": agent.session,
+                "tool_name": call.name,
+                "tool_input": input,
+            }),
+            agent.shell,
+            agent.project,
+        )
+        .await;
+    if let Some(reason) = before.blocked {
+        return bh_tools::ToolOutcome {
+            content: format!("a hook blocked {}: {reason}", call.name),
+            is_error: true,
+            media: Vec::new(),
+        };
+    }
+    let mut outcome = run_tool_unhooked(agent, call, root, sink).await;
+    let after = hooks
+        .run(
+            crate::hooks::POST_TOOL,
+            &call.name,
+            serde_json::json!({
+                "session_id": agent.session,
+                "tool_name": call.name,
+                "tool_input": input,
+                "tool_response": {
+                    "content": outcome.content.chars().take(20_000).collect::<String>(),
+                    "is_error": outcome.is_error,
+                },
+            }),
+            agent.shell,
+            agent.project,
+        )
+        .await;
+    for note in [after.blocked, after.context].into_iter().flatten() {
+        outcome.content.push_str("\n[hook] ");
+        outcome.content.push_str(&note);
+    }
+    outcome
+}
+
+async fn run_tool_unhooked(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+    sink: &impl FrameSink,
+) -> bh_tools::ToolOutcome {
     if !bh_tools::is_read_only(&call.name)
         && let Some(hook) = agent.approvals.hook()
         && let Err(message) = run_tool_hook(agent, call, &hook).await
@@ -1172,6 +1285,12 @@ async fn run_tool(
             media: Vec::new(),
         };
     }
+    crate::checkpoints::before_tool(
+        agent.session,
+        agent.project,
+        &call.name,
+        call.arguments.as_str(),
+    );
     if call.name == "task_background" {
         return start_background(agent, call, root);
     }
@@ -1233,32 +1352,35 @@ pub(crate) async fn decide(
     if agent.permission == PermissionMode::Deny {
         return Some(ToolDecision::Deny);
     }
-    match rule_verdict(&agent.approvals.rules(), call) {
+    let must_ask = match rule_verdict(&agent.approvals.rules(), call) {
         Some(RuleVerdict::Deny) => return Some(ToolDecision::Deny),
         Some(RuleVerdict::Allow) => return Some(ToolDecision::Allow),
-        None => {}
-    }
-    if bh_tools::is_read_only(&call.name)
-        || matches!(
-            call.name.as_str(),
-            "list_mcp_resources"
-                | "read_mcp_resource"
-                | "memory_write"
-                | "tracker_write"
-                | "tracker_update"
-        )
-        || agent
-            .extensions
-            .is_some_and(|extensions| extensions.is_read_only(&call.name))
+        Some(RuleVerdict::Ask) => true,
+        None => false,
+    };
+    if !must_ask
+        && (bh_tools::is_read_only(&call.name)
+            || matches!(
+                call.name.as_str(),
+                "list_mcp_resources"
+                    | "read_mcp_resource"
+                    | "memory_write"
+                    | "tracker_write"
+                    | "tracker_update"
+            )
+            || agent
+                .extensions
+                .is_some_and(|extensions| extensions.is_read_only(&call.name)))
     {
         return Some(ToolDecision::Allow);
     }
-    if agent.permission == PermissionMode::Allow {
+    if !must_ask && agent.permission == PermissionMode::Allow {
         return Some(ToolDecision::Allow);
     }
-    if agent
-        .approvals
-        .is_allowed(agent.allowance_scope(), &call.name)
+    if !must_ask
+        && agent
+            .approvals
+            .is_allowed(agent.allowance_scope(), &call.name)
     {
         return Some(ToolDecision::Allow);
     }
@@ -1284,23 +1406,26 @@ pub(crate) async fn decide(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RuleVerdict {
     Allow,
+    Ask,
     Deny,
 }
 
 fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
     let target = rule_target(call);
     let mut allowed = None;
+    let mut ask = false;
     for rule in rules {
         let rule = rule.trim();
         if rule.is_empty() || rule.starts_with('#') {
             continue;
         }
-        let (deny, body) = match rule.strip_prefix('!') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, rule),
+        let (kind, body) = match rule.chars().next() {
+            Some('!') => (RuleVerdict::Deny, rule[1..].trim()),
+            Some('?') => (RuleVerdict::Ask, rule[1..].trim()),
+            _ => (RuleVerdict::Allow, rule),
         };
         let (name, pattern) = match body.split_once('(') {
             Some((name, rest)) => (
@@ -1318,12 +1443,13 @@ fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
         if !matched {
             continue;
         }
-        if deny {
-            return Some(RuleVerdict::Deny);
+        match kind {
+            RuleVerdict::Deny => return Some(RuleVerdict::Deny),
+            RuleVerdict::Ask => ask = true,
+            RuleVerdict::Allow => allowed = Some(RuleVerdict::Allow),
         }
-        allowed = Some(RuleVerdict::Allow);
     }
-    allowed
+    if ask { Some(RuleVerdict::Ask) } else { allowed }
 }
 
 fn rule_target(call: &ToolUseBlock) -> String {
@@ -1335,14 +1461,30 @@ fn rule_target(call: &ToolUseBlock) -> String {
         .to_owned()
 }
 
-fn pattern_matches(pattern: &str, target: &str) -> bool {
-    if pattern.is_empty() || pattern == "*" {
+pub(crate) fn pattern_matches(pattern: &str, target: &str) -> bool {
+    if pattern.is_empty() {
         return true;
     }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        return target.starts_with(prefix);
+    let pattern: Vec<char> = pattern.chars().collect();
+    let target: Vec<char> = target.chars().collect();
+    let (mut at, mut on) = (0, 0);
+    let mut resume: Option<(usize, usize)> = None;
+    while on < target.len() {
+        if at < pattern.len() && pattern[at] == '*' {
+            resume = Some((at, on));
+            at += 1;
+        } else if at < pattern.len() && (pattern[at] == '?' || pattern[at] == target[on]) {
+            at += 1;
+            on += 1;
+        } else if let Some((star, matched)) = resume {
+            at = star + 1;
+            on = matched + 1;
+            resume = Some((star, matched + 1));
+        } else {
+            return false;
+        }
     }
-    target == pattern
+    pattern[at..].iter().all(|&symbol| symbol == '*')
 }
 
 fn emit(sink: &impl FrameSink, event: UiEvent) -> bool {
@@ -4736,6 +4878,103 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    fn rate_limited() -> ProviderError {
+        ProviderError::Http {
+            status: 429,
+            body_excerpt: "slow down".to_owned(),
+            request_id: None,
+            retry_after: None,
+            rate_limit: None,
+        }
+    }
+
+    async fn fallback_run(
+        primary_error: fn() -> ProviderError,
+        targets: &[(&str, &str)],
+    ) -> (AgentRun, usize, Arc<AtomicUsize>) {
+        let primary = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |_| vec![Err(primary_error())]),
+        };
+        let spare_calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&spare_calls);
+        let resolve: crate::subagents::RoleResolver = Arc::new(move |chosen, _| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(chosen.model, "backup-model");
+                Ok(crate::subagents::ResolvedChild {
+                    provider: Arc::new(Scripted {
+                        calls: AtomicUsize::new(0),
+                        script: Box::new(|_| done().into_iter().map(Ok).collect()),
+                    }),
+                    renew: renew(),
+                    output_limit: 4_000,
+                    context_limit: None,
+                    efforts: Vec::new(),
+                })
+            })
+        });
+        let mut context = crate::run_context::RunContext::root("fallback-root".to_owned());
+        context.fallback = Some(Arc::new(crate::run_context::Fallback {
+            targets: targets
+                .iter()
+                .map(|(provider, model)| ((*provider).to_owned(), (*model).to_owned()))
+                .collect(),
+            settings: bh_config::Settings::default(),
+            resolve,
+        }));
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "fallback-session",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let run = run(&primary, request(), &agent, &Silent, &renew()).await;
+        (run, primary.calls.load(Ordering::SeqCst), spare_calls)
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_model_continues_on_the_next_fallback_model() {
+        let (run, primary_calls, resolved) =
+            fallback_run(rate_limited, &[("other", "backup-model")]).await;
+        assert_eq!(primary_calls, 1);
+        assert_eq!(resolved.load(Ordering::SeqCst), 1);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        assert_eq!(run.messages.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_error_that_a_new_model_cannot_fix_does_not_switch_models() {
+        let (run, primary_calls, resolved) = fallback_run(
+            || ProviderError::Auth {
+                message: "bad key".to_owned(),
+            },
+            &[("other", "backup-model")],
+        )
+        .await;
+        assert_eq!(primary_calls, 1);
+        assert_eq!(resolved.load(Ordering::SeqCst), 0);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+    }
+
+    #[tokio::test]
+    async fn without_fallback_models_a_rate_limit_still_fails_the_turn() {
+        let (run, _, resolved) = fallback_run(rate_limited, &[]).await;
+        assert_eq!(resolved.load(Ordering::SeqCst), 0);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+    }
+
     #[tokio::test]
     async fn a_failed_turn_without_blocks_records_no_message() {
         let (run, calls, root) = run_items(|_| vec![Err(ProviderError::TruncatedStream)]).await;
@@ -4974,6 +5213,53 @@ mod tests {
         assert!(!text.contains("description:"));
         assert_eq!(frames.approvals(), 0);
         std::fs::remove_dir_all(directory).ok();
+    }
+
+    fn rule_call(name: &str, arguments: &str) -> ToolUseBlock {
+        ToolUseBlock {
+            call_id: ToolCallId::new("rule-call".to_owned()),
+            name: name.to_owned(),
+            arguments: bh_types::JsonText::new(arguments.to_owned()).unwrap(),
+            provider_item_id: None,
+        }
+    }
+
+    fn rules(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn wildcards_match_anywhere_in_a_rule_pattern() {
+        assert!(super::pattern_matches("git *", "git status"));
+        assert!(super::pattern_matches("*.env", "config/prod.env"));
+        assert!(super::pattern_matches("src/*/mod.rs", "src/core/mod.rs"));
+        assert!(super::pattern_matches("a?c", "abc"));
+        assert!(!super::pattern_matches("git *", "npm test"));
+        assert!(!super::pattern_matches("src/*/mod.rs", "src/core/lib.rs"));
+        assert!(super::pattern_matches("*", "anything"));
+    }
+
+    #[test]
+    fn a_deny_rule_beats_an_ask_rule_and_an_ask_rule_beats_an_allow_rule() {
+        let call = rule_call("run_shell", r#"{"command":"git push origin"}"#);
+        let verdict = |list: &[&str]| super::rule_verdict(&rules(list), &call);
+        assert_eq!(
+            verdict(&["run_shell(git *)", "?run_shell(git push*)"]),
+            Some(super::RuleVerdict::Ask)
+        );
+        assert_eq!(
+            verdict(&[
+                "run_shell(git *)",
+                "?run_shell(git push*)",
+                "!run_shell(*origin)"
+            ]),
+            Some(super::RuleVerdict::Deny)
+        );
+        assert_eq!(
+            verdict(&["run_shell(git *)"]),
+            Some(super::RuleVerdict::Allow)
+        );
+        assert_eq!(verdict(&["run_shell(npm *)"]), None);
     }
 
     fn call(index: u32, name: &str) -> (u32, ToolUseBlock) {

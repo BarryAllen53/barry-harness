@@ -28,8 +28,25 @@ pub fn Composer(
     on_stop: Callback<()>,
     draft: RwSignal<String>,
     files: RwSignal<Vec<Attachment>>,
+    commands: RwSignal<Vec<crate::ipc::SlashCommand>>,
 ) -> impl IntoView {
     let file_input = NodeRef::<Input>::new();
+    let suggestions = Memo::new(move |_| {
+        let text = draft.get();
+        let Some(word) = text.strip_prefix('/') else {
+            return Vec::new();
+        };
+        if word.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        let word = word.to_lowercase();
+        commands.with(|list| {
+            list.iter()
+                .filter(|command| command.name.to_lowercase().starts_with(&word))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
     let steer_queued = on_steer_queued;
     let notice = RwSignal::new(None::<String>);
     let is_empty = move || draft.with(|text| text.trim().is_empty());
@@ -54,6 +71,15 @@ pub fn Composer(
         }
     };
     let on_keydown = move |event: ev::KeyboardEvent| {
+        if event.key() == "Tab"
+            && !event.shift_key()
+            && !event.is_composing()
+            && let Some(first) = suggestions.with_untracked(|list| list.first().cloned())
+        {
+            event.prevent_default();
+            draft.set(format!("/{} ", first.name));
+            return;
+        }
         if event.key() == "Enter" && !event.shift_key() && !event.is_composing() {
             event.prevent_default();
             submit();
@@ -162,6 +188,29 @@ pub fn Composer(
                                         on:click=move |_| on_remove_queued.run(id)
                                     >
                                         "Remove"
+                                    </button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ul>
+            </Show>
+            <Show when=move || !suggestions.with(Vec::is_empty)>
+                <ul class="slash-menu" aria-label="Commands">
+                    <For each=move || suggestions.get() key=|command| command.name.clone() let:command>
+                        {
+                            let name = command.name.clone();
+                            let shown = command.name.clone();
+                            view! {
+                                <li>
+                                    <button
+                                        type="button"
+                                        class="slash-item"
+                                        on:click=move |_| draft.set(format!("/{name} "))
+                                    >
+                                        <span class="slash-name">{format!("/{shown}")}</span>
+                                        <span class="slash-description">{command.description.clone()}</span>
+                                        <span class="slash-source">{command.source.clone()}</span>
                                     </button>
                                 </li>
                             }
