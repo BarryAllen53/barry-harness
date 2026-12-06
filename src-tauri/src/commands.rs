@@ -670,15 +670,20 @@ async fn start_turn(
     let first_exchange = store
         .as_ref()
         .is_some_and(|store| titles::first_exchange(&store.store, &store.session));
-    if let Some(store) = &store {
-        store
-            .record_user(&user_text, user_blocks)
-            .map_err(|error| {
-                errors::invalid_request(
-                    &format!("The message could not be saved: {error}"),
-                    "session",
-                )
-            })?;
+    if let Some(store) = &store
+        && let Err(error) = store.record_user(&user_text, user_blocks)
+    {
+        let error = errors::invalid_request(
+            &format!("The message could not be saved: {error}"),
+            "session",
+        );
+        guard.settle(crate::agent::AgentRun {
+            messages: Vec::new(),
+            close: CloseReason::Failed {
+                error: error.clone(),
+            },
+        });
+        return Err(error);
     }
     let app = window.app_handle().clone();
     let renew = renewal(app.clone(), resolved.signed_in);
