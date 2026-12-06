@@ -35,7 +35,7 @@ Start Antigravity and sign in there first. Then choose **Antigravity** as the pr
 
 ### About account sign-in
 
-Some account connections use the same sign-in methods as the providers' own tools. Claude subscription sign-in identifies requests as Claude Code and includes a Claude Code instruction. Barry is an independent project and is not affiliated with Anthropic. Check your provider's terms before connecting an account.
+Claude connects through Claude Code, which has to be installed on your computer. You sign in to Claude Code with your own account and Barry never sees or stores that sign-in; Barry only starts Claude Code to get replies, so your own Claude plan and limits apply. If Claude Code is missing, Settings shows an Install button. Some other account connections use the same sign-in methods as the providers' own tools. Barry is an independent project and is not affiliated with Anthropic. Check your provider's terms before connecting an account.
 
 Google account sign-in needs [additional setup](docs/google-sign-in.md) and a Google client secret. If you prefer, you can connect Gemini with an API key instead. When a Google sign-in expires, Barry may fall back to an available Gemini API key; this can change how requests are billed.
 

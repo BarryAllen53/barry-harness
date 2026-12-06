@@ -8,6 +8,7 @@ mod approvals;
 mod attachments;
 mod bounded;
 mod catalog;
+mod claude_account;
 mod coalescer;
 mod commands;
 #[cfg(test)]
@@ -158,9 +159,13 @@ fn main() -> ExitCode {
             account::credential_set,
             account::credential_delete,
             account::sign_in,
-            account::sign_in_paste,
-            account::sign_in_code,
             account::sign_out,
+            claude_account::claude_status,
+            claude_account::claude_sign_in,
+            claude_account::claude_sign_in_wait,
+            claude_account::claude_sign_in_code,
+            claude_account::claude_sign_out,
+            claude_account::claude_install,
             catalog::models_list,
             catalog::models_refresh,
             catalog::provider_status,

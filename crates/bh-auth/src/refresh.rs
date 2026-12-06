@@ -112,6 +112,9 @@ impl Refresher {
         vault: &dyn TokenVault,
         provider: ProviderId,
     ) -> Result<Option<Tokens>, AuthError> {
+        if endpoints::get(provider).is_none() {
+            return Ok(None);
+        }
         let mut slot = self.slots[index(provider)].lock().await;
         let outcome = self.usable(&mut slot, vault, provider).await;
         self.note(provider, outcome.as_ref().map(|_| ()));
@@ -235,7 +238,9 @@ impl Refresher {
         let Some(refresh_token) = current.refresh.as_deref() else {
             return Err(revoked(provider));
         };
-        let endpoints = endpoints::get(provider);
+        let Some(endpoints) = endpoints::get(provider) else {
+            return Err(revoked(provider));
+        };
         let token_url = self.token_url.as_deref().unwrap_or(endpoints.token);
         let refreshed = token::refresh(endpoints, token_url, refresh_token)
             .await
@@ -417,8 +422,8 @@ mod tests {
         let refresher = Refresher::with_token_url(url);
         let vault = MemoryVault::holding(tokens("access-1", -10));
         let (first, second) = tokio::join!(
-            refresher.tokens(&vault, ProviderId::Anthropic),
-            refresher.tokens(&vault, ProviderId::Anthropic)
+            refresher.tokens(&vault, ProviderId::OpenAi),
+            refresher.tokens(&vault, ProviderId::OpenAi)
         );
         assert_eq!(first.unwrap().unwrap().access, "access-2");
         assert_eq!(second.unwrap().unwrap().access, "access-2");
@@ -465,7 +470,7 @@ mod tests {
         expired.refresh = None;
         let vault = MemoryVault::holding(expired);
         let error = refresher
-            .tokens(&vault, ProviderId::Anthropic)
+            .tokens(&vault, ProviderId::OpenAi)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Revoked);
@@ -565,7 +570,7 @@ connection: close
             let vault = Arc::clone(&vault);
             tokio::spawn(async move {
                 refresher
-                    .tokens(vault.as_ref(), ProviderId::Anthropic)
+                    .tokens(vault.as_ref(), ProviderId::OpenAi)
                     .await
                     .unwrap()
             })
@@ -578,7 +583,7 @@ connection: close
             let vault = Arc::clone(&vault);
             tokio::spawn(async move {
                 refresher
-                    .replace(vault.as_ref(), ProviderId::Anthropic, replacement.as_ref())
+                    .replace(vault.as_ref(), ProviderId::OpenAi, replacement.as_ref())
                     .await
                     .unwrap();
             })
@@ -588,7 +593,7 @@ connection: close
         refreshing.await.unwrap();
         replacing.await.unwrap();
         let after = refresher
-            .tokens(vault.as_ref(), ProviderId::Anthropic)
+            .tokens(vault.as_ref(), ProviderId::OpenAi)
             .await
             .unwrap();
         assert_eq!(
@@ -649,17 +654,17 @@ connection: close
         let rejected = tokens("access-1", 3_600);
         let vault = MemoryVault::holding(rejected.clone());
         let error = refresher
-            .renew(&vault, ProviderId::Anthropic, &rejected)
+            .renew(&vault, ProviderId::OpenAi, &rejected)
             .await
             .unwrap_err();
         assert_eq!(error.kind, AuthErrorKind::Revoked);
-        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
         let again = refresher
-            .tokens(&vault, ProviderId::Anthropic)
+            .tokens(&vault, ProviderId::OpenAi)
             .await
             .unwrap_err();
         assert_eq!(again.kind, AuthErrorKind::Revoked);
-        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 

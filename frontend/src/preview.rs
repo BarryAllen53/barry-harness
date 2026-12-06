@@ -19,6 +19,15 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "settings_set" => serde_json::to_value(saved_settings(args)),
         "settings_revision" => serde_json::to_value(0_u64),
         "credential_state" => serde_json::to_value(statuses()),
+        "claude_status" | "claude_sign_in_wait" | "claude_sign_in_code" | "claude_sign_out" => {
+            Ok(serde_json::json!({
+                "installed": true,
+                "signedIn": true,
+                "email": "you@example.com",
+                "plan": "pro"
+            }))
+        }
+        "claude_install" => Ok(serde_json::json!(null)),
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),
         "provider_status" => serde_json::to_value(provider_status()),
@@ -812,9 +821,15 @@ fn provider_status() -> Vec<ProviderStatus> {
 }
 
 fn providers() -> Vec<ProviderInfo> {
-    let built_in = ["anthropic", "openai", "gemini", "antigravity"]
-        .into_iter()
-        .map(|id| (id, "builtin", None));
+    let built_in = [
+        "claude_code",
+        "anthropic",
+        "openai",
+        "gemini",
+        "antigravity",
+    ]
+    .into_iter()
+    .map(|id| (id, "builtin", None));
     let configurable = [
         ("opencode", Some(KeySource::Stored)),
         ("openrouter", Some(KeySource::Environment)),

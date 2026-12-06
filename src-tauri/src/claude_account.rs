@@ -1,0 +1,157 @@
+use std::time::Duration;
+
+use bh_claude_cli::{CliError, Login, auth_status, locate, logout, wait_until_signed_in};
+use bh_types::{ErrorCode, UserAction, ipc::ErrorEnvelope};
+use serde::Serialize;
+use tauri::State;
+use tokio::sync::Mutex;
+
+use crate::{commands::AppState, providers::CLAUDE_CODE};
+
+const INSTALL_PAGE: &str = "https://code.claude.com/docs/en/setup";
+const SIGN_IN_WINDOW: Duration = Duration::from_secs(300);
+const CODE_WINDOW: Duration = Duration::from_secs(30);
+
+static LOGIN: Mutex<Option<Login>> = Mutex::const_new(None);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeStatus {
+    pub installed: bool,
+    pub signed_in: bool,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ClaudeSignIn {
+    pub url: String,
+}
+
+fn envelope(message: &str, user_action: Option<UserAction>) -> ErrorEnvelope {
+    ErrorEnvelope {
+        code: ErrorCode::AuthMissing,
+        message: message.to_owned(),
+        retryable: false,
+        user_action,
+        request_id: None,
+        correlation_id: "claude".to_owned(),
+    }
+}
+
+fn not_installed() -> ErrorEnvelope {
+    envelope(
+        "Claude Code is not installed on this computer. Install it first.",
+        Some(UserAction::OpenSettings),
+    )
+}
+
+fn failed(error: &CliError) -> ErrorEnvelope {
+    tracing::warn!(%error, "the claude command failed");
+    envelope(&format!("Claude Code did not respond: {error}"), None)
+}
+
+async fn status_of(program: &std::path::Path) -> Result<ClaudeStatus, ErrorEnvelope> {
+    let status = auth_status(program).await.map_err(|error| failed(&error))?;
+    Ok(ClaudeStatus {
+        installed: true,
+        signed_in: status.logged_in,
+        email: status.email,
+        plan: status.plan,
+    })
+}
+
+fn signed_out() -> ClaudeStatus {
+    ClaudeStatus {
+        installed: false,
+        signed_in: false,
+        email: None,
+        plan: None,
+    }
+}
+
+#[tauri::command]
+pub async fn claude_status() -> Result<ClaudeStatus, ErrorEnvelope> {
+    match locate() {
+        Some(program) => status_of(&program).await,
+        None => Ok(signed_out()),
+    }
+}
+
+#[tauri::command]
+pub async fn claude_sign_in() -> Result<ClaudeSignIn, ErrorEnvelope> {
+    let program = locate().ok_or_else(not_installed)?;
+    let login = Login::start(&program)
+        .await
+        .map_err(|error| failed(&error))?;
+    let url = login.url().to_owned();
+    *LOGIN.lock().await = Some(login);
+    Ok(ClaudeSignIn { url })
+}
+
+#[tauri::command]
+pub async fn claude_sign_in_wait(
+    state: State<'_, AppState>,
+) -> Result<ClaudeStatus, ErrorEnvelope> {
+    let program = locate().ok_or_else(not_installed)?;
+    let status = wait_until_signed_in(&program, SIGN_IN_WINDOW)
+        .await
+        .map_err(|error| failed(&error))?;
+    if status.logged_in {
+        LOGIN.lock().await.take();
+        state.catalog().invalidate(CLAUDE_CODE);
+    }
+    status_of(&program).await
+}
+
+#[tauri::command]
+pub async fn claude_sign_in_code(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<ClaudeStatus, ErrorEnvelope> {
+    let program = locate().ok_or_else(not_installed)?;
+    {
+        let mut login = LOGIN.lock().await;
+        let Some(login) = login.as_mut() else {
+            return Err(envelope(
+                "That sign-in attempt is no longer active. Start again.",
+                None,
+            ));
+        };
+        login
+            .submit_code(&code)
+            .await
+            .map_err(|error| failed(&error))?;
+    }
+    let status = wait_until_signed_in(&program, CODE_WINDOW)
+        .await
+        .map_err(|error| failed(&error))?;
+    if !status.logged_in {
+        return Err(envelope(
+            "Claude Code did not accept that code. Start the sign-in again.",
+            None,
+        ));
+    }
+    LOGIN.lock().await.take();
+    state.catalog().invalidate(CLAUDE_CODE);
+    status_of(&program).await
+}
+
+#[tauri::command]
+pub async fn claude_sign_out(state: State<'_, AppState>) -> Result<ClaudeStatus, ErrorEnvelope> {
+    let program = locate().ok_or_else(not_installed)?;
+    logout(&program).await.map_err(|error| failed(&error))?;
+    state.catalog().invalidate(CLAUDE_CODE);
+    status_of(&program).await
+}
+
+#[tauri::command]
+pub fn claude_install() -> Result<(), ErrorEnvelope> {
+    open::that_detached(INSTALL_PAGE).map_err(|error| {
+        tracing::warn!(%error, "the install page could not be opened");
+        envelope(
+            &format!("Open {INSTALL_PAGE} in your browser to install Claude Code."),
+            None,
+        )
+    })
+}

@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 59] = [
+pub const APP_COMMANDS: [&str; 63] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -39,9 +39,13 @@ pub const APP_COMMANDS: [&str; 59] = [
     "credential_set",
     "credential_delete",
     "sign_in",
-    "sign_in_paste",
-    "sign_in_code",
     "sign_out",
+    "claude_status",
+    "claude_sign_in",
+    "claude_sign_in_wait",
+    "claude_sign_in_code",
+    "claude_sign_out",
+    "claude_install",
     "models_list",
     "models_refresh",
     "provider_status",

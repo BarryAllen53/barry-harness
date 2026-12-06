@@ -8,6 +8,7 @@ use bh_auth::{
     AuthError, AuthErrorKind, CompatCredential, Credential, CredentialStore, Mode, ProviderId,
     Refresher, TokenVault, Tokens,
 };
+use bh_claude_cli::ClaudeCliProvider;
 use bh_compat::{KeyState, canonical_origin, key_for, presets};
 use bh_config::Settings;
 use bh_gemini::{GeminiConfig, GeminiProvider};
@@ -25,8 +26,10 @@ pub const ANTHROPIC_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 pub const OPENAI_KEY_VARIABLE: &str = "OPENAI_API_KEY";
 pub const GEMINI_KEY_VARIABLE: &str = "GEMINI_API_KEY";
 pub const ANTIGRAVITY: &str = "antigravity";
+pub const CLAUDE_CODE: &str = "claude_code";
 
-const BUILT_IN: [(&str, &str); 4] = [
+const BUILT_IN: [(&str, &str); 5] = [
+    (CLAUDE_CODE, "Claude"),
     ("anthropic", "Anthropic"),
     ("openai", "OpenAI"),
     ("gemini", "Google"),
@@ -102,7 +105,11 @@ pub fn spec_for(settings: &Settings, id: &str) -> Option<ProviderSpec> {
 
 pub fn adopt(settings: &mut Settings) {
     let id = settings.provider.clone();
-    if id == ANTIGRAVITY || provider_id(&id).is_some() || spec_for(settings, &id).is_some() {
+    if id == ANTIGRAVITY
+        || id == CLAUDE_CODE
+        || provider_id(&id).is_some()
+        || spec_for(settings, &id).is_some()
+    {
         if !settings.enabled_providers.contains(&id) {
             settings.enabled_providers.push(id.clone());
         }
@@ -112,7 +119,7 @@ pub fn adopt(settings: &mut Settings) {
 
 pub fn provider_group(id: &str) -> &'static str {
     match id {
-        "anthropic" | "openai" | "gemini" => "lab",
+        CLAUDE_CODE | "anthropic" | "openai" | "gemini" => "lab",
         ANTIGRAVITY => "local",
         _ => "custom",
     }
@@ -192,6 +199,13 @@ pub async fn resolve(
     if settings.provider == ANTIGRAVITY {
         return Ok(Resolved {
             provider: antigravity().await?,
+            signed_in: None,
+            images: None,
+        });
+    }
+    if settings.provider == CLAUDE_CODE {
+        return Ok(Resolved {
+            provider: claude_code()?,
             signed_in: None,
             images: None,
         });
@@ -329,10 +343,7 @@ fn key_variable(id: ProviderId) -> &'static str {
 
 fn build(id: ProviderId, access: &Access) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     match (id, access) {
-        (ProviderId::Anthropic, Access::OAuth(tokens)) => boxed(AnthropicProvider::with_oauth(
-            &tokens.access,
-            &AnthropicConfig::default(),
-        )),
+        (ProviderId::Anthropic, Access::OAuth(_)) => Err(missing(id)),
         (ProviderId::Anthropic, Access::ApiKey(key)) => boxed(AnthropicProvider::new(
             &ApiKey::new(key.clone()).map_err(provider_envelope)?,
             &AnthropicConfig::default(),
@@ -443,6 +454,21 @@ fn chatgpt_config(tokens: &Tokens) -> Result<OpenAiConfig, ErrorEnvelope> {
     Ok(OpenAiConfig::chatgpt(&tokens.access, &account_id))
 }
 
+fn claude_code() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
+    let Some(program) = bh_claude_cli::locate() else {
+        return Err(ErrorEnvelope {
+            code: ErrorCode::AuthMissing,
+            message: "Claude Code is not installed. Install it from Settings, then sign in."
+                .to_owned(),
+            retryable: false,
+            user_action: Some(UserAction::OpenSettings),
+            request_id: None,
+            correlation_id: "auth".to_owned(),
+        });
+    };
+    Ok(Arc::new(ClaudeCliProvider::new(program)))
+}
+
 async fn antigravity() -> Result<Arc<dyn Provider>, ErrorEnvelope> {
     boxed(AntigravityProvider::connect(&AntigravityConfig::default()).await)
 }
@@ -492,7 +518,7 @@ pub fn auth_envelope(error: AuthError) -> ErrorEnvelope {
         AuthErrorKind::Provider | AuthErrorKind::StateMismatch => {
             (ErrorCode::AuthInvalid, false, Some(UserAction::AddApiKey))
         }
-        AuthErrorKind::CodeRequired | AuthErrorKind::Configuration => {
+        AuthErrorKind::Configuration => {
             (ErrorCode::AuthMissing, false, Some(UserAction::AddApiKey))
         }
     };

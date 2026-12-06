@@ -10,10 +10,7 @@ use std::{fmt, time::Duration};
 
 use reqwest::Url;
 
-use crate::{
-    endpoints::{Endpoints, Redirect},
-    loopback::Loopback,
-};
+use crate::{endpoints::Endpoints, loopback::Loopback};
 
 pub use endpoints::ProviderId;
 pub use fingerprint::{FingerprintSalt, account_fingerprint, compatible_fingerprint};
@@ -25,7 +22,6 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthErrorKind {
-    CodeRequired,
     Timeout,
     StateMismatch,
     Provider,
@@ -47,13 +43,6 @@ impl AuthError {
             kind,
             message: message.into(),
         }
-    }
-
-    pub fn code_required() -> Self {
-        Self::new(
-            AuthErrorKind::CodeRequired,
-            "the provider asks for the code shown in the browser",
-        )
     }
 
     pub fn timeout(message: impl Into<String>) -> Self {
@@ -95,43 +84,25 @@ pub struct Pending {
     state: String,
     redirect_uri: String,
     url: String,
-    listener: Option<Loopback>,
+    listener: Loopback,
 }
 
 impl Pending {
     pub async fn start(provider: ProviderId) -> Result<Self, AuthError> {
-        Self::build(provider, None).await
-    }
-
-    pub async fn start_paste(provider: ProviderId) -> Result<Self, AuthError> {
-        if provider != ProviderId::Anthropic {
+        let Some(endpoints) = endpoints::get(provider).copied() else {
             return Err(AuthError::new(
                 AuthErrorKind::Provider,
-                "only Claude accepts a pasted code",
+                format!(
+                    "{} has no sign-in here. Use an API key instead.",
+                    provider.account_name()
+                ),
             ));
-        }
-        Self::build(
-            provider,
-            Some(Redirect::PasteCode {
-                callback: endpoints::ANTHROPIC_CALLBACK,
-            }),
-        )
-        .await
-    }
-
-    async fn build(provider: ProviderId, redirect: Option<Redirect>) -> Result<Self, AuthError> {
-        let endpoints = *endpoints::get(provider);
+        };
         let client_secret = endpoints.sign_in_secret()?;
         let pkce = pkce::generate();
         let state = pkce::random_token(24);
-        let redirect = redirect.unwrap_or(endpoints.redirect);
-        let (redirect_uri, listener) = match redirect {
-            Redirect::Loopback { port, path } => {
-                let listener = Loopback::bind(port, path).await?;
-                (endpoints.redirect_uri(listener.port()), Some(listener))
-            }
-            Redirect::PasteCode { callback } => (callback.to_owned(), None),
-        };
+        let listener = Loopback::bind(endpoints.redirect.port, endpoints.redirect.path).await?;
+        let redirect_uri = endpoints.redirect_uri(listener.port());
         let url = authorize_url(&endpoints, &redirect_uri, &state, &pkce.challenge);
         Ok(Self {
             endpoints,
@@ -148,14 +119,8 @@ impl Pending {
         &self.url
     }
 
-    pub fn needs_code(&self) -> bool {
-        self.listener.is_none()
-    }
-
     pub async fn wait(self, window: Duration) -> Result<Tokens, AuthError> {
-        let Some(mut listener) = self.listener else {
-            return Err(AuthError::code_required());
-        };
+        let mut listener = self.listener;
         let (code, mut stream) = listener.accept_code(&self.state, window).await?;
         let result = token::exchange(
             &self.endpoints,
@@ -171,37 +136,6 @@ impl Pending {
             Err(error) => loopback::respond_error(&mut stream, &error.message).await,
         }
         result
-    }
-
-    pub async fn finish_with_code(self, input: &str) -> Result<Tokens, AuthError> {
-        if self.listener.is_some() {
-            return Err(AuthError::new(
-                AuthErrorKind::Provider,
-                "this provider redirects to the app, not to a pasted code",
-            ));
-        }
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Err(AuthError::code_required());
-        }
-        let (code, state) = match trimmed.split_once('#') {
-            Some((code, state)) => (code.trim(), Some(state.trim())),
-            None => (trimmed, None),
-        };
-        if let Some(state) = state
-            && state != self.state
-        {
-            return Err(AuthError::state_mismatch());
-        }
-        token::exchange(
-            &self.endpoints,
-            code,
-            &self.verifier,
-            &self.redirect_uri,
-            &self.state,
-            self.client_secret.as_deref(),
-        )
-        .await
     }
 }
 

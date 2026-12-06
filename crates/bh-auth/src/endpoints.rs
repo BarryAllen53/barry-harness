@@ -12,14 +12,9 @@ pub enum ProviderId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Redirect {
-    Loopback {
-        port: Option<u16>,
-        path: &'static str,
-    },
-    PasteCode {
-        callback: &'static str,
-    },
+pub struct Redirect {
+    pub port: Option<u16>,
+    pub path: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,14 +38,8 @@ pub struct Endpoints {
 
 impl Endpoints {
     pub fn redirect_uri(&self, port: u16) -> String {
-        match self.redirect {
-            Redirect::Loopback {
-                port: Some(fixed),
-                path,
-            } => format!("http://localhost:{fixed}{path}"),
-            Redirect::Loopback { port: None, path } => format!("http://localhost:{port}{path}"),
-            Redirect::PasteCode { callback } => callback.to_owned(),
-        }
+        let port = self.redirect.port.unwrap_or(port);
+        format!("http://localhost:{port}{}", self.redirect.path)
     }
 
     pub fn sign_in_secret(&self) -> Result<Option<String>, AuthError> {
@@ -102,7 +91,7 @@ struct UnusableSecret {
 impl ProviderId {
     pub(crate) fn account_name(self) -> &'static str {
         match self {
-            Self::Anthropic => "Claude",
+            Self::Anthropic => "Anthropic",
             Self::OpenAi => "ChatGPT",
             Self::Gemini => "Google",
         }
@@ -117,30 +106,13 @@ impl ProviderId {
     }
 }
 
-pub const ANTHROPIC_CALLBACK: &str = "https://console.anthropic.com/oauth/code/callback";
-
-pub const ANTHROPIC: Endpoints = Endpoints {
-    provider: ProviderId::Anthropic,
-    authorize: "https://claude.ai/oauth/authorize",
-    token: "https://console.anthropic.com/v1/oauth/token",
-    client_id: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
-    client_secret_variable: None,
-    redirect: Redirect::Loopback {
-        port: Some(54545),
-        path: "/callback",
-    },
-    scopes: &["user:inference", "user:profile"],
-    extra: &[("code", "true")],
-    token_format: TokenFormat::Json,
-};
-
 pub const OPENAI: Endpoints = Endpoints {
     provider: ProviderId::OpenAi,
     authorize: "https://auth.openai.com/oauth/authorize",
     token: "https://auth.openai.com/oauth/token",
     client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
     client_secret_variable: None,
-    redirect: Redirect::Loopback {
+    redirect: Redirect {
         port: Some(1455),
         path: "/auth/callback",
     },
@@ -158,7 +130,7 @@ pub const GEMINI: Endpoints = Endpoints {
     token: "https://oauth2.googleapis.com/token",
     client_id: "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
     client_secret_variable: Some(GEMINI_CLIENT_SECRET_VARIABLE),
-    redirect: Redirect::Loopback {
+    redirect: Redirect {
         port: None,
         path: "/oauth2callback",
     },
@@ -171,10 +143,10 @@ pub const GEMINI: Endpoints = Endpoints {
     token_format: TokenFormat::Form,
 };
 
-pub fn get(provider: ProviderId) -> &'static Endpoints {
+pub fn get(provider: ProviderId) -> Option<&'static Endpoints> {
     match provider {
-        ProviderId::Anthropic => &ANTHROPIC,
-        ProviderId::OpenAi => &OPENAI,
-        ProviderId::Gemini => &GEMINI,
+        ProviderId::Anthropic => None,
+        ProviderId::OpenAi => Some(&OPENAI),
+        ProviderId::Gemini => Some(&GEMINI),
     }
 }

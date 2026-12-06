@@ -899,17 +899,26 @@ pub struct SignInOutcome {
     pub kind: String,
     pub account_label: Option<String>,
     pub expires_at: Option<u64>,
-    pub url: Option<String>,
 }
 
 impl SignInOutcome {
     pub fn signed_in(&self) -> bool {
         self.kind == "signedIn"
     }
+}
 
-    pub fn needs_code(&self) -> bool {
-        self.kind == "needsCode"
-    }
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeStatus {
+    pub installed: bool,
+    pub signed_in: bool,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ClaudeSignIn {
+    pub url: String,
 }
 
 pub async fn settings_get() -> Result<Settings, ErrorEnvelope> {
@@ -1097,20 +1106,28 @@ pub async fn sign_in(provider: &str) -> Result<SignInOutcome, ErrorEnvelope> {
     invoke_value("sign_in", &serde_json::json!({ "provider": provider })).await
 }
 
-pub async fn sign_in_paste(provider: &str) -> Result<SignInOutcome, ErrorEnvelope> {
-    invoke_value(
-        "sign_in_paste",
-        &serde_json::json!({ "provider": provider }),
-    )
-    .await
+pub async fn claude_status() -> Result<ClaudeStatus, ErrorEnvelope> {
+    invoke_value("claude_status", &()).await
 }
 
-pub async fn sign_in_code(provider: &str, code: &str) -> Result<SignInOutcome, ErrorEnvelope> {
-    invoke_value(
-        "sign_in_code",
-        &serde_json::json!({ "provider": provider, "code": code }),
-    )
-    .await
+pub async fn claude_sign_in() -> Result<ClaudeSignIn, ErrorEnvelope> {
+    invoke_value("claude_sign_in", &()).await
+}
+
+pub async fn claude_sign_in_wait() -> Result<ClaudeStatus, ErrorEnvelope> {
+    invoke_value("claude_sign_in_wait", &()).await
+}
+
+pub async fn claude_sign_in_code(code: &str) -> Result<ClaudeStatus, ErrorEnvelope> {
+    invoke_value("claude_sign_in_code", &serde_json::json!({ "code": code })).await
+}
+
+pub async fn claude_sign_out() -> Result<ClaudeStatus, ErrorEnvelope> {
+    invoke_value("claude_sign_out", &()).await
+}
+
+pub async fn claude_install() -> Result<(), ErrorEnvelope> {
+    invoke("claude_install", &()).await
 }
 
 pub async fn sign_out(provider: &str) -> Result<SignInStatus, ErrorEnvelope> {

@@ -414,6 +414,7 @@ dependencies = [
  "bh-anthropic",
  "bh-antigravity",
  "bh-auth",
+ "bh-claude-cli",
  "bh-compat",
  "bh-config",
  "bh-ext",
@@ -455,6 +456,20 @@ dependencies = [
  "tokio",
  "tracing",
  "urlencoding",
+]
+
+[[package]]
+name = "bh-claude-cli"
+version = "0.6.0"
+dependencies = [
+ "bh-process",
+ "bh-provider",
+ "bh-types",
+ "futures-util",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

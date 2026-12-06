@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-claude-sign-in-code"
+description = "Enables the claude_sign_in_code command without any pre-configured scope."
+commands.allow = ["claude_sign_in_code"]
+
+[[permission]]
+identifier = "deny-claude-sign-in-code"
+description = "Denies the claude_sign_in_code command without any pre-configured scope."
+commands.deny = ["claude_sign_in_code"]

@@ -15,7 +15,7 @@ use bh_provider::{
     },
     parse_retry_after, redact_secrets, retry,
 };
-use bh_types::{Effort, ProviderKind, Stability, SystemSegment};
+use bh_types::{Effort, ProviderKind};
 use futures_util::{StreamExt, future::BoxFuture};
 use reqwest::{
     Response, Url,
@@ -39,9 +39,6 @@ use crate::{
 pub const ANTHROPIC_API_URL: &str = "https://api.anthropic.com";
 pub const ANTHROPIC_VERSION: &str = "2026-10-21";
 const MESSAGES_PATH: &str = "/v1/messages";
-pub const OAUTH_BETA: &str = "oauth-2025-04-20";
-const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
-pub const CLAUDE_CODE_AGENT: &str = "claude-cli/2.1.290";
 const API_KEY_HEADER: &str = "x-api-key";
 const VERSION_HEADER: &str = "anthropic-version";
 const BETA_HEADER: &str = "anthropic-beta";
@@ -151,7 +148,6 @@ pub struct AnthropicProvider {
     header_name: &'static str,
     header: HeaderValue,
     secret: String,
-    beta: bool,
     dialect: Dialect,
     extra_headers: HeaderMap,
     send_version: bool,
@@ -169,7 +165,6 @@ impl std::fmt::Debug for AnthropicProvider {
             .field("endpoint", &self.endpoint)
             .field("header_name", &self.header_name)
             .field("secret", &"<redacted>")
-            .field("beta", &self.beta)
             .field("dialect", &self.dialect)
             .field(
                 "extra_header_names",
@@ -192,23 +187,7 @@ impl AnthropicProvider {
             AnthropicAuth::XApiKey => (API_KEY_HEADER, sensitive_header(&secret)?),
             AnthropicAuth::Bearer => (AUTHORIZATION.as_str(), bearer_header(&secret)?),
         };
-        Self::build(config, header_name, header, secret, false)
-    }
-
-    pub fn with_oauth(access_token: &str, config: &AnthropicConfig) -> Result<Self, ProviderError> {
-        if Dialect::of(config.kind) == Dialect::Compatible {
-            return Err(ProviderError::InvalidRequest {
-                reason: "Anthropic OAuth tokens are only sent to Anthropic".to_owned(),
-            });
-        }
-        let header = bearer_header(access_token)?;
-        Self::build(
-            config,
-            AUTHORIZATION.as_str(),
-            header,
-            access_token.to_owned(),
-            true,
-        )
+        Self::build(config, header_name, header, secret)
     }
 
     fn build(
@@ -216,7 +195,6 @@ impl AnthropicProvider {
         header_name: &'static str,
         header: HeaderValue,
         secret: String,
-        beta: bool,
     ) -> Result<Self, ProviderError> {
         let endpoint = messages_endpoint(&config.base_url)?;
         let reasoning_origin = reasoning_origin_for(&endpoint, config)?;
@@ -230,7 +208,6 @@ impl AnthropicProvider {
             header_name,
             header,
             secret,
-            beta,
             dialect: Dialect::of(reasoning_origin.kind),
             extra_headers,
             send_version: config.send_version,
@@ -270,13 +247,9 @@ impl AnthropicProvider {
     }
 
     async fn send(&self, body: Vec<u8>) -> Result<Response, ProviderError> {
-        let mut endpoint = self.endpoint.clone();
-        if self.beta {
-            endpoint.query_pairs_mut().append_pair("beta", "true");
-        }
         let mut request = self
             .http
-            .post(endpoint)
+            .post(self.endpoint.clone())
             .headers(self.extra_headers.clone())
             .header(self.header_name, self.header.clone())
             .header(CONTENT_TYPE, "application/json")
@@ -284,12 +257,6 @@ impl AnthropicProvider {
             .body(body);
         if self.send_version {
             request = request.header(VERSION_HEADER, ANTHROPIC_VERSION);
-        }
-        if self.beta {
-            request = request
-                .header(BETA_HEADER, OAUTH_BETA)
-                .header(APP_HEADER, "cli")
-                .header(USER_AGENT, CLAUDE_CODE_AGENT);
         }
         let response = request.send().await.map_err(transport)?;
         let request_id = response
@@ -360,16 +327,6 @@ impl AnthropicProvider {
     }
 }
 
-fn with_claude_code_identity(mut request: ProviderRequest) -> ProviderRequest {
-    let mut segments = Vec::with_capacity(request.system.segments.len() + 1);
-    segments.push(SystemSegment {
-        text: CLAUDE_CODE_IDENTITY.to_owned(),
-        stability: Stability::Static,
-    });
-    segments.extend(request.system.segments);
-    request.system.segments = segments;
-    request
-}
 impl Provider for AnthropicProvider {
     fn kind(&self) -> ProviderKind {
         self.reasoning_origin.kind
@@ -385,11 +342,6 @@ impl Provider for AnthropicProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let request = if self.beta {
-                with_claude_code_identity(request)
-            } else {
-                request
-            };
             let body = body::encode(
                 &request,
                 &self.resolve_capabilities(&request.model),

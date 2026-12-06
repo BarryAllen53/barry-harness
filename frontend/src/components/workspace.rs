@@ -1021,6 +1021,7 @@ fn provider_label(settings: &Settings) -> String {
         }
     }
     match settings.provider.as_str() {
+        "claude_code" => "Claude".to_owned(),
         "anthropic" => "Anthropic".to_owned(),
         "openai" => "OpenAI".to_owned(),
         "gemini" => "Google".to_owned(),

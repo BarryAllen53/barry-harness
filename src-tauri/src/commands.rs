@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use bh_auth::{CredentialStore, Pending, ProviderId, Refresher};
+use bh_auth::{CredentialStore, Mode, ProviderId, Refresher};
 use bh_config::Settings;
 use bh_provider::{ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
@@ -54,7 +54,6 @@ pub struct AppState {
     tasks: std::sync::Arc<crate::tasks::Registry>,
     todos: crate::todos::Todos,
     extensions: std::sync::Arc<bh_ext::Extensions>,
-    pending: tokio::sync::Mutex<Option<(ProviderId, Pending)>>,
     history: Option<Arc<bh_store::Store>>,
     history_error: Option<String>,
     messages: Arc<crate::messaging::AgentBus>,
@@ -71,7 +70,7 @@ impl AppState {
             close_guard_ready: std::sync::atomic::AtomicBool::new(false),
             installing: std::sync::atomic::AtomicBool::new(false),
             settings: Mutex::new(bh_config::Config::open()),
-            store: CredentialStore::new(),
+            store: without_claude_sign_in(CredentialStore::new()),
             refresher: Refresher::new(),
             catalog: Catalog::from_environment(),
             conversations: Conversations::default(),
@@ -79,7 +78,6 @@ impl AppState {
             tasks: std::sync::Arc::new(crate::tasks::Registry::from_environment()),
             todos: crate::todos::Todos::from_environment(),
             extensions: std::sync::Arc::new(bh_ext::Extensions::from_environment()),
-            pending: tokio::sync::Mutex::new(None),
             history,
             history_error,
             messages,
@@ -213,10 +211,6 @@ impl AppState {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
-    }
-
-    pub fn pending(&self) -> &tokio::sync::Mutex<Option<(ProviderId, Pending)>> {
-        &self.pending
     }
 }
 
@@ -967,6 +961,13 @@ fn busy() -> ErrorEnvelope {
         "A response is already being generated. Stop it or wait for it to finish.",
         "busy",
     )
+}
+
+fn without_claude_sign_in(store: CredentialStore) -> CredentialStore {
+    if let Err(error) = store.delete(ProviderId::Anthropic, Mode::OAuth) {
+        tracing::warn!(kind = ?error.kind, "an old Claude sign-in could not be removed");
+    }
+    store
 }
 
 fn renewal(app: tauri::AppHandle, signed_in: Option<(ProviderId, bh_auth::Tokens)>) -> Renew {

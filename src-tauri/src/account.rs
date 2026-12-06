@@ -3,7 +3,7 @@
 use bh_auth::{Credential, CredentialStore, Mode, Pending, ProviderId, SIGN_IN_TIMEOUT, Tokens};
 use bh_compat::canonical_origin;
 use bh_config::Settings;
-use bh_types::{ErrorCode, ProviderSpec, UserAction, ipc::ErrorEnvelope};
+use bh_types::{ErrorCode, ProviderSpec, ipc::ErrorEnvelope};
 use serde::Serialize;
 use tauri::State;
 
@@ -28,9 +28,6 @@ pub enum SignInOutcome {
     SignedIn {
         account_label: Option<String>,
         expires_at: u64,
-    },
-    NeedsCode {
-        url: String,
     },
 }
 
@@ -211,30 +208,8 @@ pub async fn sign_in(
     state: State<'_, AppState>,
     provider: String,
 ) -> Result<SignInOutcome, ErrorEnvelope> {
-    start_sign_in(state, provider, false).await
-}
-
-#[tauri::command]
-pub async fn sign_in_paste(
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<SignInOutcome, ErrorEnvelope> {
-    start_sign_in(state, provider, true).await
-}
-
-async fn start_sign_in(
-    state: State<'_, AppState>,
-    provider: String,
-    paste: bool,
-) -> Result<SignInOutcome, ErrorEnvelope> {
     let provider = parse_provider(&provider)?;
-    let pending = if paste {
-        Pending::start_paste(provider)
-            .await
-            .map_err(auth_envelope)?
-    } else {
-        Pending::start(provider).await.map_err(auth_envelope)?
-    };
+    let pending = Pending::start(provider).await.map_err(auth_envelope)?;
     let url = pending.url().to_owned();
     tracing::info!(
         host = url.split('?').next().unwrap_or_default(),
@@ -244,10 +219,6 @@ async fn start_sign_in(
     if let Err(error) = open_browser(&url) {
         tracing::warn!(%error, "the browser could not be opened");
     }
-    if pending.needs_code() {
-        *state.pending().lock().await = Some((provider, pending));
-        return Ok(SignInOutcome::NeedsCode { url });
-    }
     let outcome = pending.wait(SIGN_IN_TIMEOUT).await;
     tracing::info!(
         provider = built_in_key(provider),
@@ -256,41 +227,6 @@ async fn start_sign_in(
         "sign-in finished"
     );
     let tokens = outcome.map_err(auth_envelope)?;
-    store_tokens(state.inner(), provider, tokens).await
-}
-
-#[tauri::command]
-pub async fn sign_in_code(
-    state: State<'_, AppState>,
-    provider: String,
-    code: String,
-) -> Result<SignInOutcome, ErrorEnvelope> {
-    let provider = parse_provider(&provider)?;
-    let pending = state.pending().lock().await.take();
-    let Some((started_for, pending)) = pending else {
-        return Err(ErrorEnvelope {
-            code: ErrorCode::AuthInvalid,
-            message: "That sign-in attempt is no longer active. Start again.".to_owned(),
-            retryable: false,
-            user_action: Some(UserAction::AddApiKey),
-            request_id: None,
-            correlation_id: "auth".to_owned(),
-        });
-    };
-    if started_for != provider {
-        return Err(ErrorEnvelope {
-            code: ErrorCode::AuthInvalid,
-            message: "The code belongs to another provider. Start again.".to_owned(),
-            retryable: false,
-            user_action: None,
-            request_id: None,
-            correlation_id: "auth".to_owned(),
-        });
-    }
-    let tokens = pending
-        .finish_with_code(&code)
-        .await
-        .map_err(auth_envelope)?;
     store_tokens(state.inner(), provider, tokens).await
 }
 

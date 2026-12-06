@@ -344,7 +344,6 @@ fn auth_failure(name: &str, error: AuthError) -> Failure {
         }
         AuthErrorKind::Revoked
         | AuthErrorKind::Configuration
-        | AuthErrorKind::CodeRequired
         | AuthErrorKind::StateMismatch
         | AuthErrorKind::Provider => Failure::NeedsLogin(error.message),
     }
@@ -395,10 +394,7 @@ fn anthropic_request(
         .get(url)
         .header("anthropic-version", bh_anthropic::ANTHROPIC_VERSION);
     match access {
-        Access::OAuth(tokens) => Ok(fetch::bearer(request, &tokens.access)?
-            .header("anthropic-beta", bh_anthropic::OAUTH_BETA)
-            .header("x-app", "cli")
-            .header("user-agent", bh_anthropic::CLAUDE_CODE_AGENT)),
+        Access::OAuth(_) => Err(ListError::Credential),
         Access::ApiKey(key) => fetch::secret(request, "x-api-key", key),
     }
 }
@@ -719,6 +715,16 @@ mod tests {
         )
     }
 
+    fn gpt_list() -> Reply {
+        Reply::json(
+            200,
+            &json!({
+                "models": [{ "slug": "gpt-5", "visibility": "list" }],
+                "data": [{ "id": "gpt-5" }]
+            }),
+        )
+    }
+
     fn no_public_catalog(request: &Request) -> Option<Reply> {
         (request.path() == "/api.json").then(|| Reply::json(404, &json!({})))
     }
@@ -732,8 +738,10 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                "/v1/models" if request.header("authorization") == Some("Bearer access-2") => {
-                    claude_list()
+                "/backend-api/codex/models"
+                    if request.header("authorization") == Some("Bearer access-2") =>
+                {
+                    gpt_list()
                 }
                 _ => Reply::json(401, &json!({})),
             })
@@ -742,13 +750,13 @@ mod tests {
         let refresher = Refresher::with_token_url(format!("{}/token", server.base));
         let vault = signed_in("access-1", -30);
         let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .expect("the list arrives after a refresh")
             .models;
-        assert_eq!(ids(&models), ["claude-opus-5-5"]);
+        assert_eq!(ids(&models), ["gpt-5"]);
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/v1/models"), 1);
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
         assert_eq!(vault.0.lock().unwrap().as_ref().unwrap().access, "access-2");
     }
 
@@ -757,8 +765,10 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                "/v1/models" if request.header("authorization") == Some("Bearer access-2") => {
-                    claude_list()
+                "/backend-api/codex/models"
+                    if request.header("authorization") == Some("Bearer access-2") =>
+                {
+                    gpt_list()
                 }
                 _ => Reply::json(401, &json!({})),
             })
@@ -767,13 +777,13 @@ mod tests {
         let refresher = Refresher::with_token_url(format!("{}/token", server.base));
         let vault = signed_in("access-1", 3_600);
         let models = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .expect("the list arrives after one renewal")
             .models;
-        assert_eq!(ids(&models), ["claude-opus-5-5"]);
+        assert_eq!(ids(&models), ["gpt-5"]);
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/v1/models"), 2);
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 2);
     }
 
     #[tokio::test]
@@ -781,7 +791,9 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
-                "/v1/models" if request.header("x-api-key") == Some("sk-ant-1") => claude_list(),
+                "/v1/models" if request.header("authorization") == Some("Bearer sk-ant-1") => {
+                    gpt_list()
+                }
                 _ => Reply::json(401, &json!({})),
             })
         })
@@ -790,25 +802,26 @@ mod tests {
         let vault = signed_in("access-1", 3_600);
         let accounts = accounts(&server.base);
         let failure = accounts
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::NeedsLogin(_)));
-        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
         let listed = accounts
             .models(
                 &refresher,
                 &vault,
-                ProviderId::Anthropic,
+                ProviderId::OpenAi,
                 Some("sk-ant-1".to_owned()),
             )
             .await
             .expect("the api key lists the models");
         assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
         assert!(listed.notice.is_some());
-        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/v1/models"), 2);
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
+        assert_eq!(server.hits_on("/v1/models"), 1);
     }
 
     #[tokio::test]
@@ -823,12 +836,12 @@ mod tests {
         let refresher = Refresher::with_token_url(format!("{}/token", server.base));
         let vault = signed_in("access-1", 3_600);
         let failure = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::NeedsLogin(_)));
         assert_eq!(server.hits_on("/token"), 1);
-        assert_eq!(server.hits_on("/v1/models"), 2);
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 2);
     }
 
     #[tokio::test]
@@ -1261,7 +1274,7 @@ mod tests {
         let refresher = Refresher::with_token_url(format!("{}/token", server.base));
         let vault = signed_in("access-1", 3_600);
         let failure = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .unwrap_err();
         let Failure::Failed(message) = failure else {
@@ -1269,7 +1282,7 @@ mod tests {
         };
         assert!(message.contains("403"));
         assert_eq!(server.hits_on("/token"), 0);
-        assert_eq!(server.hits_on("/v1/models"), 1);
+        assert_eq!(server.hits_on("/backend-api/codex/models"), 1);
     }
 
     #[tokio::test]
@@ -1277,7 +1290,7 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => Reply::json(400, &json!({ "error": "invalid_grant" })),
-                _ => claude_list(),
+                _ => gpt_list(),
             })
         })
         .await;
@@ -1287,7 +1300,7 @@ mod tests {
             .models(
                 &refresher,
                 &vault,
-                ProviderId::Anthropic,
+                ProviderId::OpenAi,
                 Some("sk-ant-1".to_owned()),
             )
             .await
@@ -1298,7 +1311,7 @@ mod tests {
                 .is_some_and(|notice| notice.contains("API key"))
         );
         assert_eq!(listed.credential, Credential::ApiKey("sk-ant-1".to_owned()));
-        assert!(refresher.is_revoked(ProviderId::Anthropic));
+        assert!(refresher.is_revoked(ProviderId::OpenAi));
     }
 
     #[tokio::test]
@@ -1306,14 +1319,14 @@ mod tests {
         let server = serve(|request| {
             no_public_catalog(request).unwrap_or_else(|| match request.path() {
                 "/token" => renewed_token(),
-                _ => claude_list(),
+                _ => gpt_list(),
             })
         })
         .await;
         let refresher = Refresher::with_token_url(format!("{}/token", server.base));
         let vault = signed_in("access-1", -30);
         let listed = accounts(&server.base)
-            .models(&refresher, &vault, ProviderId::Anthropic, None)
+            .models(&refresher, &vault, ProviderId::OpenAi, None)
             .await
             .unwrap();
         assert_eq!(listed.notice, None);

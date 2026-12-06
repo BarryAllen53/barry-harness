@@ -160,9 +160,9 @@ pub fn SettingsView(
         Tab::About,
     ];
     let message = RwSignal::new(None::<String>);
-    let code_for = RwSignal::new(None::<String>);
-    let sign_in_url = RwSignal::new(String::new());
-    let code = RwSignal::new(String::new());
+    let claude = RwSignal::new(None::<ipc::ClaudeStatus>);
+    let claude_url = RwSignal::new(String::new());
+    let claude_code = RwSignal::new(String::new());
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
     let initial = draft.get_untracked();
     let providers = RwSignal::new(Vec::<ipc::ProviderInfo>::new());
@@ -243,6 +243,23 @@ pub fn SettingsView(
         });
     };
     Effect::new(move |_| refresh_providers());
+
+    let refresh_claude = move || {
+        spawn_local(async move {
+            match ipc::claude_status().await {
+                Ok(status) => claude.set(Some(status)),
+                Err(error) => message.set(Some(error.message)),
+            }
+        });
+    };
+    Effect::new(move |_| refresh_claude());
+    let finish_claude = move |status: ipc::ClaudeStatus| {
+        claude_url.set(String::new());
+        claude_code.set(String::new());
+        claude.set(Some(status));
+        message.set(Some("Signed in.".to_owned()));
+        catalog.retry(None);
+    };
 
     let refresh = move || {
         spawn_local(async move {
@@ -560,6 +577,144 @@ pub fn SettingsView(
             <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
                 <fieldset class="settings-group">
                     <legend>"Accounts"</legend>
+                    <div class="account">
+                        <h2 class="account-name">"Claude"</h2>
+                        <p class="account-status" role="status">
+                            {move || match claude.get() {
+                                None => "Checking Claude Code".to_owned(),
+                                Some(status) if !status.installed => {
+                                    "Claude Code is not installed".to_owned()
+                                }
+                                Some(status) if status.signed_in => {
+                                    let who = status
+                                        .email
+                                        .unwrap_or_else(|| "this account".to_owned());
+                                    match status.plan {
+                                        Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
+                                        None => format!("Signed in as {who}"),
+                                    }
+                                }
+                                Some(_) => "Not signed in".to_owned(),
+                            }}
+                        </p>
+                        <Show when=move || claude.get().is_some_and(|status| !status.installed)>
+                            <p class="settings-note">
+                                "Claude runs through Claude Code on your computer, so your own Claude subscription is used. Install Claude Code, then check again."
+                            </p>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button button-primary"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            if let Err(error) = ipc::claude_install().await {
+                                                message.set(Some(error.message));
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Install Claude Code"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| refresh_claude()
+                                >
+                                    "Check again"
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when=move || {
+                            claude.get().is_some_and(|status| status.installed && !status.signed_in)
+                        }>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button button-primary"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            match ipc::claude_sign_in().await {
+                                                Ok(started) => {
+                                                    claude_url.set(started.url);
+                                                    message.set(Some(
+                                                        "Finish the sign-in in the browser. If the page shows a code, paste it below."
+                                                            .to_owned(),
+                                                    ));
+                                                    match ipc::claude_sign_in_wait().await {
+                                                        Ok(status) if status.signed_in => finish_claude(status),
+                                                        Ok(status) => {
+                                                            claude.set(Some(status));
+                                                            message.set(Some("The sign-in did not finish.".to_owned()));
+                                                        }
+                                                        Err(error) => message.set(Some(error.message)),
+                                                    }
+                                                }
+                                                Err(error) => message.set(Some(error.message)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Sign in with Claude"
+                                </button>
+                            </div>
+                        </Show>
+                        <Show when=move || !claude_url.get().is_empty()>
+                            <div class="settings-link">
+                                <p>"The browser page for this sign-in:"</p>
+                                <a href=move || claude_url.get() target="_blank" rel="noreferrer">
+                                    "Open the sign-in page"
+                                </a>
+                            </div>
+                            <form
+                                class="account-row"
+                                on:submit=move |event: ev::SubmitEvent| {
+                                    event.prevent_default();
+                                    let entered = claude_code.get_untracked();
+                                    spawn_local(async move {
+                                        match ipc::claude_sign_in_code(&entered).await {
+                                            Ok(status) => finish_claude(status),
+                                            Err(error) => message.set(Some(error.message)),
+                                        }
+                                    });
+                                }
+                            >
+                                <label class="field">
+                                    <span>"Code from the browser"</span>
+                                    <input
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || claude_code.get()
+                                        on:input=move |event| claude_code.set(event_target_value(&event))
+                                    />
+                                </label>
+                                <button type="submit" class="button button-primary">
+                                    "Finish sign-in"
+                                </button>
+                            </form>
+                        </Show>
+                        <Show when=move || claude.get().is_some_and(|status| status.signed_in)>
+                            <div class="account-row">
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| {
+                                        spawn_local(async move {
+                                            match ipc::claude_sign_out().await {
+                                                Ok(status) => {
+                                                    claude.set(Some(status));
+                                                    message.set(Some("Signed out.".to_owned()));
+                                                    catalog.retry(None);
+                                                }
+                                                Err(error) => message.set(Some(error.message)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Sign out"
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
                     {PROVIDERS
                         .into_iter()
                         .filter(|(provider, _)| *provider != LOCAL_HUB_PROVIDER)
@@ -567,7 +722,7 @@ pub fn SettingsView(
                             let key_input = RwSignal::new(String::new());
                             let provider_name = provider.to_owned();
                             let remove_name = provider.to_owned();
-                            let paste_name = provider.to_owned();
+                            let signs_in = provider != "anthropic";
                             let sign_in_name = provider.to_owned();
                             let code_name = provider.to_owned();
                             view! {
@@ -646,130 +801,51 @@ pub fn SettingsView(
                                             "Remove key"
                                         </button>
                                     </div>
-                                    <div class="account-row">
-                                        <button
-                                            type="button"
-                                            class="button button-primary"
-                                            on:click=move |_| {
-                                                let provider = sign_in_name.clone();
-                                                spawn_local(async move {
-                                                    match ipc::sign_in(&provider).await {
-                                                        Ok(outcome) if outcome.signed_in() => {
-                                                            message.set(Some("Signed in.".to_owned()));
-                                                            code_for.set(None);
-                                                            refresh();
+                                    {signs_in.then(|| view! {
+                                        <div class="account-row">
+                                            <button
+                                                type="button"
+                                                class="button button-primary"
+                                                on:click=move |_| {
+                                                    let provider = sign_in_name.clone();
+                                                    spawn_local(async move {
+                                                        match ipc::sign_in(&provider).await {
+                                                            Ok(outcome) if outcome.signed_in() => {
+                                                                message.set(Some("Signed in.".to_owned()));
+                                                                refresh();
+                                                            }
+                                                            Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
+                                                            Err(error) => message.set(Some(error.message)),
                                                         }
-                                                        Ok(outcome) if outcome.needs_code() => {
-                                                            code_for.set(Some(provider.clone()));
-                                                            sign_in_url.set(outcome.url.clone().unwrap_or_default());
-                                                            message.set(Some(
-                                                                "Finish the sign-in in the browser, then paste the code shown there."
-                                                                    .to_owned(),
-                                                            ));
+                                                    });
+                                                }
+                                            >
+                                                "Sign in with subscription"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="button"
+                                                on:click=move |_| {
+                                                    let provider = code_name.clone();
+                                                    spawn_local(async move {
+                                                        match ipc::sign_out(&provider).await {
+                                                            Ok(_) => {
+                                                                message.set(Some("Signed out.".to_owned()));
+                                                                refresh();
+                                                            }
+                                                            Err(error) => message.set(Some(error.message)),
                                                         }
-                                                        Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            "Sign in with subscription"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="button"
-                                            on:click=move |_| {
-                                                let provider = paste_name.clone();
-                                                spawn_local(async move {
-                                                    match ipc::sign_in_paste(&provider).await {
-                                                        Ok(outcome) if outcome.needs_code() => {
-                                                            code_for.set(Some(provider.clone()));
-                                                            sign_in_url.set(outcome.url.clone().unwrap_or_default());
-                                                            message.set(Some(
-                                                                "Open Claude in the browser, finish the sign-in, then paste the code shown there."
-                                                                    .to_owned(),
-                                                            ));
-                                                        }
-                                                        Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            "Paste code instead"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="button"
-                                            on:click=move |_| {
-                                                let provider = code_name.clone();
-                                                spawn_local(async move {
-                                                    match ipc::sign_out(&provider).await {
-                                                        Ok(_) => {
-                                                            message.set(Some("Signed out.".to_owned()));
-                                                            refresh();
-                                                        }
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            "Sign out"
-                                        </button>
-                                    </div>
+                                                    });
+                                                }
+                                            >
+                                                "Sign out"
+                                            </button>
+                                        </div>
+                                    })}
                                 </div>
                             }
                         })
                         .collect_view()}
-                    <Show when=move || !sign_in_url.get().is_empty()>
-                        <div class="settings-link">
-                            <p>"The browser page for this sign-in:"</p>
-                            <a
-                                href=move || sign_in_url.get()
-                                target="_blank"
-                                rel="noreferrer"
-                            >
-                                "Open the sign-in page"
-                            </a>
-                            <input type="text" readonly prop:value=move || sign_in_url.get() />
-                        </div>
-                    </Show>                    <Show when=move || code_for.get().is_some()>
-                        <form
-                            class="account-row"
-                            on:submit=move |event: ev::SubmitEvent| {
-                                event.prevent_default();
-                                let Some(provider) = code_for.get_untracked() else {
-                                    return;
-                                };
-                                let entered = code.get_untracked();
-                                spawn_local(async move {
-                                    match ipc::sign_in_code(&provider, &entered).await {
-                                        Ok(outcome) if outcome.signed_in() => {
-                                            message.set(Some("Signed in.".to_owned()));
-                                            code_for.set(None);
-                                            code.set(String::new());
-                                            refresh();
-                                        }
-                                        Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
-                                        Err(error) => message.set(Some(error.message)),
-                                    }
-                                });
-                            }
-                        >
-                            <label class="field">
-                                <span>"Code from the browser"</span>
-                                <input
-                                    type="text"
-                                    autocomplete="off"
-                                    prop:value=move || code.get()
-                                    on:input=move |event| code.set(event_target_value(&event))
-                                />
-                            </label>
-                            <button type="submit" class="button button-primary">
-                                "Finish sign-in"
-                            </button>
-                        </form>
-                    </Show>
                 </fieldset>
 
 

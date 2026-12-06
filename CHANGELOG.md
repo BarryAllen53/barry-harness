@@ -4,6 +4,14 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Added
+
+- Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Providers, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
+
+### Removed
+
+- The old Claude sign-in that identified itself as Claude Code is gone, and any sign-in saved by it is removed when Barry starts. The Anthropic API key option stays.
+
 ### Changed
 
 - `project_check` overrides in `.barry/checks.json` can also name the folder to run in, and a Python project with no tests found now points you to the override.
