@@ -65,7 +65,9 @@ fn with_directory(shell: Shell, command: &str) -> String {
         Shell::Cmd => format!("{command} & echo {CWD_MARKER}%CD%"),
         Shell::Bash => format!("{command}; printf '\\n{CWD_MARKER}%s\\n' \"$PWD\""),
         Shell::PowerShell | Shell::Pwsh | Shell::Auto => {
-            format!("{command}; Write-Output \"{CWD_MARKER}$((Get-Location).ProviderPath)\"")
+            format!(
+                "try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}; {command}; Write-Output \"{CWD_MARKER}$((Get-Location).ProviderPath)\""
+            )
         }
     }
 }
@@ -511,6 +513,27 @@ mod tests {
         assert_eq!(Shell::Pwsh.program(), "pwsh");
         #[cfg(windows)]
         assert!(Shell::Pwsh.command().1.contains(&"Hidden"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_one_shot_powershell_command_keeps_non_ascii_output() {
+        let root = std::env::temp_dir();
+        let context = crate::ToolContext {
+            session: "one-shot-unicode",
+            scope: "one-shot-unicode",
+            root: &root,
+            shell: Shell::Auto,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            output: None,
+        };
+        let text = super::run(
+            &context,
+            &serde_json::json!({ "command": "Write-Output 'çğışöü ÇĞİŞÖÜ'" }),
+        )
+        .await
+        .unwrap();
+        assert!(text.contains("çğışöü ÇĞİŞÖÜ"), "{text}");
     }
 
     #[test]

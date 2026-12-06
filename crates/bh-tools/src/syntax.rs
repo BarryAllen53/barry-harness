@@ -125,6 +125,9 @@ fn strip_jsonc(content: &str) -> String {
     cleaned
 }
 
+type OpenStack = Vec<(char, usize)>;
+type Branches = (OpenStack, Vec<OpenStack>);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Normal,
@@ -145,6 +148,8 @@ struct Rules {
     backtick_raw: bool,
     regex: bool,
     cpp_raw: bool,
+    nested_comments: bool,
+    preprocessor: bool,
 }
 
 impl Rules {
@@ -162,6 +167,11 @@ impl Rules {
             backtick_raw: extension == Some("go"),
             regex,
             cpp_raw,
+            nested_comments: matches!(extension, Some("rs" | "kt" | "swift")),
+            preprocessor: matches!(
+                extension,
+                Some("c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm")
+            ),
         }
     }
 }
@@ -173,6 +183,9 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
     let mut line = 1_usize;
     let mut mode = Mode::Normal;
     let mut block_depth = 0_usize;
+    let mut regex_class = false;
+    let mut branches: Vec<Branches> = Vec::new();
+    let mut uncertain = false;
     let mut index = 0_usize;
     while index < chars.len() {
         let current = chars[index];
@@ -213,28 +226,58 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
                 } else if (current == 'b' || current == 'c') && chars.get(index + 1) == Some(&'"') {
                     mode = Mode::String;
                     index += 1;
-                } else if rules.cpp_raw && current == 'R' && chars.get(index + 1) == Some(&'"') {
+                } else if rules.cpp_raw
+                    && current == 'R'
+                    && chars.get(index + 1) == Some(&'"')
+                    && matches!(
+                        word_before(&chars, index).as_str(),
+                        "" | "u8" | "u" | "U" | "L"
+                    )
+                {
                     match cpp_raw_string_end(&chars, index) {
                         Some(next) => index = next,
                         None => return Err(unterminated_string(line)),
                     }
                 } else if rules.regex && current == '/' && regex_allowed(&chars, index) {
                     mode = Mode::Regex;
+                    regex_class = false;
+                } else if rules.preprocessor
+                    && current == '#'
+                    && let Some(directive) = directive_at(&chars, index)
+                {
+                    match directive.as_str() {
+                        "if" | "ifdef" | "ifndef" => branches.push((stack.clone(), Vec::new())),
+                        "else" | "elif" | "elifdef" | "elifndef" => {
+                            if let Some((start, ends)) = branches.last_mut() {
+                                ends.push(std::mem::replace(&mut stack, start.clone()));
+                            }
+                        }
+                        "endif" => {
+                            if let Some((_, mut ends)) = branches.pop() {
+                                ends.push(stack.clone());
+                                if ends.iter().any(|end| *end != ends[0]) {
+                                    uncertain = true;
+                                }
+                                stack = ends.swap_remove(0);
+                            }
+                        }
+                        _ => {}
+                    }
                 } else if matches!(current, '(' | '[' | '{') {
                     stack.push((current, line));
                 } else if matches!(current, ')' | ']' | '}') {
                     if let Some((open, at)) = stack.pop() {
-                        if !pairs(open, current) {
+                        if !uncertain && !pairs(open, current) {
                             return Err(unbalanced(current, line, Some((open, at))));
                         }
-                    } else {
+                    } else if !uncertain {
                         return Err(unbalanced(current, line, None));
                     }
                 }
             }
             Mode::LineComment => {}
             Mode::BlockComment => {
-                if current == '/' && chars.get(index + 1) == Some(&'*') {
+                if rules.nested_comments && current == '/' && chars.get(index + 1) == Some(&'*') {
                     block_depth += 1;
                     index += 1;
                 } else if current == '*' && chars.get(index + 1) == Some(&'/') {
@@ -266,7 +309,11 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
             Mode::Regex => {
                 if current == '\\' {
                     index += 1;
-                } else if current == '/' {
+                } else if current == '[' {
+                    regex_class = true;
+                } else if current == ']' {
+                    regex_class = false;
+                } else if current == '/' && !regex_class {
                     mode = Mode::Normal;
                 } else if current == '\n' {
                     return Err(unterminated_string(line));
@@ -275,7 +322,30 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
         }
         index += 1;
     }
+    if uncertain {
+        stack.clear();
+    }
     check_closed(mode, &mut stack, line)
+}
+
+fn directive_at(chars: &[char], index: usize) -> Option<String> {
+    let line_start = chars[..index]
+        .iter()
+        .rposition(|character| *character == '\n')
+        .map_or(0, |position| position + 1);
+    if !chars[line_start..index]
+        .iter()
+        .all(|character| matches!(character, ' ' | '\t'))
+    {
+        return None;
+    }
+    Some(
+        chars[index + 1..]
+            .iter()
+            .skip_while(|character| matches!(character, ' ' | '\t'))
+            .take_while(|character| character.is_ascii_alphabetic())
+            .collect(),
+    )
 }
 
 fn check_closed(mode: Mode, stack: &mut Vec<(char, usize)>, line: usize) -> Result<(), ToolError> {
@@ -332,7 +402,18 @@ fn char_literal_end(chars: &[char], start: usize) -> Option<usize> {
     (chars.get(start + 2) == Some(&'\'')).then_some(start + 2)
 }
 
+fn word_before(chars: &[char], start: usize) -> String {
+    let mut cursor = start;
+    while cursor > 0 && (chars[cursor - 1].is_alphanumeric() || chars[cursor - 1] == '_') {
+        cursor -= 1;
+    }
+    chars[cursor..start].iter().collect()
+}
+
 fn raw_prefix_len(chars: &[char], start: usize) -> Option<usize> {
+    if !word_before(chars, start).is_empty() {
+        return None;
+    }
     match (chars.get(start), chars.get(start + 1)) {
         (Some('r'), _) => Some(1),
         (Some('b' | 'c'), Some('r')) => Some(2),
@@ -498,6 +579,55 @@ mod tests {
         assert!(run("a.js", "const x = '{(]';").is_ok());
         assert!(run("a.js", "const x = `{(]`;").is_ok());
         assert!(run("a.go", "var x = `{(]`").is_ok());
+    }
+
+    #[test]
+    fn block_comments_nest_only_where_the_language_nests_them() {
+        assert!(run("a.js", "/** glob 'src/**' and build/*.sln */\nconst x = 1;").is_ok());
+        assert!(run("a.c", "/* see dir/*.c */\nint x;").is_ok());
+        assert!(run("a.go", "/* a /* b */\nvar x = 1").is_ok());
+        assert!(run("a.rs", "/* a /* b */ c */\nfn f() {}").is_ok());
+        assert!(run("a.rs", "/* a /* b */\nfn f() {}").is_err());
+    }
+
+    #[test]
+    fn a_slash_inside_a_regex_class_does_not_end_the_regex() {
+        assert!(
+            run(
+                "a.js",
+                "const a = /\\.(\\d+)(\\.[^/\\\\]*)?$/;\nconst b = 1;"
+            )
+            .is_ok()
+        );
+        assert!(run("a.js", "const c = hasSlashes ? /\\\\|[/]/ : /[/]/;").is_ok());
+        assert!(run("a.js", "const d = /[(]/.test(x) ? { y: 1 } : null;").is_ok());
+        assert!(run("a.js", "const e = {").is_err());
+    }
+
+    #[test]
+    fn preprocessor_branches_are_read_one_at_a_time() {
+        let split = "int f(int a,\n#ifdef X\n int b) {\n#else\n int c) {\n#endif\n  return a;\n}\n";
+        assert!(run("a.c", split).is_ok());
+        let guarded = "#if defined(__cplusplus)\nextern \"C\" {\n#endif\nint x;\n#if defined(__cplusplus)\n}\n#endif\n";
+        assert!(run("a.h", guarded).is_ok());
+        let diverging =
+            "extern \"C\" {\n#if defined(__cplusplus)\n}\n#elif defined(OTHER)\nint y;\n#endif\n";
+        assert!(run("a.h", diverging).is_ok());
+        assert!(run("a.c", "int main() {\n#if A\n  return 1;\n#endif\n").is_err());
+    }
+
+    #[test]
+    fn a_macro_glued_to_a_string_is_not_a_raw_string() {
+        assert!(
+            run(
+                "a.c",
+                "static const char *p = DBUS_DATADIR\"/dbus-1\";\nint x;"
+            )
+            .is_ok()
+        );
+        assert!(run("a.cpp", "auto s = R\"x(a ( b)x\";\nint y;").is_ok());
+        assert!(run("a.rs", "fn f() { let s = r\"a(b\"; }").is_ok());
+        assert!(run("a.c", "const char *q = dir\"(x\";\nint z;").is_ok());
     }
 
     #[test]

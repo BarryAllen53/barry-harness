@@ -148,9 +148,13 @@ impl Session {
             String::new()
         };
         match self.shell {
-            Shell::Pwsh | Shell::PowerShell | Shell::Auto => format!(
-                "{init}{command}\n$__bh_ok = $?\nWrite-Output \"__BH_CWD_{sequence}__ $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).ProviderPath)))\"\nWrite-Output \"__BH_DONE_{sequence}__ $__bh_ok\"\n"
-            ),
+            Shell::Pwsh | Shell::PowerShell | Shell::Auto => {
+                let body = format!("{command}\n{STATUS_TRAILER}\n");
+                let encoded = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+                format!(
+                    "{init}$global:__bh_ok = $false\n$global:LASTEXITCODE = $null\n. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))))\n$__bh_code = if ($global:__bh_ok) {{ 0 }} elseif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {{ $LASTEXITCODE }} else {{ 1 }}\nWrite-Output \"__BH_CWD_{sequence}__ $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).ProviderPath)))\"\nWrite-Output \"__BH_DONE_{sequence}__ $__bh_code\"\n"
+                )
+            }
             Shell::Cmd => format!(
                 "{init}{command}\r\necho __BH_CWD_{sequence}__%CD%\r\necho __BH_DONE_{sequence}__ %errorlevel%\r\n"
             ),
@@ -460,8 +464,16 @@ fn append_arc(target: &Arc<Mutex<String>>, text: &str) {
     append(&mut buffer, text);
 }
 
+const STATUS_TRAILER: &str = "$global:__bh_ok = $?";
+
 fn take_errors(target: &Arc<Mutex<String>>) -> String {
-    std::mem::take(&mut *target.lock().unwrap_or_else(PoisonError::into_inner))
+    let text = std::mem::take(&mut *target.lock().unwrap_or_else(PoisonError::into_inner));
+    if !text.contains(STATUS_TRAILER) {
+        return text;
+    }
+    text.split_inclusive('\n')
+        .filter(|line| line.trim() != STATUS_TRAILER)
+        .collect()
 }
 
 #[cfg(test)]
@@ -519,6 +531,75 @@ mod tests {
         .unwrap();
         assert!(second.contains("kept"), "{second}");
         super::forget("persistent-shell-test").await;
+    }
+
+    #[cfg(windows)]
+    async fn powershell(
+        session: &str,
+        root: &std::path::Path,
+        command: &str,
+    ) -> Result<String, String> {
+        run(
+            session,
+            root,
+            Shell::PowerShell,
+            command,
+            Duration::from_secs(20),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .map_err(|error| error.message)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn non_ascii_text_in_a_powershell_command_arrives_unchanged() {
+        let root = std::env::temp_dir();
+        let session = "powershell-unicode-test";
+        let text = powershell(session, &root, "Write-Output 'çğışöü ÇĞİŞÖÜ'")
+            .await
+            .unwrap();
+        assert!(text.contains("çğışöü ÇĞİŞÖÜ"), "{text}");
+        let length = powershell(session, &root, "'çğış'.Length").await.unwrap();
+        assert!(length.contains('4'), "{length}");
+        super::forget(session).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failing_native_command_reports_its_own_exit_code() {
+        let root = std::env::temp_dir();
+        let session = "powershell-exit-code-test";
+        let failed = powershell(session, &root, "cmd /c exit 5")
+            .await
+            .unwrap_err();
+        assert!(failed.starts_with("exit 5"), "{failed}");
+        let after = powershell(session, &root, "Get-Item definitely-missing-file")
+            .await
+            .unwrap_err();
+        assert!(after.starts_with("exit 1"), "{after}");
+        let fine = powershell(session, &root, "'ok'").await.unwrap();
+        assert!(fine.starts_with("exit 0"), "{fine}");
+        super::forget(session).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_syntax_error_fails_the_command_and_leaves_the_shell_usable() {
+        let root = std::env::temp_dir();
+        let session = "powershell-syntax-test";
+        let broken = powershell(session, &root, "@'\nnever closed")
+            .await
+            .unwrap_err();
+        assert!(broken.starts_with("exit 1"), "{broken}");
+        let next = powershell(session, &root, "$env:BH_AFTER = 'yes'; $env:BH_AFTER")
+            .await
+            .unwrap();
+        assert!(next.contains("yes"), "{next}");
+        let kept = powershell(session, &root, "$env:BH_AFTER").await.unwrap();
+        assert!(kept.contains("yes"), "{kept}");
+        super::forget(session).await;
     }
 
     #[cfg(windows)]
