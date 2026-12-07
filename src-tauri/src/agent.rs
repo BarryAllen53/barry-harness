@@ -1665,7 +1665,6 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
 const RESULT_CAP_BYTES: usize = 24_000;
 const RESULT_HEAD_BYTES: usize = 16_000;
 
-/// Keeps one tool result from flooding the context: a huge text keeps its head and tail.
 pub(crate) fn cap_result_text(text: &str) -> String {
     if text.len() <= RESULT_CAP_BYTES {
         return text.to_owned();
