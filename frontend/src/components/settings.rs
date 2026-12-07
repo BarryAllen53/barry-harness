@@ -23,13 +23,90 @@ const LOCAL_HUB_PROVIDER: &str = "antigravity";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
-    Providers,
+    Claude,
+    ChatGpt,
+    Provider(&'static str),
+    Custom,
     Instructions,
+    Tools,
+    Memory,
     Extensions,
+    Agents,
     Appearance,
     Notifications,
     Logs,
     About,
+}
+
+const TABS: [(Tab, &str, &str); 15] = [
+    (Tab::Claude, "claude", "Claude"),
+    (Tab::ChatGpt, "chatgpt", "ChatGPT"),
+    (Tab::Provider("anthropic"), "anthropic", "Anthropic API"),
+    (Tab::Provider("openai"), "openai", "OpenAI API"),
+    (Tab::Provider("gemini"), "gemini", "Google"),
+    (Tab::Custom, "custom", "More providers"),
+    (Tab::Instructions, "instructions", "Instructions"),
+    (Tab::Tools, "tools", "Tools and safety"),
+    (Tab::Memory, "memory", "Memory and cache"),
+    (Tab::Extensions, "extensions", "Extensions"),
+    (Tab::Agents, "agents", "Agents"),
+    (Tab::Appearance, "appearance", "Appearance"),
+    (Tab::Notifications, "notifications", "Notifications"),
+    (Tab::Logs, "logs", "Logs"),
+    (Tab::About, "about", "About"),
+];
+
+#[component]
+fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 15]) -> impl IntoView {
+    let on_keydown = move |event: ev::KeyboardEvent| {
+        let current = tab.get_untracked();
+        let index = TABS
+            .iter()
+            .position(|(value, _, _)| *value == current)
+            .unwrap_or(0);
+        let next = match event.key().as_str() {
+            "ArrowRight" => (index + 1) % TABS.len(),
+            "ArrowLeft" => (index + TABS.len() - 1) % TABS.len(),
+            "Home" => 0,
+            "End" => TABS.len() - 1,
+            _ => return,
+        };
+        event.prevent_default();
+        tab.set(TABS[next].0);
+        if let Some(element) = buttons[next].get() {
+            let _ = element.focus();
+        }
+    };
+    view! {
+        <div
+            class="settings-tabs"
+            role="tablist"
+            aria-label="Settings sections"
+            on:keydown=on_keydown
+        >
+            {TABS
+                .into_iter()
+                .enumerate()
+                .map(|(index, (value, id, label))| {
+                    view! {
+                        <button
+                            type="button"
+                            class="button button-quiet"
+                            role="tab"
+                            id=format!("settings-tab-{id}")
+                            aria-controls=format!("settings-panel-{id}")
+                            aria-selected=move || (tab.get() == value).to_string()
+                            tabindex=move || if tab.get() == value { "0" } else { "-1" }
+                            node_ref=buttons[index]
+                            on:click=move |_| tab.set(value)
+                        >
+                            {label}
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
 }
 
 const LOG_LEVELS: [(&str, &str); 5] = [
@@ -160,25 +237,8 @@ pub fn SettingsView(
     on_close: Callback<()>,
     close_requested: RwSignal<bool>,
 ) -> impl IntoView {
-    let tab = RwSignal::new(Tab::Providers);
-    let tab_buttons = [
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-        NodeRef::<Button>::new(),
-    ];
-    let order = [
-        Tab::Providers,
-        Tab::Instructions,
-        Tab::Extensions,
-        Tab::Appearance,
-        Tab::Notifications,
-        Tab::Logs,
-        Tab::About,
-    ];
+    let tab = RwSignal::new(Tab::Claude);
+    let tab_buttons = [NodeRef::<Button>::new(); 15];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
     let log_info = RwSignal::new(None::<ipc::LogInfo>);
@@ -255,11 +315,12 @@ pub fn SettingsView(
             }
         });
     };
-    Effect::new(move |_| {
-        if tab.get() == Tab::Extensions {
+    Effect::new(move |_| match tab.get() {
+        Tab::Extensions | Tab::Agents => {
             refresh_extensions();
             refresh_learnings();
         }
+        _ => {}
     });
     let decide_learning = move |id: &str, status: &'static str| {
         let Some(project) = project_path() else {
@@ -407,119 +468,7 @@ pub fn SettingsView(
                     <span>"Back to chat"</span>
                 </button>
             </div>
-            <div
-                class="settings-tabs"
-                role="tablist"
-                aria-label="Settings sections"
-                on:keydown=move |event: ev::KeyboardEvent| {
-                    let current = tab.get_untracked();
-                    let index = order.iter().position(|value| *value == current).unwrap_or(0);
-                    let next = match event.key().as_str() {
-                        "ArrowRight" => (index + 1) % order.len(),
-                        "ArrowLeft" => (index + order.len() - 1) % order.len(),
-                        "Home" => 0,
-                        "End" => order.len() - 1,
-                        _ => return,
-                    };
-                    event.prevent_default();
-                    tab.set(order[next]);
-                    if let Some(element) = tab_buttons[next].get() {
-                        let _ = element.focus();
-                    }
-                }
-            >
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-providers"
-                    aria-controls="settings-panel-providers"
-                    aria-selected=move || (tab.get() == Tab::Providers).to_string()
-                    tabindex=move || if tab.get() == Tab::Providers { "0" } else { "-1" }
-                    node_ref=tab_buttons[0]
-                    on:click=move |_| tab.set(Tab::Providers)
-                >
-                    "Providers and accounts"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-instructions"
-                    aria-controls="settings-panel-instructions"
-                    aria-selected=move || (tab.get() == Tab::Instructions).to_string()
-                    tabindex=move || if tab.get() == Tab::Instructions { "0" } else { "-1" }
-                    node_ref=tab_buttons[1]
-                    on:click=move |_| tab.set(Tab::Instructions)
-                >
-                    "Instructions"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-extensions"
-                    aria-controls="settings-panel-extensions"
-                    aria-selected=move || (tab.get() == Tab::Extensions).to_string()
-                    tabindex=move || if tab.get() == Tab::Extensions { "0" } else { "-1" }
-                    node_ref=tab_buttons[2]
-                    on:click=move |_| tab.set(Tab::Extensions)
-                >
-                    "Extensions"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-appearance"
-                    aria-controls="settings-panel-appearance"
-                    aria-selected=move || (tab.get() == Tab::Appearance).to_string()
-                    tabindex=move || if tab.get() == Tab::Appearance { "0" } else { "-1" }
-                    node_ref=tab_buttons[3]
-                    on:click=move |_| tab.set(Tab::Appearance)
-                >
-                    "Appearance"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-notifications"
-                    aria-controls="settings-panel-notifications"
-                    aria-selected=move || (tab.get() == Tab::Notifications).to_string()
-                    tabindex=move || if tab.get() == Tab::Notifications { "0" } else { "-1" }
-                    node_ref=tab_buttons[4]
-                    on:click=move |_| tab.set(Tab::Notifications)
-                >
-                    "Notifications"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-logs"
-                    aria-controls="settings-panel-logs"
-                    aria-selected=move || (tab.get() == Tab::Logs).to_string()
-                    tabindex=move || if tab.get() == Tab::Logs { "0" } else { "-1" }
-                    node_ref=tab_buttons[5]
-                    on:click=move |_| tab.set(Tab::Logs)
-                >
-                    "Logs"
-                </button>
-                <button
-                    type="button"
-                    class="button button-quiet"
-                    role="tab"
-                    id="settings-tab-about"
-                    aria-controls="settings-panel-about"
-                    aria-selected=move || (tab.get() == Tab::About).to_string()
-                    tabindex=move || if tab.get() == Tab::About { "0" } else { "-1" }
-                    node_ref=tab_buttons[6]
-                    on:click=move |_| tab.set(Tab::About)
-                >
-                    "About"
-                </button>
-            </div>
+            <TabBar tab=tab buttons=tab_buttons />
             <div class="settings-body">
             <div role="tabpanel" id="settings-panel-instructions" aria-labelledby="settings-tab-instructions" hidden=move || tab.get() != Tab::Instructions>
                 <fieldset class="settings-group">
@@ -595,6 +544,9 @@ pub fn SettingsView(
                         "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
                     </p>
                 </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-tools" aria-labelledby="settings-tab-tools" hidden=move || tab.get() != Tab::Tools>
                 <fieldset class="settings-group">
                     <legend>"Tool rules and hooks"</legend>
                     <label class="field">
@@ -638,6 +590,86 @@ pub fn SettingsView(
                     </p>
                 </fieldset>
                 <fieldset class="settings-group">
+                    <legend>"Automation"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().graphify_auto
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.graphify_auto = value);
+                            }
+                        />
+                        <span>"Keep the project map up to date"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Update the project map after files change, so Barry can find its way around."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().elevated_shell
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.elevated_shell = value);
+                            }
+                        />
+                        <span>"Run shell commands as administrator"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Runs commands through gsudo or sudo. The system may ask for permission the first time. Leave this off unless a task needs administrator rights."
+                    </p>
+                </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Web search"</legend>
+                    <label class="field">
+                        <span>"Search provider"</span>
+                        <select
+                            prop:value=move || draft.get().web_search.provider
+                            on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.web_search.provider = value);
+                            }
+                        >
+                            <option value="duckduckgo">"DuckDuckGo, then Bing (no key)"</option>
+                            <option value="bing">"Bing (no key)"</option>
+                            <option value="searx">"SearXNG (local or self-hosted)"</option>
+                            <option value="disabled">"Disabled"</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>"SearXNG endpoint"</span>
+                        <input
+                            type="url"
+                            placeholder="http://127.0.0.1:8080"
+                            prop:value=move || draft.get().web_search.endpoint
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.web_search.endpoint = value);
+                            }
+                        />
+                    </label>
+                    <p class="settings-note">
+                        "DuckDuckGo and Bing work without a key. DuckDuckGo sometimes answers with a bot check, and then the search falls back to Bing. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
+                    </p>
+                    <label class="field">
+                        <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>
+                        <input
+                            type="range"
+                            min="1"
+                            max="10"
+                            prop:value=move || draft.get().web_search.max_results.to_string()
+                            on:input=move |event| {
+                                let value = event_target_value(&event).parse().unwrap_or(6);
+                                draft.update(|current| current.web_search.max_results = value);
+                            }
+                        />
+                    </label>
+                </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-memory" aria-labelledby="settings-tab-memory" hidden=move || tab.get() != Tab::Memory>
+                <fieldset class="settings-group">
                     <legend>"Memory, fallback and ignored files"</legend>
                     <label class="field field-inline">
                         <input
@@ -678,11 +710,58 @@ pub fn SettingsView(
                         "To keep files away from Barry's read and search tools, list them in a .barryignore file in the project folder, one pattern per line, like .gitignore."
                     </p>
                 </fieldset>
+                <fieldset class="settings-group">
+                    <legend>"Prompt cache"</legend>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.enabled = value);
+                            }
+                        />
+                        <span>"Reuse the unchanged prompt prefix"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.long_ttl
+                            prop:disabled=move || !draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.long_ttl = value);
+                            }
+                        />
+                        <span>"Keep the stable prefix for one hour"</span>
+                    </label>
+                    <p class="settings-note">
+                        "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
+                    </p>
+                    <label class="field field-inline">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || draft.get().cache.compatible
+                            prop:disabled=move || !draft.get().cache.enabled
+                            on:change=move |event| {
+                                let value = event_target_checked(&event);
+                                draft.update(|current| current.cache.compatible = value);
+                            }
+                        />
+                        <span>"Send cache hints to compatible endpoints"</span>
+                    </label>
+                    <p class="settings-note">
+                        "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
+                    </p>
+                </fieldset>
             </div>
 
-            <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
+            <div role="tabpanel" id="settings-panel-claude" aria-labelledby="settings-tab-claude" hidden=move || tab.get() != Tab::Claude>
                 <fieldset class="settings-group">
-                    <legend>"Accounts"</legend>
+                    <legend>"Account"</legend>
                     <div class="account">
                         <h2 class="account-name">"Claude"</h2>
                         <p class="account-status" role="status">
@@ -821,6 +900,12 @@ pub fn SettingsView(
                             </div>
                         </Show>
                     </div>
+                </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-chatgpt" aria-labelledby="settings-tab-chatgpt" hidden=move || tab.get() != Tab::ChatGpt>
+                <fieldset class="settings-group">
+                    <legend>"Account"</legend>
                     <div class="account">
                         <h2 class="account-name">"ChatGPT"</h2>
                         <p class="account-status" role="status">
@@ -948,6 +1033,9 @@ pub fn SettingsView(
                             </div>
                         </Show>
                     </div>
+                </fieldset>
+            </div>
+
                     {PROVIDERS
                         .into_iter()
                         .filter(|(provider, _)| *provider != LOCAL_HUB_PROVIDER)
@@ -959,6 +1047,9 @@ pub fn SettingsView(
                             let sign_in_name = provider.to_owned();
                             let code_name = provider.to_owned();
                             view! {
+                                <div role="tabpanel" id=format!("settings-panel-{provider}") aria-labelledby=format!("settings-tab-{provider}") hidden=move || tab.get() != Tab::Provider(provider)>
+                                <fieldset class="settings-group">
+                                <legend>"Account"</legend>
                                 <div class="account">
                                     <h2 class="account-name">{label}</h2>
                                     <p class="account-status" role="status">
@@ -1076,12 +1167,12 @@ pub fn SettingsView(
                                         </div>
                                     })}
                                 </div>
+                                </fieldset>
+                                </div>
                             }
                         })
                         .collect_view()}
-                </fieldset>
-
-
+            <div role="tabpanel" id="settings-panel-custom" aria-labelledby="settings-tab-custom" hidden=move || tab.get() != Tab::Custom>
                 <fieldset class="settings-group">
                     <legend>"Providers"</legend>
                     <p class="settings-note">
@@ -1720,6 +1811,9 @@ pub fn SettingsView(
                             .into_any()
                     }}
                 </fieldset>
+            </div>
+
+            <div role="tabpanel" id="settings-panel-agents" aria-labelledby="settings-tab-agents" hidden=move || tab.get() != Tab::Agents>
                 <fieldset class="settings-group">
                     <legend>"Trio"</legend>
                     <p class="settings-note">
@@ -1991,130 +2085,6 @@ pub fn SettingsView(
                             }
                         </For>
                     </div>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Prompt cache"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.enabled = value);
-                            }
-                        />
-                        <span>"Reuse the unchanged prompt prefix"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.long_ttl
-                            prop:disabled=move || !draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.long_ttl = value);
-                            }
-                        />
-                        <span>"Keep the stable prefix for one hour"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.compatible
-                            prop:disabled=move || !draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.compatible = value);
-                            }
-                        />
-                        <span>"Send cache hints to compatible endpoints"</span>
-                    </label>
-                    <p class="settings-note">
-                        "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Web search"</legend>
-                    <label class="field">
-                        <span>"Search provider"</span>
-                        <select
-                            prop:value=move || draft.get().web_search.provider
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.web_search.provider = value);
-                            }
-                        >
-                            <option value="duckduckgo">"DuckDuckGo, then Bing (no key)"</option>
-                            <option value="bing">"Bing (no key)"</option>
-                            <option value="searx">"SearXNG (local or self-hosted)"</option>
-                            <option value="disabled">"Disabled"</option>
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span>"SearXNG endpoint"</span>
-                        <input
-                            type="url"
-                            placeholder="http://127.0.0.1:8080"
-                            prop:value=move || draft.get().web_search.endpoint
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.web_search.endpoint = value);
-                            }
-                        />
-                    </label>
-                    <p class="settings-note">
-                        "DuckDuckGo and Bing work without a key. DuckDuckGo sometimes answers with a bot check, and then the search falls back to Bing. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
-                    </p>
-                    <label class="field">
-                        <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>
-                        <input
-                            type="range"
-                            min="1"
-                            max="10"
-                            prop:value=move || draft.get().web_search.max_results.to_string()
-                            on:input=move |event| {
-                                let value = event_target_value(&event).parse().unwrap_or(6);
-                                draft.update(|current| current.web_search.max_results = value);
-                            }
-                        />
-                    </label>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Automation"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().graphify_auto
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.graphify_auto = value);
-                            }
-                        />
-                        <span>"Keep the project map up to date"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Update the project map after files change, so Barry can find its way around."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().elevated_shell
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.elevated_shell = value);
-                            }
-                        />
-                        <span>"Run shell commands as administrator"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Runs commands through gsudo or sudo. The system may ask for permission the first time. Leave this off unless a task needs administrator rights."
-                    </p>
                 </fieldset>
             </div>
 

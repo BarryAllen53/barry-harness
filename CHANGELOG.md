@@ -11,11 +11,15 @@ The main changes in each version are listed below. For the latest download, visi
 - With the Claude provider, the context details now show the real model (for example `claude-sonnet-5-5` instead of `sonnet`) and the real context window, which was wrongly fixed at 200,000 tokens. They also show how much of your 5-hour and weekly Claude limits is used and when each one resets. These two rows appear only for Claude.
 - Claude can now read screenshots and other images. They are passed to Claude Code instead of being dropped.
 
+### Changed
+
+- The Settings screen is reorganized. Claude, ChatGPT, Anthropic API, OpenAI API, Google and More providers each have their own tab. Instructions now holds only instructions and context. New tabs: Tools and safety (tool rules, hooks, web search, administrator shell), Memory and cache (memory, fallback models, prompt cache) and Agents (Trio). Extensions keeps MCP servers, instruction files, skills and plugins.
+
 ### Added
 
 - Branch picker next to "Project for this session". When the chosen project is a Git repository, a Branch list appears and switching it checks out that local branch for the project. If uncommitted changes block the switch, Barry shows a warning and stays on the current branch.
-- ChatGPT now works through Codex on your computer. Sign in with a code from Settings > Providers, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.
-- Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Providers, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
+- ChatGPT now works through Codex on your computer. Sign in with a code from Settings > ChatGPT, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.
+- Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Claude, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.
 - A built-in `barry-harness` skill teaches the agent where skills, plugins, MCP servers, `AGENTS.md`, project memory and project checks live and how to create them, including that global skills sit outside the project and need `run_shell` to write.
 - Your own slash commands. A markdown file in `.barry/commands` (this project) or `%APPDATA%\BarryHarness\commands` (every project) becomes a `/command` in the message box, with `$ARGUMENTS` and `$1` to `$9` for what you type after it. Typing `/` lists the commands, and Tab completes the first one.
 - `/review` reviews your uncommitted changes, a commit (`/review commit <id>`) or a branch (`/review branch <base>`) without changing any file, and `/init` creates or improves the `AGENTS.md` of the project.

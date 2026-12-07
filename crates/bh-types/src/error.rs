@@ -120,8 +120,12 @@ impl ErrorCode {
 
     pub fn fix(self) -> &'static str {
         match self {
-            Self::AuthMissing => "Open Settings > Providers and sign in or add an API key",
-            Self::AuthInvalid => "Replace the API key or sign in again in Settings > Providers",
+            Self::AuthMissing => {
+                "Open Settings, choose your provider's tab and sign in or add an API key"
+            }
+            Self::AuthInvalid => {
+                "Replace the API key or sign in again in your provider's tab in Settings"
+            }
             Self::PermissionDenied => "Check that the account has access, or pick another model",
             Self::RateLimited => {
                 "Wait a little and send again, or add a fallback model in Settings"
