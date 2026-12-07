@@ -338,6 +338,17 @@ pub async fn workspace_overview(session: &str) -> Result<WorkspaceOverview, Erro
     .await
 }
 
+pub async fn workspace_checkout(
+    session: &str,
+    branch: &str,
+) -> Result<WorkspaceOverview, ErrorEnvelope> {
+    invoke_value(
+        "workspace_checkout",
+        &serde_json::json!({ "session": session, "branch": branch }),
+    )
+    .await
+}
+
 pub async fn workspace_diff(session: &str, path: &str) -> Result<WorkspaceDiff, ErrorEnvelope> {
     invoke_value(
         "workspace_diff",

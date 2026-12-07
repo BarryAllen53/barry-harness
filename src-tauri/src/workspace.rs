@@ -127,6 +127,35 @@ pub async fn workspace_diff(
         .map_err(|message| errors::invalid_request(&message, "workspace"))
 }
 
+#[tauri::command]
+pub async fn workspace_checkout(
+    state: State<'_, AppState>,
+    session: String,
+    branch: String,
+) -> Result<WorkspaceOverview, ErrorEnvelope> {
+    let root = project(&state, &session)?
+        .ok_or_else(|| errors::invalid_request("Choose a project first.", "workspace"))?;
+    let invalid = |message: &str| errors::invalid_request(message, "workspace");
+    // Only switch to an existing local branch, so the name is never parsed as an option.
+    let known = optional_git(&root, &["branch", "--format=%(refname:short)"])
+        .await
+        .unwrap_or_default();
+    if !known.lines().any(|name| name == branch) {
+        return Err(invalid("That branch does not exist."));
+    }
+    let switched = git(&root, &["switch", "--", &branch])
+        .await
+        .map_err(|message| invalid(&message))?;
+    if !switched.success {
+        return Err(invalid(
+            "The branch could not be switched. Commit or stash your changes first.",
+        ));
+    }
+    overview(Some(root))
+        .await
+        .map_err(|message| invalid(&message))
+}
+
 struct Output {
     text: Vec<u8>,
     success: bool,

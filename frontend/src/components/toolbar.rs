@@ -342,6 +342,43 @@ pub fn ProjectBar(
             }
         });
     };
+    let repo = RwSignal::new(None::<ipc::WorkspaceOverview>);
+    Effect::new(move |_| {
+        let current = project.get();
+        let Some(id) = session.get().filter(|_| current.is_some()) else {
+            repo.set(None);
+            return;
+        };
+        spawn_local(async move {
+            repo.set(
+                ipc::workspace_overview(&id)
+                    .await
+                    .ok()
+                    .filter(|data| data.repository),
+            );
+        });
+    });
+    let switch = move |event| {
+        let value = event_target_value(&event);
+        let Some(id) = session.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            match ipc::workspace_checkout(&id, &value).await {
+                Ok(data) => {
+                    repo.set(Some(data));
+                    focus_composer();
+                }
+                Err(error) => {
+                    report_warn!("branch could not be switched: {}", error.message);
+                    if let Ok(data) = ipc::workspace_overview(&id).await {
+                        repo.set(None);
+                        repo.set(Some(data));
+                    }
+                }
+            }
+        });
+    };
     view! {
         <div class="project-bar" aria-label="Project">
             <span class="toolbar-label">"Project"</span>
@@ -365,6 +402,28 @@ pub fn ProjectBar(
                         .collect_view()
                 }}
             </select>
+            {move || {
+                repo.get()
+                    .filter(|data| !data.branches.is_empty())
+                    .map(|data| {
+                        view! {
+                            <span class="toolbar-label">"Branch"</span>
+                            <select class="project-select" aria-label="Branch to work on" on:change=switch>
+                                {data
+                                    .branches
+                                    .into_iter()
+                                    .map(|branch| {
+                                        view! {
+                                            <option value=branch.name.clone() selected=branch.current>
+                                                {branch.name.clone()}
+                                            </option>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </select>
+                        }
+                    })
+            }}
             <button
                 type="button"
                 class="button button-quiet"

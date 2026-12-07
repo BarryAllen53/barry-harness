@@ -214,6 +214,7 @@ fn main() -> ExitCode {
             sessions::session_set_project,
             workspace::workspace_overview,
             workspace::workspace_diff,
+            workspace::workspace_checkout,
             updater::update_status,
             updater::update_check,
             updater::update_install
