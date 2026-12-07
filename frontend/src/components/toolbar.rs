@@ -1,4 +1,4 @@
-use leptos::{prelude::*, task::spawn_local};
+﻿use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 
 use crate::{
@@ -342,6 +342,46 @@ pub fn ProjectBar(
             }
         });
     };
+    view! {
+        <div class="project-bar" aria-label="Project">
+            <span class="toolbar-label">"Project"</span>
+            <span class="project-current">{name}</span>
+            <select class="project-select" aria-label="Project for this session" on:change=change>
+                <option value="" selected=move || project.get().is_none()>
+                    "No project"
+                </option>
+                {move || {
+                    projects
+                        .get()
+                        .into_iter()
+                        .map(|candidate| {
+                            let selected = project.get().as_deref() == Some(candidate.id.as_str());
+                            view! {
+                                <option value=candidate.id.clone() selected=selected>
+                                    {candidate.name.clone()}
+                                </option>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </select>
+            <BranchPicker session=session project=project />
+            <button
+                type="button"
+                class="button button-quiet"
+                on:click=move |_| navigate(route, Route::Projects)
+            >
+                "Manage"
+            </button>
+        </div>
+    }
+}
+
+#[component]
+fn BranchPicker(
+    session: RwSignal<Option<String>>,
+    project: RwSignal<Option<String>>,
+) -> impl IntoView {
     let repo = RwSignal::new(None::<ipc::WorkspaceOverview>);
     Effect::new(move |_| {
         let current = project.get();
@@ -379,58 +419,26 @@ pub fn ProjectBar(
             }
         });
     };
-    view! {
-        <div class="project-bar" aria-label="Project">
-            <span class="toolbar-label">"Project"</span>
-            <span class="project-current">{name}</span>
-            <select class="project-select" aria-label="Project for this session" on:change=change>
-                <option value="" selected=move || project.get().is_none()>
-                    "No project"
-                </option>
-                {move || {
-                    projects
-                        .get()
-                        .into_iter()
-                        .map(|candidate| {
-                            let selected = project.get().as_deref() == Some(candidate.id.as_str());
-                            view! {
-                                <option value=candidate.id.clone() selected=selected>
-                                    {candidate.name.clone()}
-                                </option>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </select>
-            {move || {
-                repo.get()
-                    .filter(|data| !data.branches.is_empty())
-                    .map(|data| {
-                        view! {
-                            <span class="toolbar-label">"Branch"</span>
-                            <select class="project-select" aria-label="Branch to work on" on:change=switch>
-                                {data
-                                    .branches
-                                    .into_iter()
-                                    .map(|branch| {
-                                        view! {
-                                            <option value=branch.name.clone() selected=branch.current>
-                                                {branch.name.clone()}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </select>
-                        }
-                    })
-            }}
-            <button
-                type="button"
-                class="button button-quiet"
-                on:click=move |_| navigate(route, Route::Projects)
-            >
-                "Manage"
-            </button>
-        </div>
+    move || {
+        repo.get()
+            .filter(|data| !data.branches.is_empty())
+            .map(|data| {
+                view! {
+                    <span class="toolbar-label">"Branch"</span>
+                    <select class="project-select" aria-label="Branch to work on" on:change=switch>
+                        {data
+                            .branches
+                            .into_iter()
+                            .map(|branch| {
+                                view! {
+                                    <option value=branch.name.clone() selected=branch.current>
+                                        {branch.name.clone()}
+                                    </option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                }
+            })
     }
 }

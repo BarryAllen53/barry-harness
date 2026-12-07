@@ -136,7 +136,6 @@ pub async fn workspace_checkout(
     let root = project(&state, &session)?
         .ok_or_else(|| errors::invalid_request("Choose a project first.", "workspace"))?;
     let invalid = |message: &str| errors::invalid_request(message, "workspace");
-    // Only switch to an existing local branch, so the name is never parsed as an option.
     let known = optional_git(&root, &["branch", "--format=%(refname:short)"])
         .await
         .unwrap_or_default();
