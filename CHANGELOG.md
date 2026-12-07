@@ -17,6 +17,9 @@ The main changes in each version are listed below. For the latest download, visi
 ### Changed
 
 - Barry now spends far fewer tokens. A single tool result is capped at 24 KB (the head and tail are kept, with a note saying how much was omitted), so a huge `tree`, a skill, an MCP result or a failed web page can no longer add tens of thousands of tokens that are then resent on every step. Results of `tree`, `read_many_files`, `web_fetch` and `web_search` from earlier turns are now shrunk to a short stub like file reads already were, and identical repeats are not sent twice.
+- When a tool result is cut at the 24 KB limit, the full output is now saved to `%APPDATA%\BarryHarness\tool-output` (kept for 7 days) and the note tells the model where to read the rest, instead of losing it.
+- Tool definitions sent with every request are smaller: parameter descriptions that only restate the parameter name are dropped, while those with defaults, limits or examples are kept.
+- The debug log now records the size of every request by category (system prompt, tool definitions, messages and tool results), so you can see where tokens go.
 - The Settings screen is reorganized. The Providers tab has a separate expandable menu for Claude, ChatGPT, Anthropic API, OpenAI API, Google and More providers, with each provider's sign-in and API key inside its own menu. Instructions now holds only instructions and context. New tabs: Tools and safety (tool rules, hooks, web search, administrator shell), Memory and cache (memory, fallback models, prompt cache) and Agents (Trio). Extensions keeps MCP servers, instruction files, skills and plugins.
 
 ### Added

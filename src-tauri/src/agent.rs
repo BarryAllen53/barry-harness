@@ -263,6 +263,7 @@ pub async fn run(
             .tools
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
+    slim_tools(&mut request.tools);
     let _scope = ScopeGuard(agent.conversation_scope().to_owned());
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let vision = provider.capabilities(&request.model).vision_input;
@@ -338,6 +339,7 @@ pub async fn run(
             );
         }
         refresh_cache_plan(&mut iteration, &provider.capabilities(&request.model).cache);
+        log_request_sizes(&iteration);
         let sent_bytes = crate::context_compaction::payload_bytes(
             &iteration.messages,
             request_overhead_bytes(&iteration),
@@ -1665,10 +1667,56 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
 const RESULT_CAP_BYTES: usize = 24_000;
 const RESULT_HEAD_BYTES: usize = 16_000;
 
+const SPILL_KEEP: std::time::Duration = std::time::Duration::from_hours(7 * 24);
+
+fn spill_dir() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
+        .join("BarryHarness")
+        .join("tool-output")
+}
+
+fn spill_result(text: &str) -> Option<std::path::PathBuf> {
+    let dir = spill_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age > SPILL_KEEP);
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let path = dir.join(format!("tool_{nanos}.txt"));
+    std::fs::write(&path, text).ok()?;
+    Some(path)
+}
+
 pub(crate) fn cap_result_text(text: &str) -> String {
     if text.len() <= RESULT_CAP_BYTES {
         return text.to_owned();
     }
+    cap_with_spill(text, spill_result(text).as_deref())
+}
+
+fn cap_with_spill(text: &str, saved: Option<&std::path::Path>) -> String {
+    let hint = saved.map_or_else(
+        || "narrow the request (a smaller range, a tighter pattern or a lower limit) to see them".to_owned(),
+        |path| {
+            format!(
+                "the full output is saved at {}; read the part you need with read_external and an offset",
+                path.display()
+            )
+        },
+    );
     let mut head = RESULT_HEAD_BYTES;
     while !text.is_char_boundary(head) {
         head -= 1;
@@ -1678,11 +1726,81 @@ pub(crate) fn cap_result_text(text: &str) -> String {
         tail += 1;
     }
     format!(
-        "{}\n\n[... {} bytes omitted to save context; narrow the request (a smaller range, a tighter pattern or a lower limit) to see them ...]\n\n{}",
+        "{}\n\n[... {} bytes omitted to save context; {hint} ...]\n\n{}",
         &text[..head],
         tail - head,
         &text[tail..]
     )
+}
+
+fn slim_schema(schema: &str) -> Option<Box<serde_json::value::RawValue>> {
+    fn walk(value: &mut serde_json::Value) {
+        let Some(properties) = value
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return;
+        };
+        for property in properties.values_mut() {
+            if let Some(object) = property.as_object_mut()
+                && object
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|text| {
+                        text.len() <= 60
+                            && !text.contains("efault")
+                            && !text.chars().any(|c| c.is_ascii_digit())
+                    })
+            {
+                object.remove("description");
+            }
+            walk(property);
+            if let Some(items) = property.get_mut("items") {
+                walk(items);
+            }
+        }
+    }
+    let mut value: serde_json::Value = serde_json::from_str(schema).ok()?;
+    walk(&mut value);
+    serde_json::value::RawValue::from_string(value.to_string()).ok()
+}
+
+fn slim_tools(tools: &mut [bh_types::ToolSpec]) {
+    for tool in tools {
+        if let Some(slim) = slim_schema(tool.input_schema.get()) {
+            tool.input_schema = slim;
+        }
+    }
+}
+
+fn log_request_sizes(request: &ProviderRequest) {
+    let tool_results: usize = request
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .map(|block| match block {
+            ContentBlock::ToolResult(result) => result
+                .content
+                .iter()
+                .map(|part| match part {
+                    bh_types::ToolResultPart::Text { text } => text.len(),
+                    _ => 0,
+                })
+                .sum(),
+            _ => 0,
+        })
+        .sum();
+    tracing::debug!(
+        system_bytes = json_len(&request.system),
+        tool_schema_bytes = json_len(&request.tools),
+        message_bytes = json_len(&request.messages),
+        tool_result_bytes = tool_results,
+        "request size by category"
+    );
+}
+
+fn json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
+    serde_json::to_string(value).map_or(0, |text| text.len())
 }
 
 pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
@@ -1740,13 +1858,23 @@ fn result_parts(
 
 #[cfg(test)]
 mod result_cap_tests {
-    use super::cap_result_text;
+    use super::{cap_result_text, cap_with_spill, slim_schema};
+
+    #[test]
+    fn obvious_parameter_descriptions_are_dropped_and_useful_ones_kept() {
+        let schema = r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"limit":{"type":"integer","description":"Lines to read, 1 to 2000. Defaults to 400."}},"required":["path"]}"#;
+        let slim = slim_schema(schema).unwrap();
+        let value: serde_json::Value = serde_json::from_str(slim.get()).unwrap();
+        assert!(value["properties"]["path"].get("description").is_none());
+        assert!(value["properties"]["limit"].get("description").is_some());
+        assert_eq!(value["required"][0], "path");
+    }
 
     #[test]
     fn small_results_pass_and_huge_ones_keep_head_and_tail() {
         assert_eq!(cap_result_text("short"), "short");
         let huge = format!("HEAD{}TAIL", "é".repeat(40_000));
-        let capped = cap_result_text(&huge);
+        let capped = cap_with_spill(&huge, None);
         assert!(capped.len() < 25_000, "{}", capped.len());
         assert!(capped.starts_with("HEAD") && capped.ends_with("TAIL"));
         assert!(capped.contains("bytes omitted"));
