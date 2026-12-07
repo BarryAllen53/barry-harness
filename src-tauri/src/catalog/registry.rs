@@ -355,7 +355,11 @@ impl Registry {
                     }
                     Failure::Failed(message) => (ListState::Stale, message),
                 };
-                tracing::warn!(provider = %target.provider, ?state, "the model list is not current");
+                if state == ListState::NeedsLogin {
+                    tracing::debug!(provider = %target.provider, "the provider is not signed in");
+                } else {
+                    tracing::warn!(provider = %target.provider, ?state, "the model list is not current");
+                }
                 slot.state = state;
                 slot.message = Some(message);
             }

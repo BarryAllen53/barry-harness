@@ -23,10 +23,7 @@ const LOCAL_HUB_PROVIDER: &str = "antigravity";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
-    Claude,
-    ChatGpt,
-    Provider(&'static str),
-    Custom,
+    Providers,
     Instructions,
     Tools,
     Memory,
@@ -38,13 +35,8 @@ enum Tab {
     About,
 }
 
-const TABS: [(Tab, &str, &str); 15] = [
-    (Tab::Claude, "claude", "Claude"),
-    (Tab::ChatGpt, "chatgpt", "ChatGPT"),
-    (Tab::Provider("anthropic"), "anthropic", "Anthropic API"),
-    (Tab::Provider("openai"), "openai", "OpenAI API"),
-    (Tab::Provider("gemini"), "gemini", "Google"),
-    (Tab::Custom, "custom", "More providers"),
+const TABS: [(Tab, &str, &str); 10] = [
+    (Tab::Providers, "providers", "Providers"),
     (Tab::Instructions, "instructions", "Instructions"),
     (Tab::Tools, "tools", "Tools and safety"),
     (Tab::Memory, "memory", "Memory and cache"),
@@ -57,7 +49,7 @@ const TABS: [(Tab, &str, &str); 15] = [
 ];
 
 #[component]
-fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 15]) -> impl IntoView {
+fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 10]) -> impl IntoView {
     let on_keydown = move |event: ev::KeyboardEvent| {
         let current = tab.get_untracked();
         let index = TABS
@@ -237,8 +229,8 @@ pub fn SettingsView(
     on_close: Callback<()>,
     close_requested: RwSignal<bool>,
 ) -> impl IntoView {
-    let tab = RwSignal::new(Tab::Claude);
-    let tab_buttons = [NodeRef::<Button>::new(); 15];
+    let tab = RwSignal::new(Tab::Providers);
+    let tab_buttons = [NodeRef::<Button>::new(); 10];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
     let log_info = RwSignal::new(None::<ipc::LogInfo>);
@@ -460,780 +452,626 @@ pub fn SettingsView(
     };
 
     view! {
-        <section class="settings" aria-label="Settings">
-            <div class="settings-header">
-                <h1 class="chat-title" tabindex="-1">"Settings"</h1>
-                <button type="button" class="button" on:click=move |_| on_close.run(())>
-                    <Icon name=IconName::ChevronLeft />
-                    <span>"Back to chat"</span>
-                </button>
-            </div>
-            <TabBar tab=tab buttons=tab_buttons />
-            <div class="settings-body">
-            <div role="tabpanel" id="settings-panel-instructions" aria-labelledby="settings-tab-instructions" hidden=move || tab.get() != Tab::Instructions>
-                <fieldset class="settings-group">
-                    <legend>"Instructions"</legend>
-                    <label class="field">
-                        <span>"Custom instructions"</span>
-                        <textarea
-                            rows="3"
-                            prop:value=move || draft.get().system_prompt
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.system_prompt = value);
-                            }
-                        ></textarea>
-                    </label>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().humanizer
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.humanizer = value);
-                            }
-                        />
-                        <span>"Write in a natural, human voice"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Barry answers in plain, direct language, matches the language you write in, and avoids stock phrases and filler. Code and commands are never changed. Turn this off for the model's default style."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().simple_replies
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.simple_replies = value);
-                            }
-                        />
-                        <span>"Keep replies simple"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Barry leads with the result and leaves out debugging steps, logs and technical detail unless you ask for them. Failures and risks are still reported. Turn this off when you are debugging and want the full picture."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Context"</legend>
-                    <label class="field">
-                        <span>"Compact after this many tokens"</span>
-                        <input
-                            type="number"
-                            min="4000"
-                            max="2000000"
-                            step="1000"
-                            placeholder="Automatic (80% of the context window)"
-                            prop:value=move || {
-                                draft
-                                    .get()
-                                    .compact_tokens
-                                    .map_or_default(|tokens| tokens.to_string())
-                            }
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                let parsed = value
-                                    .trim()
-                                    .parse::<u32>()
-                                    .ok()
-                                    .filter(|tokens| *tokens > 0);
-                                draft.update(|current| current.compact_tokens = parsed);
-                            }
-                        />
-                    </label>
-                    <p class="settings-note">
-                        "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
-                    </p>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-tools" aria-labelledby="settings-tab-tools" hidden=move || tab.get() != Tab::Tools>
-                <fieldset class="settings-group">
-                    <legend>"Tool rules and hooks"</legend>
-                    <label class="field">
-                        <span>"Tool rules (one per line)"</span>
-                        <textarea
-                            rows="3"
-                            prop:value=move || draft.get().tool_rules.join("\n")
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| {
-                                    current.tool_rules = value
-                                        .lines()
-                                        .map(str::trim)
-                                        .filter(|line| !line.is_empty())
-                                        .map(str::to_owned)
-                                        .collect();
-                                });
-                            }
-                        ></textarea>
-                    </label>
-                    <p class="settings-note">
-                        "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Use * for any text and ? for one character. Start a rule with ! to refuse it, or with ? to always ask first, even when tools are allowed. An allow rule runs without asking; an ask rule beats an allow rule, and a deny rule always wins."
-                    </p>
-                    <label class="field">
-                        <span>"Before a tool runs (command)"</span>
-                        <input
-                            type="text"
-                            autocomplete="off"
-                            prop:value=move || draft.get().tool_hook
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.tool_hook = value);
-                            }
-                        />
-                    </label>
-                    <p class="settings-note">
-                        "Runs before tools that change files or start commands. BH_TOOL and BH_TOOL_ARGS name the tool and its arguments; a non-zero exit refuses the tool."
-                    </p>
-                    <p class="settings-note">
-                        "For hooks on more events, create hooks.json in %APPDATA%\\BarryHarness. Events are PreToolUse, PostToolUse, UserPromptSubmit and Stop. Each hook receives a JSON description of the event on standard input, and exit code 2 blocks the action and shows what the hook wrote to standard error. Hooks from a project's .barry\\hooks.json only run after you set trustProjectHooks to true in that file."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Automation"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().graphify_auto
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.graphify_auto = value);
-                            }
-                        />
-                        <span>"Keep the project map up to date"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Update the project map after files change, so Barry can find its way around."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().elevated_shell
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.elevated_shell = value);
-                            }
-                        />
-                        <span>"Run shell commands as administrator"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Runs commands through gsudo or sudo. The system may ask for permission the first time. Leave this off unless a task needs administrator rights."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Web search"</legend>
-                    <label class="field">
-                        <span>"Search provider"</span>
-                        <select
-                            prop:value=move || draft.get().web_search.provider
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.web_search.provider = value);
-                            }
-                        >
-                            <option value="duckduckgo">"DuckDuckGo, then Bing (no key)"</option>
-                            <option value="bing">"Bing (no key)"</option>
-                            <option value="searx">"SearXNG (local or self-hosted)"</option>
-                            <option value="disabled">"Disabled"</option>
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span>"SearXNG endpoint"</span>
-                        <input
-                            type="url"
-                            placeholder="http://127.0.0.1:8080"
-                            prop:value=move || draft.get().web_search.endpoint
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.web_search.endpoint = value);
-                            }
-                        />
-                    </label>
-                    <p class="settings-note">
-                        "DuckDuckGo and Bing work without a key. DuckDuckGo sometimes answers with a bot check, and then the search falls back to Bing. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
-                    </p>
-                    <label class="field">
-                        <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>
-                        <input
-                            type="range"
-                            min="1"
-                            max="10"
-                            prop:value=move || draft.get().web_search.max_results.to_string()
-                            on:input=move |event| {
-                                let value = event_target_value(&event).parse().unwrap_or(6);
-                                draft.update(|current| current.web_search.max_results = value);
-                            }
-                        />
-                    </label>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-memory" aria-labelledby="settings-tab-memory" hidden=move || tab.get() != Tab::Memory>
-                <fieldset class="settings-group">
-                    <legend>"Memory, fallback and ignored files"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().auto_memory
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.auto_memory = value);
-                            }
-                        />
-                        <span>"Let Barry remember things on its own"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Barry saves preferences, corrections and decisions that will matter later, for this project and about you across projects. Turn this off and it saves only when you ask. Notes stay on your computer in .barry\\memory.md and %APPDATA%\\BarryHarness\\memory.md."
-                    </p>
-                    <label class="field">
-                        <span>"Fallback models (one per line, provider/model)"</span>
-                        <textarea
-                            rows="3"
-                            prop:value=move || draft.get().fallback_models.join("\n")
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| {
-                                    current.fallback_models = value
-                                        .lines()
-                                        .map(str::trim)
-                                        .filter(|line| !line.is_empty())
-                                        .map(str::to_owned)
-                                        .collect();
-                                });
-                            }
-                        ></textarea>
-                    </label>
-                    <p class="settings-note">
-                        "When the chosen model is rate limited, over quota, overloaded or unreachable before it answers, Barry continues the turn with the next model in this list, for example openai/gpt-5. At most five are used. The switch is written to the log."
-                    </p>
-                    <p class="settings-note">
-                        "To keep files away from Barry's read and search tools, list them in a .barryignore file in the project folder, one pattern per line, like .gitignore."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Prompt cache"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.enabled = value);
-                            }
-                        />
-                        <span>"Reuse the unchanged prompt prefix"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.long_ttl
-                            prop:disabled=move || !draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.long_ttl = value);
-                            }
-                        />
-                        <span>"Keep the stable prefix for one hour"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().cache.compatible
-                            prop:disabled=move || !draft.get().cache.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.cache.compatible = value);
-                            }
-                        />
-                        <span>"Send cache hints to compatible endpoints"</span>
-                    </label>
-                    <p class="settings-note">
-                        "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
-                    </p>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-claude" aria-labelledby="settings-tab-claude" hidden=move || tab.get() != Tab::Claude>
-                <fieldset class="settings-group">
-                    <legend>"Account"</legend>
-                    <div class="account">
-                        <h2 class="account-name">"Claude"</h2>
-                        <p class="account-status" role="status">
-                            {move || match claude.get() {
-                                None => "Checking Claude Code".to_owned(),
-                                Some(status) if !status.installed => {
-                                    "Claude Code is not installed".to_owned()
+            <section class="settings" aria-label="Settings">
+                <div class="settings-header">
+                    <h1 class="chat-title" tabindex="-1">"Settings"</h1>
+                    <button type="button" class="button" on:click=move |_| on_close.run(())>
+                        <Icon name=IconName::ChevronLeft />
+                        <span>"Back to chat"</span>
+                    </button>
+                </div>
+                <TabBar tab=tab buttons=tab_buttons />
+                <div class="settings-body">
+                <div role="tabpanel" id="settings-panel-instructions" aria-labelledby="settings-tab-instructions" hidden=move || tab.get() != Tab::Instructions>
+                    <fieldset class="settings-group">
+                        <legend>"Instructions"</legend>
+                        <label class="field">
+                            <span>"Custom instructions"</span>
+                            <textarea
+                                rows="3"
+                                prop:value=move || draft.get().system_prompt
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.system_prompt = value);
                                 }
-                                Some(status) if status.signed_in => {
-                                    let who = status
-                                        .email
-                                        .unwrap_or_else(|| "this account".to_owned());
-                                    match status.plan {
-                                        Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
-                                        None => format!("Signed in as {who}"),
-                                    }
+                            ></textarea>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().humanizer
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.humanizer = value);
                                 }
-                                Some(_) => "Not signed in".to_owned(),
-                            }}
+                            />
+                            <span>"Write in a natural, human voice"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Barry answers in plain, direct language, matches the language you write in, and avoids stock phrases and filler. Code and commands are never changed. Turn this off for the model's default style."
                         </p>
-                        <Show when=move || claude.get().is_some_and(|status| !status.installed)>
-                            <p class="settings-note">
-                                "Claude runs through Claude Code on your computer, so your own Claude subscription is used. Install Claude Code, then check again."
-                            </p>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button button-primary"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            if let Err(error) = ipc::claude_install().await {
-                                                message.set(Some(error.message));
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Install Claude Code"
-                                </button>
-                                <button
-                                    type="button"
-                                    class="button"
-                                    on:click=move |_| refresh_claude()
-                                >
-                                    "Check again"
-                                </button>
-                            </div>
-                        </Show>
-                        <Show when=move || {
-                            claude.get().is_some_and(|status| status.installed && !status.signed_in)
-                        }>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button button-primary"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            match ipc::claude_sign_in().await {
-                                                Ok(started) => {
-                                                    claude_url.set(started.url);
-                                                    message.set(Some(
-                                                        "Finish the sign-in in the browser. If the page shows a code, paste it below."
-                                                            .to_owned(),
-                                                    ));
-                                                    match ipc::claude_sign_in_wait().await {
-                                                        Ok(status) if status.signed_in => finish_claude(status),
-                                                        Ok(status) => {
-                                                            claude.set(Some(status));
-                                                            message.set(Some("The sign-in did not finish.".to_owned()));
-                                                        }
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                }
-                                                Err(error) => message.set(Some(error.message)),
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Sign in with Claude"
-                                </button>
-                            </div>
-                        </Show>
-                        <Show when=move || !claude_url.get().is_empty()>
-                            <div class="settings-link">
-                                <p>"The browser page for this sign-in:"</p>
-                                <a href=move || claude_url.get() target="_blank" rel="noreferrer">
-                                    "Open the sign-in page"
-                                </a>
-                            </div>
-                            <form
-                                class="account-row"
-                                on:submit=move |event: ev::SubmitEvent| {
-                                    event.prevent_default();
-                                    let entered = claude_code.get_untracked();
-                                    spawn_local(async move {
-                                        match ipc::claude_sign_in_code(&entered).await {
-                                            Ok(status) => finish_claude(status),
-                                            Err(error) => message.set(Some(error.message)),
-                                        }
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().simple_replies
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.simple_replies = value);
+                                }
+                            />
+                            <span>"Keep replies simple"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Barry leads with the result and leaves out debugging steps, logs and technical detail unless you ask for them. Failures and risks are still reported. Turn this off when you are debugging and want the full picture."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Context"</legend>
+                        <label class="field">
+                            <span>"Compact after this many tokens"</span>
+                            <input
+                                type="number"
+                                min="4000"
+                                max="2000000"
+                                step="1000"
+                                placeholder="Automatic (80% of the context window)"
+                                prop:value=move || {
+                                    draft
+                                        .get()
+                                        .compact_tokens
+                                        .map_or_default(|tokens| tokens.to_string())
+                                }
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    let parsed = value
+                                        .trim()
+                                        .parse::<u32>()
+                                        .ok()
+                                        .filter(|tokens| *tokens > 0);
+                                    draft.update(|current| current.compact_tokens = parsed);
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
+                        </p>
+                    </fieldset>
+                </div>
+
+                <div role="tabpanel" id="settings-panel-tools" aria-labelledby="settings-tab-tools" hidden=move || tab.get() != Tab::Tools>
+                    <fieldset class="settings-group">
+                        <legend>"Tool rules and hooks"</legend>
+                        <label class="field">
+                            <span>"Tool rules (one per line)"</span>
+                            <textarea
+                                rows="3"
+                                prop:value=move || draft.get().tool_rules.join("\n")
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| {
+                                        current.tool_rules = value
+                                            .lines()
+                                            .map(str::trim)
+                                            .filter(|line| !line.is_empty())
+                                            .map(str::to_owned)
+                                            .collect();
                                     });
                                 }
-                            >
-                                <label class="field">
-                                    <span>"Code from the browser"</span>
-                                    <input
-                                        type="text"
-                                        autocomplete="off"
-                                        prop:value=move || claude_code.get()
-                                        on:input=move |event| claude_code.set(event_target_value(&event))
-                                    />
-                                </label>
-                                <button type="submit" class="button button-primary">
-                                    "Finish sign-in"
-                                </button>
-                            </form>
-                        </Show>
-                        <Show when=move || claude.get().is_some_and(|status| status.signed_in)>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            match ipc::claude_sign_out().await {
-                                                Ok(status) => {
-                                                    claude.set(Some(status));
-                                                    message.set(Some("Signed out.".to_owned()));
-                                                    catalog.retry(None);
-                                                }
-                                                Err(error) => message.set(Some(error.message)),
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Sign out"
-                                </button>
-                            </div>
-                        </Show>
-                    </div>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-chatgpt" aria-labelledby="settings-tab-chatgpt" hidden=move || tab.get() != Tab::ChatGpt>
-                <fieldset class="settings-group">
-                    <legend>"Account"</legend>
-                    <div class="account">
-                        <h2 class="account-name">"ChatGPT"</h2>
-                        <p class="account-status" role="status">
-                            {move || match codex.get() {
-                                None => "Checking Codex".to_owned(),
-                                Some(status) if !status.installed => {
-                                    "Codex is not installed".to_owned()
-                                }
-                                Some(status) if status.signed_in => {
-                                    let who = status
-                                        .email
-                                        .unwrap_or_else(|| "this account".to_owned());
-                                    match status.plan {
-                                        Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
-                                        None => format!("Signed in as {who}"),
-                                    }
-                                }
-                                Some(_) => "Not signed in".to_owned(),
-                            }}
+                            ></textarea>
+                        </label>
+                        <p class="settings-note">
+                            "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Use * for any text and ? for one character. Start a rule with ! to refuse it, or with ? to always ask first, even when tools are allowed. An allow rule runs without asking; an ask rule beats an allow rule, and a deny rule always wins."
                         </p>
-                        <Show when=move || codex.get().is_some_and(|status| !status.installed)>
-                            <p class="settings-note">
-                                "ChatGPT runs through Codex on your computer, so your own ChatGPT plan is used. Install Codex, then check again."
-                            </p>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button button-primary"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            if let Err(error) = ipc::codex_install().await {
-                                                message.set(Some(error.message));
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Install Codex"
-                                </button>
-                                <button
-                                    type="button"
-                                    class="button"
-                                    on:click=move |_| refresh_codex()
-                                >
-                                    "Check again"
-                                </button>
-                            </div>
-                        </Show>
-                        <Show when=move || {
-                            codex.get().is_some_and(|status| status.installed && !status.signed_in)
-                        }>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button button-primary"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            match ipc::codex_sign_in().await {
-                                                Ok(started) => {
-                                                    codex_link.set(Some(started));
-                                                    message.set(Some(
-                                                        "Open the page, then enter the code to finish signing in."
-                                                            .to_owned(),
-                                                    ));
-                                                    let outcome = ipc::codex_sign_in_wait().await;
-                                                    codex_link.set(None);
-                                                    match outcome {
-                                                        Ok(status) if status.signed_in => {
-                                                            codex.set(Some(status));
-                                                            message.set(Some("Signed in.".to_owned()));
-                                                            catalog.retry(None);
-                                                        }
-                                                        Ok(status) => {
-                                                            codex.set(Some(status));
-                                                            message.set(Some("The sign-in did not finish.".to_owned()));
-                                                        }
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                }
-                                                Err(error) => message.set(Some(error.message)),
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Sign in with ChatGPT"
-                                </button>
-                            </div>
-                        </Show>
-                        <Show when=move || codex_link.get().is_some()>
-                            <div class="settings-link">
-                                <p>
-                                    "Your one-time code: "
-                                    <strong>
-                                        {move || codex_link.get().map_or_else(String::new, |link| link.code)}
-                                    </strong>
-                                </p>
-                                <a
-                                    href=move || codex_link.get().map_or_else(String::new, |link| link.url)
-                                    target="_blank"
-                                    rel="noreferrer"
-                                >
-                                    "Open the sign-in page"
-                                </a>
-                            </div>
-                        </Show>
-                        <Show when=move || codex.get().is_some_and(|status| status.signed_in)>
-                            <div class="account-row">
-                                <button
-                                    type="button"
-                                    class="button"
-                                    on:click=move |_| {
-                                        spawn_local(async move {
-                                            match ipc::codex_sign_out().await {
-                                                Ok(status) => {
-                                                    codex.set(Some(status));
-                                                    message.set(Some("Signed out.".to_owned()));
-                                                    catalog.retry(None);
-                                                }
-                                                Err(error) => message.set(Some(error.message)),
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Sign out"
-                                </button>
-                            </div>
-                        </Show>
-                    </div>
-                </fieldset>
-            </div>
+                        <label class="field">
+                            <span>"Before a tool runs (command)"</span>
+                            <input
+                                type="text"
+                                autocomplete="off"
+                                prop:value=move || draft.get().tool_hook
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.tool_hook = value);
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "Runs before tools that change files or start commands. BH_TOOL and BH_TOOL_ARGS name the tool and its arguments; a non-zero exit refuses the tool."
+                        </p>
+                        <p class="settings-note">
+                            "For hooks on more events, create hooks.json in %APPDATA%\\BarryHarness. Events are PreToolUse, PostToolUse, UserPromptSubmit and Stop. Each hook receives a JSON description of the event on standard input, and exit code 2 blocks the action and shows what the hook wrote to standard error. Hooks from a project's .barry\\hooks.json only run after you set trustProjectHooks to true in that file."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Automation"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().graphify_auto
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.graphify_auto = value);
+                                }
+                            />
+                            <span>"Keep the project map up to date"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Update the project map after files change, so Barry can find its way around."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().elevated_shell
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.elevated_shell = value);
+                                }
+                            />
+                            <span>"Run shell commands as administrator"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Runs commands through gsudo or sudo. The system may ask for permission the first time. Leave this off unless a task needs administrator rights."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Web search"</legend>
+                        <label class="field">
+                            <span>"Search provider"</span>
+                            <select
+                                prop:value=move || draft.get().web_search.provider
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.web_search.provider = value);
+                                }
+                            >
+                                <option value="duckduckgo">"DuckDuckGo, then Bing (no key)"</option>
+                                <option value="bing">"Bing (no key)"</option>
+                                <option value="searx">"SearXNG (local or self-hosted)"</option>
+                                <option value="disabled">"Disabled"</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>"SearXNG endpoint"</span>
+                            <input
+                                type="url"
+                                placeholder="http://127.0.0.1:8080"
+                                prop:value=move || draft.get().web_search.endpoint
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.web_search.endpoint = value);
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "DuckDuckGo and Bing work without a key. DuckDuckGo sometimes answers with a bot check, and then the search falls back to Bing. SearXNG only needs an endpoint; JSON output must be enabled there. Leave the endpoint empty unless SearXNG is selected."
+                        </p>
+                        <label class="field">
+                            <span>{move || format!("Results per search: {}", draft.get().web_search.max_results)}</span>
+                            <input
+                                type="range"
+                                min="1"
+                                max="10"
+                                prop:value=move || draft.get().web_search.max_results.to_string()
+                                on:input=move |event| {
+                                    let value = event_target_value(&event).parse().unwrap_or(6);
+                                    draft.update(|current| current.web_search.max_results = value);
+                                }
+                            />
+                        </label>
+                    </fieldset>
+                </div>
 
-                    {PROVIDERS
-                        .into_iter()
-                        .filter(|(provider, _)| *provider != LOCAL_HUB_PROVIDER)
-                        .map(|(provider, label)| {
-                            let key_input = RwSignal::new(String::new());
-                            let provider_name = provider.to_owned();
-                            let remove_name = provider.to_owned();
-                            let signs_in = provider == "gemini";
-                            let sign_in_name = provider.to_owned();
-                            let code_name = provider.to_owned();
-                            view! {
-                                <div role="tabpanel" id=format!("settings-panel-{provider}") aria-labelledby=format!("settings-tab-{provider}") hidden=move || tab.get() != Tab::Provider(provider)>
-                                <fieldset class="settings-group">
-                                <legend>"Account"</legend>
-                                <div class="account">
-                                    <h2 class="account-name">{label}</h2>
-                                    <p class="account-status" role="status">
-                                        {move || {
-                                            let connection = match status_of(provider) {
-                                                Some(status) if status.signed_in => {
-                                                    let account = status
-                                                        .account_label
-                                                        .clone()
-                                                        .unwrap_or_else(|| "this account".to_owned());
-                                                    format!("Signed in as {account}")
+                <div role="tabpanel" id="settings-panel-memory" aria-labelledby="settings-tab-memory" hidden=move || tab.get() != Tab::Memory>
+                    <fieldset class="settings-group">
+                        <legend>"Memory, fallback and ignored files"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().auto_memory
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.auto_memory = value);
+                                }
+                            />
+                            <span>"Let Barry remember things on its own"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Barry saves preferences, corrections and decisions that will matter later, for this project and about you across projects. Turn this off and it saves only when you ask. Notes stay on your computer in .barry\\memory.md and %APPDATA%\\BarryHarness\\memory.md."
+                        </p>
+                        <label class="field">
+                            <span>"Fallback models (one per line, provider/model)"</span>
+                            <textarea
+                                rows="3"
+                                prop:value=move || draft.get().fallback_models.join("\n")
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| {
+                                        current.fallback_models = value
+                                            .lines()
+                                            .map(str::trim)
+                                            .filter(|line| !line.is_empty())
+                                            .map(str::to_owned)
+                                            .collect();
+                                    });
+                                }
+                            ></textarea>
+                        </label>
+                        <p class="settings-note">
+                            "When the chosen model is rate limited, over quota, overloaded or unreachable before it answers, Barry continues the turn with the next model in this list, for example openai/gpt-5. At most five are used. The switch is written to the log."
+                        </p>
+                        <p class="settings-note">
+                            "To keep files away from Barry's read and search tools, list them in a .barryignore file in the project folder, one pattern per line, like .gitignore."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Prompt cache"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.enabled = value);
+                                }
+                            />
+                            <span>"Reuse the unchanged prompt prefix"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.long_ttl
+                                prop:disabled=move || !draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.long_ttl = value);
+                                }
+                            />
+                            <span>"Keep the stable prefix for one hour"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.compatible
+                                prop:disabled=move || !draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.compatible = value);
+                                }
+                            />
+                            <span>"Send cache hints to compatible endpoints"</span>
+                        </label>
+                        <p class="settings-note">
+                            "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
+                        </p>
+                    </fieldset>
+                </div>
+
+                <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
+    <details class="provider-menu"><summary>"Claude"</summary>
+                    <fieldset class="settings-group">
+                        <legend>"Account and key"</legend>
+                        <div class="account">
+                            <h2 class="account-name">"Claude"</h2>
+                            <p class="account-status" role="status">
+                                {move || match claude.get() {
+                                    None => "Checking Claude Code".to_owned(),
+                                    Some(status) if !status.installed => {
+                                        "Claude Code is not installed".to_owned()
+                                    }
+                                    Some(status) if status.signed_in => {
+                                        let who = status
+                                            .email
+                                            .unwrap_or_else(|| "this account".to_owned());
+                                        match status.plan {
+                                            Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
+                                            None => format!("Signed in as {who}"),
+                                        }
+                                    }
+                                    Some(_) => "Not signed in".to_owned(),
+                                }}
+                            </p>
+                            <Show when=move || claude.get().is_some_and(|status| !status.installed)>
+                                <p class="settings-note">
+                                    "Claude runs through Claude Code on your computer, so your own Claude subscription is used. Install Claude Code, then check again."
+                                </p>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button button-primary"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                if let Err(error) = ipc::claude_install().await {
+                                                    message.set(Some(error.message));
                                                 }
-                                                Some(status) if status.has_api_key => {
-                                                    "API key saved".to_owned()
+                                            });
+                                        }
+                                    >
+                                        "Install Claude Code"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        on:click=move |_| refresh_claude()
+                                    >
+                                        "Check again"
+                                    </button>
+                                </div>
+                            </Show>
+                            <Show when=move || {
+                                claude.get().is_some_and(|status| status.installed && !status.signed_in)
+                            }>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button button-primary"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                match ipc::claude_sign_in().await {
+                                                    Ok(started) => {
+                                                        claude_url.set(started.url);
+                                                        message.set(Some(
+                                                            "Finish the sign-in in the browser. If the page shows a code, paste it below."
+                                                                .to_owned(),
+                                                        ));
+                                                        match ipc::claude_sign_in_wait().await {
+                                                            Ok(status) if status.signed_in => finish_claude(status),
+                                                            Ok(status) => {
+                                                                claude.set(Some(status));
+                                                                message.set(Some("The sign-in did not finish.".to_owned()));
+                                                            }
+                                                            Err(error) => message.set(Some(error.message)),
+                                                        }
+                                                    }
+                                                    Err(error) => message.set(Some(error.message)),
                                                 }
-                                                _ => "Not connected".to_owned(),
-                                            };
-                                            match catalog
-                                                .state_of(provider)
-                                                .and_then(list_note)
-                                            {
-                                                Some(listing) => format!("{connection} \u{b7} {listing}"),
-                                                None => connection,
+                                            });
+                                        }
+                                    >
+                                        "Sign in with Claude"
+                                    </button>
+                                </div>
+                            </Show>
+                            <Show when=move || !claude_url.get().is_empty()>
+                                <div class="settings-link">
+                                    <p>"The browser page for this sign-in:"</p>
+                                    <a href=move || claude_url.get() target="_blank" rel="noreferrer">
+                                        "Open the sign-in page"
+                                    </a>
+                                </div>
+                                <form
+                                    class="account-row"
+                                    on:submit=move |event: ev::SubmitEvent| {
+                                        event.prevent_default();
+                                        let entered = claude_code.get_untracked();
+                                        spawn_local(async move {
+                                            match ipc::claude_sign_in_code(&entered).await {
+                                                Ok(status) => finish_claude(status),
+                                                Err(error) => message.set(Some(error.message)),
                                             }
-                                        }}
-                                    </p>
-                                    <div class="account-row">
-                                        <label class="field">
-                                            <span>{format!("{label} API key")}</span>
-                                            <input
-                                                type="password"
-                                                autocomplete="off"
-                                                prop:value=move || key_input.get()
-                                                on:input=move |event| key_input.set(event_target_value(&event))
-                                            />
-                                        </label>
-                                        <button
-                                            type="button"
-                                            class="button"
-                                            on:click=move |_| {
-                                                let provider = provider_name.clone();
-                                                let key = key_input.get_untracked();
-                                                spawn_local(async move {
-                                                    match ipc::credential_set(&provider, &key).await {
-                                                        Ok(_) => {
-                                                            key_input.set(String::new());
-                                                            message.set(Some("API key saved.".to_owned()));
-                                                            refresh();
-                                                        }
-                                                        Err(error) => message.set(Some(error.message)),
+                                        });
+                                    }
+                                >
+                                    <label class="field">
+                                        <span>"Code from the browser"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || claude_code.get()
+                                            on:input=move |event| claude_code.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                    <button type="submit" class="button button-primary">
+                                        "Finish sign-in"
+                                    </button>
+                                </form>
+                            </Show>
+                            <Show when=move || claude.get().is_some_and(|status| status.signed_in)>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                match ipc::claude_sign_out().await {
+                                                    Ok(status) => {
+                                                        claude.set(Some(status));
+                                                        message.set(Some("Signed out.".to_owned()));
+                                                        catalog.retry(None);
                                                     }
-                                                });
-                                            }
-                                        >
-                                            "Save key"
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="button"
-                                            on:click=move |_| {
-                                                let provider = remove_name.clone();
-                                                spawn_local(async move {
-                                                    match ipc::credential_delete(&provider).await {
-                                                        Ok(_) => {
-                                                            message.set(Some("API key removed.".to_owned()));
-                                                            refresh();
-                                                        }
-                                                        Err(error) => message.set(Some(error.message)),
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            "Remove key"
-                                        </button>
-                                    </div>
-                                    {signs_in.then(|| view! {
-                                        <div class="account-row">
-                                            <button
-                                                type="button"
-                                                class="button button-primary"
-                                                on:click=move |_| {
-                                                    let provider = sign_in_name.clone();
-                                                    spawn_local(async move {
-                                                        match ipc::sign_in(&provider).await {
-                                                            Ok(outcome) if outcome.signed_in() => {
+                                                    Err(error) => message.set(Some(error.message)),
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "Sign out"
+                                    </button>
+                                </div>
+                            </Show>
+                        </div>
+                    </fieldset>
+                </details>
+
+                <details class="provider-menu"><summary>"ChatGPT"</summary>
+                    <fieldset class="settings-group">
+                        <legend>"Account and key"</legend>
+                        <div class="account">
+                            <h2 class="account-name">"ChatGPT"</h2>
+                            <p class="account-status" role="status">
+                                {move || match codex.get() {
+                                    None => "Checking Codex".to_owned(),
+                                    Some(status) if !status.installed => {
+                                        "Codex is not installed".to_owned()
+                                    }
+                                    Some(status) if status.signed_in => {
+                                        let who = status
+                                            .email
+                                            .unwrap_or_else(|| "this account".to_owned());
+                                        match status.plan {
+                                            Some(plan) => format!("Signed in as {who} \u{b7} {plan} plan"),
+                                            None => format!("Signed in as {who}"),
+                                        }
+                                    }
+                                    Some(_) => "Not signed in".to_owned(),
+                                }}
+                            </p>
+                            <Show when=move || codex.get().is_some_and(|status| !status.installed)>
+                                <p class="settings-note">
+                                    "ChatGPT runs through Codex on your computer, so your own ChatGPT plan is used. Install Codex, then check again."
+                                </p>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button button-primary"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                if let Err(error) = ipc::codex_install().await {
+                                                    message.set(Some(error.message));
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "Install Codex"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        on:click=move |_| refresh_codex()
+                                    >
+                                        "Check again"
+                                    </button>
+                                </div>
+                            </Show>
+                            <Show when=move || {
+                                codex.get().is_some_and(|status| status.installed && !status.signed_in)
+                            }>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button button-primary"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                match ipc::codex_sign_in().await {
+                                                    Ok(started) => {
+                                                        codex_link.set(Some(started));
+                                                        message.set(Some(
+                                                            "Open the page, then enter the code to finish signing in."
+                                                                .to_owned(),
+                                                        ));
+                                                        let outcome = ipc::codex_sign_in_wait().await;
+                                                        codex_link.set(None);
+                                                        match outcome {
+                                                            Ok(status) if status.signed_in => {
+                                                                codex.set(Some(status));
                                                                 message.set(Some("Signed in.".to_owned()));
-                                                                refresh();
+                                                                catalog.retry(None);
                                                             }
-                                                            Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
-                                                            Err(error) => message.set(Some(error.message)),
-                                                        }
-                                                    });
-                                                }
-                                            >
-                                                "Sign in with subscription"
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="button"
-                                                on:click=move |_| {
-                                                    let provider = code_name.clone();
-                                                    spawn_local(async move {
-                                                        match ipc::sign_out(&provider).await {
-                                                            Ok(_) => {
-                                                                message.set(Some("Signed out.".to_owned()));
-                                                                refresh();
+                                                            Ok(status) => {
+                                                                codex.set(Some(status));
+                                                                message.set(Some("The sign-in did not finish.".to_owned()));
                                                             }
                                                             Err(error) => message.set(Some(error.message)),
                                                         }
-                                                    });
+                                                    }
+                                                    Err(error) => message.set(Some(error.message)),
                                                 }
-                                            >
-                                                "Sign out"
-                                            </button>
-                                        </div>
-                                    })}
+                                            });
+                                        }
+                                    >
+                                        "Sign in with ChatGPT"
+                                    </button>
                                 </div>
-                                </fieldset>
+                            </Show>
+                            <Show when=move || codex_link.get().is_some()>
+                                <div class="settings-link">
+                                    <p>
+                                        "Your one-time code: "
+                                        <strong>
+                                            {move || codex_link.get().map_or_else(String::new, |link| link.code)}
+                                        </strong>
+                                    </p>
+                                    <a
+                                        href=move || codex_link.get().map_or_else(String::new, |link| link.url)
+                                        target="_blank"
+                                        rel="noreferrer"
+                                    >
+                                        "Open the sign-in page"
+                                    </a>
                                 </div>
-                            }
-                        })
-                        .collect_view()}
-            <div role="tabpanel" id="settings-panel-custom" aria-labelledby="settings-tab-custom" hidden=move || tab.get() != Tab::Custom>
-                <fieldset class="settings-group">
-                    <legend>"Providers"</legend>
-                    <p class="settings-note">
-                        "Connect another service. Your key is only sent to the address you enter."
-                    </p>
-                    {move || {
-                        providers
-                            .get()
+                            </Show>
+                            <Show when=move || codex.get().is_some_and(|status| status.signed_in)>
+                                <div class="account-row">
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        on:click=move |_| {
+                                            spawn_local(async move {
+                                                match ipc::codex_sign_out().await {
+                                                    Ok(status) => {
+                                                        codex.set(Some(status));
+                                                        message.set(Some("Signed out.".to_owned()));
+                                                        catalog.retry(None);
+                                                    }
+                                                    Err(error) => message.set(Some(error.message)),
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "Sign out"
+                                    </button>
+                                </div>
+                            </Show>
+                        </div>
+                    </fieldset>
+                </details>
+
+                        {PROVIDERS
                             .into_iter()
-                            .filter(|provider| !provider.built_in())
-                            .map(|provider| {
-                                let name = provider.name.clone();
-                                let base_url = provider.base_url.clone();
-                                let enabled = provider.enabled;
-                                let key_source = provider.key_source;
-                                let state_id = provider.id.clone();
-                                let deletable = provider.custom();
-                                let toggle_id = provider.id.clone();
-                                let key_id = provider.id.clone();
-                                let remove_id = provider.id.clone();
-                                let delete_id = provider.id.clone();
+                            .filter(|(provider, _)| *provider != LOCAL_HUB_PROVIDER)
+                            .map(|(provider, label)| {
                                 let key_input = RwSignal::new(String::new());
+                                let provider_name = provider.to_owned();
+                                let remove_name = provider.to_owned();
+                                let signs_in = provider == "gemini";
+                                let sign_in_name = provider.to_owned();
+                                let code_name = provider.to_owned();
                                 view! {
+                                    <details class="provider-menu"><summary>{label}</summary>
+                                    <fieldset class="settings-group">
+                                    <legend>"Account and key"</legend>
                                     <div class="account">
-                                        <h2 class="account-name">{name.clone()}</h2>
-                                        <p class="account-status">
-                                            {base_url}
+                                        <h2 class="account-name">{label}</h2>
+                                        <p class="account-status" role="status">
+                                            {move || {
+                                                let connection = match status_of(provider) {
+                                                    Some(status) if status.signed_in => {
+                                                        let account = status
+                                                            .account_label
+                                                            .clone()
+                                                            .unwrap_or_else(|| "this account".to_owned());
+                                                        format!("Signed in as {account}")
+                                                    }
+                                                    Some(status) if status.has_api_key => {
+                                                        "API key saved".to_owned()
+                                                    }
+                                                    _ => "Not connected".to_owned(),
+                                                };
+                                                match catalog
+                                                    .state_of(provider)
+                                                    .and_then(list_note)
+                                                {
+                                                    Some(listing) => format!("{connection} \u{b7} {listing}"),
+                                                    None => connection,
+                                                }
+                                            }}
                                         </p>
                                         <div class="account-row">
                                             <label class="field">
-                                                <span>"Show its models"</span>
-                                                <input
-                                                    type="checkbox"
-                                                    prop:checked=enabled
-                                                    on:change=move |event| {
-                                                        let on = event_target_checked(&event);
-                                                        let id = toggle_id.clone();
-                                                        spawn_local(async move {
-                                                            match ipc::provider_enable(&id, on).await {
-                                                                Ok(list) => providers.set(list),
-                                                                Err(error) => provider_error.set(Some(error.message)),
-                                                            }
-                                                        });
-                                                    }
-                                                />
-                                            </label>
-                                            <span class="account-status">
-                                                {key_label(key_source, enabled)}
-                                            </span>
-                                            {move || {
-                                                catalog
-                                                    .state_of(&state_id)
-                                                    .and_then(list_note)
-                                                    .map(|label| {
-                                                        view! { <span class="account-status" role="status">{label}</span> }
-                                                    })
-                                            }}
-                                        </div>
-                                        <div class="account-row">
-                                            <label class="field">
-                                                <span>{format!("{name} API key")}</span>
+                                                <span>{format!("{label} API key")}</span>
                                                 <input
                                                     type="password"
                                                     autocomplete="off"
@@ -1245,14 +1083,14 @@ pub fn SettingsView(
                                                 type="button"
                                                 class="button"
                                                 on:click=move |_| {
-                                                    let id = key_id.clone();
+                                                    let provider = provider_name.clone();
                                                     let key = key_input.get_untracked();
                                                     spawn_local(async move {
-                                                        match ipc::credential_set(&id, &key).await {
+                                                        match ipc::credential_set(&provider, &key).await {
                                                             Ok(_) => {
                                                                 key_input.set(String::new());
                                                                 message.set(Some("API key saved.".to_owned()));
-                                                                refresh_providers();
+                                                                refresh();
                                                             }
                                                             Err(error) => message.set(Some(error.message)),
                                                         }
@@ -1265,12 +1103,12 @@ pub fn SettingsView(
                                                 type="button"
                                                 class="button"
                                                 on:click=move |_| {
-                                                    let id = remove_id.clone();
+                                                    let provider = remove_name.clone();
                                                     spawn_local(async move {
-                                                        match ipc::credential_delete(&id).await {
+                                                        match ipc::credential_delete(&provider).await {
                                                             Ok(_) => {
                                                                 message.set(Some("API key removed.".to_owned()));
-                                                                refresh_providers();
+                                                                refresh();
                                                             }
                                                             Err(error) => message.set(Some(error.message)),
                                                         }
@@ -1280,1204 +1118,1361 @@ pub fn SettingsView(
                                                 "Remove key"
                                             </button>
                                         </div>
-                                        {move || {
-                                            let delete_id = delete_id.clone();
-                                            deletable
-                                                .then(|| {
-                                                    view! {
-                                                        <div class="account-row">
-                                                            <button
-                                                                type="button"
-                                                                class="button"
-                                                                on:click=move |_| {
-                                                                    let id = delete_id.clone();
-                                                                    spawn_local(async move {
-                                                                        match ipc::custom_provider_delete(&id).await {
-                                                                            Ok(list) => {
-                                                                                providers.set(list);
-                                                                                message.set(Some("Provider deleted.".to_owned()));
-                                                                            }
-                                                                            Err(error) => message.set(Some(error.message)),
-                                                                        }
-                                                                    });
+                                        {signs_in.then(|| view! {
+                                            <div class="account-row">
+                                                <button
+                                                    type="button"
+                                                    class="button button-primary"
+                                                    on:click=move |_| {
+                                                        let provider = sign_in_name.clone();
+                                                        spawn_local(async move {
+                                                            match ipc::sign_in(&provider).await {
+                                                                Ok(outcome) if outcome.signed_in() => {
+                                                                    message.set(Some("Signed in.".to_owned()));
+                                                                    refresh();
                                                                 }
-                                                            >
-                                                                "Delete provider"
-                                                            </button>
-                                                        </div>
+                                                                Ok(_) => message.set(Some("The sign-in did not finish.".to_owned())),
+                                                                Err(error) => message.set(Some(error.message)),
+                                                            }
+                                                        });
                                                     }
-                                                })
-                                        }}
+                                                >
+                                                    "Sign in with subscription"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| {
+                                                        let provider = code_name.clone();
+                                                        spawn_local(async move {
+                                                            match ipc::sign_out(&provider).await {
+                                                                Ok(_) => {
+                                                                    message.set(Some("Signed out.".to_owned()));
+                                                                    refresh();
+                                                                }
+                                                                Err(error) => message.set(Some(error.message)),
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    "Sign out"
+                                                </button>
+                                            </div>
+                                        })}
                                     </div>
+                                    </fieldset>
+                                    </details>
                                 }
                             })
-                            .collect_view()
-                    }}
-                    {move || provider_error.get().map(|text| view! { <p class="settings-message" role="status">{text}</p> })}
-                    <details>
-                        <summary>"Add a provider"</summary>
-                        <div class="account">
-                            <div class="account-row">
+                            .collect_view()}
+                <details class="provider-menu"><summary>"More providers"</summary>
+                    <fieldset class="settings-group">
+                        <legend>"Providers"</legend>
+                        <p class="settings-note">
+                            "Connect another service. Your key is only sent to the address you enter."
+                        </p>
+                        {move || {
+                            providers
+                                .get()
+                                .into_iter()
+                                .filter(|provider| !provider.built_in())
+                                .map(|provider| {
+                                    let name = provider.name.clone();
+                                    let base_url = provider.base_url.clone();
+                                    let enabled = provider.enabled;
+                                    let key_source = provider.key_source;
+                                    let state_id = provider.id.clone();
+                                    let deletable = provider.custom();
+                                    let toggle_id = provider.id.clone();
+                                    let key_id = provider.id.clone();
+                                    let remove_id = provider.id.clone();
+                                    let delete_id = provider.id.clone();
+                                    let key_input = RwSignal::new(String::new());
+                                    view! {
+                                        <div class="account">
+                                            <h2 class="account-name">{name.clone()}</h2>
+                                            <p class="account-status">
+                                                {base_url}
+                                            </p>
+                                            <div class="account-row">
+                                                <label class="field">
+                                                    <span>"Show its models"</span>
+                                                    <input
+                                                        type="checkbox"
+                                                        prop:checked=enabled
+                                                        on:change=move |event| {
+                                                            let on = event_target_checked(&event);
+                                                            let id = toggle_id.clone();
+                                                            spawn_local(async move {
+                                                                match ipc::provider_enable(&id, on).await {
+                                                                    Ok(list) => providers.set(list),
+                                                                    Err(error) => provider_error.set(Some(error.message)),
+                                                                }
+                                                            });
+                                                        }
+                                                    />
+                                                </label>
+                                                <span class="account-status">
+                                                    {key_label(key_source, enabled)}
+                                                </span>
+                                                {move || {
+                                                    catalog
+                                                        .state_of(&state_id)
+                                                        .and_then(list_note)
+                                                        .map(|label| {
+                                                            view! { <span class="account-status" role="status">{label}</span> }
+                                                        })
+                                                }}
+                                            </div>
+                                            <div class="account-row">
+                                                <label class="field">
+                                                    <span>{format!("{name} API key")}</span>
+                                                    <input
+                                                        type="password"
+                                                        autocomplete="off"
+                                                        prop:value=move || key_input.get()
+                                                        on:input=move |event| key_input.set(event_target_value(&event))
+                                                    />
+                                                </label>
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| {
+                                                        let id = key_id.clone();
+                                                        let key = key_input.get_untracked();
+                                                        spawn_local(async move {
+                                                            match ipc::credential_set(&id, &key).await {
+                                                                Ok(_) => {
+                                                                    key_input.set(String::new());
+                                                                    message.set(Some("API key saved.".to_owned()));
+                                                                    refresh_providers();
+                                                                }
+                                                                Err(error) => message.set(Some(error.message)),
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    "Save key"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| {
+                                                        let id = remove_id.clone();
+                                                        spawn_local(async move {
+                                                            match ipc::credential_delete(&id).await {
+                                                                Ok(_) => {
+                                                                    message.set(Some("API key removed.".to_owned()));
+                                                                    refresh_providers();
+                                                                }
+                                                                Err(error) => message.set(Some(error.message)),
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    "Remove key"
+                                                </button>
+                                            </div>
+                                            {move || {
+                                                let delete_id = delete_id.clone();
+                                                deletable
+                                                    .then(|| {
+                                                        view! {
+                                                            <div class="account-row">
+                                                                <button
+                                                                    type="button"
+                                                                    class="button"
+                                                                    on:click=move |_| {
+                                                                        let id = delete_id.clone();
+                                                                        spawn_local(async move {
+                                                                            match ipc::custom_provider_delete(&id).await {
+                                                                                Ok(list) => {
+                                                                                    providers.set(list);
+                                                                                    message.set(Some("Provider deleted.".to_owned()));
+                                                                                }
+                                                                                Err(error) => message.set(Some(error.message)),
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    "Delete provider"
+                                                                </button>
+                                                            </div>
+                                                        }
+                                                    })
+                                            }}
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                        {move || provider_error.get().map(|text| view! { <p class="settings-message" role="status">{text}</p> })}
+                        <details>
+                            <summary>"Add a provider"</summary>
+                            <div class="account">
+                                <div class="account-row">
+                                    <label class="field">
+                                        <span>"Service ID"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || new_id.get()
+                                            on:input=move |event| new_id.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                    <label class="field">
+                                        <span>"Name"</span>
+                                        <input
+                                            type="text"
+                                            prop:value=move || new_name.get()
+                                            on:input=move |event| new_name.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                </div>
                                 <label class="field">
-                                    <span>"Service ID"</span>
+                                    <span>"Service address"</span>
                                     <input
                                         type="text"
                                         autocomplete="off"
-                                        prop:value=move || new_id.get()
-                                        on:input=move |event| new_id.set(event_target_value(&event))
+                                        prop:value=move || new_base.get()
+                                        on:input=move |event| new_base.set(event_target_value(&event))
                                     />
                                 </label>
-                                <label class="field">
-                                    <span>"Name"</span>
-                                    <input
-                                        type="text"
-                                        prop:value=move || new_name.get()
-                                        on:input=move |event| new_name.set(event_target_value(&event))
-                                    />
-                                </label>
+                                <div class="account-row">
+                                    <label class="field">
+                                        <span>"Connection format"</span>
+                                        <select
+                                            prop:value=move || new_protocol.get()
+                                            on:change=move |event| new_protocol.set(event_target_value(&event))
+                                        >
+                                            <option value="openai_chat" selected=move || new_protocol.get() == "openai_chat">"OpenAI chat"</option>
+                                            <option value="openai_responses" selected=move || new_protocol.get() == "openai_responses">"OpenAI responses"</option>
+                                            <option value="anthropic_messages" selected=move || new_protocol.get() == "anthropic_messages">"Anthropic messages"</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>"Key type"</span>
+                                        <select
+                                            prop:value=move || new_auth.get()
+                                            on:change=move |event| new_auth.set(event_target_value(&event))
+                                        >
+                                            <option value="bearer" selected=move || new_auth.get() == "bearer">"Bearer"</option>
+                                            <option value="x_api_key" selected=move || new_auth.get() == "x_api_key">"x-api-key"</option>
+                                            <option value="header" selected=move || new_auth.get() == "header">"Own header"</option>
+                                            <option value="none" selected=move || new_auth.get() == "none">"No key"</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <Show when=move || new_auth.get() == "header">
+                                    <label class="field">
+                                        <span>"Header name"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || new_header.get()
+                                            on:input=move |event| new_header.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                </Show>
+                                <div class="account-row">
+                                    <label class="field">
+                                        <span>"Model list address"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || new_models_path.get()
+                                            on:input=move |event| new_models_path.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                    <label class="field">
+                                        <span>"Model IDs (if there's no list address)"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || new_model_ids.get()
+                                            on:input=move |event| new_model_ids.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="button button-primary"
+                                    on:click=move |_| {
+                                        let draft = ipc::CustomProviderDraft {
+                                            id: new_id.get_untracked(),
+                                            name: new_name.get_untracked(),
+                                            base_url: new_base.get_untracked(),
+                                            protocol: new_protocol.get_untracked(),
+                                            auth: new_auth.get_untracked(),
+                                            auth_header: new_header.get_untracked(),
+                                            models_path: new_models_path.get_untracked(),
+                                            model_ids: new_model_ids.get_untracked(),
+                                        };
+                                        spawn_local(async move {
+                                            match ipc::custom_provider_save(&draft).await {
+                                                Ok(list) => {
+                                                    providers.set(list);
+                                                    new_id.set(String::new());
+                                                    new_name.set(String::new());
+                                                    new_base.set(String::new());
+                                                    new_model_ids.set(String::new());
+                                                    message.set(Some("Provider saved.".to_owned()));
+                                                }
+                                                Err(error) => provider_error.set(Some(error.message)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "Save provider"
+                                </button>
                             </div>
+                        </details>
+                    </fieldset>
+                </details>
+                </div>
+
+
+                <div role="tabpanel" id="settings-panel-extensions" aria-labelledby="settings-tab-extensions" hidden=move || tab.get() != Tab::Extensions>
+                    <fieldset class="settings-group">
+                        <legend>"MCP servers"</legend>
+                        <p class="settings-note">
+                            "Connect services that give Barry access to more tools."
+                        </p>
+                        {move || {
+                            let view = extensions.get();
+                            let rows = draft.get().mcp_servers;
+                            if rows.is_empty() {
+                                return view! { <p class="settings-note">"No services added. Plugins may add their own."</p> }.into_any();
+                            }
+                            rows.iter()
+                                .enumerate()
+                                .map(|(index, server)| {
+                                    let id = server
+                                        .get("id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("server")
+                                        .to_owned();
+                                    let enabled = server
+                                        .get("enabled")
+                                        .and_then(serde_json::Value::as_bool)
+                                        .unwrap_or(true);
+                                    let status = view
+                                        .as_ref()
+                                        .and_then(|view| view.servers.iter().find(|status| status.id == id).cloned());
+                                    let state = status
+                                        .as_ref()
+                                        .map_or_else(|| "Not synced yet".to_owned(), ipc::ServerView::state);
+                                    let label = status
+                                        .as_ref()
+                                        .map_or_else(|| id.clone(), ipc::ServerView::label);
+                                    view! {
+                                        <div class="extension-row">
+                                            <div>
+                                                <p class="account-name">{label}</p>
+                                                <p class="account-status" role="status">{state}</p>
+                                            </div>
+                                            <div class="account-row">
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| {
+                                                        draft
+                                                            .update(|current| {
+                                                                if let Some(server) = current.mcp_servers.get_mut(index) {
+                                                                    let enabled = server
+                                                                        .get("enabled")
+                                                                        .and_then(serde_json::Value::as_bool)
+                                                                        .unwrap_or(true);
+                                                                    server["enabled"] = serde_json::Value::Bool(!enabled);
+                                                                }
+                                                            });
+                                                    }
+                                                >
+                                                    {if enabled { "Turn off" } else { "Turn on" }}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="button"
+                                                    on:click=move |_| {
+                                                        draft.update(|current| {
+                                                            current.mcp_servers.remove(index);
+                                                        });
+                                                        message.set(Some("Server removed.".to_owned()));
+                                                    }
+                                                >
+                                                    "Remove"
+                                                </button>
+                                            </div>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                        {move || {
+                            let Some(view) = extensions.get() else {
+                                return ().into_any();
+                            };
+                            let configured: Vec<String> = draft
+                                .get()
+                                .mcp_servers
+                                .iter()
+                                .filter_map(|server| {
+                                    server
+                                        .get("id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .collect();
+                            view.servers
+                                .iter()
+                                .filter(|server| !configured.contains(&server.id))
+                                .map(|server| {
+                                    view! {
+                                        <div class="extension-row">
+                                            <div>
+                                                <p class="account-name">{format!("{} \u{b7} from a plugin", server.label())}</p>
+                                                <p class="account-status" role="status">{server.state()}</p>
+                                            </div>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                        <div class="account-row">
                             <label class="field">
-                                <span>"Service address"</span>
+                                <span>"Service name"</span>
                                 <input
                                     type="text"
                                     autocomplete="off"
-                                    prop:value=move || new_base.get()
-                                    on:input=move |event| new_base.set(event_target_value(&event))
+                                    placeholder="docs"
+                                    prop:value=move || new_server_id.get()
+                                    on:input=move |event| new_server_id.set(event_target_value(&event))
                                 />
+                            </label>                        <label class="field">
+                                <span>"Connection type"</span>
+                                <select on:change=move |event| new_server_http.set(event_target_value(&event) == "http")>
+                                    <option value="stdio" selected=move || !new_server_http.get()>"Run a command"</option>
+                                    <option value="http" selected=move || new_server_http.get()>"Web address"</option>
+                                </select>
                             </label>
-                            <div class="account-row">
-                                <label class="field">
-                                    <span>"Connection format"</span>
-                                    <select
-                                        prop:value=move || new_protocol.get()
-                                        on:change=move |event| new_protocol.set(event_target_value(&event))
-                                    >
-                                        <option value="openai_chat" selected=move || new_protocol.get() == "openai_chat">"OpenAI chat"</option>
-                                        <option value="openai_responses" selected=move || new_protocol.get() == "openai_responses">"OpenAI responses"</option>
-                                        <option value="anthropic_messages" selected=move || new_protocol.get() == "anthropic_messages">"Anthropic messages"</option>
-                                    </select>
-                                </label>
-                                <label class="field">
-                                    <span>"Key type"</span>
-                                    <select
-                                        prop:value=move || new_auth.get()
-                                        on:change=move |event| new_auth.set(event_target_value(&event))
-                                    >
-                                        <option value="bearer" selected=move || new_auth.get() == "bearer">"Bearer"</option>
-                                        <option value="x_api_key" selected=move || new_auth.get() == "x_api_key">"x-api-key"</option>
-                                        <option value="header" selected=move || new_auth.get() == "header">"Own header"</option>
-                                        <option value="none" selected=move || new_auth.get() == "none">"No key"</option>
-                                    </select>
-                                </label>
-                            </div>
-                            <Show when=move || new_auth.get() == "header">
-                                <label class="field">
-                                    <span>"Header name"</span>
-                                    <input
-                                        type="text"
-                                        autocomplete="off"
-                                        prop:value=move || new_header.get()
-                                        on:input=move |event| new_header.set(event_target_value(&event))
-                                    />
-                                </label>
-                            </Show>
-                            <div class="account-row">
-                                <label class="field">
-                                    <span>"Model list address"</span>
-                                    <input
-                                        type="text"
-                                        autocomplete="off"
-                                        prop:value=move || new_models_path.get()
-                                        on:input=move |event| new_models_path.set(event_target_value(&event))
-                                    />
-                                </label>
-                                <label class="field">
-                                    <span>"Model IDs (if there's no list address)"</span>
-                                    <input
-                                        type="text"
-                                        autocomplete="off"
-                                        prop:value=move || new_model_ids.get()
-                                        on:input=move |event| new_model_ids.set(event_target_value(&event))
-                                    />
-                                </label>
-                            </div>
+                        </div>
+                        {move || {
+                            if new_server_http.get() {
+                                view! {
+                                    <label class="field">
+                                        <span>"Server URL"</span>
+                                        <input
+                                            type="text"
+                                            autocomplete="off"
+                                            placeholder="https://example.test/mcp"
+                                            prop:value=move || new_server_url.get()
+                                            on:input=move |event| new_server_url.set(event_target_value(&event))
+                                        />
+                                    </label>
+                                }
+                                    .into_any()
+                            } else {
+                                view! {
+                                    <div class="account-row">
+                                        <label class="field">
+                                            <span>"Command"</span>
+                                            <input
+                                                type="text"
+                                                autocomplete="off"
+                                                placeholder="npx"
+                                                prop:value=move || new_server_command.get()
+                                                on:input=move |event| new_server_command.set(event_target_value(&event))
+                                            />
+                                        </label>
+                                        <label class="field">
+                                            <span>"Arguments"</span>
+                                            <input
+                                                type="text"
+                                                autocomplete="off"
+                                                placeholder="-y @example/server"
+                                                prop:value=move || new_server_args.get()
+                                                on:input=move |event| new_server_args.set(event_target_value(&event))
+                                            />
+                                        </label>
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                        }}
+                        <div class="account-row">
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| {
+                                    let id = new_server_id.get_untracked().trim().to_ascii_lowercase();
+                                    if id.is_empty() {
+                                        extension_error.set(Some("Enter a service name.".to_owned()));
+                                        return;
+                                    }
+                                    if !id
+                                        .chars()
+                                        .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
+                                        || id.len() > 40
+                                        || !id
+                                            .chars()
+                                            .next()
+                                            .is_some_and(|first| {
+                                                first.is_ascii_lowercase() || first.is_ascii_digit()
+                                            })
+                                    {
+                                        extension_error.set(Some(
+                                            "Use 1–40 lowercase letters, numbers or dashes. Start with a letter or number."
+                                                .to_owned(),
+                                        ));
+                                        return;
+                                    }
+                                    let http = new_server_http.get_untracked();
+                                    if http {
+                                        if new_server_url.get_untracked().trim().is_empty() {
+                                            extension_error.set(Some("Give the server a URL first.".to_owned()));
+                                            return;
+                                        }
+                                    } else if new_server_command.get_untracked().trim().is_empty() {
+                                        extension_error.set(Some("Give the server a command first.".to_owned()));
+                                        return;
+                                    }
+                                    let mut server = serde_json::json!({
+                                        "id": id,
+                                        "enabled": true,
+                                        "transport": if http { "http" } else { "stdio" },
+                                        "timeout_ms": 30_000
+                                    });
+                                    if http {
+                                        server["url"] = serde_json::Value::String(
+                                            new_server_url.get_untracked().trim().to_owned(),
+                                        );
+                                    } else {
+                                        server["command"] = serde_json::Value::String(
+                                            new_server_command.get_untracked().trim().to_owned(),
+                                        );
+                                        server["args"] = serde_json::Value::Array(
+                                            new_server_args
+                                                .get_untracked()
+                                                .split_whitespace()
+                                                .map(|part| serde_json::Value::String(part.to_owned()))
+                                                .collect(),
+                                        );
+                                    }
+                                    draft.update(|current| current.mcp_servers.push(server));
+                                    new_server_id.set(String::new());
+                                    new_server_command.set(String::new());
+                                    new_server_args.set(String::new());
+                                    new_server_url.set(String::new());
+                                    extension_error.set(None);
+                                    message.set(Some(
+                                        "Service added. Once your settings are saved, select Sync servers.".to_owned(),
+                                    ));
+                                }
+                            >
+                                "Add server"
+                            </button>
                             <button
                                 type="button"
                                 class="button button-primary"
                                 on:click=move |_| {
-                                    let draft = ipc::CustomProviderDraft {
-                                        id: new_id.get_untracked(),
-                                        name: new_name.get_untracked(),
-                                        base_url: new_base.get_untracked(),
-                                        protocol: new_protocol.get_untracked(),
-                                        auth: new_auth.get_untracked(),
-                                        auth_header: new_header.get_untracked(),
-                                        models_path: new_models_path.get_untracked(),
-                                        model_ids: new_model_ids.get_untracked(),
-                                    };
                                     spawn_local(async move {
-                                        match ipc::custom_provider_save(&draft).await {
-                                            Ok(list) => {
-                                                providers.set(list);
-                                                new_id.set(String::new());
-                                                new_name.set(String::new());
-                                                new_base.set(String::new());
-                                                new_model_ids.set(String::new());
-                                                message.set(Some("Provider saved.".to_owned()));
+                                        match ipc::mcp_sync().await {
+                                            Ok(view) => {
+                                                extensions.set(Some(view));
+                                                extension_error.set(None);
+                                                message.set(Some("Servers synced.".to_owned()));
                                             }
-                                            Err(error) => provider_error.set(Some(error.message)),
+                                            Err(error) => extension_error.set(Some(error.message)),
                                         }
                                     });
                                 }
                             >
-                                "Save provider"
+                                "Sync servers"
+                            </button>
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| refresh_extensions()
+                            >
+                                "Refresh list"
                             </button>
                         </div>
-                    </details>
-                </fieldset>
-            </div>
+                        {move || {
+                            extension_error
+                                .get()
+                                .map(|text| view! { <p class="settings-message" role="status">{text}</p> })
+                        }}
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Instruction files"</legend>
+                        <p class="settings-note">
+                            "Barry follows instructions found in your project and shared settings."
+                        </p>
+                        {move || {
+                            let Some(view) = extensions.get() else {
+                                return view! { <p class="settings-note">"Open this tab again after a project is open."</p> }.into_any();
+                            };
+                            if view.instructions.is_empty() {
+                                return view! { <p class="settings-note">"No instruction files found."</p> }.into_any();
+                            }
+                            view.instructions
+                                .iter()
+                                .map(|file| {
+                                    view! {
+                                        <div class="extension-row">
+                                            <p class="account-name">{file.label.clone()}</p>
+                                            {file.truncated.then(|| view! { <p class="account-status">"Only part of this file could be read."</p> })}
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Skills"</legend>
+                        <p class="settings-note">
+                            "Skills help Barry handle specific kinds of work."
+                        </p>
+                        {move || {
+                            let Some(view) = extensions.get() else {
+                                return view! { <p class="settings-note">"No skill list yet."</p> }.into_any();
+                            };
+                            if view.skills.is_empty() {
+                                return view! { <p class="settings-note">"No skills installed."</p> }.into_any();
+                            }
+                            view.skills
+                                .iter()
+                                .map(|skill| {
+                                    let badge = if skill.official {
+                                        "official"
+                                    } else {
+                                        ""
+                                    };
+                                    let source = skill.source.clone();
+                                    view! {
+                                        <div class="extension-row">
+                                            <p class="account-name">
+                                                {skill.name.clone()}
+                                                {(!badge.is_empty())
+                                                    .then(|| view! { <span class="account-status">{format!(" · {badge}")}</span> })}
+                                            </p>
+                                            <p class="account-status">
+                                                {format!("{} · {}", skill.description, source)}
+                                            </p>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Plugins"</legend>
+                        <p class="settings-note">
+                            "Plugins add features and connections to Barry."
+                        </p>
+                        {move || {
+                            let Some(view) = extensions.get() else {
+                                return view! { <p class="settings-note">"No plugin list yet."</p> }.into_any();
+                            };
+                            if view.plugins.is_empty() {
+                                return view! { <p class="settings-note">"No plugins are installed."</p> }.into_any();
+                            }
+                            view.plugins
+                                .iter()
+                                .map(|plugin| {
+                                    let version = if plugin.version.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" {}", plugin.version)
+                                    };
+                                    view! {
+                                        <div class="extension-row">
+                                            <p class="account-name">{format!("{}{version}", plugin.name)}</p>
+                                            {plugin
+                                                .problem
+                                                .clone()
+                                                .map(|problem| {
+                                                    let _ = problem;
+                                                    view! { <p class="settings-message" role="status">"Couldn't load this plugin."</p> }
+                                                })}
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </fieldset>
+                </div>
 
-            <div role="tabpanel" id="settings-panel-extensions" aria-labelledby="settings-tab-extensions" hidden=move || tab.get() != Tab::Extensions>
-                <fieldset class="settings-group">
-                    <legend>"MCP servers"</legend>
-                    <p class="settings-note">
-                        "Connect services that give Barry access to more tools."
-                    </p>
-                    {move || {
-                        let view = extensions.get();
-                        let rows = draft.get().mcp_servers;
-                        if rows.is_empty() {
-                            return view! { <p class="settings-note">"No services added. Plugins may add their own."</p> }.into_any();
-                        }
-                        rows.iter()
-                            .enumerate()
-                            .map(|(index, server)| {
-                                let id = server
-                                    .get("id")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("server")
-                                    .to_owned();
-                                let enabled = server
-                                    .get("enabled")
-                                    .and_then(serde_json::Value::as_bool)
-                                    .unwrap_or(true);
-                                let status = view
-                                    .as_ref()
-                                    .and_then(|view| view.servers.iter().find(|status| status.id == id).cloned());
-                                let state = status
-                                    .as_ref()
-                                    .map_or_else(|| "Not synced yet".to_owned(), ipc::ServerView::state);
-                                let label = status
-                                    .as_ref()
-                                    .map_or_else(|| id.clone(), ipc::ServerView::label);
-                                view! {
-                                    <div class="extension-row">
-                                        <div>
-                                            <p class="account-name">{label}</p>
-                                            <p class="account-status" role="status">{state}</p>
-                                        </div>
-                                        <div class="account-row">
-                                            <button
-                                                type="button"
-                                                class="button"
-                                                on:click=move |_| {
-                                                    draft
-                                                        .update(|current| {
-                                                            if let Some(server) = current.mcp_servers.get_mut(index) {
-                                                                let enabled = server
-                                                                    .get("enabled")
-                                                                    .and_then(serde_json::Value::as_bool)
-                                                                    .unwrap_or(true);
-                                                                server["enabled"] = serde_json::Value::Bool(!enabled);
-                                                            }
-                                                        });
-                                                }
-                                            >
-                                                {if enabled { "Turn off" } else { "Turn on" }}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="button"
-                                                on:click=move |_| {
-                                                    draft.update(|current| {
-                                                        current.mcp_servers.remove(index);
-                                                    });
-                                                    message.set(Some("Server removed.".to_owned()));
-                                                }
-                                            >
-                                                "Remove"
-                                            </button>
-                                        </div>
-                                    </div>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                    {move || {
-                        let Some(view) = extensions.get() else {
-                            return ().into_any();
-                        };
-                        let configured: Vec<String> = draft
-                            .get()
-                            .mcp_servers
-                            .iter()
-                            .filter_map(|server| {
-                                server
-                                    .get("id")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::to_owned)
-                            })
-                            .collect();
-                        view.servers
-                            .iter()
-                            .filter(|server| !configured.contains(&server.id))
-                            .map(|server| {
-                                view! {
-                                    <div class="extension-row">
-                                        <div>
-                                            <p class="account-name">{format!("{} \u{b7} from a plugin", server.label())}</p>
-                                            <p class="account-status" role="status">{server.state()}</p>
-                                        </div>
-                                    </div>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                    <div class="account-row">
-                        <label class="field">
-                            <span>"Service name"</span>
+                <div role="tabpanel" id="settings-panel-agents" aria-labelledby="settings-tab-agents" hidden=move || tab.get() != Tab::Agents>
+                    <fieldset class="settings-group">
+                        <legend>"Trio"</legend>
+                        <p class="settings-note">
+                            "Trio helps organize complex work into steps."
+                        </p>
+                        <label class="field field-inline">
                             <input
-                                type="text"
-                                autocomplete="off"
-                                placeholder="docs"
-                                prop:value=move || new_server_id.get()
-                                on:input=move |event| new_server_id.set(event_target_value(&event))
+                                type="checkbox"
+                                prop:checked=move || draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.trio.enabled = value);
+                                }
                             />
-                        </label>                        <label class="field">
-                            <span>"Connection type"</span>
-                            <select on:change=move |event| new_server_http.set(event_target_value(&event) == "http")>
-                                <option value="stdio" selected=move || !new_server_http.get()>"Run a command"</option>
-                                <option value="http" selected=move || new_server_http.get()>"Web address"</option>
+                            <span>"Use Trio"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().trio.collections.superpowers
+                                prop:disabled=move || !draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.trio.collections.superpowers = value);
+                                }
+                            />
+                            <span>"superpowers"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().trio.collections.gsd
+                                prop:disabled=move || !draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.trio.collections.gsd = value);
+                                }
+                            />
+                            <span>"GSD"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().trio.collections.ponytail
+                                prop:disabled=move || !draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.trio.collections.ponytail = value);
+                                }
+                            />
+                            <span>"ponytail"</span>
+                        </label>
+                        <label class="field">
+                            <span>"Automation level"</span>
+                            <select
+                                prop:value=move || draft.get().trio.automation_level
+                                prop:disabled=move || !draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.trio.automation_level = value);
+                                }
+                            >
+                                <option value="suggest" selected=move || draft.get().trio.automation_level == "suggest">"Show the selected approach"</option>
+                                <option value="auto" selected=move || draft.get().trio.automation_level == "auto">"Start without showing the approach"</option>
                             </select>
                         </label>
-                    </div>
-                    {move || {
-                        if new_server_http.get() {
-                            view! {
-                                <label class="field">
-                                    <span>"Server URL"</span>
-                                    <input
-                                        type="text"
-                                        autocomplete="off"
-                                        placeholder="https://example.test/mcp"
-                                        prop:value=move || new_server_url.get()
-                                        on:input=move |event| new_server_url.set(event_target_value(&event))
-                                    />
-                                </label>
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                <div class="account-row">
-                                    <label class="field">
-                                        <span>"Command"</span>
-                                        <input
-                                            type="text"
-                                            autocomplete="off"
-                                            placeholder="npx"
-                                            prop:value=move || new_server_command.get()
-                                            on:input=move |event| new_server_command.set(event_target_value(&event))
-                                        />
-                                    </label>
-                                    <label class="field">
-                                        <span>"Arguments"</span>
-                                        <input
-                                            type="text"
-                                            autocomplete="off"
-                                            placeholder="-y @example/server"
-                                            prop:value=move || new_server_args.get()
-                                            on:input=move |event| new_server_args.set(event_target_value(&event))
-                                        />
-                                    </label>
-                                </div>
-                            }
-                                .into_any()
-                        }
-                    }}
-                    <div class="account-row">
-                        <button
-                            type="button"
-                            class="button"
-                            on:click=move |_| {
-                                let id = new_server_id.get_untracked().trim().to_ascii_lowercase();
-                                if id.is_empty() {
-                                    extension_error.set(Some("Enter a service name.".to_owned()));
-                                    return;
-                                }
-                                if !id
-                                    .chars()
-                                    .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
-                                    || id.len() > 40
-                                    || !id
-                                        .chars()
-                                        .next()
-                                        .is_some_and(|first| {
-                                            first.is_ascii_lowercase() || first.is_ascii_digit()
-                                        })
-                                {
-                                    extension_error.set(Some(
-                                        "Use 1–40 lowercase letters, numbers or dashes. Start with a letter or number."
-                                            .to_owned(),
-                                    ));
-                                    return;
-                                }
-                                let http = new_server_http.get_untracked();
-                                if http {
-                                    if new_server_url.get_untracked().trim().is_empty() {
-                                        extension_error.set(Some("Give the server a URL first.".to_owned()));
-                                        return;
-                                    }
-                                } else if new_server_command.get_untracked().trim().is_empty() {
-                                    extension_error.set(Some("Give the server a command first.".to_owned()));
-                                    return;
-                                }
-                                let mut server = serde_json::json!({
-                                    "id": id,
-                                    "enabled": true,
-                                    "transport": if http { "http" } else { "stdio" },
-                                    "timeout_ms": 30_000
-                                });
-                                if http {
-                                    server["url"] = serde_json::Value::String(
-                                        new_server_url.get_untracked().trim().to_owned(),
-                                    );
-                                } else {
-                                    server["command"] = serde_json::Value::String(
-                                        new_server_command.get_untracked().trim().to_owned(),
-                                    );
-                                    server["args"] = serde_json::Value::Array(
-                                        new_server_args
-                                            .get_untracked()
-                                            .split_whitespace()
-                                            .map(|part| serde_json::Value::String(part.to_owned()))
-                                            .collect(),
-                                    );
-                                }
-                                draft.update(|current| current.mcp_servers.push(server));
-                                new_server_id.set(String::new());
-                                new_server_command.set(String::new());
-                                new_server_args.set(String::new());
-                                new_server_url.set(String::new());
-                                extension_error.set(None);
-                                message.set(Some(
-                                    "Service added. Once your settings are saved, select Sync servers.".to_owned(),
-                                ));
-                            }
-                        >
-                            "Add server"
-                        </button>
-                        <button
-                            type="button"
-                            class="button button-primary"
-                            on:click=move |_| {
-                                spawn_local(async move {
-                                    match ipc::mcp_sync().await {
-                                        Ok(view) => {
-                                            extensions.set(Some(view));
-                                            extension_error.set(None);
-                                            message.set(Some("Servers synced.".to_owned()));
-                                        }
-                                        Err(error) => extension_error.set(Some(error.message)),
-                                    }
-                                });
-                            }
-                        >
-                            "Sync servers"
-                        </button>
-                        <button
-                            type="button"
-                            class="button"
-                            on:click=move |_| refresh_extensions()
-                        >
-                            "Refresh list"
-                        </button>
-                    </div>
-                    {move || {
-                        extension_error
-                            .get()
-                            .map(|text| view! { <p class="settings-message" role="status">{text}</p> })
-                    }}
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Instruction files"</legend>
-                    <p class="settings-note">
-                        "Barry follows instructions found in your project and shared settings."
-                    </p>
-                    {move || {
-                        let Some(view) = extensions.get() else {
-                            return view! { <p class="settings-note">"Open this tab again after a project is open."</p> }.into_any();
-                        };
-                        if view.instructions.is_empty() {
-                            return view! { <p class="settings-note">"No instruction files found."</p> }.into_any();
-                        }
-                        view.instructions
-                            .iter()
-                            .map(|file| {
-                                view! {
-                                    <div class="extension-row">
-                                        <p class="account-name">{file.label.clone()}</p>
-                                        {file.truncated.then(|| view! { <p class="account-status">"Only part of this file could be read."</p> })}
-                                    </div>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Skills"</legend>
-                    <p class="settings-note">
-                        "Skills help Barry handle specific kinds of work."
-                    </p>
-                    {move || {
-                        let Some(view) = extensions.get() else {
-                            return view! { <p class="settings-note">"No skill list yet."</p> }.into_any();
-                        };
-                        if view.skills.is_empty() {
-                            return view! { <p class="settings-note">"No skills installed."</p> }.into_any();
-                        }
-                        view.skills
-                            .iter()
-                            .map(|skill| {
-                                let badge = if skill.official {
-                                    "official"
-                                } else {
-                                    ""
-                                };
-                                let source = skill.source.clone();
-                                view! {
-                                    <div class="extension-row">
-                                        <p class="account-name">
-                                            {skill.name.clone()}
-                                            {(!badge.is_empty())
-                                                .then(|| view! { <span class="account-status">{format!(" · {badge}")}</span> })}
-                                        </p>
-                                        <p class="account-status">
-                                            {format!("{} · {}", skill.description, source)}
-                                        </p>
-                                    </div>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Plugins"</legend>
-                    <p class="settings-note">
-                        "Plugins add features and connections to Barry."
-                    </p>
-                    {move || {
-                        let Some(view) = extensions.get() else {
-                            return view! { <p class="settings-note">"No plugin list yet."</p> }.into_any();
-                        };
-                        if view.plugins.is_empty() {
-                            return view! { <p class="settings-note">"No plugins are installed."</p> }.into_any();
-                        }
-                        view.plugins
-                            .iter()
-                            .map(|plugin| {
-                                let version = if plugin.version.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" {}", plugin.version)
-                                };
-                                view! {
-                                    <div class="extension-row">
-                                        <p class="account-name">{format!("{}{version}", plugin.name)}</p>
-                                        {plugin
-                                            .problem
-                                            .clone()
-                                            .map(|problem| {
-                                                let _ = problem;
-                                                view! { <p class="settings-message" role="status">"Couldn't load this plugin."</p> }
-                                            })}
-                                    </div>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-agents" aria-labelledby="settings-tab-agents" hidden=move || tab.get() != Tab::Agents>
-                <fieldset class="settings-group">
-                    <legend>"Trio"</legend>
-                    <p class="settings-note">
-                        "Trio helps organize complex work into steps."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.enabled = value);
-                            }
-                        />
-                        <span>"Use Trio"</span>
-                    </label>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.collections.superpowers
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.collections.superpowers = value);
-                            }
-                        />
-                        <span>"superpowers"</span>
-                    </label>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.collections.gsd
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.collections.gsd = value);
-                            }
-                        />
-                        <span>"GSD"</span>
-                    </label>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.collections.ponytail
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.collections.ponytail = value);
-                            }
-                        />
-                        <span>"ponytail"</span>
-                    </label>
-                    <label class="field">
-                        <span>"Automation level"</span>
-                        <select
-                            prop:value=move || draft.get().trio.automation_level
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.trio.automation_level = value);
-                            }
-                        >
-                            <option value="suggest" selected=move || draft.get().trio.automation_level == "suggest">"Show the selected approach"</option>
-                            <option value="auto" selected=move || draft.get().trio.automation_level == "auto">"Start without showing the approach"</option>
-                        </select>
-                    </label>
-                    <p class="settings-note">
-                        "To approve a completed phase, send ‘approve phase’. These settings don't change your permission choices."
-                    </p>
-                    <p class="settings-note" role="status">
-                        {move || {
-                            if !draft.get().trio.enabled {
-                                return "Trio is off.".to_owned();
-                            }
-                            if project_path().is_none() {
-                                return "Open a project to track its phase.".to_owned();
-                            }
-                            extensions.get().and_then(|view| view.trio_phase).map_or_else(
-                                || "No saved phase for this project.".to_owned(),
-                                |phase| format!("Current phase: {phase}"),
-                            )
-                        }}
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.agents.enabled
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.agents.enabled = value);
-                            }
-                        />
-                        <span>"Use assistants for different roles"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Assistants use the chat model unless you choose another one."
-                    </p>
-                    <label class="field">
-                        <span>"Assistant tools"</span>
-                        <select
-                            prop:value=move || draft.get().trio.agents.tool_access
-                            prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.trio.agents.tool_access = value);
-                            }
-                        >
-                            <option value="role" selected=move || draft.get().trio.agents.tool_access == "role">"Follow each role"</option>
-                            <option value="write" selected=move || draft.get().trio.agents.tool_access == "write">"Allow file changes and commands"</option>
-                            <option value="read_only" selected=move || draft.get().trio.agents.tool_access == "read_only">"Read only"</option>
-                        </select>
-                    </label>
-                    <p class="settings-note">
-                        "Follow each role keeps researchers and reviewers read-only. Allow file changes lets every assistant edit files and run commands. Read only blocks edits for every assistant."
-                    </p>
-                    <div class="role-models">
-                        <For each=move || ROLES key=|role| *role let:role>
-                            <div class="field role-model">
-                                <span>{role_name(role)}</span>
-                                <select
-                                    aria-label=format!("{} provider", role_name(role))
-                                    prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
-                                    prop:value=move || role_provider(&draft.get(), role)
-                                    on:change=move |event| {
-                                        let value = event_target_value(&event);
-                                        draft.update(|current| set_role_provider(current, role, value));
-                                    }
-                                >
-                                    <option value="" selected=move || role_provider(&draft.get(), role).is_empty()>
-                                        "Inherit the chat model"
-                                    </option>
-                                    <For each=move || providers.get() key=|provider| provider.id.clone() let:provider>
-                                        <option
-                                            value=provider.id.clone()
-                                            selected=move || role_provider(&draft.get(), role) == provider.id
-                                        >
-                                            {provider.name.clone()}
-                                        </option>
-                                    </For>
-                                </select>
-                                <select
-                                    aria-label=format!("{} model", role_name(role))
-                                    prop:disabled=move || {
-                                        !draft.get().trio.enabled
-                                            || !draft.get().trio.agents.enabled
-                                            || role_provider(&draft.get(), role).is_empty()
-                                    }
-                                    prop:value=move || role_model(&draft.get(), role)
-                                    on:change=move |event| {
-                                        let value = event_target_value(&event);
-                                        draft.update(|current| set_role_model(current, role, value));
-                                    }
-                                >
-                                    <option value="" selected=move || role_model(&draft.get(), role).is_empty()>
-                                        "Choose a model"
-                                    </option>
-                                    <For
-                                        each=move || {
-                                            let provider = role_provider(&draft.get(), role);
-                                            catalog
-                                                .models
-                                                .get()
-                                                .into_iter()
-                                                .filter(|model| model.provider == provider)
-                                                .collect::<Vec<_>>()
-                                        }
-                                        key=|model| model.id.clone()
-                                        let:model
-                                    >
-                                        <option
-                                            value=model.id.clone()
-                                            selected=move || role_model(&draft.get(), role) == model.id
-                                        >
-                                            {model.label.clone()}
-                                        </option>
-                                    </For>
-                                </select>
-                            </div>
-                        </For>
-                    </div>
-                    <p class="settings-note" role="status">
-                        {move || incomplete_roles(&draft.get())}
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().trio.learning_enabled
-                            prop:disabled=move || !draft.get().trio.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.trio.learning_enabled = value);
-                            }
-                        />
-                        <span>"Suggest notes for this project"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Review suggestions before Barry uses them in future conversations. Turning this off keeps your saved notes."
-                    </p>
-                    <div class="learnings">
+                        <p class="settings-note">
+                            "To approve a completed phase, send ‘approve phase’. These settings don't change your permission choices."
+                        </p>
                         <p class="settings-note" role="status">
                             {move || {
-                                if !draft.get().trio.enabled || !draft.get().trio.learning_enabled {
-                                    return "Learning is off.".to_owned();
+                                if !draft.get().trio.enabled {
+                                    return "Trio is off.".to_owned();
                                 }
                                 if project_path().is_none() {
-                                    return "Open a project to review its learnings.".to_owned();
+                                    return "Open a project to track its phase.".to_owned();
                                 }
-                                if let Some(error) = learning_error.get() {
-                                    return error;
-                                }
-                                let pending = learnings.get().iter().filter(|record| record.status == "pending").count();
-                                format!("{pending} pending")
+                                extensions.get().and_then(|view| view.trio_phase).map_or_else(
+                                    || "No saved phase for this project.".to_owned(),
+                                    |phase| format!("Current phase: {phase}"),
+                                )
                             }}
                         </p>
-                        <For
-                            each=move || learnings.get()
-                            key=|record| format!("{}-{}", record.id, record.status)
-                            let:record
-                        >
-                            {
-                                let actions = (record.status == "pending")
-                                    .then(|| {
-                                        let accept = record.id.clone();
-                                        let reject = record.id.clone();
-                                        view! {
-                                            <div class="learning-actions">
-                                                <button
-                                                    type="button"
-                                                    class="button"
-                                                    on:click=move |_| decide_learning(&accept, "accepted")
-                                                >
-                                                    "Accept"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="button button-quiet"
-                                                    on:click=move |_| decide_learning(&reject, "rejected")
-                                                >
-                                                    "Reject"
-                                                </button>
-                                            </div>
-                                        }
-                                    });
-                                view! {
-                                    <div class="learning">
-                                        <p class="learning-text">{record.text.clone()}</p>
-                                        {(!record.steps.is_empty())
-                                            .then(|| {
-                                                view! {
-                                                    <ol class="learning-steps">
-                                                        {record
-                                                            .steps
-                                                            .iter()
-                                                            .map(|step| view! { <li>{step.clone()}</li> })
-                                                            .collect_view()}
-                                                    </ol>
-                                                }
-                                            })}
-                                        <p class="learning-meta">{match record.status.as_str() {
-                                            "accepted" => "Accepted",
-                                            "rejected" => "Rejected",
-                                            _ => "Waiting for review",
-                                        }}</p>
-                                        <p class="learning-note">{record.evidence.clone()}</p>
-                                        {actions}
-                                    </div>
-                                }
-                            }
-                        </For>
-                    </div>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden=move || tab.get() != Tab::Appearance>
-                <fieldset class="settings-group">
-                    <legend>"Appearance"</legend>
-                    <label class="field">
-                        <span>{move || format!("Text size: {:.0} percent", draft.get().font_scale * 100.0)}</span>
-                        <input
-                            type="range"
-                            min="0.8"
-                            max="1.6"
-                            step="0.05"
-                            prop:value=move || draft.get().font_scale.to_string()
-                            on:input=move |event| {
-                                if let Ok(value) = event_target_value(&event).parse::<f32>() {
-                                    draft.update(|current| current.font_scale = value);
-                                    apply_font_scale(value);
-                                }
-                            }
-                        />
-                    </label>
-                    <label class="field">
-                        <span>"Theme"</span>
-                        <select
-                            prop:value=move || draft.get().theme
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.theme = value);
-                            }
-                        >
-                            {THEMES
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    view! { <option value=value selected=move || draft.get().theme == value>{label}</option> }
-                                })
-                                .collect_view()}
-                        </select>
-                    </label>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" hidden=move || tab.get() != Tab::Notifications>
-                <fieldset class="settings-group">
-                    <legend>"Windows notifications"</legend>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().notifications.enabled
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.notifications.enabled = value);
-                            }
-                        />
-                        <span>"Show a Windows notification"</span>
-                    </label>
-                    <p class="settings-note">
-                        "They appear in the corner of the screen and in the Windows action centre."
-                    </p>
-                    <div hidden=move || !draft.get().notifications.enabled>
                         <label class="field field-inline">
                             <input
                                 type="checkbox"
-                                prop:checked=move || draft.get().notifications.on_reply
+                                prop:checked=move || draft.get().trio.agents.enabled
+                                prop:disabled=move || !draft.get().trio.enabled
                                 on:change=move |event| {
                                     let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.on_reply = value);
+                                    draft.update(|current| current.trio.agents.enabled = value);
                                 }
                             />
-                            <span>"When a reply is ready"</span>
+                            <span>"Use assistants for different roles"</span>
                         </label>
-                        <label class="field field-inline">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || draft.get().notifications.on_question
-                                on:change=move |event| {
-                                    let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.on_question = value);
-                                }
-                            />
-                            <span>"When a question waits for an answer"</span>
-                        </label>
-                        <label class="field field-inline">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || draft.get().notifications.on_error
-                                on:change=move |event| {
-                                    let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.on_error = value);
-                                }
-                            />
-                            <span>"When something fails"</span>
-                        </label>
-                        <label class="field field-inline">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || draft.get().notifications.only_when_unfocused
-                                on:change=move |event| {
-                                    let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.only_when_unfocused = value);
-                                }
-                            />
-                            <span>"Only while another window is in front"</span>
-                        </label>
-                        <label class="field field-inline">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || draft.get().notifications.sound
-                                on:change=move |event| {
-                                    let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.sound = value);
-                                }
-                            />
-                            <span>"Play the Windows sound"</span>
-                        </label>
-                        <label class="field field-inline">
-                            <input
-                                type="checkbox"
-                                prop:checked=move || draft.get().notifications.preview
-                                on:change=move |event| {
-                                    let value = event_target_checked(&event);
-                                    draft.update(|current| current.notifications.preview = value);
-                                }
-                            />
-                            <span>"Show the start of the reply"</span>
-                        </label>
+                        <p class="settings-note">
+                            "Assistants use the chat model unless you choose another one."
+                        </p>
                         <label class="field">
-                            <span>
+                            <span>"Assistant tools"</span>
+                            <select
+                                prop:value=move || draft.get().trio.agents.tool_access
+                                prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.trio.agents.tool_access = value);
+                                }
+                            >
+                                <option value="role" selected=move || draft.get().trio.agents.tool_access == "role">"Follow each role"</option>
+                                <option value="write" selected=move || draft.get().trio.agents.tool_access == "write">"Allow file changes and commands"</option>
+                                <option value="read_only" selected=move || draft.get().trio.agents.tool_access == "read_only">"Read only"</option>
+                            </select>
+                        </label>
+                        <p class="settings-note">
+                            "Follow each role keeps researchers and reviewers read-only. Allow file changes lets every assistant edit files and run commands. Read only blocks edits for every assistant."
+                        </p>
+                        <div class="role-models">
+                            <For each=move || ROLES key=|role| *role let:role>
+                                <div class="field role-model">
+                                    <span>{role_name(role)}</span>
+                                    <select
+                                        aria-label=format!("{} provider", role_name(role))
+                                        prop:disabled=move || !draft.get().trio.enabled || !draft.get().trio.agents.enabled
+                                        prop:value=move || role_provider(&draft.get(), role)
+                                        on:change=move |event| {
+                                            let value = event_target_value(&event);
+                                            draft.update(|current| set_role_provider(current, role, value));
+                                        }
+                                    >
+                                        <option value="" selected=move || role_provider(&draft.get(), role).is_empty()>
+                                            "Inherit the chat model"
+                                        </option>
+                                        <For each=move || providers.get() key=|provider| provider.id.clone() let:provider>
+                                            <option
+                                                value=provider.id.clone()
+                                                selected=move || role_provider(&draft.get(), role) == provider.id
+                                            >
+                                                {provider.name.clone()}
+                                            </option>
+                                        </For>
+                                    </select>
+                                    <select
+                                        aria-label=format!("{} model", role_name(role))
+                                        prop:disabled=move || {
+                                            !draft.get().trio.enabled
+                                                || !draft.get().trio.agents.enabled
+                                                || role_provider(&draft.get(), role).is_empty()
+                                        }
+                                        prop:value=move || role_model(&draft.get(), role)
+                                        on:change=move |event| {
+                                            let value = event_target_value(&event);
+                                            draft.update(|current| set_role_model(current, role, value));
+                                        }
+                                    >
+                                        <option value="" selected=move || role_model(&draft.get(), role).is_empty()>
+                                            "Choose a model"
+                                        </option>
+                                        <For
+                                            each=move || {
+                                                let provider = role_provider(&draft.get(), role);
+                                                catalog
+                                                    .models
+                                                    .get()
+                                                    .into_iter()
+                                                    .filter(|model| model.provider == provider)
+                                                    .collect::<Vec<_>>()
+                                            }
+                                            key=|model| model.id.clone()
+                                            let:model
+                                        >
+                                            <option
+                                                value=model.id.clone()
+                                                selected=move || role_model(&draft.get(), role) == model.id
+                                            >
+                                                {model.label.clone()}
+                                            </option>
+                                        </For>
+                                    </select>
+                                </div>
+                            </For>
+                        </div>
+                        <p class="settings-note" role="status">
+                            {move || incomplete_roles(&draft.get())}
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().trio.learning_enabled
+                                prop:disabled=move || !draft.get().trio.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.trio.learning_enabled = value);
+                                }
+                            />
+                            <span>"Suggest notes for this project"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Review suggestions before Barry uses them in future conversations. Turning this off keeps your saved notes."
+                        </p>
+                        <div class="learnings">
+                            <p class="settings-note" role="status">
                                 {move || {
-                                    let current = draft.get().notifications;
-                                    if current.preview {
-                                        format!("Text shown: {} characters", current.preview_chars)
-                                    } else {
-                                        "Text shown: only the title".to_owned()
+                                    if !draft.get().trio.enabled || !draft.get().trio.learning_enabled {
+                                        return "Learning is off.".to_owned();
                                     }
+                                    if project_path().is_none() {
+                                        return "Open a project to review its learnings.".to_owned();
+                                    }
+                                    if let Some(error) = learning_error.get() {
+                                        return error;
+                                    }
+                                    let pending = learnings.get().iter().filter(|record| record.status == "pending").count();
+                                    format!("{pending} pending")
                                 }}
-                            </span>
+                            </p>
+                            <For
+                                each=move || learnings.get()
+                                key=|record| format!("{}-{}", record.id, record.status)
+                                let:record
+                            >
+                                {
+                                    let actions = (record.status == "pending")
+                                        .then(|| {
+                                            let accept = record.id.clone();
+                                            let reject = record.id.clone();
+                                            view! {
+                                                <div class="learning-actions">
+                                                    <button
+                                                        type="button"
+                                                        class="button"
+                                                        on:click=move |_| decide_learning(&accept, "accepted")
+                                                    >
+                                                        "Accept"
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        class="button button-quiet"
+                                                        on:click=move |_| decide_learning(&reject, "rejected")
+                                                    >
+                                                        "Reject"
+                                                    </button>
+                                                </div>
+                                            }
+                                        });
+                                    view! {
+                                        <div class="learning">
+                                            <p class="learning-text">{record.text.clone()}</p>
+                                            {(!record.steps.is_empty())
+                                                .then(|| {
+                                                    view! {
+                                                        <ol class="learning-steps">
+                                                            {record
+                                                                .steps
+                                                                .iter()
+                                                                .map(|step| view! { <li>{step.clone()}</li> })
+                                                                .collect_view()}
+                                                        </ol>
+                                                    }
+                                                })}
+                                            <p class="learning-meta">{match record.status.as_str() {
+                                                "accepted" => "Accepted",
+                                                "rejected" => "Rejected",
+                                                _ => "Waiting for review",
+                                            }}</p>
+                                            <p class="learning-note">{record.evidence.clone()}</p>
+                                            {actions}
+                                        </div>
+                                    }
+                                }
+                            </For>
+                        </div>
+                    </fieldset>
+                </div>
+
+                <div role="tabpanel" id="settings-panel-appearance" aria-labelledby="settings-tab-appearance" hidden=move || tab.get() != Tab::Appearance>
+                    <fieldset class="settings-group">
+                        <legend>"Appearance"</legend>
+                        <label class="field">
+                            <span>{move || format!("Text size: {:.0} percent", draft.get().font_scale * 100.0)}</span>
                             <input
                                 type="range"
-                                min="40"
-                                max="400"
-                                step="20"
-                                prop:value=move || draft.get().notifications.preview_chars.to_string()
-                                disabled=move || !draft.get().notifications.preview
+                                min="0.8"
+                                max="1.6"
+                                step="0.05"
+                                prop:value=move || draft.get().font_scale.to_string()
                                 on:input=move |event| {
-                                    if let Ok(value) = event_target_value(&event).parse::<u16>() {
-                                        draft.update(|current| current.notifications.preview_chars = value);
+                                    if let Ok(value) = event_target_value(&event).parse::<f32>() {
+                                        draft.update(|current| current.font_scale = value);
+                                        apply_font_scale(value);
                                     }
                                 }
                             />
                         </label>
-                        <button
-                            type="button"
-                            class="button button-quiet"
-                            on:click=move |_| {
-                                let current = draft.get_untracked().notifications;
-                                spawn_local(async move {
-                                    let body = if current.preview {
-                                        "This is how a reply looks in a notification.".to_owned()
-                                    } else {
-                                        String::new()
-                                    };
-                                    if let Err(error) = ipc::notify("Barry", &body, current.sound).await {
-                                        message.set(Some(error.message));
-                                    }
-                                });
-                            }
-                        >
-                            "Send a test notification"
-                        </button>
-                        <p class="settings-note">
-                            "If nothing appears, check the Windows notification settings for Barry."
-                        </p>
-                    </div>
-                </fieldset>
-            </div>
-
-            <div role="tabpanel" id="settings-panel-logs" aria-labelledby="settings-tab-logs" hidden=move || tab.get() != Tab::Logs>
-                <fieldset class="settings-group">
-                    <legend>"What Barry writes to the log"</legend>
-                    <label class="field">
-                        <span>"Detail level"</span>
-                        <select
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|current| current.logs.level = value);
-                            }
-                        >
-                            {LOG_LEVELS
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    view! { <option value=value selected=move || draft.get().logs.level == value>{label}</option> }
-                                })
-                                .collect_view()}
-                        </select>
-                    </label>
-                    <p class="settings-note">
-                        {move || match draft.get().logs.level.as_str() {
-                            "errors" => "Only things that went wrong badly enough to stop work.",
-                            "warnings" => "Problems Barry worked around, plus errors.",
-                            "normal" => "Start-up, every message turn and how it ended, plus problems.",
-                            "everything" => "Adds very fine-grained traces from Barry and the libraries it uses. Files grow fast; use it only while reproducing a problem.",
-                            _ => "Everything in Normal, plus every tool call, what it touched and how long it took, and the decisions Barry makes inside a turn. Best for finding out why something failed.",
-                        }}
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().logs.tool_details
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.logs.tool_details = value);
-                            }
-                        />
-                        <span>"Record tool calls and what they touched"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Shows the command, file or address a tool worked on. File contents are never written, and keys, tokens and passwords are hidden. When this is off, only failed tool calls are logged, without their details."
-                    </p>
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().logs.frontend
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.logs.frontend = value);
-                            }
-                        />
-                        <span>"Record errors from the window itself"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Failed actions, crashes of the interface and script errors are sent to the log, so one file holds the whole story."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Size and number of files"</legend>
-                    <label class="field">
-                        <span>"Largest size of one log file (MB)"</span>
-                        <input
-                            type="number"
-                            min="1"
-                            max="100"
-                            prop:value=move || draft.get().logs.max_file_mb.to_string()
-                            on:input=move |event| {
-                                if let Ok(value) = event_target_value(&event).parse::<u32>() {
-                                    draft.update(|current| current.logs.max_file_mb = value.clamp(1, 100));
+                        <label class="field">
+                            <span>"Theme"</span>
+                            <select
+                                prop:value=move || draft.get().theme
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.theme = value);
                                 }
-                            }
-                        />
-                    </label>
-                    <label class="field">
-                        <span>"Older log files to keep"</span>
-                        <input
-                            type="number"
-                            min="1"
-                            max="20"
-                            prop:value=move || draft.get().logs.files_kept.to_string()
-                            on:input=move |event| {
-                                if let Ok(value) = event_target_value(&event).parse::<u32>() {
-                                    draft.update(|current| current.logs.files_kept = value.clamp(1, 20));
-                                }
-                            }
-                        />
-                    </label>
-                    <p class="settings-note">
-                        {move || {
-                            let logs = draft.get().logs;
-                            format!(
-                                "When the current file reaches {} MB it becomes the newest older file, and the oldest one is deleted. The logs use at most about {} MB.",
-                                logs.max_file_mb,
-                                logs.max_file_mb * (logs.files_kept + 1)
-                            )
-                        }}
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Log files"</legend>
-                    <p class="settings-note">
-                        {move || match log_info.get() {
-                            Some(info) if info.files > 0 => format!(
-                                "{} file(s), {} in {}",
-                                info.files,
-                                log_size(info.bytes),
-                                info.directory
-                            ),
-                            Some(info) => format!("No log files yet in {}", info.directory),
-                            None => "Looking for the log files".to_owned(),
-                        }}
-                    </p>
-                    <div class="rewind-actions">
-                        <button
-                            type="button"
-                            class="button"
-                            on:click=move |_| {
-                                spawn_local(async move {
-                                    if let Err(error) = ipc::log_open_folder().await {
-                                        log_note.set(Some(error.message));
-                                    }
-                                });
-                            }
-                        >
-                            "Open the log folder"
-                        </button>
-                        <button
-                            type="button"
-                            class="button"
-                            on:click=move |_| {
-                                spawn_local(async move {
-                                    match ipc::logs_clear().await {
-                                        Ok(count) => {
-                                            log_note.set(Some(format!("Deleted {count} older log file(s). The current log is kept.")));
-                                            refresh_logs();
-                                        }
-                                        Err(error) => log_note.set(Some(error.message)),
-                                    }
-                                });
-                            }
-                        >
-                            "Delete older log files"
-                        </button>
-                        <button type="button" class="button button-quiet" on:click=move |_| refresh_logs()>
-                            "Refresh"
-                        </button>
-                    </div>
-                    <Show when=move || log_note.get().is_some()>
-                        <p class="settings-note" role="status">{move || log_note.get().unwrap_or_default()}</p>
-                    </Show>
-                    <p class="settings-note">
-                        "Set the BARRY_LOG environment variable to errors, warn, info, debug or trace to override the detail level without opening Settings."
-                    </p>
-                </fieldset>
-                <fieldset class="settings-group">
-                    <legend>"Recent problems"</legend>
-                    <Show
-                        when=move || !log_entries.with(Vec::is_empty)
-                        fallback=|| view! { <p class="settings-note">"No problems recorded recently."</p> }
-                    >
-                        <ul class="log-list">
-                            <For each=move || log_entries.get() key=|entry| format!("{}{}", entry.time, entry.text) let:entry>
-                                <li class="log-entry">
-                                    <span class="log-level" data-level=entry.level.clone()>{entry.level.clone()}</span>
-                                    <time class="log-time">{entry.time.clone()}</time>
-                                    <span class="log-text">{entry.text.clone()}</span>
-                                </li>
-                            </For>
-                        </ul>
-                    </Show>
-                </fieldset>
-            </div>
-            <div role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden=move || tab.get() != Tab::About>
-                <section class="settings-group" aria-label="Data and about">
-                    <h2 class="screen-title">"About Barry"</h2>
-                    <p class="settings-note">"Your settings and conversations are saved on this computer."</p>
-                </section>
-                <section class="settings-group" aria-label="Updates">
-                    <h2 class="screen-title">"Updates"</h2>
-                    <UpdatePanel updates=updates />
-                    <label class="field field-inline">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || draft.get().auto_check_updates
-                            on:change=move |event| {
-                                let value = event_target_checked(&event);
-                                draft.update(|current| current.auto_check_updates = value);
-                            }
-                        />
-                        <span>"Check for updates automatically"</span>
-                    </label>
-                    <p class="settings-note">
-                        "Barry looks for a new version a few seconds after it starts. Nothing is installed until you say so."
-                    </p>
-                </section>
-            </div>
-
-                <div class="settings-actions">
-                    {move || {
-                        message
-                            .get()
-                            .map(|text| {
-                                view! { <p class="settings-message" role="status">{text}</p> }
-                            })
-                    }}
-                    <p class="settings-note">
-                        "Changes are saved automatically."
-                    </p>
-                    <button type="button" class="button" on:click=move |_| on_close.run(())>
-                        <Icon name=IconName::ChevronLeft />
-                        <span>"Back to chat"</span>
-                    </button>
+                            >
+                                {THEMES
+                                    .into_iter()
+                                    .map(|(value, label)| {
+                                        view! { <option value=value selected=move || draft.get().theme == value>{label}</option> }
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </label>
+                    </fieldset>
                 </div>
-            </div>
-        </section>
-    }
+
+                <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" hidden=move || tab.get() != Tab::Notifications>
+                    <fieldset class="settings-group">
+                        <legend>"Windows notifications"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().notifications.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.notifications.enabled = value);
+                                }
+                            />
+                            <span>"Show a Windows notification"</span>
+                        </label>
+                        <p class="settings-note">
+                            "They appear in the corner of the screen and in the Windows action centre."
+                        </p>
+                        <div hidden=move || !draft.get().notifications.enabled>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.on_reply
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.on_reply = value);
+                                    }
+                                />
+                                <span>"When a reply is ready"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.on_question
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.on_question = value);
+                                    }
+                                />
+                                <span>"When a question waits for an answer"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.on_error
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.on_error = value);
+                                    }
+                                />
+                                <span>"When something fails"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.only_when_unfocused
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.only_when_unfocused = value);
+                                    }
+                                />
+                                <span>"Only while another window is in front"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.sound
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.sound = value);
+                                    }
+                                />
+                                <span>"Play the Windows sound"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || draft.get().notifications.preview
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.preview = value);
+                                    }
+                                />
+                                <span>"Show the start of the reply"</span>
+                            </label>
+                            <label class="field">
+                                <span>
+                                    {move || {
+                                        let current = draft.get().notifications;
+                                        if current.preview {
+                                            format!("Text shown: {} characters", current.preview_chars)
+                                        } else {
+                                            "Text shown: only the title".to_owned()
+                                        }
+                                    }}
+                                </span>
+                                <input
+                                    type="range"
+                                    min="40"
+                                    max="400"
+                                    step="20"
+                                    prop:value=move || draft.get().notifications.preview_chars.to_string()
+                                    disabled=move || !draft.get().notifications.preview
+                                    on:input=move |event| {
+                                        if let Ok(value) = event_target_value(&event).parse::<u16>() {
+                                            draft.update(|current| current.notifications.preview_chars = value);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <button
+                                type="button"
+                                class="button button-quiet"
+                                on:click=move |_| {
+                                    let current = draft.get_untracked().notifications;
+                                    spawn_local(async move {
+                                        let body = if current.preview {
+                                            "This is how a reply looks in a notification.".to_owned()
+                                        } else {
+                                            String::new()
+                                        };
+                                        if let Err(error) = ipc::notify("Barry", &body, current.sound).await {
+                                            message.set(Some(error.message));
+                                        }
+                                    });
+                                }
+                            >
+                                "Send a test notification"
+                            </button>
+                            <p class="settings-note">
+                                "If nothing appears, check the Windows notification settings for Barry."
+                            </p>
+                        </div>
+                    </fieldset>
+                </div>
+
+                <div role="tabpanel" id="settings-panel-logs" aria-labelledby="settings-tab-logs" hidden=move || tab.get() != Tab::Logs>
+                    <fieldset class="settings-group">
+                        <legend>"What Barry writes to the log"</legend>
+                        <label class="field">
+                            <span>"Detail level"</span>
+                            <select
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.logs.level = value);
+                                }
+                            >
+                                {LOG_LEVELS
+                                    .into_iter()
+                                    .map(|(value, label)| {
+                                        view! { <option value=value selected=move || draft.get().logs.level == value>{label}</option> }
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </label>
+                        <p class="settings-note">
+                            {move || match draft.get().logs.level.as_str() {
+                                "errors" => "Only things that went wrong badly enough to stop work.",
+                                "warnings" => "Problems Barry worked around, plus errors.",
+                                "normal" => "Start-up, every message turn and how it ended, plus problems.",
+                                "everything" => "Adds very fine-grained traces from Barry and the libraries it uses. Files grow fast; use it only while reproducing a problem.",
+                                _ => "Everything in Normal, plus every tool call, what it touched and how long it took, and the decisions Barry makes inside a turn. Best for finding out why something failed.",
+                            }}
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().logs.tool_details
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.logs.tool_details = value);
+                                }
+                            />
+                            <span>"Record tool calls and what they touched"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Shows the command, file or address a tool worked on. File contents are never written, and keys, tokens and passwords are hidden. When this is off, only failed tool calls are logged, without their details."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().logs.frontend
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.logs.frontend = value);
+                                }
+                            />
+                            <span>"Record errors from the window itself"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Failed actions, crashes of the interface and script errors are sent to the log, so one file holds the whole story."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Size and number of files"</legend>
+                        <label class="field">
+                            <span>"Largest size of one log file (MB)"</span>
+                            <input
+                                type="number"
+                                min="1"
+                                max="100"
+                                prop:value=move || draft.get().logs.max_file_mb.to_string()
+                                on:input=move |event| {
+                                    if let Ok(value) = event_target_value(&event).parse::<u32>() {
+                                        draft.update(|current| current.logs.max_file_mb = value.clamp(1, 100));
+                                    }
+                                }
+                            />
+                        </label>
+                        <label class="field">
+                            <span>"Older log files to keep"</span>
+                            <input
+                                type="number"
+                                min="1"
+                                max="20"
+                                prop:value=move || draft.get().logs.files_kept.to_string()
+                                on:input=move |event| {
+                                    if let Ok(value) = event_target_value(&event).parse::<u32>() {
+                                        draft.update(|current| current.logs.files_kept = value.clamp(1, 20));
+                                    }
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            {move || {
+                                let logs = draft.get().logs;
+                                format!(
+                                    "When the current file reaches {} MB it becomes the newest older file, and the oldest one is deleted. The logs use at most about {} MB.",
+                                    logs.max_file_mb,
+                                    logs.max_file_mb * (logs.files_kept + 1)
+                                )
+                            }}
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Log files"</legend>
+                        <p class="settings-note">
+                            {move || match log_info.get() {
+                                Some(info) if info.files > 0 => format!(
+                                    "{} file(s), {} in {}",
+                                    info.files,
+                                    log_size(info.bytes),
+                                    info.directory
+                                ),
+                                Some(info) => format!("No log files yet in {}", info.directory),
+                                None => "Looking for the log files".to_owned(),
+                            }}
+                        </p>
+                        <div class="rewind-actions">
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| {
+                                    spawn_local(async move {
+                                        if let Err(error) = ipc::log_open_folder().await {
+                                            log_note.set(Some(error.message));
+                                        }
+                                    });
+                                }
+                            >
+                                "Open the log folder"
+                            </button>
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| {
+                                    spawn_local(async move {
+                                        match ipc::logs_clear().await {
+                                            Ok(count) => {
+                                                log_note.set(Some(format!("Deleted {count} older log file(s). The current log is kept.")));
+                                                refresh_logs();
+                                            }
+                                            Err(error) => log_note.set(Some(error.message)),
+                                        }
+                                    });
+                                }
+                            >
+                                "Delete older log files"
+                            </button>
+                            <button type="button" class="button button-quiet" on:click=move |_| refresh_logs()>
+                                "Refresh"
+                            </button>
+                        </div>
+                        <Show when=move || log_note.get().is_some()>
+                            <p class="settings-note" role="status">{move || log_note.get().unwrap_or_default()}</p>
+                        </Show>
+                        <p class="settings-note">
+                            "Set the BARRY_LOG environment variable to errors, warn, info, debug or trace to override the detail level without opening Settings."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Recent problems"</legend>
+                        <Show
+                            when=move || !log_entries.with(Vec::is_empty)
+                            fallback=|| view! { <p class="settings-note">"No problems recorded recently."</p> }
+                        >
+                            <ul class="log-list">
+                                <For each=move || log_entries.get() key=|entry| format!("{}{}", entry.time, entry.text) let:entry>
+                                    <li class="log-entry">
+                                        <span class="log-level" data-level=entry.level.clone()>{entry.level.clone()}</span>
+                                        <time class="log-time">{entry.time.clone()}</time>
+                                        <span class="log-text">{entry.text.clone()}</span>
+                                    </li>
+                                </For>
+                            </ul>
+                        </Show>
+                    </fieldset>
+                </div>
+                <div role="tabpanel" id="settings-panel-about" aria-labelledby="settings-tab-about" hidden=move || tab.get() != Tab::About>
+                    <section class="settings-group" aria-label="Data and about">
+                        <h2 class="screen-title">"About Barry"</h2>
+                        <p class="settings-note">"Your settings and conversations are saved on this computer."</p>
+                    </section>
+                    <section class="settings-group" aria-label="Updates">
+                        <h2 class="screen-title">"Updates"</h2>
+                        <UpdatePanel updates=updates />
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().auto_check_updates
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.auto_check_updates = value);
+                                }
+                            />
+                            <span>"Check for updates automatically"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Barry looks for a new version a few seconds after it starts. Nothing is installed until you say so."
+                        </p>
+                    </section>
+                </div>
+
+                    <div class="settings-actions">
+                        {move || {
+                            message
+                                .get()
+                                .map(|text| {
+                                    view! { <p class="settings-message" role="status">{text}</p> }
+                                })
+                        }}
+                        <p class="settings-note">
+                            "Changes are saved automatically."
+                        </p>
+                        <button type="button" class="button" on:click=move |_| on_close.run(())>
+                            <Icon name=IconName::ChevronLeft />
+                            <span>"Back to chat"</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
+        }
 }
 
 pub fn apply_font_scale(scale: f32) {
