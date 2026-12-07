@@ -171,7 +171,17 @@ fn rewrite(messages: &mut [Message], text_tools: bool, pass: Pass) -> usize {
 fn is_repeatable(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "glob" | "grep" | "git_status" | "git_diff" | "git_log"
+        "read_file"
+            | "list_dir"
+            | "glob"
+            | "grep"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "tree"
+            | "read_many_files"
+            | "web_fetch"
+            | "web_search"
     )
 }
 

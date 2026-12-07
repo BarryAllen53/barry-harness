@@ -1662,11 +1662,35 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     }
 }
 
+const RESULT_CAP_BYTES: usize = 24_000;
+const RESULT_HEAD_BYTES: usize = 16_000;
+
+/// Keeps one tool result from flooding the context: a huge text keeps its head and tail.
+pub(crate) fn cap_result_text(text: &str) -> String {
+    if text.len() <= RESULT_CAP_BYTES {
+        return text.to_owned();
+    }
+    let mut head = RESULT_HEAD_BYTES;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - (RESULT_CAP_BYTES - RESULT_HEAD_BYTES);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n\n[... {} bytes omitted to save context; narrow the request (a smaller range, a tighter pattern or a lower limit) to see them ...]\n\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
+}
+
 pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
         content: vec![bh_types::ToolResultPart::Text {
-            text: text.to_owned(),
+            text: cap_result_text(text),
         }],
         is_error,
     })
@@ -1699,11 +1723,35 @@ fn result_parts(
     parts: Vec<bh_types::ToolResultPart>,
     is_error: bool,
 ) -> ContentBlock {
+    let parts = parts
+        .into_iter()
+        .map(|part| match part {
+            bh_types::ToolResultPart::Text { text } => bh_types::ToolResultPart::Text {
+                text: cap_result_text(&text),
+            },
+            other => other,
+        })
+        .collect();
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
         content: parts,
         is_error,
     })
+}
+
+#[cfg(test)]
+mod result_cap_tests {
+    use super::cap_result_text;
+
+    #[test]
+    fn small_results_pass_and_huge_ones_keep_head_and_tail() {
+        assert_eq!(cap_result_text("short"), "short");
+        let huge = format!("HEAD{}TAIL", "é".repeat(40_000));
+        let capped = cap_result_text(&huge);
+        assert!(capped.len() < 25_000, "{}", capped.len());
+        assert!(capped.starts_with("HEAD") && capped.ends_with("TAIL"));
+        assert!(capped.contains("bytes omitted"));
+    }
 }
 
 fn task_delta_text(task: &str, delta: &crate::tasks::TaskDelta) -> String {

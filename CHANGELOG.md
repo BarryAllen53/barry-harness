@@ -12,8 +12,11 @@ The main changes in each version are listed below. For the latest download, visi
 - With the Claude provider, the context details now show the real model (for example `claude-sonnet-5-5` instead of `sonnet`) and the real context window, which was wrongly fixed at 200,000 tokens. They also show how much of your 5-hour and weekly Claude limits is used and when each one resets. These two rows appear only for Claude.
 - Claude can now read screenshots and other images. They are passed to Claude Code instead of being dropped.
 
+- CI no longer fails on `cargo deny`: `serde_json` is updated to 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ### Changed
 
+- Barry now spends far fewer tokens. A single tool result is capped at 24 KB (the head and tail are kept, with a note saying how much was omitted), so a huge `tree`, a skill, an MCP result or a failed web page can no longer add tens of thousands of tokens that are then resent on every step. Results of `tree`, `read_many_files`, `web_fetch` and `web_search` from earlier turns are now shrunk to a short stub like file reads already were, and identical repeats are not sent twice.
 - The Settings screen is reorganized. The Providers tab has a separate expandable menu for Claude, ChatGPT, Anthropic API, OpenAI API, Google and More providers, with each provider's sign-in and API key inside its own menu. Instructions now holds only instructions and context. New tabs: Tools and safety (tool rules, hooks, web search, administrator shell), Memory and cache (memory, fallback models, prompt cache) and Agents (Trio). Extensions keeps MCP servers, instruction files, skills and plugins.
 
 ### Added
