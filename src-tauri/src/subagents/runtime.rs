@@ -411,6 +411,9 @@ impl Runtime {
                 stability: Stability::Static,
             }],
         };
+        system
+            .segments
+            .extend(crate::coding_standard::segment(&settings));
         if let Some(extensions) = parent.extensions {
             system
                 .segments

@@ -12,6 +12,7 @@ mod checkpoints;
 mod claude_account;
 mod coalescer;
 mod codex_account;
+mod coding_standard;
 mod commands;
 #[cfg(test)]
 mod conformance_tests;

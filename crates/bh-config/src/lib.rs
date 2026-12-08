@@ -90,6 +90,8 @@ pub struct Settings {
     pub humanizer: bool,
     #[serde(default)]
     pub simple_replies: bool,
+    #[serde(default)]
+    pub professional_coding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
@@ -344,6 +346,7 @@ impl Default for Settings {
             logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,
+            professional_coding: false,
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,

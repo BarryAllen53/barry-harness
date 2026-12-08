@@ -24,6 +24,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Professional coding standard, in Settings > Instructions. When it is on, every provider (Claude, ChatGPT, Gemini, the API providers and the rest) and every helper agent follows one strict set of coding rules: finished code only with no comments, placeholders or drafts, careful error handling and security, tests for every change, no leftovers, and a run of the build and tests before reporting back. Your project's own rules still come first. It is off by default.
 - Branch picker next to "Project for this session". When the chosen project is a Git repository, a Branch list appears and switching it checks out that local branch for the project. If uncommitted changes block the switch, Barry shows a warning and stays on the current branch.
 - ChatGPT now works through Codex on your computer. Sign in with a code from Settings > ChatGPT, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.
 - Claude now works through Claude Code on your computer. Sign in to Claude from Settings > Claude, and your own Claude plan is used. If Claude Code is not installed, Settings shows an Install Claude Code button instead of a sign-in button. The model list comes from Claude Code, and chat, tools and approvals all stay inside Barry.

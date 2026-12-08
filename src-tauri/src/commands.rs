@@ -279,6 +279,7 @@ pub fn system_prompt(settings: &Settings) -> SystemPrompt {
 fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> SystemPrompt {
     let mut segments = system_prompt(settings).segments;
     segments.extend(crate::humanizer::segments(settings));
+    segments.extend(crate::coding_standard::segment(settings));
     if tools {
         segments.push(SystemSegment {
             text: TOOL_GUIDANCE.to_owned(),
@@ -1371,6 +1372,32 @@ mod tests {
         assert!(text.chars().count() < 700);
         assert!(text.contains(&"n".repeat(PROJECT_NAME_MAX - 1)));
         assert!(!text.contains(&"n".repeat(PROJECT_NAME_MAX)));
+    }
+
+    #[test]
+    fn the_professional_coding_standard_joins_the_static_prompt_for_every_provider() {
+        let off = turn_system(&Settings::default(), &open(), true);
+        assert!(
+            off.segments
+                .iter()
+                .all(|segment| !segment.text.starts_with("Professional coding standard"))
+        );
+        for provider in ["anthropic", "openai", "gemini", "claude-cli", "codex"] {
+            let settings = Settings {
+                professional_coding: true,
+                provider: provider.to_owned(),
+                ..Settings::default()
+            };
+            let on = turn_system(&settings, &open(), true);
+            assert_eq!(on.segments.len(), off.segments.len() + 1);
+            let standard = on
+                .segments
+                .iter()
+                .find(|segment| segment.text.starts_with("Professional coding standard"))
+                .expect("the standard is in the prompt");
+            assert_eq!(standard.stability, Stability::Static);
+            assert!(bh_provider::plain_system(&on).contains("Zero comments"));
+        }
     }
 
     #[test]

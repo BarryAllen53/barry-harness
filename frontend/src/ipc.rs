@@ -701,6 +701,8 @@ pub struct Settings {
     #[serde(default)]
     pub simple_replies: bool,
     #[serde(default)]
+    pub professional_coding: bool,
+    #[serde(default)]
     pub web_search: WebSearchSettings,
     #[serde(default)]
     pub notifications: NotificationsSettings,
@@ -1041,6 +1043,7 @@ impl Default for Settings {
             logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,
+            professional_coding: false,
             compact_tokens: None,
             projects: Vec::new(),
             active_project: None,

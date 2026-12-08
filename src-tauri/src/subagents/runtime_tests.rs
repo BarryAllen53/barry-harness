@@ -603,3 +603,89 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+async fn child_system_texts(settings: Settings, label: &str) -> Vec<String> {
+    let root = std::env::temp_dir().join(format!("bh-child-{label}-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let resolve: RoleResolver = {
+        let seen = Arc::clone(&seen);
+        Arc::new(move |_, _| {
+            let provider = Arc::new(Answering {
+                seen: Arc::clone(&seen),
+                mode: Mode::Answer,
+            });
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    renew: Box::new(|| Box::pin(async { None })),
+                    output_limit: 16_000,
+                    context_limit: Some(200_000),
+                    efforts: Vec::new(),
+                })
+            })
+        })
+    };
+    let runtime = Arc::new(Runtime {
+        settings,
+        resolve,
+        learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(runtime);
+    let approvals = Approvals::default();
+    let agent = Agent {
+        session: "session",
+        project: Some(&root),
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: Some(Arc::new(Registry::default())),
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let result = super::execute(
+        &agent,
+        0,
+        &call("reviewer"),
+        &super::tests::Recording::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error)
+    );
+    std::fs::remove_dir_all(root).unwrap();
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    requests[0]
+        .system
+        .segments
+        .iter()
+        .map(|segment| segment.text.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn child_agents_follow_the_professional_coding_standard_only_when_it_is_on() {
+    let off = child_system_texts(Settings::default(), "standard-off").await;
+    assert!(
+        off.iter()
+            .all(|text| !text.contains("Professional coding standard"))
+    );
+    let on = child_system_texts(
+        Settings {
+            professional_coding: true,
+            ..Settings::default()
+        },
+        "standard-on",
+    )
+    .await;
+    assert_eq!(on.len(), off.len() + 1);
+    assert!(on[1].starts_with("Professional coding standard"));
+}

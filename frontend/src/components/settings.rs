@@ -504,6 +504,20 @@ pub fn SettingsView(
                         <p class="settings-note">
                             "Barry leads with the result and leaves out debugging steps, logs and technical detail unless you ask for them. Failures and risks are still reported. Turn this off when you are debugging and want the full picture."
                         </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().professional_coding
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.professional_coding = value);
+                                }
+                            />
+                            <span>"Professional coding standard"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Every provider, and every helper agent, writes finished, tested, production-grade code: no comments, no placeholders or drafts, careful error handling and security, tests for every change, and a check of the build and tests before reporting. Your project's own rules still come first."
+                        </p>
                     </fieldset>
                     <fieldset class="settings-group">
                         <legend>"Context"</legend>
