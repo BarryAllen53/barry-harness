@@ -4,6 +4,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
 ### Fixed
 
 - Providers that are simply not signed in, such as Codex or Claude Code, are no longer written to the log as warnings at every start. They are logged only at the debug level.
@@ -377,6 +379,7 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[0.7.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0
 [0.4.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.4.0
