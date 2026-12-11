@@ -50,6 +50,7 @@ pub struct ProviderInfo {
     pub enabled: bool,
     pub key_source: Option<KeySource>,
     pub kind: String,
+    pub notes_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -572,6 +573,7 @@ pub fn list(state: &AppState) -> Vec<ProviderInfo> {
             enabled: true,
             key_source: source,
             kind: "builtin".to_owned(),
+            notes_url: None,
         });
     }
     for spec in presets::ready() {
@@ -606,6 +608,7 @@ fn describe(
         enabled: is_listed(settings, &spec.id, source),
         key_source: source,
         kind: if custom { "custom" } else { "preset" }.to_owned(),
+        notes_url: spec.notes_url.clone(),
     }
 }
 
@@ -745,11 +748,13 @@ mod tests {
             enabled: true,
             key_source: Some(KeySource::Environment),
             kind: "preset".to_owned(),
+            notes_url: Some("https://openrouter.ai/docs".to_owned()),
         })
         .expect("a provider serializes");
         assert_eq!(wire["keySource"], "environment");
         assert_eq!(wire["enabled"], true);
         assert!(wire.get("hasKey").is_none());
+        assert_eq!(wire["notesUrl"], "https://openrouter.ai/docs");
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub fn ready() -> Vec<ProviderSpec> {
     specs.extend(open_code());
     specs.extend(open_code_go());
     specs.extend(open_kodo());
+    specs.extend(refuseless());
     specs.extend(locals());
     specs
 }
@@ -260,6 +261,20 @@ fn open_kodo() -> Vec<ProviderSpec> {
             "https://openkodo.dev",
         ),
     ]
+}
+
+fn refuseless() -> Vec<ProviderSpec> {
+    vec![notes(
+        env(
+            streamed(gateway(
+                "refuseless",
+                "Refuseless",
+                "https://api.refuseless.com/v1",
+            )),
+            "REFUSELESS_API_KEY",
+        ),
+        "https://refuseless.com",
+    )]
 }
 
 fn locals() -> Vec<ProviderSpec> {

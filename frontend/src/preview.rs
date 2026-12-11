@@ -461,12 +461,18 @@ fn tasks() -> Vec<TaskView> {
             name: "task_background".to_owned(),
             state: TaskState::Running,
             bytes: 12,
+            description: None,
+            command: None,
+            started_ms: 0,
         },
         TaskView {
             id: "task-2".to_owned(),
             name: "run_shell".to_owned(),
             state: TaskState::Exited { code: Some(0) },
             bytes: 64,
+            description: None,
+            command: None,
+            started_ms: 0,
         },
     ]
 }
@@ -835,26 +841,61 @@ fn providers() -> Vec<ProviderInfo> {
         "antigravity",
     ]
     .into_iter()
-    .map(|id| (id, "builtin", None));
-    let configurable = [
-        ("opencode", Some(KeySource::Stored)),
-        ("openrouter", Some(KeySource::Environment)),
-        ("ollama", Some(KeySource::NotNeeded)),
-        ("together", None),
+    .map(|id| ProviderInfo {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        group: "lab".to_owned(),
+        protocol: "built_in".to_owned(),
+        base_url: String::new(),
+        enabled: true,
+        key_source: None,
+        kind: "builtin".to_owned(),
+        notes_url: None,
+    });
+    let presets = [
+        (
+            "opencode",
+            "OpenCode",
+            "https://opencode.ai/inference/openai/v1",
+            Some(KeySource::Stored),
+            true,
+        ),
+        (
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            Some(KeySource::Environment),
+            false,
+        ),
+        (
+            "refuseless",
+            "Refuseless",
+            "https://api.refuseless.com/v1",
+            None,
+            false,
+        ),
+        (
+            "ollama",
+            "Ollama",
+            "http://127.0.0.1:11434/v1",
+            Some(KeySource::NotNeeded),
+            true,
+        ),
     ]
     .into_iter()
-    .map(|(id, source)| (id, "configurable", source));
-    built_in
-        .chain(configurable)
-        .map(|(id, kind, key_source)| ProviderInfo {
-            id: id.to_owned(),
-            name: id.to_owned(),
-            group: "lab".to_owned(),
-            protocol: "built_in".to_owned(),
-            base_url: String::new(),
-            enabled: true,
-            key_source,
-            kind: kind.to_owned(),
-        })
-        .collect()
+    .map(|(id, name, base_url, key_source, enabled)| ProviderInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        group: "gateway".to_owned(),
+        protocol: "openai_chat".to_owned(),
+        base_url: base_url.to_owned(),
+        enabled,
+        key_source,
+        kind: "preset".to_owned(),
+        notes_url: Some(format!(
+            "https://{}",
+            base_url.split('/').nth(2).unwrap_or_default()
+        )),
+    });
+    built_in.chain(presets).collect()
 }

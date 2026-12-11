@@ -16,6 +16,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Changed
 
+- Adding an API key is now easier to find. Every service, such as Refuseless or OpenRouter, has its own entry in Settings > Providers with a badge that shows whether a key is saved, a clearly labelled API key box and a link to the service's website. To add a service that isn't listed, you now only need its name, address and key. Barry creates the ID itself, and the technical options are under "Advanced settings".
 - Barry now spends far fewer tokens. A single tool result is capped at 24 KB (the head and tail are kept, with a note saying how much was omitted), so a huge `tree`, a skill, an MCP result or a failed web page can no longer add tens of thousands of tokens that are then resent on every step. Results of `tree`, `read_many_files`, `web_fetch` and `web_search` from earlier turns are now shrunk to a short stub like file reads already were, and identical repeats are not sent twice.
 - When a tool result is cut at the 24 KB limit, the full output is now saved to `%APPDATA%\BarryHarness\tool-output` (kept for 7 days) and the note tells the model where to read the rest, instead of losing it.
 - Tool definitions sent with every request are smaller: parameter descriptions that only restate the parameter name are dropped, while those with defaults, limits or examples are kept.
@@ -24,6 +25,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Refuseless is now available as a provider. Add your API key in Settings, under Providers, to use its models. Each model shows only the reasoning levels it supports, and Barry knows which ones can read images.
 - Professional coding standard, in Settings > Instructions. When it is on, every provider (Claude, ChatGPT, Gemini, the API providers and the rest) and every helper agent follows one strict set of coding rules: finished code only with no comments, placeholders or drafts, careful error handling and security, tests for every change, no leftovers, and a run of the build and tests before reporting back. Your project's own rules still come first. It is off by default.
 - Branch picker next to "Project for this session". When the chosen project is a Git repository, a Branch list appears and switching it checks out that local branch for the project. If uncommitted changes block the switch, Barry shows a warning and stays on the current branch.
 - ChatGPT now works through Codex on your computer. Sign in with a code from Settings > ChatGPT, and your own ChatGPT plan is used. If Codex is not installed, Settings shows an Install Codex button instead. The model list comes from Codex, and chat, tools and approvals all stay inside Barry.

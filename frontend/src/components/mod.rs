@@ -8,6 +8,7 @@ pub mod model_picker;
 pub mod projects;
 pub mod question;
 pub mod rewind;
+pub mod services;
 pub mod session_list;
 pub mod settings;
 pub mod status_bar;

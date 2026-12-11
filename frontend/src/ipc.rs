@@ -958,6 +958,8 @@ pub struct ProviderInfo {
     #[serde(default)]
     pub key_source: Option<KeySource>,
     pub kind: String,
+    #[serde(default)]
+    pub notes_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

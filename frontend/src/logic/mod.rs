@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod output_tail;
 pub mod queue;
 pub mod reducer;
+pub mod service_id;
 pub mod session_title;
 pub mod shortcuts;
 pub mod subagents;

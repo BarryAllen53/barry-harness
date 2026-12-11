@@ -458,6 +458,9 @@ fn vision_of(item: &serde_json::Value) -> Option<bool> {
     if let Some(attachment) = item.get("attachment") {
         return attachment.as_bool();
     }
+    if let Some(vision) = item.get("vision") {
+        return vision.as_bool();
+    }
     if let Some(attachment) = item
         .get("capabilities")
         .and_then(|caps| caps.get("attachment"))
@@ -520,6 +523,7 @@ fn efforts_of(item: &serde_json::Value) -> Vec<String> {
         .get("capabilities")
         .and_then(|capabilities| capabilities.get("reasoning"))
         .and_then(|reasoning| reasoning.get("effort"))
+        .or_else(|| item.get("reasoning_efforts"))
         .and_then(serde_json::Value::as_array);
     let Some(listed) = listed else {
         return Vec::new();
@@ -724,6 +728,8 @@ mod tests {
                 {"id": "text-only", "modalities": {"input": ["text"]}},
                 {"id": "openrouter", "architecture": {"input_modalities": ["text", "image"]}},
                 {"id": "flat", "attachment": true},
+                {"id": "flagged", "vision": true},
+                {"id": "flagged-off", "vision": false},
                 {"id": "plain"}
             ]
         });
@@ -747,6 +753,8 @@ mod tests {
                 ("text-only", Some(false)),
                 ("openrouter", Some(true)),
                 ("flat", Some(true)),
+                ("flagged", Some(true)),
+                ("flagged-off", Some(false)),
                 ("plain", None),
             ]
         );
@@ -810,6 +818,12 @@ mod tests {
                     "id": "plain",
                     "limit": { "context": 200_000 },
                     "max_output_tokens": 8192
+                },
+                {
+                    "id": "flat-efforts",
+                    "context_length": 1_048_576,
+                    "max_output_tokens": 66_560,
+                    "reasoning_efforts": ["off", "low", "high", "max"]
                 }
             ]
         });
@@ -828,6 +842,9 @@ mod tests {
         assert_eq!(listed[1].context_window, Some(200_000));
         assert_eq!(listed[1].max_output, Some(8_192));
         assert_eq!(listed[1].efforts, Vec::<String>::new());
+        assert_eq!(listed[2].context_window, Some(1_048_576));
+        assert_eq!(listed[2].max_output, Some(66_560));
+        assert_eq!(listed[2].efforts, ["low", "high", "max"]);
         assert_eq!(listed[0].family.as_deref(), Some("GLM"));
         assert_eq!(super::family_of("claude-sonnet-5-5"), "Claude");
         assert_eq!(super::family_of("gpt-6-luna"), "GPT");

@@ -2472,3 +2472,38 @@ p code {
   cursor: pointer;
   font-weight: 600;
 }
+
+.provider-menu > summary .provider-menu-name {
+  margin-inline-end: var(--space-2);
+}
+
+.provider-badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+
+.provider-badge.provider-badge-ready {
+  color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.provider-section {
+  margin-block: var(--space-4) var(--space-1);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.provider-advanced {
+  margin-block: var(--space-2);
+}
+
+.provider-advanced > summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
