@@ -72,7 +72,7 @@ globset = "0.4"
 js-sys = "0.3.107"
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 leptos = { version = "0.8.23", features = ["csr"] }
-ra-ap-rustc_lexer = "0.186.0"
+ra-ap-rustc_lexer = "0.189.0"
 rand = "0.10.4"
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls", "stream"] }
