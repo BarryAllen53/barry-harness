@@ -3,12 +3,18 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: The version tag to build and publish
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -23,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - name: Install toolchain from rust-toolchain.toml
@@ -48,7 +55,7 @@ jobs:
       - name: Check the version
         shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           $version = $env:TAG.TrimStart("v")
           $configured = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -67,7 +74,7 @@ jobs:
         id: package
         shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           $version = $env:TAG.TrimStart("v")
           $name = "barry-harness-$version-windows-x64"
@@ -95,7 +102,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           ARCHIVE: ${{ steps.package.outputs.archive }}
           INSTALLER: ${{ steps.package.outputs.installer }}
         run: |
