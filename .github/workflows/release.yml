@@ -29,9 +29,18 @@ jobs:
         run: rustup toolchain install
 
       - name: Install trunk
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
-        with:
-          tool: trunk@0.22.2
+        shell: pwsh
+        env:
+          TRUNK_VERSION: 0.22.2
+          TRUNK_SHA256: d8bb35a396c6bc3df97ce108b945cb4b2f15f71b8be0972efd48b5e02664bcef
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "trunk.zip"
+          $target = Join-Path $env:RUNNER_TEMP "trunk"
+          Invoke-WebRequest -Uri "https://github.com/trunk-rs/trunk/releases/download/v$env:TRUNK_VERSION/trunk-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:TRUNK_SHA256) { throw "trunk download checksum mismatch: $hash" }
+          Expand-Archive -Path $zip -DestinationPath $target -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $target
 
       - name: Install the Tauri command line
         run: cargo install tauri-cli --version 2.12.6 --locked
