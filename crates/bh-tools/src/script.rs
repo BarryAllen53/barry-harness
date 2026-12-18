@@ -88,28 +88,29 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
             "Node.js could not start: {error}. Install Node.js and make sure node is on PATH."
         ))
     })?;
-    if via_stdin && let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(code.as_bytes()).await;
-    }
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let finished = async {
-        let (stdout, stderr) = tokio::join!(capture(stdout_pipe), capture(stderr_pipe));
-        (stdout, stderr, child.wait().await)
+        if via_stdin && let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(code.as_bytes()).await;
+        }
+        tokio::join!(
+            capture(stdout_pipe, &mut stdout),
+            capture(stderr_pipe, &mut stderr)
+        );
+        child.wait().await
     };
-    let (stdout, stderr, status) = tokio::select! {
+    let status = tokio::select! {
         () = context.cancel.cancelled() => {
             return Err(ToolError::new(
                 bh_types::ErrorCode::Cancelled,
                 "the script was cancelled",
             ));
         }
-        result = tokio::time::timeout(Duration::from_millis(timeout), finished) => match result {
-            Ok(result) => result,
-            Err(_) => return Err(failed(format!("the script was stopped after {timeout} ms"))),
-        },
+        result = tokio::time::timeout(Duration::from_millis(timeout), finished) => result,
     };
-    let status = status.map_err(|error| failed(format!("the script could not finish: {error}")))?;
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
     let mut text = String::new();
@@ -127,6 +128,14 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         text.push_str("the script printed nothing\n");
     }
     let text = truncate(text);
+    let status = status
+        .map_err(|_| {
+            ToolError::new(
+                bh_types::ErrorCode::ToolTimeout,
+                format!("the script was stopped after {timeout} ms\n{text}"),
+            )
+        })?
+        .map_err(|error| failed(format!("the script could not finish: {error}")))?;
     if status.success() {
         Ok(text)
     } else {
@@ -139,15 +148,15 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     }
 }
 
-async fn capture(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Some(pipe) = pipe {
-        let _ = pipe
+async fn capture(pipe: Option<impl AsyncRead + Unpin>, bytes: &mut Vec<u8>) {
+    if let Some(mut pipe) = pipe {
+        let _ = (&mut pipe)
             .take(MAX_OUTPUT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
+            .read_to_end(bytes)
             .await;
+        // Continue draining so verbose scripts do not fail with EPIPE.
+        let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
     }
-    bytes
 }
 
 fn truncate(mut text: String) -> String {
@@ -200,6 +209,16 @@ mod tests {
         .await
         .unwrap();
         assert!(output.contains('4'), "{output}");
+        let timed = super::run(
+            &context,
+            &serde_json::json!({
+                "code":"console.log('partial'); setTimeout(() => {}, 60000)", "timeout_ms": 1500
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(timed.code, bh_types::ErrorCode::ToolTimeout);
+        assert!(timed.message.contains("partial") && timed.message.contains("1500 ms"));
         let nested = super::run(
             &context,
             &serde_json::json!({
@@ -222,7 +241,7 @@ mod tests {
             &serde_json::json!({ "code": "for (let i = 0; i < 200000; i++) console.log('line ' + i)" }),
         )
         .await;
-        let flood = flood.unwrap_or_else(|error| error.message);
+        let flood = flood.unwrap();
         assert!(
             flood.len() < super::MAX_OUTPUT_BYTES + 200,
             "{}",

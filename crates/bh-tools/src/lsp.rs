@@ -35,6 +35,7 @@ pub fn run(
         return Err(invalid("path must point to a source file"));
     }
     let path = resolve(root, &raw)?;
+    crate::ignore_file::refuse(root, &path)?;
     if !path.is_file() {
         return Err(invalid(format!("{raw} is not a file")));
     }
@@ -56,7 +57,18 @@ pub fn run(
     }
     let mut client = Client::start(root, server)?;
     let result = match name {
-        "lsp_definition" => client.definition(&path, line, column),
+        "lsp_document_symbols" => client
+            .document_request("textDocument/documentSymbol", &path, 1, 1, json!({}))
+            .map(|result| outline(&result)),
+        "lsp_definition" | "lsp_implementation" | "lsp_type_definition" | "lsp_declaration" => {
+            let method = match name {
+                "lsp_implementation" => "textDocument/implementation",
+                "lsp_type_definition" => "textDocument/typeDefinition",
+                "lsp_declaration" => "textDocument/declaration",
+                _ => "textDocument/definition",
+            };
+            client.definition(method, &path, line, column)
+        }
         "lsp_references" => client.references(
             &path,
             line,
@@ -130,6 +142,10 @@ impl Client {
                 "capabilities": {
                     "textDocument": {
                         "definition": { "linkSupport": true },
+                        "declaration": { "linkSupport": true },
+                        "implementation": { "linkSupport": true },
+                        "typeDefinition": { "linkSupport": true },
+                        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                         "references": {},
                         "hover": { "contentFormat": ["markdown", "plaintext"] }
                     }
@@ -140,20 +156,24 @@ impl Client {
         Ok(client)
     }
 
-    fn definition(&mut self, path: &Path, line: u64, column: u64) -> Result<String, ToolError> {
-        let mut result =
-            self.document_request("textDocument/definition", path, line, column, json!({}))?;
+    fn definition(
+        &mut self,
+        method: &str,
+        path: &Path,
+        line: u64,
+        column: u64,
+    ) -> Result<String, ToolError> {
+        let mut result = self.document_request(method, path, line, column, json!({}))?;
         for _ in 0..20 {
             if !locations(&result).is_empty() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
-            result =
-                self.document_request("textDocument/definition", path, line, column, json!({}))?;
+            result = self.document_request(method, path, line, column, json!({}))?;
         }
         let found = locations(&result);
         if found.is_empty() {
-            return Ok("no definition was found at this position".to_owned());
+            return Ok("no matching location was found at this position".to_owned());
         }
         Ok(self.describe_locations(&found))
     }
@@ -239,6 +259,9 @@ impl Client {
             "textDocument": { "uri": uri },
             "position": { "line": line.saturating_sub(1), "character": column.saturating_sub(1) },
         });
+        if method == "textDocument/documentSymbol" {
+            params = json!({"textDocument":{"uri":uri}});
+        }
         if let (Some(target), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
             for (key, value) in extra {
                 target.insert(key.clone(), value.clone());
@@ -325,8 +348,10 @@ impl Client {
                 .to_string_lossy()
                 .replace('\\', "/");
             let index = usize::try_from(location.line.saturating_sub(1)).unwrap_or(usize::MAX);
-            let text = std::fs::read_to_string(&location.path)
+            let text = resolve(&self.root, &location.path.to_string_lossy())
                 .ok()
+                .filter(|path| crate::ignore_file::refuse(&self.root, path).is_ok())
+                .and_then(|path| std::fs::read_to_string(path).ok())
                 .and_then(|text| text.lines().nth(index).map(str::to_owned))
                 .map_or_else(String::new, |line| {
                     line.trim().chars().take(200).collect::<String>()
@@ -389,6 +414,43 @@ fn locations(value: &Value) -> Vec<Location> {
             })
         })
         .collect()
+}
+
+fn outline(value: &Value) -> String {
+    fn add(items: &Value, depth: usize, lines: &mut Vec<String>) {
+        if depth > 24 {
+            return;
+        }
+        for item in items.as_array().into_iter().flatten() {
+            if lines.len() >= 500 {
+                break;
+            }
+            let Some(name) = item["name"].as_str() else {
+                continue;
+            };
+            let line = [
+                "/selectionRange/start/line",
+                "/range/start/line",
+                "/location/range/start/line",
+            ]
+            .iter()
+            .find_map(|pointer| item.pointer(pointer)?.as_u64())
+            .map_or_else(|| "?".to_owned(), |n| n.saturating_add(1).to_string());
+            lines.push(format!(
+                "{}{} {line}",
+                "  ".repeat(depth),
+                name.chars().take(160).collect::<String>()
+            ));
+            add(&item["children"], depth + 1, lines);
+        }
+    }
+    let mut lines = Vec::new();
+    add(value, 0, &mut lines);
+    if lines.is_empty() {
+        "no symbols reported".to_owned()
+    } else {
+        crate::truncate::middle(&lines.join("\n"))
+    }
 }
 
 fn hover_text(value: &Value) -> String {
@@ -561,6 +623,15 @@ fn failed(message: impl Into<String>) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outline_handles_nested_and_flat_symbols() {
+        let symbols = serde_json::json!([
+            {"name":"Type","selectionRange":{"start":{"line":0}},"children":[{"name":"method","range":{"start":{"line":4}}}]},
+            {"name":"helper","location":{"range":{"start":{"line":10}}}}
+        ]);
+        assert_eq!(super::outline(&symbols), "Type 1\n  method 5\nhelper 11");
+    }
+
     #[test]
     fn a_windows_path_becomes_a_file_uri() {
         let uri = super::file_uri(std::path::Path::new(r"C:\work dir\main.rs"));

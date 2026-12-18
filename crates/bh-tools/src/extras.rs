@@ -168,7 +168,7 @@ pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
 }
 
 pub fn memory_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let path = memory_file(context.root);
+    let path = memory_file(context.root)?;
     let project = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -209,10 +209,11 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         .and_then(Value::as_str)
         .unwrap_or("project");
     let (path, shown) = match scope {
-        "project" => (
-            memory_file(context.root),
-            relative(context.root, &memory_file(context.root)),
-        ),
+        "project" => {
+            let path = memory_file(context.root)?;
+            let shown = relative(context.root, &path);
+            (path, shown)
+        }
         "user" => (user_memory_file(), "your user memory".to_owned()),
         _ => return Err(invalid("scope must be project or user")),
     };
@@ -362,7 +363,11 @@ const MAX_TRACKER_ITEMS: usize = 100;
 const TRACKER_STATUSES: [&str; 4] = ["pending", "in_progress", "done", "blocked"];
 
 pub fn tracker_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let path = tracker_path(context);
+    let path = tracker_path(context)?;
+    let lock = crate::file_lock(&path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -456,13 +461,26 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             "notes": notes,
         }));
     }
-    write_tracker(context, &normalized)?;
-    Ok(format!("saved {} tracked tasks", normalized.len()))
+    let path = tracker_path(context)?;
+    let lock = crate::file_lock(&path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_tracker(context, &path, &normalized)?;
+    let mut summary = format!("saved {} tracked tasks", normalized.len());
+    for task in normalized {
+        let _ = write!(summary, "\n{}: {}", task["id"], task["title"]);
+    }
+    Ok(summary)
 }
 
 pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let id = string_arg(args, "id")?;
-    let path = tracker_path(context);
+    let path = tracker_path(context)?;
+    let lock = crate::file_lock(&path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let text = std::fs::read_to_string(&path)
         .map_err(|_| invalid("no tracked tasks yet; call tracker_write first"))?;
     let mut value: Value = serde_json::from_str(&text)
@@ -471,10 +489,28 @@ pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String,
         .get_mut("items")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| invalid("no tracked tasks yet; call tracker_write first"))?;
-    let item = items
-        .iter_mut()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        .ok_or_else(|| invalid(format!("there is no tracked task called {id}")))?;
+    // Preserve exact IDs, including collision suffixes and legacy trailing hyphens.
+    let index = if let Some(index) = items.iter().position(|item| item["id"] == id) {
+        index
+    } else {
+        let mut matches = items.iter().enumerate().filter(|(_, item)| {
+            item["title"].as_str().is_some_and(|title| {
+                let full = full_slug(title);
+                full.len() > 60 && full == id
+            })
+        });
+        let Some((index, _)) = matches.next() else {
+            return Err(invalid(format!(
+                "there is no tracked task called {id}; use tracker_read for exact IDs"
+            )));
+        };
+        if matches.next().is_some() {
+            return Err(invalid("ambiguous task; use tracker_read for exact IDs"));
+        }
+        index
+    };
+    let item = &mut items[index];
+    let id = item["id"].as_str().unwrap_or_default().to_owned();
     if let Some(status) = args.get("status").and_then(Value::as_str) {
         let status = tracker_status(Some(status))?;
         item["status"] = Value::String(status.to_owned());
@@ -489,7 +525,7 @@ pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String,
         item["notes"] = Value::String(notes.chars().take(2_000).collect());
     }
     let items = value["items"].as_array().cloned().unwrap_or_default();
-    write_tracker(context, &items)?;
+    write_tracker(context, &path, &items)?;
     Ok(format!("updated tracked task {id}"))
 }
 
@@ -508,6 +544,10 @@ fn tracker_status(value: Option<&str>) -> Result<&'static str, ToolError> {
 }
 
 fn slug(value: &str) -> String {
+    full_slug(value).chars().take(60).collect()
+}
+
+fn full_slug(value: &str) -> String {
     let mut out = String::new();
     for character in value.chars() {
         if character.is_ascii_alphanumeric() {
@@ -516,7 +556,7 @@ fn slug(value: &str) -> String {
             out.push('-');
         }
     }
-    let out = out.trim_matches('-').chars().take(60).collect::<String>();
+    let out = out.trim_matches('-').to_owned();
     if out.is_empty() {
         "task".to_owned()
     } else {
@@ -524,12 +564,15 @@ fn slug(value: &str) -> String {
     }
 }
 
-fn tracker_path(context: &ToolContext<'_>) -> std::path::PathBuf {
-    context.root.join(".barry").join("tracker.json")
+fn tracker_path(context: &ToolContext<'_>) -> Result<std::path::PathBuf, ToolError> {
+    resolve(context.root, ".barry/tracker.json")
 }
 
-fn write_tracker(context: &ToolContext<'_>, items: &[Value]) -> Result<(), ToolError> {
-    let path = tracker_path(context);
+fn write_tracker(
+    context: &ToolContext<'_>,
+    path: &std::path::Path,
+    items: &[Value],
+) -> Result<(), ToolError> {
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory).map_err(|error| {
             invalid(format!(
@@ -554,8 +597,8 @@ pub fn user_memory_file() -> std::path::PathBuf {
     base.join("BarryHarness").join("memory.md")
 }
 
-pub fn memory_file(root: &std::path::Path) -> std::path::PathBuf {
-    root.join(".barry").join("memory.md")
+pub fn memory_file(root: &std::path::Path) -> Result<std::path::PathBuf, ToolError> {
+    resolve(root, ".barry/memory.md")
 }
 
 fn rfc3339(seconds: u64) -> String {
@@ -614,13 +657,58 @@ mod tests {
     }
 
     #[test]
+    fn project_data_paths_reject_unresolvable_parents() {
+        let root = scratch("blocked-parent");
+        let context = context(&root);
+        assert!(super::memory_file(&root).is_ok());
+        std::fs::write(root.join(".barry"), "file").unwrap();
+        assert!(super::memory_read(&context).is_err());
+        assert!(super::tracker_read(&context).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn an_unknown_memory_mode_is_refused_and_keeps_the_notes() {
         let root = scratch("memory");
         let context = context(&root);
         memory_write(&context, &json!({ "text": "keep me" })).unwrap();
         assert!(memory_write(&context, &json!({ "text": "x", "mode": "Append" })).is_err());
-        let saved = std::fs::read_to_string(super::memory_file(&root)).unwrap();
+        let saved = std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap();
         assert_eq!(saved, "keep me");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn long_tracker_ids_are_reported_and_resolved_without_prefix_guessing() {
+        let root = scratch("long-tracker");
+        let context = context(&root);
+        let base = "a".repeat(60);
+        let title = format!("{base} second");
+        let saved = tracker_write(
+            &context,
+            &json!({"items":[
+                {"title":format!("{base} first")}, {"title":title}
+            ]}),
+        )
+        .unwrap();
+        assert!(saved.contains(&format!("{base}-2")));
+        super::tracker_update(
+            &context,
+            &json!({"id":format!("{base}-second"),"status":"done"}),
+        )
+        .unwrap();
+        assert!(
+            tracker_read(&context)
+                .unwrap()
+                .contains(&format!("[done] {base}-2:"))
+        );
+        assert!(
+            super::tracker_update(
+                &context,
+                &json!({"id":format!("{base}-other"),"status":"done"})
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -154,6 +154,7 @@ impl SubagentView {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnView {
+    activity: Option<String>,
     blocks: BTreeMap<u64, BlockBuffer>,
     tools: BTreeMap<String, ToolLine>,
     order: Vec<String>,
@@ -205,8 +206,7 @@ impl TurnView {
                 }
             }
             StreamFrame::Closed { reason } => {
-                self.outcome = Some(reason);
-                self.questions.clear();
+                self.close(reason);
                 applied.closed = true;
             }
             StreamFrame::Approval {
@@ -235,8 +235,44 @@ impl TurnView {
         if self.outcome.is_some() {
             return false;
         }
-        self.outcome = Some(CloseReason::Failed { error });
+        self.close(CloseReason::Failed { error });
         true
+    }
+
+    fn close(&mut self, reason: CloseReason) {
+        self.questions.clear();
+        self.approvals.clear();
+        for line in self.tools.values_mut() {
+            if line.state == ToolState::Running {
+                line.state = ToolState::Failed;
+            }
+        }
+        for child in self.subagents.values_mut() {
+            if child.view.outcome.is_none() {
+                child.view.close(CloseReason::Cancelled);
+            }
+        }
+        self.outcome = Some(reason);
+    }
+
+    pub fn has_steps(&self) -> bool {
+        !self.tools.is_empty()
+            || self
+                .blocks
+                .values()
+                .any(|block| !block.text.trim().is_empty())
+    }
+
+    pub fn waiting_label(&self) -> Option<&str> {
+        if self.outcome.is_some()
+            || self.has_steps()
+            || !self.approvals.is_empty()
+            || !self.questions.is_empty()
+            || !self.subagents.is_empty()
+        {
+            return None;
+        }
+        Some(self.activity.as_deref().unwrap_or("Generating"))
     }
 
     pub fn outcome(&self) -> Option<&CloseReason> {
@@ -366,7 +402,7 @@ impl TurnView {
             ToolDecision::Allow | ToolDecision::AllowSession => ToolState::Running,
         };
         for line in self.tools.values_mut() {
-            if line.call_id == call_id {
+            if line.call_id == call_id && line.state == ToolState::Running {
                 line.state = state;
             }
         }
@@ -619,6 +655,11 @@ impl TurnView {
     #[allow(clippy::too_many_lines)]
     fn apply_event(&mut self, event: UiEvent, now_ms: Option<u64>) {
         match event {
+            UiEvent::Compacting { active } => {
+                self.activity = active.then(|| "Compacting context".to_owned())
+            }
+            UiEvent::Thinking => self.activity = Some("Thinking".to_owned()),
+            UiEvent::PreparingTool { name } => self.activity = Some(format!("Preparing {name}")),
             UiEvent::Subagent {
                 run_id,
                 parent_call_id,
@@ -1198,6 +1239,13 @@ mod tests {
         assert_eq!(lines[1].index, 3);
         assert_eq!(lines[1].name, "list_dir");
         assert_eq!(lines[1].state, ToolState::Running);
+        assert_eq!(view.waiting_label(), None);
+        view.resolve("c1", ToolDecision::Allow);
+        assert_eq!(view.tools()[0].state, ToolState::Ok);
+        view.apply(StreamFrame::Closed {
+            reason: bh_types::ipc::CloseReason::Cancelled,
+        });
+        assert_ne!(view.tools()[1].state, ToolState::Running);
     }
 
     #[test]
@@ -1330,6 +1378,51 @@ mod tests {
                 super::Step::Tool("5".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn waiting_indicator_ends_on_visible_activity() {
+        let mut view = TurnView::default();
+        view.apply(usage_frame(0));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::Compacting { active: true }],
+        });
+        assert_eq!(view.waiting_label(), Some("Compacting context"));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::Compacting { active: false }],
+        });
+        view.apply(text_batch("  "));
+        assert_eq!(view.waiting_label(), Some("Generating"));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::Thinking],
+        });
+        assert_eq!(view.waiting_label(), Some("Thinking"));
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::PreparingTool {
+                name: "edit_file".into(),
+            }],
+        });
+        assert_eq!(view.waiting_label(), Some("Preparing edit_file"));
+        assert_eq!(view.tool_count(), 0);
+        view.apply(text_batch("Hello"));
+        assert_eq!(view.waiting_label(), None);
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![reasoning_delta(0, "Checking")],
+        });
+        assert_eq!(view.waiting_label(), None);
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Approval {
+            call_id: "c".into(),
+            name: "edit_file".into(),
+            preview: preview("Edit"),
+        });
+        assert_eq!(view.waiting_label(), None);
+        view.apply(StreamFrame::Closed {
+            reason: bh_types::ipc::CloseReason::Cancelled,
+        });
+        assert!(view.approvals.is_empty());
+        assert_eq!(view.waiting_label(), None);
     }
 
     #[test]

@@ -59,6 +59,20 @@ fn feed(decoder: &mut ResponsesDecoder, kind: &str, data: &Value) -> Vec<Item> {
     })
 }
 
+#[test]
+fn responses_dispatch_data_only_frames_and_skip_progress() {
+    let mut decoder = decoder();
+    assert!(feed(&mut decoder, "response.in_progress", &json!({})).is_empty());
+    let items = feed(
+        &mut decoder,
+        "message",
+        &json!({
+            "type": "response.output_text.delta", "output_index": 0, "delta": "hello"
+        }),
+    );
+    assert!(matches!(&items[..], [Ok(ProviderEvent::TextDelta { text, .. })] if text == "hello"));
+}
+
 fn tool(id: &str, call_id: &str, arguments: &str) -> Value {
     json!({ "type": "function_call", "id": id, "call_id": call_id, "name": "read_file", "arguments": arguments })
 }

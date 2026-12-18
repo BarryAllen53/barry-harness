@@ -53,9 +53,25 @@ Review the requested action before approving it. Some models cannot use tools; c
 
 You can attach files to a message, stop a response, or return to a previous conversation from the sidebar. The context indicator shows how much of the selected model's available conversation space has been used when that information is available.
 
+## Coding tools
+
+Ask Barry to outline a source file, locate a symbol's declaration, find its implementations or jump to its type definition. These operations use the project's language server and depend on its support for each request.
+
+For repository work, Barry can list branches, tags, worktrees and stashes, show commit statistics, compare staged or unstaged change counts and identify who last changed a range of lines. File tools can inspect metadata, calculate SHA-256, compare two files byte by byte or extract a value from JSON. For example, ask Barry to read `/scripts/test` from `package.json`.
+
+## Conversation automations
+
+Open **Automations** beside the conversation title. Choose a template or write a prompt, set the delay in minutes, and optionally select **Repeat**. The panel lets you edit, pause, resume or remove schedules. Editing or resuming restarts the delay.
+
+Schedules run while Barry has that conversation open and idle in the same project. They wait for queued messages and pending questions. A missed interval runs once when the conversation is available again. The interval starts again when the prompt is sent. A one-time schedule is consumed on submission, even if the provider later fails.
+
+Scheduled prompts use the current model and tool permissions and may incur charges. Barry stores up to 20 prompts per conversation in local WebView storage. Keep secrets out of prompts. Deleting the conversation removes its schedules.
+
 ## Skills, plugins and services
 
 Skills help Barry handle particular kinds of work. Plugins can add features and connections, and MCP services can make more tools available. Open **Skills**, **Plugins** or **MCPs** in the app to see what's available, or use **Settings > Extensions** to manage connections.
+
+Under **Settings > Extensions > Connectors**, add Microsoft Learn, Cloudflare Docs, AWS Knowledge or DeepWiki for public repositories. Each connector uses a remote MCP server. Its tool calls send arguments to the service. Review what you share. Use **MCP servers** below the presets to check status, disable a connector, remove it or configure another server.
 
 Installing an extension may need an internet connection and can run its installer. Review extensions and their permissions before using them.
 

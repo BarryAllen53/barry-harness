@@ -70,6 +70,8 @@ fn payload_len(event: &UiEvent) -> usize {
             task,
             ..
         } => provider.len() + model.len() + task.len(),
+        UiEvent::Thinking | UiEvent::Compacting { .. } => 0,
+        UiEvent::PreparingTool { name } => name.len(),
         UiEvent::TextDelta { text, .. }
         | UiEvent::ReasoningDelta { text, .. }
         | UiEvent::ToolOutput { text, .. } => text.len(),

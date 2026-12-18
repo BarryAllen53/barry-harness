@@ -380,7 +380,7 @@ fn user_memory_segment() -> Option<SystemSegment> {
 
 fn memory_segment(project: Option<&std::path::Path>) -> Option<SystemSegment> {
     let project = project?;
-    let text = std::fs::read_to_string(project.join(".barry").join("memory.md")).ok()?;
+    let text = std::fs::read_to_string(bh_tools::memory_file(project).ok()?).ok()?;
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -568,6 +568,7 @@ async fn start_turn(
     attachments: Vec<Attachment>,
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
+    let preparing = std::time::Instant::now();
     let prompt = validate_prompt(prompt)?;
     if state.installing() {
         return Err(errors::invalid_request(
@@ -597,6 +598,7 @@ async fn start_turn(
     }
     let title_settings = settings.clone();
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
+    let resolved_ms = preparing.elapsed().as_millis();
     crate::images::register(&session, resolved.images.clone());
     let provider = resolved.provider;
     let mut capabilities = provider.capabilities(&settings.model);
@@ -628,6 +630,7 @@ async fn start_turn(
         Some(extra) => format!("{prompt}\n\n{extra}"),
         None => prompt,
     };
+    let hooks_ms = preparing.elapsed().as_millis() - resolved_ms;
     let user_text = prompt.clone();
     let (tools, text_tools, system) = turn_tools(
         &state,
@@ -639,7 +642,7 @@ async fn start_turn(
         &user_text,
     )
     .await;
-    tracing::info!(session = %session, project = ?project, tools = tools.len(), "turn started");
+    tracing::info!(session = %session, project = ?project, tools = tools.len(), resolved_ms, hooks_ms, setup_ms = preparing.elapsed().as_millis(), "turn started");
     let attachment_blocks =
         attachments::resolve(attachments, capabilities.vision_input, project.as_deref())?;
     let mut user_blocks = vec![bh_types::ContentBlock::Text(bh_types::TextBlock {
@@ -724,13 +727,7 @@ async fn start_turn(
         .as_ref()
         .is_some_and(|store| titles::first_exchange(&store.store, &store.session));
     if let Some(store) = &store {
-        crate::checkpoints::begin(
-            &session,
-            store
-                .store
-                .messages(&session)
-                .map_or(0, |messages| messages.len()),
-        );
+        crate::checkpoints::begin(&session, store.store.message_count(&session));
     }
     if let Some(store) = &store
         && let Err(error) = store.record_user(&typed, user_blocks)

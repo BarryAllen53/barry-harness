@@ -1,5 +1,28 @@
 use serde::{Deserialize, Serialize};
 
+pub const CONNECTORS: [(&str, &str, &str); 4] = [
+    (
+        "microsoft-learn",
+        "Microsoft Learn",
+        "https://learn.microsoft.com/api/mcp",
+    ),
+    (
+        "cloudflare-docs",
+        "Cloudflare Docs",
+        "https://docs.mcp.cloudflare.com/mcp",
+    ),
+    (
+        "aws-knowledge",
+        "AWS Knowledge",
+        "https://knowledge-mcp.global.api.aws",
+    ),
+    (
+        "deepwiki",
+        "DeepWiki · public repositories",
+        "https://mcp.deepwiki.com/mcp",
+    ),
+];
+
 pub const MAX_MCP_SERVERS: usize = 32;
 pub const MAX_MCP_ARGS: usize = 64;
 pub const MAX_MCP_VARS: usize = 32;

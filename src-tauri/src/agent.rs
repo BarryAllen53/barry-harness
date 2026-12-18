@@ -285,16 +285,9 @@ pub async fn run(
         if let Some(run) = agent.run {
             run.note_iteration();
         }
-        let mut iteration = ProviderRequest {
-            messages: request
-                .messages
-                .iter()
-                .cloned()
-                .chain(messages.iter().cloned())
-                .chain(bridge.drain(..))
-                .collect(),
-            ..request.clone()
-        };
+        let mut iteration = request.clone();
+        iteration.messages.extend(messages.iter().cloned());
+        iteration.messages.append(&mut bridge);
         if let Some(run) = agent.run
             && let Some(bus) = &run.bus
         {
@@ -313,6 +306,7 @@ pub async fn run(
         let trimmed_bytes =
             crate::context_reduction::trim_history(&mut iteration.messages, agent.text_tools);
         compact_if_needed(
+            sink,
             provider,
             &mut iteration,
             agent,
@@ -573,6 +567,7 @@ impl FrameSink for CompactionSink<'_> {
 
 #[allow(clippy::too_many_lines)]
 async fn compact_if_needed(
+    sink: &impl FrameSink,
     provider: &dyn Provider,
     request: &mut ProviderRequest,
     agent: &Agent<'_>,
@@ -636,6 +631,7 @@ async fn compact_if_needed(
     if let Some(run) = agent.run {
         run.note_iteration();
     }
+    emit(sink, UiEvent::Compacting { active: true });
     let summary = summarize(
         provider,
         request,
@@ -646,6 +642,7 @@ async fn compact_if_needed(
         renew,
     )
     .await;
+    emit(sink, UiEvent::Compacting { active: false });
     if let Some(summary) = &summary
         && crate::context_compaction::project(&plan, summary, &mut request.messages)
     {
@@ -1339,7 +1336,10 @@ async fn run_tool_unhooked(
         watcher.abort();
     }
     if let (Some(tasks), Some(id)) = (agent.tasks.as_deref(), task_id.as_deref()) {
-        if outcome.content.starts_with("tool_timeout:") {
+        if outcome.is_error && outcome.content.starts_with("tool_timeout:") {
+            if call.name == "execute" {
+                tasks.output(id, &outcome.content);
+            }
             tasks.retain(id);
         }
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
@@ -1366,7 +1366,11 @@ fn log_tool(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome, took: Duration
             duration_ms,
             arguments = %arguments,
             "a tool failed: {}",
-            crate::logging::first_lines(&outcome.content, 3, 400)
+            if details {
+                crate::logging::first_lines(&outcome.content, 1, 400)
+            } else {
+                String::from("details disabled")
+            }
         );
     } else {
         tracing::debug!(
@@ -3878,10 +3882,28 @@ mod tests {
         let before = serde_json::to_string(&original.messages).unwrap();
         let mut cache = None;
         let mut first = original.clone();
-        super::compact_if_needed(&provider, &mut first, &agent, &renew(), &mut cache, None).await;
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut first,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
         assert!(first.messages.len() < original.messages.len());
         let mut second = original.clone();
-        super::compact_if_needed(&provider, &mut second, &agent, &renew(), &mut cache, None).await;
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut second,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(serde_json::to_string(&original.messages).unwrap(), before);
         assert_eq!(
@@ -3945,6 +3967,7 @@ mod tests {
         let mut first_request = original.clone();
         let mut cache = None;
         super::compact_if_needed(
+            &super::CompactionSink(None),
             &provider,
             &mut first_request,
             &first,
@@ -3976,6 +3999,7 @@ mod tests {
         let mut second_request = original.clone();
         let mut cache = cached;
         super::compact_if_needed(
+            &super::CompactionSink(None),
             &provider,
             &mut second_request,
             &second,
@@ -4049,6 +4073,7 @@ mod tests {
         };
         let mut unreported = original.clone();
         super::compact_if_needed(
+            &super::CompactionSink(None),
             &provider,
             &mut unreported,
             &agent,
@@ -4060,6 +4085,7 @@ mod tests {
         assert_eq!(unreported.messages.len(), original.messages.len());
         let mut light = original.clone();
         super::compact_if_needed(
+            &super::CompactionSink(None),
             &provider,
             &mut light,
             &agent,
@@ -4072,6 +4098,7 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
         let mut heavy = original.clone();
         super::compact_if_needed(
+            &super::CompactionSink(None),
             &provider,
             &mut heavy,
             &agent,
@@ -5972,11 +5999,29 @@ mod tests {
         }
         let mut cache = None;
         let mut first = original.clone();
-        super::compact_if_needed(&provider, &mut first, &agent, &renew(), &mut cache, None).await;
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut first,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert!(matches!(cache, Some((_, _, None))));
         let mut second = original.clone();
-        super::compact_if_needed(&provider, &mut second, &agent, &renew(), &mut cache, None).await;
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut second,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+        )
+        .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.messages.len(), original.messages.len());
         crate::context_compaction::forget_summary(agent.session);

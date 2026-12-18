@@ -197,19 +197,29 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
 }
 
 fn git_preview(name: &str, args: &Value) -> ToolPreview {
-    let subcommand = name.trim_start_matches("git_").replace('_', "-");
+    let subcommand = match name {
+        "git_branches" => "branch --all -vv".to_owned(),
+        "git_tags" => "for-each-ref refs/tags".to_owned(),
+        "git_worktrees" => "worktree list".to_owned(),
+        "git_stash_list" => "stash list".to_owned(),
+        "git_show" => "show --stat".to_owned(),
+        "git_diff_stat" => "diff --stat".to_owned(),
+        _ => name.trim_start_matches("git_").replace('_', "-"),
+    };
     let mut command = format!("git {subcommand}");
     if let Some(message) = args.get("message").and_then(Value::as_str) {
         command.push_str(" -m ");
         command.push_str(message);
     }
-    if name == "git_diff" && args.get("staged").and_then(Value::as_bool) == Some(true) {
+    if matches!(name, "git_diff" | "git_diff_stat")
+        && args.get("staged").and_then(Value::as_bool) == Some(true)
+    {
         command.push_str(" --staged");
     }
     if name == "git_checkout" && args.get("create").and_then(Value::as_bool) == Some(true) {
         command.push_str(" -b");
     }
-    for key in ["branch", "remote", "path", "action"] {
+    for key in ["branch", "remote", "path", "action", "revision"] {
         if let Some(value) = args.get(key).and_then(Value::as_str) {
             command.push(' ');
             command.push_str(value);
@@ -370,6 +380,18 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
     let path = path_of(args, root).filter(|path| !path.is_empty());
     let title = match (name, &path) {
         ("read_file", Some(path)) => format!("Read {path}"),
+        ("file_info", Some(path)) => format!("Inspect {path}"),
+        ("json_read", Some(path)) => format!("Read JSON from {path}"),
+        ("file_hash", Some(path)) => format!("Compute SHA-256 for {path}"),
+        ("file_compare", Some(path)) => format!(
+            "Compare {path} with {}",
+            args["other"].as_str().unwrap_or_default()
+        ),
+        ("lsp_document_symbols", Some(path)) => format!("Outline {path}"),
+        ("lsp_implementation" | "lsp_type_definition" | "lsp_declaration", Some(path)) => format!(
+            "Find {} in {path}",
+            name.trim_start_matches("lsp_").replace('_', " ")
+        ),
         ("list_dir", Some(path)) => format!("List {path}"),
         ("glob", Some(path)) => format!(
             "Find {} under {path}",

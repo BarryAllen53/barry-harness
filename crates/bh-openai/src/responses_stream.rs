@@ -129,7 +129,9 @@ impl ResponsesDecoder {
                     message: text(Some(data), "message"),
                 });
             }
-            "response.content_part.added"
+            "response.in_progress"
+            | "response.queued"
+            | "response.content_part.added"
             | "response.content_part.done"
             | "response.function_call_arguments.done" => Vec::new(),
             other => vec![ProviderEvent::Warning {
@@ -430,7 +432,14 @@ impl Decode for ResponsesDecoder {
                 message: event.event.clone(),
             })];
         };
-        match self.apply(&event.event, &data) {
+        let kind = match event.event.as_str() {
+            "" | "message" => data
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("message"),
+            kind => kind,
+        };
+        match self.apply(kind, &data) {
             Ok(items) => items,
             Err(error) => self.fail(error),
         }

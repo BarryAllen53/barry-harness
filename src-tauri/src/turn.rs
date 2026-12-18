@@ -267,6 +267,7 @@ async fn pump(
     started: std::time::Instant,
 ) -> Result<StopReason, ProviderError> {
     let mut first_chunk = None;
+    let mut first_activity = true;
     let mut coalescer = Coalescer::default();
     let mut stop_reason = None;
     let result = loop {
@@ -298,11 +299,16 @@ async fn pump(
                         stop_reason = Some(*reason);
                     }
                     collector.observe(&event);
-                    if let Some(ui_event) = to_ui_event(event)
-                        && let Some(frame) = coalescer.push(ui_event, Instant::now())
-                        && let Err(error) = deliver(sink, frame, cancel)
-                    {
-                        break Err(error);
+                    if let Some(ui_event) = to_ui_event(event) {
+                        if first_activity {
+                            first_activity = false;
+                            tracing::info!(correlation_id, elapsed_ms = started.elapsed().as_millis(), "first UI activity");
+                        }
+                        if let Some(frame) = coalescer.push(ui_event, Instant::now())
+                            && let Err(error) = deliver(sink, frame, cancel)
+                        {
+                            break Err(error);
+                        }
                     }
                 }
             },
@@ -335,6 +341,14 @@ fn deliver(
 
 fn to_ui_event(event: ProviderEvent) -> Option<UiEvent> {
     match event {
+        ProviderEvent::BlockStart {
+            kind: BlockKind::Reasoning,
+            ..
+        } => Some(UiEvent::Thinking),
+        ProviderEvent::BlockStart {
+            kind: BlockKind::ToolUse { name, .. },
+            ..
+        } => Some(UiEvent::PreparingTool { name }),
         ProviderEvent::TextDelta { index, text } => Some(UiEvent::TextDelta { index, text }),
         ProviderEvent::ReasoningSummaryDelta { index, text } => {
             Some(UiEvent::ReasoningDelta { index, text })
@@ -384,6 +398,24 @@ mod tests {
     use super::FrameSink;
 
     use super::open;
+
+    #[test]
+    fn starts_signal_activity_without_claiming_execution() {
+        use bh_provider::BlockKind;
+        use bh_types::ipc::UiEvent;
+        let start = |kind| super::to_ui_event(ProviderEvent::BlockStart { index: 1, kind });
+        assert_eq!(start(BlockKind::Text), None);
+        assert_eq!(start(BlockKind::Reasoning), Some(UiEvent::Thinking));
+        assert_eq!(
+            start(BlockKind::ToolUse {
+                call_id: bh_types::ToolCallId::new("call"),
+                name: "read_file".into(),
+            }),
+            Some(UiEvent::PreparingTool {
+                name: "read_file".into()
+            })
+        );
+    }
 
     struct Scripted {
         refusal: Option<u16>,

@@ -42,6 +42,7 @@ mod github;
 mod guard;
 pub mod ignore_file;
 pub mod image_fit;
+mod inspect;
 mod lsp;
 mod media;
 mod notebook;
@@ -91,6 +92,7 @@ pub trait OutputSink: Sync {
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
 pub use extras::{configure_tools, memory_file, user_memory_file};
+pub use guard::resolve as resolve_project_path;
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use shell_session::shutdown as shutdown_shells;
@@ -213,6 +215,14 @@ pub fn is_builtin(name: &str) -> bool {
             | "lsp_definition"
             | "lsp_references"
             | "lsp_hover"
+            | "lsp_implementation"
+            | "lsp_type_definition"
+            | "lsp_declaration"
+            | "lsp_document_symbols"
+            | "file_info"
+            | "file_hash"
+            | "json_read"
+            | "file_compare"
             | "execute"
             | "tree"
             | "codebase_search"
@@ -250,6 +260,13 @@ pub fn is_builtin(name: &str) -> bool {
             | "question"
             | "git_init"
             | "git_status"
+            | "git_branches"
+            | "git_tags"
+            | "git_worktrees"
+            | "git_stash_list"
+            | "git_show"
+            | "git_blame"
+            | "git_diff_stat"
             | "git_diff"
             | "git_log"
             | "git_add"
@@ -296,6 +313,14 @@ pub fn is_read_only(name: &str) -> bool {
             | "lsp_definition"
             | "lsp_references"
             | "lsp_hover"
+            | "lsp_implementation"
+            | "lsp_type_definition"
+            | "lsp_declaration"
+            | "lsp_document_symbols"
+            | "file_info"
+            | "file_hash"
+            | "json_read"
+            | "file_compare"
             | "tree"
             | "codebase_search"
             | "memory_read"
@@ -323,6 +348,81 @@ pub fn is_read_only(name: &str) -> bool {
 #[allow(clippy::too_many_lines)]
 pub fn builtins() -> Vec<ToolSpec> {
     [
+        (
+            "git_branches",
+            "List local and remote branches with tracking information.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "git_tags",
+            "List tags by most recent creation date.",
+            r#"{"type":"object","properties":{"limit":{"type":"integer"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_worktrees",
+            "List worktrees, branches and checked out commits.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "git_stash_list",
+            "List saved stashes without applying changes.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "git_show",
+            "Show a commit summary and file statistics, default HEAD.",
+            r#"{"type":"object","properties":{"revision":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+        (
+            "git_blame",
+            "Show line authorship in a project file, starting at line (1-based), up to 200 lines.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "git_diff_stat",
+            "Summarize changed files and line counts. Set staged for the index.",
+            r#"{"type":"object","properties":{"staged":{"type":"boolean"}},"additionalProperties":false}"#,
+        ),
+        (
+            "lsp_implementation",
+            "Locate implementations at a symbol. Positions are 1-based.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"column":{"type":"integer"}},"required":["path","line","column"],"additionalProperties":false}"#,
+        ),
+        (
+            "lsp_type_definition",
+            "Find the type declaration of a symbol. Positions are 1-based.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"column":{"type":"integer"}},"required":["path","line","column"],"additionalProperties":false}"#,
+        ),
+        (
+            "lsp_declaration",
+            "Locate a declaration at a symbol. Positions are 1-based.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"column":{"type":"integer"}},"required":["path","line","column"],"additionalProperties":false}"#,
+        ),
+        (
+            "lsp_document_symbols",
+            "Outline the named symbols of a source file with line numbers.",
+            r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "file_info",
+            "Inspect file size, type, write permissions and modified time.",
+            r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "file_hash",
+            "Compute a project's file SHA-256 checksum without loading the whole file.",
+            r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "json_read",
+            "Read JSON or a nested value using a JSON Pointer such as /scripts/test.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"pointer":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        ),
+        (
+            "file_compare",
+            "Compare two project files byte-for-byte and locate the first difference.",
+            r#"{"type":"object","properties":{"path":{"type":"string"},"other":{"type":"string"}},"required":["path","other"],"additionalProperties":false}"#,
+        ),
         (
             "read_document",
             "Read a PDF or a text document from the project. PDF text is extracted and shortened to about 60,000 characters; a scanned PDF with no text says so. Other files use the normal text reader, so use view_media for images, video or audio.",
@@ -799,7 +899,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
     };
     let outcome = match name {
         "read_file" | "read_external" | "list_dir" | "glob" | "grep" | "read_many_files"
-        | "read_document" | "tree" | "codebase_search" => {
+        | "read_document" | "tree" | "codebase_search" | "file_info" | "file_hash"
+        | "json_read" | "file_compare" => {
             let name = name.to_owned();
             let session = context.session.to_owned();
             let scope = context.scope.to_owned();
@@ -825,7 +926,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                     "read_many_files" => extras::read_many(&context, &worker_args),
                     "read_document" => extras::read_document(&context, &worker_args),
                     "tree" => extras::tree(&context, &worker_args),
-                    _ => extras::codebase_search(&context, &worker_args),
+                    "codebase_search" => extras::codebase_search(&context, &worker_args),
+                    _ => inspect::run(&name, &context, &worker_args),
                 }
             })
             .await
@@ -1387,8 +1489,44 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 82);
+        assert_eq!(tools.len(), 97);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn inspect_files_without_shell_commands() {
+        let root = scratch();
+        std::fs::write(root.join("a"), "abc").unwrap();
+        std::fs::write(root.join("b"), "abcd").unwrap();
+        std::fs::write(root.join("c"), r#"{"items":[1,42]}"#).unwrap();
+        for (name, args, expected) in [
+            (
+                "file_hash",
+                r#"{"path":"a"}"#,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            ("file_info", r#"{"path":"a"}"#, r#""bytes":3"#),
+            ("file_compare", r#"{"path":"a","other":"b"}"#, "offset 3"),
+            ("json_read", r#"{"path":"c","pointer":"/items/1"}"#, "42"),
+        ] {
+            let result = execute(name, args, &context(&root)).await;
+            assert!(
+                !result.is_error && result.content.contains(expected),
+                "{name} {}",
+                result.content
+            );
+        }
+        std::fs::write(root.join(".barryignore"), "b\n").unwrap();
+        assert!(
+            execute(
+                "file_compare",
+                r#"{"path":"a","other":"b"}"#,
+                &context(&root)
+            )
+            .await
+            .is_error
+        );
+        clean(&root);
     }
 
     #[tokio::test]

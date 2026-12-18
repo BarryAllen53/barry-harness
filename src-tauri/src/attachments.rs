@@ -169,7 +169,8 @@ fn binary_kind(path: &Path) -> Option<&'static str> {
 }
 
 fn save_binary(root: &Path, name: &str, bytes: &[u8]) -> Result<String, ErrorEnvelope> {
-    let directory = root.join(ATTACHMENT_DIR);
+    let directory = bh_tools::resolve_project_path(root, ATTACHMENT_DIR)
+        .map_err(|_| invalid("The attachment folder must be inside the project."))?;
     fs::create_dir_all(&directory)
         .map_err(|_| invalid("The attachment folder could not be created in the project."))?;
     let safe = sanitize(name);
@@ -177,7 +178,8 @@ fn save_binary(root: &Path, name: &str, bytes: &[u8]) -> Result<String, ErrorEnv
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
     let saved = directory.join(format!("{stamp}-{safe}"));
-    fs::write(&saved, bytes)
+    fs::File::create_new(&saved)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
         .map_err(|_| invalid(format!("{name} could not be saved in the project.")))?;
     Ok(format!(
         "{ATTACHMENT_DIR}/{}",
@@ -311,6 +313,7 @@ mod tests {
     #[test]
     fn a_binary_file_is_saved_for_view_media() {
         let root = scratch();
+        std::fs::create_dir_all(&root).unwrap();
         let blocks = resolve(
             vec![Attachment::Inline {
                 name: "voice.mp3".to_owned(),
@@ -329,6 +332,13 @@ mod tests {
         assert!(text.contains("view_media"), "{text}");
         assert!(root.join(".barry").join("attachments").is_dir());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn attachments_do_not_recreate_a_missing_project() {
+        let root = scratch();
+        assert!(super::save_binary(&root, "test.bin", b"data").is_err());
+        assert!(!root.exists());
     }
 
     #[test]

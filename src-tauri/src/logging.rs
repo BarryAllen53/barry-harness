@@ -356,7 +356,7 @@ pub fn failure(context: &str, code: ErrorCode, detail: &str, correlation_id: &st
     );
 }
 
-const KEYWORDS: [&str; 12] = [
+const KEYWORDS: [&str; 15] = [
     "bearer",
     "basic",
     "authorization",
@@ -369,6 +369,9 @@ const KEYWORDS: [&str; 12] = [
     "secret",
     "password",
     "passwd",
+    "username",
+    "_user",
+    "_pass",
 ];
 const PREFIXES: [&str; 6] = ["sk-", "sk_", "ghp_", "gho_", "xoxb-", "AIza"];
 
@@ -413,8 +416,26 @@ pub fn redact(text: &str) -> String {
             {
                 start += 1;
             }
-            let end = run_end(bytes, start);
-            if start > separators && end - start >= 12 {
+            let assigned = bytes[separators..start]
+                .iter()
+                .any(|b| matches!(b, b'=' | b':'));
+            let scheme = matches!(*keyword, "basic" | "bearer");
+            if *keyword == "authorization"
+                && (lower[start..].starts_with(b"bearer ") || lower[start..].starts_with(b"basic "))
+            {
+                index = start;
+                continue;
+            }
+            let mut end = run_end(bytes, start);
+            if assigned || scheme {
+                while end < bytes.len()
+                    && !bytes[end].is_ascii_whitespace()
+                    && !matches!(bytes[end], b'&' | b'"' | b'\'' | b',' | b';' | b'}')
+                {
+                    end += 1;
+                }
+            }
+            if start > separators && end > start && (end - start >= 12 || assigned || scheme) {
                 hidden = Some((start, end));
             }
         }
@@ -443,17 +464,27 @@ fn clip(text: &str, limit: usize) -> String {
 
 pub fn tool_summary(arguments: &str) -> String {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments) else {
-        return clip(&redact(arguments), MAX_SUMMARY_VALUE);
+        return "unparsed arguments".to_owned();
     };
     let mut parts: Vec<String> = Vec::new();
-    for key in [
-        "command", "path", "url", "pattern", "query", "uri", "name", "action",
-    ] {
+    for key in ["path", "name", "action"] {
         if let Some(text) = map.get(key).and_then(Value::as_str) {
             parts.push(format!("{key}={}", clip(&redact(text), MAX_SUMMARY_VALUE)));
         }
     }
-    for key in ["content", "new_string", "patch", "text", "script"] {
+    for key in [
+        "content",
+        "new_string",
+        "patch",
+        "text",
+        "script",
+        "code",
+        "command",
+        "pattern",
+        "query",
+        "url",
+        "uri",
+    ] {
         if let Some(text) = map.get(key).and_then(Value::as_str) {
             parts.push(format!("{key}=({} characters)", text.chars().count()));
         }
@@ -676,6 +707,11 @@ mod tests {
             "Türkçe karakterler ğüşiöç kalır"
         );
         assert!(!redact("password=hunter2hunter2hunter2").contains("hunter2"));
+        assert_eq!(
+            redact("Authorization: Basic abcd"),
+            "Authorization: Basic [hidden]"
+        );
+        assert_eq!(redact("password=ab!ç%40&x=1"), "password=[hidden]&x=1");
         let token = format!("{}_abcdefghijklmnopqrstuvwxyz0123456789", "ghp");
         assert!(!redact(&token).contains("abcdefghij"));
     }
@@ -685,8 +721,13 @@ mod tests {
         let summary = tool_summary(r#"{"path":"src/a.rs","content":"secret body text"}"#);
         assert_eq!(summary, "path=src/a.rs content=(16 characters)");
         let command = tool_summary(r#"{"command":"git push origin main"}"#);
-        assert_eq!(command, "command=git push origin main");
-        assert_eq!(tool_summary("not json"), "not json");
+        assert_eq!(command, "command=(20 characters)");
+        let hidden =
+            tool_summary(r#"{"pattern":"alice|p4ss","url":"https://host/live/alice/p4ss"}"#);
+        assert!(!hidden.contains("alice") && !hidden.contains("p4ss"));
+        let hidden = redact("?username=alice&password=p4ss $env:LIVE_PASS='p4ss'");
+        assert!(!hidden.contains("alice") && !hidden.contains("p4ss"));
+        assert_eq!(tool_summary("not json"), "unparsed arguments");
         assert_eq!(tool_summary(r#"{"x":1,"y":2}"#), "2 arguments");
     }
 

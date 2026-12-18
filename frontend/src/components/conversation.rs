@@ -217,7 +217,7 @@ fn assistant_article(
     retry: Callback<()>,
 ) -> AnyView {
     let busy = move || state.with(|current| current.final_message.is_none());
-    let has_steps = move || state.with(|current| !current.view.steps().is_empty());
+    let has_steps = move || state.with(|current| current.view.has_steps());
     view! {
         <article
             class="message message-assistant"
@@ -233,12 +233,17 @@ fn assistant_article(
                 <span class="sender">"Barry"</span>
                 <time datetime=stamp.iso>{stamp.label.clone()}</time>
             </p>
-            <Show when=busy>
-                <p class="chip chip-running">
-                    <Icon name=IconName::Spinner />
-                    <span>"Generating"</span>
-                </p>
-            </Show>
+            {move || state.with(|current| {
+                if current.final_message.is_some() {
+                    return None;
+                }
+                current.view.waiting_label().map(|label| view! {
+                    <p class="chip chip-running">
+                        <Icon name=IconName::Spinner />
+                        <span>{label.to_owned()}</span>
+                    </p>
+                })
+            })}
             <Show when=has_steps>{steps_section(state, session)}</Show>
             {question_section(state, session)}
             <Show when=move || busy()>

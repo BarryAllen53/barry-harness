@@ -185,11 +185,29 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, ToolError> {
     let mut missing = Vec::new();
     let mut current = path.to_path_buf();
     loop {
-        if let Ok(mut resolved) = current.canonicalize() {
-            while let Some(part) = missing.pop() {
-                resolved.push(part);
+        match current.canonicalize() {
+            Ok(mut resolved) => {
+                if !missing.is_empty() && !resolved.is_dir() {
+                    return Err(ToolError::new(
+                        ErrorCode::PolicyDenied,
+                        "a path component is not a directory",
+                    ));
+                }
+                while let Some(part) = missing.pop() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
             }
-            return Ok(resolved);
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && matches!(current.symlink_metadata(), Err(meta) if meta.kind() == std::io::ErrorKind::NotFound) =>
+                {}
+            Err(_) => {
+                return Err(ToolError::new(
+                    ErrorCode::PolicyDenied,
+                    "the path cannot be safely resolved",
+                ));
+            }
         }
         match (current.parent(), current.file_name()) {
             (Some(parent), Some(name)) => {

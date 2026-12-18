@@ -229,11 +229,13 @@ impl Store {
             data.version = version();
         }
         let before = data.sessions.len();
-        data.sessions.retain(|entry| {
-            entry
-                .deleted_at
-                .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
-        });
+        if data.version <= version() {
+            data.sessions.retain(|entry| {
+                entry
+                    .deleted_at
+                    .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
+            });
+        }
         let purge = before != data.sessions.len();
         let store = Self {
             path: path.to_path_buf(),
@@ -434,17 +436,13 @@ impl Store {
     pub fn take_inbox(&self, session: &str) -> Result<Vec<AgentMessage>, StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
-        let previous = data.clone();
-        let Some(entry) = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())
-        else {
+        let Some(index) = data.sessions.iter().position(|entry| {
+            entry.id == session && entry.deleted_at.is_none() && !entry.inbox.is_empty()
+        }) else {
             return Ok(Vec::new());
         };
-        if entry.inbox.is_empty() {
-            return Ok(Vec::new());
-        }
+        let previous = data.clone();
+        let entry = &mut data.sessions[index];
         let taken = std::mem::take(&mut entry.inbox);
         self.commit(&mut data, previous)?;
         Ok(taken)
@@ -453,17 +451,13 @@ impl Store {
     pub fn clear_inbox(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
-        let previous = data.clone();
-        let Some(entry) = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())
-        else {
+        let Some(index) = data.sessions.iter().position(|entry| {
+            entry.id == session && entry.deleted_at.is_none() && !entry.inbox.is_empty()
+        }) else {
             return Ok(());
         };
-        if entry.inbox.is_empty() {
-            return Ok(());
-        }
+        let previous = data.clone();
+        let entry = &mut data.sessions[index];
         entry.inbox.clear();
         self.commit(&mut data, previous)
     }
@@ -475,13 +469,17 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
-        let previous = data.clone();
-        let change = data.next_change();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(index) = data.sessions.iter().position(|entry| entry.id == session) else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
             )));
         };
+        if data.sessions[index].pending_question == question {
+            return Ok(());
+        }
+        let previous = data.clone();
+        let change = data.next_change();
+        let entry = &mut data.sessions[index];
         entry.change = change;
         entry.pending_question = question;
         self.commit(&mut data, previous)
@@ -555,6 +553,10 @@ impl Store {
                 "the session store has no session {session}"
             )));
         };
+        if keep < entry.messages.len() {
+            entry.usage = None;
+            entry.throughput = None;
+        }
         entry.messages.truncate(keep);
         entry.pending_question = None;
         entry.change = change;
@@ -684,6 +686,22 @@ impl Store {
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_at));
         Ok(entries.into_iter().take(limit).map(summarize).collect())
+    }
+
+    pub fn message_count(&self, session: &str) -> usize {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .map_or(0, |entry| entry.messages.len())
+    }
+
+    pub fn has_user_message(&self, session: &str) -> bool {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .is_some_and(|entry| entry.messages.iter().any(|message| message.role == "user"))
     }
 
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
@@ -831,7 +849,23 @@ mod tests {
                 .append_message("s-1", "First", role, text, None)
                 .unwrap();
         }
+        let before = std::fs::read(&path).unwrap();
+        store.set_pending_question("s-1", None).unwrap();
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        assert!(store.has_user_message("s-1"));
+        assert_eq!(store.message_count("s-1"), 3);
+        store
+            .set_meter(
+                "s-1",
+                None,
+                Some(super::StoredThroughput {
+                    tokens: 42,
+                    elapsed_ms: 300,
+                }),
+            )
+            .unwrap();
         store.truncate_messages("s-1", 2).unwrap();
+        assert!(store.view("s-1").unwrap().unwrap().throughput.is_none());
         let kept: Vec<String> = store
             .messages("s-1")
             .unwrap()
@@ -1321,7 +1355,7 @@ mod tests {
     #[test]
     fn a_file_from_a_newer_version_is_read_but_never_overwritten() {
         let path = scratch();
-        let newer = r#"{"version":99,"sessions":[{"id":"s-1","title":"Future","created_at":1,"updated_at":1,"messages":[]}]}"#;
+        let newer = r#"{"version":99,"sessions":[{"id":"s-1","title":"Future","created_at":1,"updated_at":1,"messages":[]},{"id":"old","title":"Old","created_at":1,"updated_at":1,"deleted_at":1,"messages":[]}]}"#;
         std::fs::write(&path, newer).unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(store.list(10).unwrap()[0].title, "Future");

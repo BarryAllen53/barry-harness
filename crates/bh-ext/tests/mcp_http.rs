@@ -9,6 +9,31 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[tokio::test]
+#[ignore = "contacts public MCP documentation services for discovery"]
+async fn public_documentation_connectors_advertise_tools() {
+    let specs: Vec<McpServerSpec> = bh_types::CONNECTORS
+        .into_iter()
+        .map(|(id, name, url)| {
+            serde_json::from_value(
+                json!({"id":id,"name":name,"transport":"http","url":url,"timeout_ms":15000}),
+            )
+            .unwrap()
+        })
+        .collect();
+    let manager = Manager::new();
+    manager.sync(&specs, None).await;
+    let status = manager.status(&specs).await;
+    for server in &status {
+        eprintln!("{}: {} tools, {:?}", server.id, server.tools, server.error);
+    }
+    assert!(
+        status
+            .iter()
+            .all(|server| server.running && server.tools > 0)
+    );
+}
+
 fn spec(port: u16) -> McpServerSpec {
     McpServerSpec {
         id: "remote".to_owned(),

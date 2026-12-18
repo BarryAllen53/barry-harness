@@ -6,7 +6,7 @@ const DISPLAY_NAME: &str = "Barry Harness";
 
 #[must_use]
 pub fn key_path() -> String {
-    format!(r"Software\Classes\AppUserModelId\{APP_ID}")
+    format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}")
 }
 
 #[must_use]
@@ -73,7 +73,7 @@ mod tests {
         assert_eq!(APP_ID, "com.barryharness.desktop");
         assert_eq!(
             key_path(),
-            r"Software\Classes\AppUserModelId\com.barryharness.desktop"
+            r"HKCU\Software\Classes\AppUserModelId\com.barryharness.desktop"
         );
     }
 

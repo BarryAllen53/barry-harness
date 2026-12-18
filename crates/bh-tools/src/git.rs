@@ -20,7 +20,20 @@ const GIT_ENV: &[(&str, &str)] = &[
 ];
 
 pub fn is_read_only(name: &str) -> bool {
-    matches!(name, "git_status" | "git_diff" | "git_log" | "git_remote")
+    matches!(
+        name,
+        "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_remote"
+            | "git_branches"
+            | "git_tags"
+            | "git_show"
+            | "git_diff_stat"
+            | "git_blame"
+            | "git_worktrees"
+            | "git_stash_list"
+    )
 }
 
 pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -96,6 +109,71 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
                 built.push("--".to_owned());
                 built.push(pathspec(context, &path)?);
             }
+        }
+        "git_branches" => {
+            built = ["branch", "--all", "-vv", "--no-color"]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "git_tags" => {
+            let limit = number_arg(input, "limit")?.unwrap_or(50).clamp(1, 200);
+            built = vec![
+                "for-each-ref".into(),
+                "--sort=-creatordate".into(),
+                format!("--count={limit}"),
+                "--format=%(refname:short) %(objectname:short)".into(),
+                "refs/tags".into(),
+            ];
+        }
+        "git_worktrees" => {
+            built = ["worktree", "list", "--porcelain"]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "git_stash_list" => built = ["stash", "list", "-n50"].map(str::to_owned).to_vec(),
+        "git_diff_stat" => {
+            built = vec![
+                "diff".into(),
+                "--stat".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+            ];
+            if flag_arg(input, "staged") {
+                built.push("--cached".into());
+            }
+        }
+        "git_show" => {
+            let revision = optional_string(input, "revision")?.unwrap_or_else(|| "HEAD".into());
+            let revision = safe_name(&revision, "revision")?;
+            if revision.contains("..") {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "expected a single commit",
+                ));
+            }
+            built = vec![
+                "show".into(),
+                "--stat".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                format!("{revision}^{{commit}}"),
+                "--".into(),
+            ];
+        }
+        "git_blame" => {
+            let raw = string_arg(input, "path")?;
+            let path = resolve(context.root, &raw)?;
+            crate::ignore_file::refuse(context.root, &path)?;
+            let start = number_arg(input, "line")?.unwrap_or(1).max(1);
+            let count = number_arg(input, "limit")?.unwrap_or(50).clamp(1, 200);
+            built = vec![
+                "blame".into(),
+                "--no-textconv".into(),
+                "-L".into(),
+                format!("{start},+{count}"),
+                "--".into(),
+                pathspec(context, &raw)?,
+            ];
         }
         "git_log" => {
             let limit = number_arg(input, "limit")?.unwrap_or(20).clamp(1, 200);
@@ -378,6 +456,26 @@ mod tests {
         git(&origin, &["add", "-A"]);
         git(&origin, &["commit", "-q", "-m", "one"]);
         git(&origin, &["branch", "feature"]);
+        git(&origin, &["tag", "v1"]);
+        for (tool, expected) in [
+            ("git_branches", "feature"),
+            ("git_show", "one"),
+            ("git_tags", "v1"),
+            ("git_worktrees", "main"),
+            ("git_blame", "a"),
+            ("git_diff_stat", ""),
+            ("git_stash_list", ""),
+        ] {
+            let output = run(tool, &context(&origin), &json!({"path":"a.txt"}))
+                .await
+                .unwrap();
+            assert!(output.contains(expected), "{tool}: {output}");
+        }
+        assert!(
+            run("git_show", &context(&origin), &json!({"revision":"--help"}))
+                .await
+                .is_err()
+        );
         git(&base, &["clone", "-q", origin.to_str().unwrap(), "clone"]);
         std::fs::write(clone.join("türkçe dosya.txt"), "x").unwrap();
         let status = run("git_status", &context(&clone), &json!({}))

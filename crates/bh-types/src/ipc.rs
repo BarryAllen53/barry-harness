@@ -161,6 +161,13 @@ pub enum Attachment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
+    Compacting {
+        active: bool,
+    },
+    Thinking,
+    PreparingTool {
+        name: String,
+    },
     Subagent {
         run_id: String,
         parent_call_id: String,

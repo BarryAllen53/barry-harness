@@ -1336,7 +1336,27 @@ pub fn App() -> impl IntoView {
                         <main id="main" class="chat">
                             <div class="chat-heading"><h1 class="chat-title" tabindex="-1">
                                 {session_title}
-                            </h1><button type="button" class="button button-quiet workspace-toggle" aria-expanded=move || workspace_open.get().to_string() on:click=move |_| workspace_open.update(|value| *value = !*value)>"Workspace"</button></div>
+                            </h1>
+                            {move || active.get().map(|session|{
+                                let target=StoredValue::new(session.clone());
+                                view!{<crate::components::automations::Automations
+                                    session=session
+                                    project=session_project
+                                    ready=Callback::new(move |()| {
+                                        active.get_untracked().as_ref()==Some(&target.get_value())
+                                            && chat.session.get_value()==active.get_untracked()
+                                            && missing.get_untracked().is_none()
+                                            && !chat.loading.get_untracked()
+                                            && !chat.generating.get_untracked()
+                                            && !chat.stopping.get_untracked()
+                                            && !chat.compacting.get_untracked()
+                                            && !question_waiting.get_untracked()
+                                            && chat.queued.with_untracked(Vec::is_empty)
+                                    })
+                                    send=Callback::new(move |text:String|chat.send(Some(target.get_value()),text,Vec::new()))
+                                />}
+                            })}
+                            <button type="button" class="button button-quiet workspace-toggle" aria-expanded=move || workspace_open.get().to_string() on:click=move |_| workspace_open.update(|value| *value = !*value)>"Workspace"</button></div>
                             <Show
                                 when=move || missing.get().is_none()
                                 fallback=move || view! {

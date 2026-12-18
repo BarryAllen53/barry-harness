@@ -98,7 +98,7 @@ struct Configured {
 }
 
 fn configured(root: &Path, kind: Kind) -> Result<Option<Configured>, ToolError> {
-    let path = root.join(".barry").join("checks.json");
+    let path = crate::guard::resolve(root, ".barry/checks.json")?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

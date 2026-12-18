@@ -400,10 +400,11 @@ impl Registry {
         if let Some((owner, task)) = tasks.get_mut(id)
             && task.state == TaskState::Running
         {
+            task.input = None;
             task.state = TaskState::Exited { code };
             task.revision = task.revision.wrapping_add(1);
             persist = task.retention != Retention::Transient;
-            if task.retention == Retention::UntilRead {
+            if task.retention == Retention::UntilRead && task.command.is_some() {
                 finished = Some(FinishedTask {
                     session: owner.clone(),
                     id: id.to_owned(),
@@ -444,6 +445,7 @@ impl Registry {
             return false;
         }
         task.cancel.cancel();
+        task.input = None;
         task.state = TaskState::Stopped;
         task.revision = task.revision.wrapping_add(1);
         let persist = task.retention != Retention::Transient;
@@ -498,7 +500,9 @@ impl Registry {
 
     pub fn attach_input(&self, id: &str, sender: tokio::sync::mpsc::UnboundedSender<String>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, task)) = tasks.get_mut(id) {
+        if let Some((_, task)) = tasks.get_mut(id)
+            && task.state == TaskState::Running
+        {
             task.input = Some(sender);
         }
     }
@@ -790,8 +794,10 @@ mod tests {
         let registry = Registry::default();
         let (id, _) = registry.begin_transient("s-1", "run_shell");
         registry.output(&id, "partial output");
+        let seen = announcements(&registry);
         registry.retain(&id);
         registry.exit(&id, Some(1));
+        assert!(seen.lock().unwrap().is_empty());
         assert_eq!(
             registry.read("s-1", &id, 0).as_deref(),
             Ok("partial output")
@@ -935,7 +941,12 @@ mod tests {
         let registry = Registry::default();
         let (id, cancel) = registry.begin("s-1", "cargo test");
         assert!(!cancel.is_cancelled());
+        let (sender, _rx) = tokio::sync::mpsc::unbounded_channel();
+        registry.attach_input(&id, sender.clone());
+        assert!(registry.input("s-1", &id).is_some());
         assert!(registry.stop("s-1", &id));
+        registry.attach_input(&id, sender);
+        assert!(registry.input("s-1", &id).is_none());
         assert!(cancel.is_cancelled());
         assert!(!registry.stop("s-1", &id));
         registry.exit(&id, Some(1));

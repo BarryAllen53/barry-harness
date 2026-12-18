@@ -23,9 +23,7 @@ const CORRELATION: &str = "title";
 const SYSTEM: &str = "You name conversations. Read the first exchange and reply with a title of at most six words that says what the conversation is about. Write the title in the language the user wrote in. Reply with the title only: no quotes, no markdown, no ending punctuation, no explanation.";
 
 pub fn first_exchange(store: &Store, session: &str) -> bool {
-    let unasked = store
-        .messages(session)
-        .is_ok_and(|messages| messages.iter().all(|message| message.role != "user"));
+    let unasked = !store.has_user_message(session);
     unasked
         && store
             .title_source(session)

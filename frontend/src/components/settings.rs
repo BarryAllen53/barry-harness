@@ -20,6 +20,36 @@ const PROVIDERS: [(&str, &str); 4] = [
     ("antigravity", "Antigravity"),
 ];
 
+use bh_types::CONNECTORS;
+
+fn has_connector(rows: &[serde_json::Value], id: &str, url: &str) -> bool {
+    rows.iter().any(|row| {
+        row["id"] == id
+            || row["url"]
+                .as_str()
+                .is_some_and(|known| known.trim_end_matches('/') == url.trim_end_matches('/'))
+    })
+}
+
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+    #[test]
+    fn presets_are_valid_and_unique() {
+        let mut rows = Vec::new();
+        for (id, name, url) in CONNECTORS {
+            assert!(!has_connector(&rows, id, url));
+            let row = serde_json::json!({"id":id,"name":name,"transport":"http","url":url});
+            serde_json::from_value::<bh_types::McpServerSpec>(row.clone())
+                .unwrap()
+                .validate()
+                .unwrap();
+            rows.push(row);
+            assert!(has_connector(&rows, "different", url));
+        }
+    }
+}
+
 const LOCAL_HUB_PROVIDER: &str = "antigravity";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,16 +379,8 @@ pub fn SettingsView(
     };
 
     let saved = StoredValue::new(initial.clone());
-    let revision = StoredValue::new(0_u64);
     let in_flight = StoredValue::new(false);
     let debounce = StoredValue::new(0_u64);
-    Effect::new(move |_| {
-        spawn_local(async move {
-            if let Ok(current) = ipc::settings_revision().await {
-                revision.try_update_value(|last| *last = current);
-            }
-        });
-    });
     Effect::new(move |_| {
         draft.track();
         debounce.update_value(|generation| *generation += 1);
@@ -366,15 +388,7 @@ pub fn SettingsView(
         leptos::prelude::set_timeout(
             move || {
                 if debounce.try_get_value() == Some(generation) {
-                    persist(
-                        draft,
-                        settings,
-                        message,
-                        saved,
-                        revision,
-                        in_flight,
-                        close_requested,
-                    );
+                    persist(draft, settings, message, saved, in_flight, close_requested);
                 }
             },
             std::time::Duration::from_millis(350),
@@ -382,15 +396,7 @@ pub fn SettingsView(
     });
     Effect::new(move |_| {
         if close_requested.get() {
-            persist(
-                draft,
-                settings,
-                message,
-                saved,
-                revision,
-                in_flight,
-                close_requested,
-            );
+            persist(draft, settings, message, saved, in_flight, close_requested);
         }
     });
     Effect::new(move |_| {
@@ -404,15 +410,7 @@ pub fn SettingsView(
     });
     on_cleanup(move || {
         if saved.try_get_value().is_some() {
-            persist(
-                draft,
-                settings,
-                message,
-                saved,
-                revision,
-                in_flight,
-                close_requested,
-            );
+            persist(draft, settings, message, saved, in_flight, close_requested);
         }
     });
 
@@ -1158,6 +1156,29 @@ pub fn SettingsView(
 
 
                 <div role="tabpanel" id="settings-panel-extensions" aria-labelledby="settings-tab-extensions" hidden=move || tab.get() != Tab::Extensions>
+                    <fieldset class="settings-group">
+                        <legend>"Connectors"</legend>
+                        <p class="settings-note">"Add a documentation service to make its tools available on the next turn. Calls send their arguments to the listed service. You can disable or remove it below."</p>
+                        {CONNECTORS.into_iter().map(|(id,name,url)|{
+                            let added=move ||draft.with(|current|has_connector(&current.mcp_servers,id,url));
+                            view!{
+                                <div class="extension-row">
+                                    <div><p class="account-name">{name}</p><p class="settings-note">{url}</p></div>
+                                    <button class="button" type="button" disabled=added on:click=move |_|{
+                                        if added(){return;}
+                                        if draft.with_untracked(|current|current.mcp_servers.len()>=32){
+                                            extension_error.set(Some("Remove a server before adding another connector.".into()));
+                                            return;
+                                        }
+                                        draft.update(|current|current.mcp_servers.push(serde_json::json!({
+                                            "id":id,"name":name,"transport":"http","enabled":true,"url":url,"timeout_ms":30000
+                                        })));
+                                        extension_error.set(None);
+                                    }>{move ||if added(){"Added"}else{"Add connector"}}</button>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </fieldset>
                     <fieldset class="settings-group">
                         <legend>"MCP servers"</legend>
                         <p class="settings-note">
@@ -2022,7 +2043,7 @@ pub fn SettingsView(
                             <span>"Record tool calls and what they touched"</span>
                         </label>
                         <p class="settings-note">
-                            "Shows the command, file or address a tool worked on. File contents are never written, and keys, tokens and passwords are hidden. When this is off, only failed tool calls are logged, without their details."
+                            "Records file paths and a short error summary. Commands, searches, addresses and file contents are summarized by length. Turn this off to log only failed calls without their details."
                         </p>
                         <label class="field field-inline">
                             <input
@@ -2215,7 +2236,6 @@ fn persist(
     settings: RwSignal<Option<ipc::Settings>>,
     message: RwSignal<Option<String>>,
     saved: StoredValue<ipc::Settings>,
-    revision: StoredValue<u64>,
     in_flight: StoredValue<bool>,
     close_requested: RwSignal<bool>,
 ) {
@@ -2237,42 +2257,52 @@ fn persist(
         return;
     }
     in_flight.try_set_value(true);
-    let base = revision.try_get_value();
+    let baseline = saved.try_get_value();
     spawn_local(async move {
-        let result = match base {
-            Some(base) => ipc::settings_set(&value, Some(base)).await,
-            None => ipc::settings_set(&value, None).await,
-        };
+        // Take the revision before reading. A concurrent edit after either read
+        // is rejected by the backend's compare-and-set.
+        let result = async {
+            let base = ipc::settings_revision().await?;
+            let current = ipc::settings_get().await?;
+            if Some(&current) != baseline.as_ref() {
+                return Ok((current, false));
+            }
+            match ipc::settings_set(&value, Some(base)).await {
+                Err(error) if error.code == bh_types::ErrorCode::StoreBusy => {
+                    ipc::settings_get().await.map(|current| (current, false))
+                }
+                result => result.map(|stored| (stored, true)),
+            }
+        }
+        .await;
         match result {
-            Ok(stored) => {
-                saved.try_update_value(|last| last.clone_from(&stored));
-                apply_font_scale(stored.font_scale);
-                let unchanged = draft.get_untracked() == value;
-                if unchanged && draft.get_untracked() != stored {
-                    draft.try_set(stored.clone());
-                }
-                if settings.get_untracked().as_ref() != Some(&stored) {
-                    settings.try_set(Some(stored));
-                }
-                if let Ok(next) = ipc::settings_revision().await {
-                    revision.try_update_value(|last| *last = next);
+            Ok((current, false)) => {
+                // Never authorize a stale draft with a newer revision.
+                if draft.try_get_untracked().as_ref() == Some(&value) {
+                    saved.try_update_value(|last| last.clone_from(&current));
+                    draft.try_set(current.clone());
+                    settings.try_set(Some(current));
+                    message.try_set(Some("Settings changed elsewhere. Review the current settings and retry your change.".to_owned()));
+                } else {
+                    message.try_set(Some("Settings changed elsewhere. Your edits are unsaved. Reopen settings to reload.".to_owned()));
                 }
                 in_flight.try_set_value(false);
-                persist(
-                    draft,
-                    settings,
-                    message,
-                    saved,
-                    revision,
-                    in_flight,
-                    close_requested,
-                );
+                close_requested.try_set(false);
+            }
+            Ok((stored, true)) => {
+                saved.try_update_value(|last| last.clone_from(&stored));
+                apply_font_scale(stored.font_scale);
+                if draft.try_get_untracked().as_ref() == Some(&value) && value != stored {
+                    draft.try_set(stored.clone());
+                }
+                if settings.try_get_untracked().flatten().as_ref() != Some(&stored) {
+                    settings.try_set(Some(stored));
+                }
+                in_flight.try_set_value(false);
+                persist(draft, settings, message, saved, in_flight, close_requested);
             }
             Err(error) => {
                 message.try_set(Some(error.message));
-                if let Ok(next) = ipc::settings_revision().await {
-                    revision.try_update_value(|last| *last = next);
-                }
                 in_flight.try_set_value(false);
                 close_requested.try_set(false);
             }
