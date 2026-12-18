@@ -14,7 +14,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-uiautomation = "0.25"
+uiautomation = "0.26"
 
 [dependencies]
 base64.workspace = true
