@@ -33,7 +33,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-util.workspace = true
 walkdir.workspace = true
-xcap = "0.9.11"
+xcap = "0.10.1"
 
 [lints]
 workspace = true
