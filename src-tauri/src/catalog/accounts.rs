@@ -243,7 +243,7 @@ impl Accounts {
             }
             let url = fetch::endpoint(&self.sources.gemini, "/v1beta/models", &query)?;
             let body = fetch::json("gemini", &self.sources.retry, BODY_LIMIT, || {
-                fetch::secret(client.get(url.clone()), "x-goog-api-key", key)
+                fetch::with_sensitive_header(client.get(url.clone()), "x-goog-api-key", key)
             })
             .await?;
             let page = gemini_page(&body)?;
@@ -368,7 +368,7 @@ fn anthropic_request(
         .header("anthropic-version", bh_anthropic::ANTHROPIC_VERSION);
     match access {
         Access::OAuth(_) => Err(ListError::Credential),
-        Access::ApiKey(key) => fetch::secret(request, "x-api-key", key),
+        Access::ApiKey(key) => fetch::with_sensitive_header(request, "x-api-key", key),
     }
 }
 

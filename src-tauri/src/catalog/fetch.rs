@@ -47,7 +47,7 @@ pub fn bearer(request: RequestBuilder, token: &str) -> Result<RequestBuilder, Li
     Ok(request.header("authorization", header))
 }
 
-pub fn secret(
+pub fn with_sensitive_header(
     request: RequestBuilder,
     name: &'static str,
     value: &str,
@@ -151,4 +151,33 @@ pub fn number(item: &Value, key: &str) -> Option<u32> {
     item.get(key)
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_credentials_are_redacted_in_request_diagnostics() {
+        let client = reqwest::Client::new();
+        let request = || client.get("https://example.com/models");
+        let marker = "catalog-redaction-marker";
+        for (name, builder) in [
+            ("authorization", bearer(request(), marker)),
+            (
+                "x-api-key",
+                with_sensitive_header(request(), "x-api-key", marker),
+            ),
+            (
+                "x-goog-api-key",
+                with_sensitive_header(request(), "x-goog-api-key", marker),
+            ),
+        ] {
+            let builder = builder.expect("valid credentials");
+            assert!(!format!("{builder:?}").contains(marker));
+            let request = builder.build().expect("valid request");
+            assert!(request.headers()[name].is_sensitive());
+            assert!(!format!("{request:?}").contains(marker));
+        }
+    }
 }

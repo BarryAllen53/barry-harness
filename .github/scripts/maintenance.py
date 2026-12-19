@@ -25,10 +25,20 @@ def eligible(pr, repo):
     )
 
 
-def allowed_file(file):
-    return file["status"] == "modified" and bool(re.fullmatch(
-        r"(?:(?:[^/]+/)*Cargo\.toml|Cargo\.lock|\.github/workflows/[^/]+\.ya?ml)", file["filename"]
-    ))
+def allowed_file(file, actions=False):
+    if file["status"] != "modified":
+        return False
+    if not actions:
+        return bool(re.fullmatch(r"(?:(?:[^/]+/)*Cargo\.toml|Cargo\.lock)", file["filename"]))
+    if not re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", file["filename"]):
+        return False
+    lines = file.get("patch", "").splitlines()
+    old = [line[1:] for line in lines if line.startswith("-")]
+    new = [line[1:] for line in lines if line.startswith("+")]
+    pin = re.compile(r"( *(?:- +)?uses: +[\w.-]+/[\w./-]+@)[0-9a-f]{40}( *#.*)?")
+    return (0 < len(old) == len(new) == file.get("additions") == file.get("deletions")
+            and all(pin.fullmatch(a) and pin.fullmatch(b) and a.split("@")[0] == b.split("@")[0]
+                    for a, b in zip(old, new)))
 
 
 def green(checks):
@@ -43,16 +53,18 @@ def green(checks):
     return names == {"check", "dependency-review"}
 
 
-def candidate(number):
+def candidate(number, actions=False):
     pr = api(f"pulls/{number}")
     if not eligible(pr, os.environ["GITHUB_REPOSITORY"]):
         return None
     files = api(f"pulls/{number}/files?per_page=100")
-    if not files or len(files) != pr["changed_files"] or not all(map(allowed_file, files)):
+    if not files or len(files) != pr["changed_files"] or not all(allowed_file(f, actions) for f in files):
         return None
     head = pr["head"]["sha"]
     base = api("commits/main")["sha"]
     if not all(re.fullmatch("[0-9a-f]{40}", s) for s in (head, base)):
+        return None
+    if actions and api(f"compare/{base}...{head}")["behind_by"]:
         return None
     checks = api(f"commits/{head}/check-runs?per_page=100")
     if checks["total_count"] != len(checks["check_runs"]) or not green(checks["check_runs"]):
@@ -81,9 +93,9 @@ def select():
     print("No eligible dependency update")
 
 
-def merge_verified():
+def merge_verified(actions=False):
     number = int(os.environ["NUMBER"])
-    current = candidate(number)
+    current = candidate(number, actions)
     if not current or any(os.environ[key.upper()] != value for key, value in current.items()):
         sys.exit("The PR or main changed during validation")
     if api("commits/main")["sha"] != current["base"]:
@@ -114,6 +126,11 @@ def test():
     assert not green([*checks, dict(checks[0], name="CodeQL", conclusion="failure")])
     assert allowed_file({"status": "modified", "filename": "crates/bh-tools/Cargo.toml"})
     assert not allowed_file({"status": "modified", "filename": "src-tauri/src/main.rs"})
+    workflow = dict(status="modified", filename=".github/workflows/ci.yml", additions=1, deletions=1,
+                    patch="-  - uses: actions/checkout@" + "a"*40 + "\n+  - uses: actions/checkout@" + "b"*40)
+    assert not allowed_file(workflow) and allowed_file(workflow, True)
+    assert not allowed_file(dict(workflow, additions=2), True)
+    assert not allowed_file(dict(workflow, patch=workflow["patch"].replace("actions/", "other/", 1)), True)
     pr = dict(state="open", draft=False, user={"login": "dependabot[bot]"}, base={"ref": "main"},
               head={"ref": "dependabot/cargo/update", "repo": {"full_name": "origin"}},
               mergeable=True, mergeable_state="clean", labels=[])
@@ -123,4 +140,5 @@ def test():
 
 
 if __name__ == "__main__":
-    {"select": select, "merge": merge_verified, "validate": validate, "test": test}[sys.argv[1]]()
+    {"select": select, "merge": merge_verified, "merge-actions": lambda: merge_verified(True),
+     "validate": validate, "test": test}[sys.argv[1]]()
