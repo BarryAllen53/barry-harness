@@ -42,8 +42,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ inputs.candidate && '0' || '1' }}
           persist-credentials: false
+
+      - name: Test the exact dependency revision on the current base
+        if: inputs.candidate
+        shell: pwsh
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          if ($env:CANDIDATE -notmatch '^[a-f0-9]{40}$') { throw "Invalid candidate" }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw "Incorrect base" }
+          git -c user.name=ci -c user.email=ci@localhost merge --no-commit --no-ff --no-edit $env:CANDIDATE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install

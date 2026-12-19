@@ -50,8 +50,9 @@ def candidate(number):
     files = api(f"pulls/{number}/files?per_page=100")
     if not files or len(files) != pr["changed_files"] or not all(map(allowed_file, files)):
         return None
-    head, base, merge = pr["head"]["sha"], pr["base"]["sha"], pr["merge_commit_sha"]
-    if not merge or not all(re.fullmatch("[0-9a-f]{40}", s) for s in (head, base, merge)):
+    head = pr["head"]["sha"]
+    base = api("commits/main")["sha"]
+    if not all(re.fullmatch("[0-9a-f]{40}", s) for s in (head, base)):
         return None
     checks = api(f"commits/{head}/check-runs?per_page=100")
     if checks["total_count"] != len(checks["check_runs"]) or not green(checks["check_runs"]):
@@ -62,10 +63,7 @@ def candidate(number):
     status = api(f"commits/{head}/status")
     if status["total_count"] and status["state"] != "success":
         return None
-    parents = api(f"git/commits/{merge}")["parents"]
-    if [p["sha"] for p in parents] != [base, head]:
-        return None
-    return {"number": str(number), "head": head, "base": base, "merge": merge}
+    return {"number": str(number), "head": head, "base": base}
 
 
 def select():

@@ -26,7 +26,6 @@ jobs:
       number: ${{ steps.pick.outputs.number }}
       head: ${{ steps.pick.outputs.head }}
       base: ${{ steps.pick.outputs.base }}
-      merge: ${{ steps.pick.outputs.merge }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -38,12 +37,12 @@ jobs:
 
   verify:
     needs: select
-    if: needs.select.outputs.merge != ''
+    if: needs.select.outputs.head != '' && needs.select.outputs.base == github.sha
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
-      candidate: ${{ needs.select.outputs.merge }}
+      candidate: ${{ needs.select.outputs.head }}
 
   merge:
     needs: [select, verify]
@@ -64,5 +63,4 @@ jobs:
           NUMBER: ${{ needs.select.outputs.number }}
           HEAD: ${{ needs.select.outputs.head }}
           BASE: ${{ needs.select.outputs.base }}
-          MERGE: ${{ needs.select.outputs.merge }}
         run: python3 .github/scripts/maintenance.py merge
