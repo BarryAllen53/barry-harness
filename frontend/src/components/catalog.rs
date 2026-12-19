@@ -11,6 +11,7 @@ const RELOAD_DELAY: Duration = Duration::from_millis(150);
 pub struct Catalog {
     pub models: RwSignal<Vec<ipc::ModelInfo>>,
     pub states: RwSignal<Vec<ipc::ProviderStatus>>,
+    pub codex_revision: RwSignal<u64>,
     pub retrying: RwSignal<bool>,
     generation: StoredValue<u64>,
     scheduled: StoredValue<bool>,
@@ -23,6 +24,7 @@ impl Catalog {
         Self {
             models: RwSignal::new(Vec::new()),
             states: RwSignal::new(Vec::new()),
+            codex_revision: RwSignal::new(0),
             retrying: RwSignal::new(false),
             generation: StoredValue::new(0),
             scheduled: StoredValue::new(false),
@@ -43,6 +45,16 @@ impl Catalog {
             },
             RELOAD_DELAY,
         );
+    }
+
+    pub fn codex_changed(self) {
+        self.codex_revision
+            .update(|revision| *revision = revision.wrapping_add(1));
+        if self.retrying.get_untracked() {
+            self.reload();
+        } else {
+            self.retry(Some("codex".to_owned()));
+        }
     }
 
     pub fn retry(self, provider: Option<String>) {

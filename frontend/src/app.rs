@@ -1580,7 +1580,7 @@ pub fn App() -> impl IntoView {
                                     catalog=catalog
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
-                                <StatusBar usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() compacting=compacting.into() on_compact=compact />
+                                <StatusBar codex_revision=catalog.codex_revision usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() compacting=compacting.into() on_compact=compact />
                                 <TodoPanel todos=todos />
                                 <TasksPanel tasks=tasks session=active />
                             </Show>

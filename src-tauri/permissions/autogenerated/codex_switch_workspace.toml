@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-codex-switch-workspace"
+description = "Enables the codex_switch_workspace command without any pre-configured scope."
+commands.allow = ["codex_switch_workspace"]
+
+[[permission]]
+identifier = "deny-codex-switch-workspace"
+description = "Denies the codex_switch_workspace command without any pre-configured scope."
+commands.deny = ["codex_switch_workspace"]

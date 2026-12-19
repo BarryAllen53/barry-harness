@@ -4,6 +4,12 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Added
+
+- ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.
+- Switch ChatGPT workspaces through browser sign-in from account settings. This updates the shared Codex session.
+- The ChatGPT picker includes hidden chat models reported by Codex, labeled as hidden. Availability depends on your workspace.
+
 ### Fixed
 
 - Fixed ChatGPT getting stuck on “Checking Codex” when the installed Codex CLI no longer recognizes a feature flag. Failed checks now show the error and a “Check again” button.

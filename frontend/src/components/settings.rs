@@ -265,6 +265,7 @@ pub fn SettingsView(
     let claude_url = RwSignal::new(String::new());
     let claude_code = RwSignal::new(String::new());
     let codex = RwSignal::new(None::<ipc::CodexStatus>);
+    let switching_workspace = RwSignal::new(false);
     let codex_error = RwSignal::new(None::<String>);
     let codex_link = RwSignal::new(None::<ipc::CodexSignIn>);
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
@@ -980,7 +981,7 @@ pub fn SettingsView(
                                                             Ok(status) if status.signed_in => {
                                                                 codex.set(Some(status));
                                                                 message.set(Some("Signed in.".to_owned()));
-                                                                catalog.retry(None);
+                                                                catalog.codex_changed();
                                                             }
                                                             Ok(status) => {
                                                                 codex.set(Some(status));
@@ -1016,17 +1017,50 @@ pub fn SettingsView(
                                 </div>
                             </Show>
                             <Show when=move || codex.get().is_some_and(|status| status.signed_in)>
+                                <p class="settings-note">
+                                    "Choose a workspace in your browser when ChatGPT asks. This changes the shared Codex sign-in for other apps too."
+                                </p>
                                 <div class="account-row">
                                     <button
                                         type="button"
                                         class="button"
+                                        on:click=move |_| {
+                                            if switching_workspace.get_untracked() {
+                                                spawn_local(async move {
+                                                    if let Err(error) = ipc::codex_cancel_switch().await {
+                                                        message.try_set(Some(error.message));
+                                                    }
+                                                });
+                                                return;
+                                            }
+                                            switching_workspace.set(true);
+                                            spawn_local(async move {
+                                                let result = ipc::codex_switch_workspace().await;
+                                                switching_workspace.try_set(false);
+                                                match result {
+                                                    Ok(status) => {
+                                                        catalog.codex_changed();
+                                                        codex.try_set(Some(status));
+                                                        message.try_set(Some("ChatGPT sign-in completed.".to_owned()));
+                                                    }
+                                                    Err(error) => { message.try_set(Some(error.message)); }
+                                                }
+                                            });
+                                        }
+                                    >
+                                        {move || if switching_workspace.get() { "Cancel workspace switch" } else { "Switch workspace" }}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="button"
+                                        prop:disabled=move || switching_workspace.get()
                                         on:click=move |_| {
                                             spawn_local(async move {
                                                 match ipc::codex_sign_out().await {
                                                     Ok(status) => {
                                                         codex.set(Some(status));
                                                         message.set(Some("Signed out.".to_owned()));
-                                                        catalog.retry(None);
+                                                        catalog.codex_changed();
                                                     }
                                                     Err(error) => message.set(Some(error.message)),
                                                 }

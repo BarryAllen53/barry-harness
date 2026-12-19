@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 81] = [
+pub const APP_COMMANDS: [&str; 84] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -48,6 +48,9 @@ pub const APP_COMMANDS: [&str; 81] = [
     "claude_sign_out",
     "claude_install",
     "codex_status",
+    "codex_live",
+    "codex_switch_workspace",
+    "codex_cancel_switch",
     "codex_sign_in",
     "codex_sign_in_wait",
     "codex_sign_out",

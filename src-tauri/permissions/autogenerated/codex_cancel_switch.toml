@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-codex-cancel-switch"
+description = "Enables the codex_cancel_switch command without any pre-configured scope."
+commands.allow = ["codex_cancel_switch"]
+
+[[permission]]
+identifier = "deny-codex-cancel-switch"
+description = "Denies the codex_cancel_switch command without any pre-configured scope."
+commands.deny = ["codex_cancel_switch"]

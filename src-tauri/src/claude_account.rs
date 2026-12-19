@@ -94,31 +94,31 @@ pub async fn claude_status() -> Result<ClaudeStatus, ErrorEnvelope> {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeWindow {
+pub struct UsageWindow {
     pub percent: u8,
     pub resets_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeLiveInfo {
+pub struct ProviderLive {
     pub model: Option<String>,
-    pub five_hour: Option<ClaudeWindow>,
-    pub seven_day: Option<ClaudeWindow>,
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn window(source: Option<bh_claude_cli::LimitWindow>) -> Option<ClaudeWindow> {
-    source.map(|window| ClaudeWindow {
+fn window(source: Option<bh_claude_cli::LimitWindow>) -> Option<UsageWindow> {
+    source.map(|window| UsageWindow {
         percent: (window.utilization * 100.0).round().clamp(0.0, 100.0) as u8,
         resets_at: window.resets_at,
     })
 }
 
 #[tauri::command]
-pub fn claude_live() -> ClaudeLiveInfo {
+pub fn claude_live() -> ProviderLive {
     let live = bh_claude_cli::live();
-    ClaudeLiveInfo {
+    ProviderLive {
         model: live.model,
         five_hour: window(live.five_hour),
         seven_day: window(live.seven_day),

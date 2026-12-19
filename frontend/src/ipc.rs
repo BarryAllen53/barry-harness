@@ -1102,17 +1102,17 @@ pub struct ClaudeStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeWindow {
+pub struct UsageWindow {
     pub percent: u8,
     pub resets_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeLive {
+pub struct ProviderLive {
     pub model: Option<String>,
-    pub five_hour: Option<ClaudeWindow>,
-    pub seven_day: Option<ClaudeWindow>,
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1320,7 +1320,7 @@ pub async fn sign_in(provider: &str) -> Result<SignInOutcome, ErrorEnvelope> {
     invoke_value("sign_in", &serde_json::json!({ "provider": provider })).await
 }
 
-pub async fn claude_live() -> Result<ClaudeLive, ErrorEnvelope> {
+pub async fn claude_live() -> Result<ProviderLive, ErrorEnvelope> {
     invoke_value("claude_live", &()).await
 }
 
@@ -1346,6 +1346,18 @@ pub async fn claude_sign_out() -> Result<ClaudeStatus, ErrorEnvelope> {
 
 pub async fn claude_install() -> Result<(), ErrorEnvelope> {
     invoke("claude_install", &()).await
+}
+
+pub async fn codex_live() -> Result<ProviderLive, ErrorEnvelope> {
+    invoke_value("codex_live", &()).await
+}
+
+pub async fn codex_cancel_switch() -> Result<(), ErrorEnvelope> {
+    invoke("codex_cancel_switch", &()).await
+}
+
+pub async fn codex_switch_workspace() -> Result<CodexStatus, ErrorEnvelope> {
+    invoke_value("codex_switch_workspace", &()).await
 }
 
 pub async fn codex_status() -> Result<CodexStatus, ErrorEnvelope> {

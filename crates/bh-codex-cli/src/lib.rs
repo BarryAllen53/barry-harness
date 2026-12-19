@@ -118,15 +118,26 @@ pub(crate) fn parse_models(response: &Value) -> Vec<CodexModel> {
         .into_iter()
         .flatten()
         .filter(|model| {
-            model.get("model").and_then(Value::as_str).is_some()
-                && !model
-                    .get("hidden")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
+            model
+                .get("model")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty() && id != "codex-auto-review")
         })
         .map(|model| CodexModel {
             id: text(model, "model"),
-            display_name: text(model, "displayName"),
+            display_name: {
+                let name = text(model, "displayName");
+                let name = if name.is_empty() {
+                    text(model, "model")
+                } else {
+                    name
+                };
+                if model["hidden"] == true {
+                    format!("{name} (hidden)")
+                } else {
+                    name
+                }
+            },
             description: text(model, "description"),
             efforts: model
                 .get("supportedReasoningEfforts")
@@ -173,7 +184,7 @@ pub async fn models(program: &Path) -> Result<Vec<CodexModel>, CodexError> {
         let response = server
             .request(
                 "model/list",
-                json!({ "includeHidden": false, "limit": 100, "cursor": cursor }),
+                json!({ "includeHidden": true, "limit": 100, "cursor": cursor }),
                 REQUEST_TIMEOUT,
             )
             .await?;
@@ -183,6 +194,7 @@ pub async fn models(program: &Path) -> Result<Vec<CodexModel>, CodexError> {
             break;
         }
     }
+    found.sort_by_key(|model| !model.is_default);
     Ok(found)
 }
 
@@ -194,7 +206,52 @@ pub async fn logout(program: &Path) -> Result<(), CodexError> {
         .map(|_| ())
 }
 
-pub struct DeviceLogin {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageWindow {
+    pub percent: u8,
+    pub resets_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RateLimits {
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
+}
+
+fn parse_limits(response: &Value) -> RateLimits {
+    let limits = response
+        .pointer("/rateLimitsByLimitId/codex")
+        .filter(|v| v.is_object())
+        .unwrap_or(&response["rateLimits"]);
+    let mut result = RateLimits::default();
+    for window in [&limits["primary"], &limits["secondary"]] {
+        let (Some(percent @ 0..=100), Some(resets_at @ 1..)) =
+            (window["usedPercent"].as_u64(), window["resetsAt"].as_i64())
+        else {
+            continue;
+        };
+        let usage = UsageWindow {
+            percent: u8::try_from(percent).expect("percentage is bounded"),
+            resets_at,
+        };
+        match window["windowDurationMins"].as_u64() {
+            Some(300) => result.five_hour = Some(usage),
+            Some(10_080) => result.seven_day = Some(usage),
+            _ => {}
+        }
+    }
+    result
+}
+
+pub async fn rate_limits(program: &Path) -> Result<RateLimits, CodexError> {
+    let (server, _events) = AppServer::connect(program).await?;
+    let response = server
+        .request("account/rateLimits/read", Value::Null, REQUEST_TIMEOUT)
+        .await?;
+    Ok(parse_limits(&response))
+}
+
+pub struct ChatGptLogin {
     server: std::sync::Arc<AppServer>,
     events: tokio::sync::mpsc::Receiver<Incoming>,
     login_id: String,
@@ -202,13 +259,17 @@ pub struct DeviceLogin {
     code: String,
 }
 
-impl DeviceLogin {
-    pub async fn start(program: &Path) -> Result<Self, CodexError> {
+impl ChatGptLogin {
+    pub async fn start(program: &Path, browser: bool) -> Result<Self, CodexError> {
         let (server, events) = AppServer::connect(program).await?;
         let response = server
             .request(
                 "account/login/start",
-                json!({ "type": "chatgptDeviceCode" }),
+                if browser {
+                    json!({"type":"chatgpt","codexStreamlinedLogin":false})
+                } else {
+                    json!({ "type": "chatgptDeviceCode" })
+                },
                 REQUEST_TIMEOUT,
             )
             .await?;
@@ -221,8 +282,16 @@ impl DeviceLogin {
         };
         Ok(Self {
             login_id: field("loginId")?,
-            url: field("verificationUrl")?,
-            code: field("userCode")?,
+            url: field(if browser {
+                "authUrl"
+            } else {
+                "verificationUrl"
+            })?,
+            code: if browser {
+                String::new()
+            } else {
+                field("userCode")?
+            },
             server,
             events,
         })
@@ -241,7 +310,10 @@ impl DeviceLogin {
             while let Some(incoming) = self.events.recv().await {
                 match incoming {
                     Incoming::Notification { method, params }
-                        if method == "account/login/completed" =>
+                        if method == "account/login/completed"
+                            && params["loginId"]
+                                .as_str()
+                                .is_none_or(|id| id == self.login_id) =>
                     {
                         let success = params
                             .get("success")
@@ -304,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn the_model_list_skips_hidden_models_and_keeps_the_levels() {
+    fn the_model_list_includes_hidden_chat_models_and_excludes_auto_review() {
         let response = json!({
             "data": [
                 {
@@ -317,22 +389,50 @@ mod tests {
                     ],
                     "inputModalities": ["text", "image"]
                 },
-                { "model": "gpt-b", "displayName": "GPT B", "hidden": true }
+                { "model": "gpt-b", "displayName": "GPT B", "hidden": true },
+                { "model": "codex-auto-review", "hidden": true }
             ],
             "nextCursor": null
         });
         assert_eq!(
             parse_models(&response),
-            vec![CodexModel {
-                id: "gpt-a".to_owned(),
-                display_name: "GPT A".to_owned(),
-                description: "fast".to_owned(),
-                efforts: vec!["low".to_owned(), "high".to_owned()],
-                default_effort: "medium".to_owned(),
-                is_default: true,
-                vision: true,
-            }]
+            vec![
+                CodexModel {
+                    id: "gpt-a".to_owned(),
+                    display_name: "GPT A".to_owned(),
+                    description: "fast".to_owned(),
+                    efforts: vec!["low".to_owned(), "high".to_owned()],
+                    default_effort: "medium".to_owned(),
+                    is_default: true,
+                    vision: true,
+                },
+                CodexModel {
+                    id: "gpt-b".to_owned(),
+                    display_name: "GPT B (hidden)".to_owned(),
+                    description: String::new(),
+                    efforts: vec![],
+                    default_effort: String::new(),
+                    is_default: false,
+                    vision: false,
+                }
+            ]
         );
+    }
+
+    #[test]
+    fn limits_follow_duration_and_prefer_the_codex_bucket() {
+        let limits = super::parse_limits(&json!({"rateLimitsByLimitId":{"codex":{
+            "primary":{"usedPercent":51,"resetsAt":500,"windowDurationMins":10080},
+            "secondary":{"usedPercent":0,"resetsAt":100,"windowDurationMins":300}
+        }}}));
+        assert_eq!(limits.five_hour.unwrap().percent, 0);
+        assert_eq!(limits.seven_day.unwrap().resets_at, 500);
+        let fallback = super::parse_limits(&json!({"rateLimits":{
+            "primary":{"usedPercent":101,"resetsAt":500,"windowDurationMins":300},
+            "secondary":{"usedPercent":20,"resetsAt":500,"windowDurationMins":10080}
+        }}));
+        assert!(fallback.five_hour.is_none());
+        assert_eq!(fallback.seven_day.unwrap().percent, 20);
     }
 
     #[tokio::test]
@@ -342,5 +442,6 @@ mod tests {
         let found = models(&program).await.unwrap();
         assert_ne!(found, Vec::new());
         assert!(status(&program).await.unwrap().signed_in);
+        super::rate_limits(&program).await.unwrap();
     }
 }

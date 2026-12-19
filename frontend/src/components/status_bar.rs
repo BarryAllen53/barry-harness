@@ -9,6 +9,7 @@ use bh_types::ipc::RequestUsage;
 
 #[component]
 pub fn StatusBar(
+    codex_revision: RwSignal<u64>,
     usage: RwSignal<Option<RequestUsage>>,
     throughput: RwSignal<Option<Throughput>>,
     settings: RwSignal<Option<Settings>>,
@@ -17,19 +18,43 @@ pub fn StatusBar(
     on_compact: Callback<()>,
 ) -> impl IntoView {
     let details = RwSignal::new(true);
-    let live = RwSignal::new(None::<ipc::ClaudeLive>);
+    let live = RwSignal::new(None::<ipc::ProviderLive>);
+    let provider =
+        Memo::new(move |_| settings.with(|current| current.as_ref().map(|s| s.provider.clone())));
+    let tick = RwSignal::new(0_u64);
+    let generation = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        if provider.get().as_deref() == Some("codex") {
+            codex_revision.track();
+            if let Ok(timer) = set_interval_with_handle(
+                move || tick.update(|value| *value = value.wrapping_add(1)),
+                std::time::Duration::from_secs(60),
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+        live.set(None);
+        tick.update(|value| *value = value.wrapping_add(1));
+    });
     Effect::new(move |_| {
         usage.track();
-        if settings
-            .get()
-            .is_some_and(|settings| settings.provider == "claude_code")
-        {
-            leptos::task::spawn_local(async move {
-                if let Ok(info) = ipc::claude_live().await {
-                    live.set(Some(info));
-                }
-            });
+        tick.track();
+        let ticket = generation.get_value().wrapping_add(1);
+        generation.set_value(ticket);
+        let current = provider.get_untracked();
+        if !matches!(current.as_deref(), Some("claude_code" | "codex")) {
+            return;
         }
+        leptos::task::spawn_local(async move {
+            let result = if current.as_deref() == Some("codex") {
+                ipc::codex_live().await
+            } else {
+                ipc::claude_live().await
+            };
+            if generation.try_get_value() == Some(ticket) {
+                live.set(result.ok());
+            }
+        });
     });
     let meter = Memo::new(move |_| measure(usage.get()));
     let pressure = move |name: &str| {
@@ -122,7 +147,7 @@ fn context_facts(
     usage: RwSignal<Option<RequestUsage>>,
     settings: RwSignal<Option<Settings>>,
     summary: Signal<Option<SessionSummary>>,
-    live: RwSignal<Option<ipc::ClaudeLive>>,
+    live: RwSignal<Option<ipc::ProviderLive>>,
 ) -> impl IntoView {
     let claude = move || {
         settings
@@ -183,7 +208,7 @@ fn context_facts(
                 </dd>
             </div>
             {move || {
-                claude()
+                (claude() || settings.with(|s| s.as_ref().is_some_and(|s| s.provider == "codex")))
                     .then(|| {
                         view! {
                             <div>
@@ -361,7 +386,7 @@ fn timestamp(seconds: i64) -> String {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-fn window_label(window: Option<&ipc::ClaudeWindow>, with_day: bool) -> String {
+fn window_label(window: Option<&ipc::UsageWindow>, with_day: bool) -> String {
     let Some(window) = window else {
         return "Not reported yet".to_owned();
     };
