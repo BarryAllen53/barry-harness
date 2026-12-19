@@ -98,7 +98,7 @@ impl AppServer {
         let mut command = Command::new(program);
         command.arg("app-server");
         for feature in DISABLED_FEATURES {
-            command.args(["--disable", feature]);
+            command.arg("-c").arg(format!("features.{feature}=false"));
         }
         command
             .stdin(Stdio::piped())

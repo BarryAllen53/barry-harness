@@ -265,6 +265,7 @@ pub fn SettingsView(
     let claude_url = RwSignal::new(String::new());
     let claude_code = RwSignal::new(String::new());
     let codex = RwSignal::new(None::<ipc::CodexStatus>);
+    let codex_error = RwSignal::new(None::<String>);
     let codex_link = RwSignal::new(None::<ipc::CodexSignIn>);
     let draft = RwSignal::new(settings.get_untracked().unwrap_or_default());
     let initial = draft.get_untracked();
@@ -365,10 +366,12 @@ pub fn SettingsView(
     };
     Effect::new(move |_| refresh_claude());
     let refresh_codex = move || {
+        codex_error.set(None);
+        codex.set(None);
         spawn_local(async move {
             match ipc::codex_status().await {
                 Ok(status) => codex.set(Some(status)),
-                Err(error) => message.set(Some(error.message)),
+                Err(error) => codex_error.set(Some(error.message)),
             }
         });
     };
@@ -903,7 +906,7 @@ pub fn SettingsView(
                             <h2 class="account-name">"ChatGPT"</h2>
                             <p class="account-status" role="status">
                                 {move || match codex.get() {
-                                    None => "Checking Codex".to_owned(),
+                                    None => codex_error.get().unwrap_or_else(|| "Checking Codex".to_owned()),
                                     Some(status) if !status.installed => {
                                         "Codex is not installed".to_owned()
                                     }
@@ -919,6 +922,15 @@ pub fn SettingsView(
                                     Some(_) => "Not signed in".to_owned(),
                                 }}
                             </p>
+                            <Show when=move || codex_error.get().is_some()>
+                                <button
+                                    type="button"
+                                    class="button"
+                                    on:click=move |_| refresh_codex()
+                                >
+                                    "Check again"
+                                </button>
+                            </Show>
                             <Show when=move || codex.get().is_some_and(|status| !status.installed)>
                                 <p class="settings-note">
                                     "ChatGPT runs through Codex on your computer, so your own ChatGPT plan is used. Install Codex, then check again."

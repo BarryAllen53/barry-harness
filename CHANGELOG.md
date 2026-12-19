@@ -4,6 +4,10 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed ChatGPT getting stuck on “Checking Codex” when the installed Codex CLI no longer recognizes a feature flag. Failed checks now show the error and a “Check again” button.
+
 ## [0.7.0] - 2026-12-11
 
 ### Fixed
