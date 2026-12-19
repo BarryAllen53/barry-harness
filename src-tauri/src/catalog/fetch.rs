@@ -103,13 +103,8 @@ pub async fn json(
 async fn attempt(provider: &str, request: RequestBuilder, body_limit: usize) -> Attempt {
     let response = match request.send().await {
         Ok(response) => response,
-        Err(error) => {
-            tracing::warn!(
-                provider,
-                timeout = error.is_timeout(),
-                connection = error.is_connect(),
-                "the model list request failed"
-            );
+        Err(_) => {
+            tracing::warn!(provider, "the model list request failed");
             return Attempt::Again {
                 status: None,
                 retry_after: None,
