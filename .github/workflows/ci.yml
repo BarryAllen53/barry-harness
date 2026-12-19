@@ -77,7 +77,7 @@ jobs:
           git diff --binary --output="$env:RUNNER_TEMP/quality.patch" -- '*.rs'
 
       - name: Install cargo-machete and cargo-deny
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
         with:
           tool: cargo-machete@0.10.1,cargo-deny@0.22.1
 
