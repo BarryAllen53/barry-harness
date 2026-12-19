@@ -119,14 +119,16 @@ impl Extensions {
         project: Option<&Path>,
         configured: &[McpServerSpec],
     ) -> Vec<McpServerSpec> {
+        Self::servers_from_plugins(&plugins::discover(&self.global, project), configured)
+    }
+
+    pub fn servers_from_plugins(
+        plugins: &[plugins::Plugin],
+        configured: &[McpServerSpec],
+    ) -> Vec<McpServerSpec> {
         let mut servers: Vec<McpServerSpec> = configured.to_vec();
         let mut seen: Vec<String> = servers.iter().map(|server| server.id.clone()).collect();
-        for plugin in self
-            .discover(project)
-            .plugins
-            .iter()
-            .filter(|plugin| plugin.problem.is_none())
-        {
+        for plugin in plugins.iter().filter(|plugin| plugin.problem.is_none()) {
             if plugin.source == plugins::Source::Project && !plugin.mcp_servers.is_empty() {
                 if first_repeat(&plugin.name, "project-servers") {
                     tracing::warn!(

@@ -1017,6 +1017,16 @@ fn enabled_by_default() -> bool {
     true
 }
 
+impl Settings {
+    pub fn extension_project(&self) -> Option<String> {
+        let id = self.active_project.as_deref()?;
+        self.projects
+            .iter()
+            .find(|project| project.id == id || project.path == id)
+            .map(|project| project.path.clone())
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1717,6 +1727,25 @@ pub async fn project_remove(id: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope
 #[cfg(test)]
 mod tests {
     use super::{Settings, UpdatePhase, UpdateStatus};
+
+    #[test]
+    fn extensions_resolve_project_ids_and_legacy_paths() {
+        let mut settings = Settings::default();
+        settings.projects.push(super::ProjectEntry {
+            id: "project-id".into(),
+            name: "Project".into(),
+            path: "D:/workspace".into(),
+        });
+        for selected in ["project-id", "D:/workspace"] {
+            settings.active_project = Some(selected.into());
+            assert_eq!(
+                settings.extension_project().as_deref(),
+                Some("D:/workspace")
+            );
+        }
+        settings.active_project = Some("removed".into());
+        assert_eq!(settings.extension_project(), None);
+    }
 
     fn status(json: &str) -> UpdateStatus {
         serde_json::from_str(json).expect("the status should parse")

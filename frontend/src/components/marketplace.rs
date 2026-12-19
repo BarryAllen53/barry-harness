@@ -17,13 +17,6 @@ impl Kind {
             Self::Mcps => "MCP servers",
         }
     }
-
-    fn catalog_kind(self) -> &'static str {
-        match self {
-            Self::Plugins => "plugin",
-            _ => "skill",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,12 +26,12 @@ enum Tab {
     User,
 }
 
-const TABS: [Tab; 3] = [Tab::Official, Tab::Available, Tab::User];
+const TABS: [Tab; 3] = [Tab::Available, Tab::Official, Tab::User];
 
 fn tab_label(tab: Tab) -> &'static str {
     match tab {
         Tab::Official => "Official and recommended",
-        Tab::Available => "All available",
+        Tab::Available => "Installed",
         Tab::User => "Yours",
     }
 }
@@ -104,42 +97,81 @@ fn tab_strip(tab: RwSignal<Tab>) -> impl IntoView {
     }
 }
 
-#[component]
-pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> impl IntoView {
-    let tab = RwSignal::new(Tab::Official);
-    let extensions = RwSignal::new(None::<ipc::ExtensionsView>);
-    let catalog = RwSignal::new(Vec::<ipc::CatalogView>::new());
-    let message = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(None::<String>);
-
-    let project_path = move || {
-        let current = settings.get_untracked()?;
-        let id = current.active_project?;
-        current
-            .projects
-            .iter()
-            .find(|project| project.id == id)
-            .map(|project| project.path.clone())
-    };
-    let refresh = move || {
-        let project = project_path();
+fn load_inventory(
+    kind: Kind,
+    project: Memo<Option<String>>,
+    revision: RwSignal<u64>,
+    extensions: RwSignal<Option<ipc::ExtensionsView>>,
+    load_error: RwSignal<Option<String>>,
+    catalog: RwSignal<Option<Vec<ipc::CatalogView>>>,
+    catalog_error: RwSignal<Option<String>>,
+) {
+    Effect::new(move |_| {
+        let path = project.get();
+        let ticket = revision.get();
+        extensions.set(None);
+        load_error.set(None);
         spawn_local(async move {
-            match ipc::extensions_get(project.as_deref()).await {
-                Ok(view) => extensions.set(Some(view)),
-                Err(error) => message.set(Some(error.message)),
-            }
-            match ipc::catalog_list().await {
-                Ok(entries) => catalog.set(entries),
-                Err(error) => message.set(Some(error.message)),
+            let result = ipc::extensions_get(path.as_deref()).await;
+            if revision.try_get_untracked() == Some(ticket)
+                && project.try_get_untracked() == Some(path)
+            {
+                match result {
+                    Ok(view) => extensions.set(Some(view)),
+                    Err(error) => load_error.set(Some(error.message)),
+                }
             }
         });
+    });
+    Effect::new(move |_| {
+        if kind != Kind::Skills {
+            return;
+        }
+        let ticket = revision.get();
+        catalog_error.set(None);
+        catalog.set(None);
+        spawn_local(async move {
+            let result = ipc::catalog_list().await;
+            if revision.try_get_untracked() == Some(ticket) {
+                match result {
+                    Ok(items) => catalog.set(Some(items)),
+                    Err(error) => catalog_error.set(Some(error.message)),
+                }
+            }
+        });
+    });
+}
+
+#[component]
+pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> impl IntoView {
+    let tab = RwSignal::new(Tab::Available);
+    let extensions = RwSignal::new(None::<ipc::ExtensionsView>);
+    let catalog = RwSignal::new(None::<Vec<ipc::CatalogView>>);
+    let message = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(None::<String>);
+    let load_error = RwSignal::new(None::<String>);
+    let catalog_error = RwSignal::new(None::<String>);
+    let project = Memo::new(move |_| {
+        settings.with(|value| value.as_ref().and_then(ipc::Settings::extension_project))
+    });
+    let revision = RwSignal::new(0_u64);
+    let refresh = move || {
+        revision.try_update(|value| *value += 1);
     };
-    Effect::new(move |_| refresh());
+    load_inventory(
+        kind,
+        project,
+        revision,
+        extensions,
+        load_error,
+        catalog,
+        catalog_error,
+    );
     StoredValue::new_local(ipc::listen_extensions_changed(refresh));
 
     let run = move |id: String, install: bool| {
         spawn_local(async move {
-            busy.set(Some(id.clone()));
+            busy.try_set(Some(id.clone()));
             let outcome = if install {
                 ipc::catalog_install(&id).await
             } else {
@@ -152,15 +184,14 @@ pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> i
                     } else {
                         "was removed."
                     };
-                    message.set(Some(format!("{} {verb}", entry.name)));
-                    refresh();
+                    message.try_set(Some(format!("{} {verb}", entry.name)));
                 }
                 Err(error) => {
-                    message.set(Some(error.message));
+                    message.try_set(Some(error.message));
                     refresh();
                 }
             }
-            busy.set(None);
+            busy.try_set(None);
         });
     };
     let install = Callback::new(move |id: String| run(id, true));
@@ -176,9 +207,24 @@ pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> i
             </div>
             {tab_strip(tab)}
             <div class="settings-body">
-                <OfficialPanel kind=kind tab=tab catalog=catalog busy=busy install=install remove=remove />
-                <AvailablePanel kind=kind tab=tab extensions=extensions />
-                <UserPanel kind=kind tab=tab extensions=extensions />
+                {TABS.into_iter().map(move |panel| view! {
+                    <div role="tabpanel" id=format!("catalog-panel-{}", tab_id(panel))
+                        aria-labelledby=format!("catalog-tab-{}", tab_id(panel)) hidden=move || tab.get() != panel>
+                        {move || (tab.get() == panel).then(|| view! {
+                            <fieldset class="settings-group">
+                                <legend>{tab_label(panel)}</legend>
+                                {move || match (extensions.get(), load_error.get()) {
+                                    (Some(data), _) => inventory(kind, panel, &data).into_any(),
+                                    (_, Some(error)) => view! { <p class="settings-message" role="alert">{error}</p> }.into_any(),
+                                    _ => view! { <p class="settings-note" role="status">"Loading installed items…"</p> }.into_any(),
+                                }}
+                            </fieldset>
+                            {(panel == Tab::Official && kind == Kind::Skills).then(|| view! {
+                                <OfficialPanel catalog=catalog error=catalog_error busy=busy install=install remove=remove />
+                            })}
+                        })}
+                    </div>
+                }).collect_view()}
                 <div class="settings-actions">
                     {move || {
                         message
@@ -198,40 +244,36 @@ pub fn CatalogScreen(kind: Kind, settings: RwSignal<Option<ipc::Settings>>) -> i
 
 #[component]
 fn OfficialPanel(
-    kind: Kind,
-    tab: RwSignal<Tab>,
-    catalog: RwSignal<Vec<ipc::CatalogView>>,
+    catalog: RwSignal<Option<Vec<ipc::CatalogView>>>,
+    error: RwSignal<Option<String>>,
     busy: RwSignal<Option<String>>,
     install: Callback<String>,
     remove: Callback<String>,
 ) -> impl IntoView {
-    let entries = move || {
-        let wanted = kind.catalog_kind();
-        catalog
-            .get()
-            .into_iter()
-            .filter(move |entry| entry.kind == wanted)
-            .collect::<Vec<_>>()
-    };
     view! {
-        <div role="tabpanel" id="catalog-panel-official" aria-labelledby="catalog-tab-official" hidden=move || tab.get() != Tab::Official>
             <fieldset class="settings-group">
-                <legend>{move || format!("Recommended {}", kind.title().to_lowercase())}</legend>
+                <legend>"Recommended skill packs"</legend>
                 <p class="settings-note">
                     "Installation needs an internet connection and may run the selected project's installer."
                 </p>
                 {move || {
-                    if kind != Kind::Skills {
-                        return view! { <p class="settings-note">"Find included items under All available."</p> }.into_any();
+                    if let Some(text) = error.get() {
+                        return view! { <p class="settings-message" role="alert">{text}</p> }.into_any();
                     }
-                    entries()
+                    let Some(entries) = catalog.get() else {
+                        return view! { <p role="status">"Loading skill packs…"</p> }.into_any();
+                    };
+                    entries
                         .into_iter()
-                        .map(|entry| {
+                        .filter(|entry| entry.kind == "skill").map(|entry| {
                             let install_id = entry.id.clone();
                             let remove_id = entry.id.clone();
                             let installed = entry.installed;
+                            let partial = !installed && !entry.installed_skills.is_empty();
                             let detail = if installed {
                                 format!("Installed: {}", entry.installed_skills.join(", "))
+                            } else if partial {
+                                format!("Partially installed: {}", entry.installed_skills.join(", "))
                             } else {
                                 entry.source.clone()
                             };
@@ -254,7 +296,7 @@ fn OfficialPanel(
                                         <button
                                             type="button"
                                             class="button"
-                                            disabled=move || busy.get().is_some()
+                                            disabled=move || (!installed && !partial) || busy.get().is_some()
                                             on:click=move |_| remove.run(remove_id.clone())
                                         >
                                             "Remove"
@@ -267,130 +309,126 @@ fn OfficialPanel(
                         .into_any()
                 }}
             </fieldset>
-        </div>
     }
 }
 
-#[component]
-fn AvailablePanel(
-    kind: Kind,
-    tab: RwSignal<Tab>,
-    extensions: RwSignal<Option<ipc::ExtensionsView>>,
-) -> impl IntoView {
-    view! {
-        <div role="tabpanel" id="catalog-panel-available" aria-labelledby="catalog-tab-available" hidden=move || tab.get() != Tab::Available>
-            <fieldset class="settings-group">
-                <legend>"Everything Barry can see right now"</legend>
-                {move || {
-                    let Some(view) = extensions.get() else {
-                        return view! { <p class="settings-note">"Nothing loaded yet."</p> }.into_any();
-                    };
-                    match kind {
-                        Kind::Skills => view! {
-                            <div>
-                                {view.skills.iter().map(|skill| {
-                                    let note = if skill.official {
-                                        format!("official, {}", skill.source)
-                                    } else {
-                                        skill.source.clone()
-                                    };
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{skill.name.clone()}</p>
-                                            <p class="settings-note">{note}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                        Kind::Plugins => view! {
-                            <div>
-                                {view.plugins.iter().map(|plugin| {
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{plugin.name.clone()}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                        Kind::Mcps => view! {
-                            <div>
-                                {view.servers.iter().map(|server| {
-                                    let note = if server.builtin { "Included with Barry" } else { "Added service" };
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{server.label()}</p>
-                                            <p class="settings-note">{note}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                    }
-                }}
-            </fieldset>
-        </div>
+fn included(tab: Tab, official: bool) -> bool {
+    match tab {
+        Tab::Available => true,
+        Tab::Official => official,
+        Tab::User => !official,
     }
 }
 
-#[component]
-fn UserPanel(
+fn inventory_rows(
     kind: Kind,
-    tab: RwSignal<Tab>,
-    extensions: RwSignal<Option<ipc::ExtensionsView>>,
-) -> impl IntoView {
+    tab: Tab,
+    data: &ipc::ExtensionsView,
+) -> Vec<(String, String, String)> {
+    match kind {
+        Kind::Skills => data
+            .skills
+            .iter()
+            .filter(|item| included(tab, item.official))
+            .map(|item| {
+                (
+                    item.name.clone(),
+                    item.description.clone(),
+                    item.source.clone(),
+                )
+            })
+            .collect(),
+        Kind::Plugins => data
+            .plugins
+            .iter()
+            .filter(|item| included(tab, item.source == "builtin"))
+            .map(|item| {
+                let detail = if item.problem.is_some() {
+                    "Couldn't load this plugin.".to_owned()
+                } else {
+                    format!(
+                        "{} · {} skills · {} MCP servers",
+                        item.source, item.skills, item.servers
+                    )
+                };
+                (item.name.clone(), item.description.clone(), detail)
+            })
+            .collect(),
+        Kind::Mcps => data
+            .servers
+            .iter()
+            .filter(|item| included(tab, item.builtin))
+            .map(|item| {
+                let source = if item.builtin {
+                    "Included with Barry"
+                } else {
+                    "Added service"
+                };
+                (
+                    item.label(),
+                    format!("{source} · {}", item.transport),
+                    format!("{} · {} tools", item.state(), item.tools),
+                )
+            })
+            .collect(),
+    }
+}
+
+fn inventory(kind: Kind, tab: Tab, data: &ipc::ExtensionsView) -> impl IntoView {
+    let rows = inventory_rows(kind, tab, data);
+    let empty = rows.is_empty().then_some(match tab {
+        Tab::User => {
+            "No custom items here. The Installed tab includes built-ins and recommended packs."
+        }
+        Tab::Official => "No included items are installed in this section.",
+        Tab::Available => "No items found for this project or computer.",
+    });
     view! {
-        <div role="tabpanel" id="catalog-panel-user" aria-labelledby="catalog-tab-user" hidden=move || tab.get() != Tab::User>
-            <fieldset class="settings-group">
-                <legend>"Added by you"</legend>
-                <p class="settings-note">
-                    "Available in this project or on this computer."
-                </p>
-                {move || {
-                    let Some(view) = extensions.get() else {
-                        return view! { <p class="settings-note">"Nothing loaded yet."</p> }.into_any();
-                    };
-                    match kind {
-                        Kind::Skills => view! {
-                            <div>
-                                {view.skills.iter().filter(|skill| !skill.official).map(|skill| {
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{skill.name.clone()}</p>
-                                            <p class="settings-note">{skill.source.clone()}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                        Kind::Plugins => view! {
-                            <div>
-                                {view.plugins.iter().filter(|plugin| plugin.source != "builtin").map(|plugin| {
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{plugin.name.clone()}</p>
-                                            <p class="settings-note">{plugin.source.clone()}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                        Kind::Mcps => view! {
-                            <div>
-                                {view.servers.iter().filter(|server| !server.builtin).map(|server| {
-                                    view! {
-                                        <div class="extension-row">
-                                            <p class="account-name">{server.label()}</p>
-                                            <p class="settings-note">{server.state()}</p>
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }.into_any(),
-                    }
-                }}
-            </fieldset>
-        </div>
+        {empty.map(|text| view! { <p class="settings-note">{text}</p> })}
+        {rows.into_iter().map(|(name, description, detail)| view! {
+            <div class="extension-row">
+                <div>
+                    <p class="account-name">{name}</p>
+                    <p class="account-status">{description}</p>
+                    <p class="settings-note">{detail}</p>
+                </div>
+            </div>
+        }).collect_view()}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_and_official_include_skill_packs_and_browse_before_sync() {
+        let data: ipc::ExtensionsView = serde_json::from_value(serde_json::json!({
+            "global": "", "instructions": [],
+            "skills": [
+                {"name":"ponytail","source":"global","description":"","path":"","official":true},
+                {"name":"graphify","source":"global","description":"","path":"","official":true}
+            ],
+            "plugins": [{"name":"browse","version":"","source":"builtin","description":"","skills":0,"instructions":0,"servers":1}],
+            "servers": [{"id":"browse","name":"","transport":"stdio","enabled":true,"running":false,"tools":0,"builtin":true}]
+        })).unwrap();
+        for tab in [TABS[0], Tab::Official] {
+            let skills = inventory_rows(Kind::Skills, tab, &data);
+            assert_eq!(skills[0].0, "ponytail");
+            assert_eq!(skills[1].0, "graphify");
+            assert_eq!(inventory_rows(Kind::Plugins, tab, &data)[0].0, "browse");
+            let servers = inventory_rows(Kind::Mcps, tab, &data);
+            assert_eq!(servers[0].0, "browse");
+            assert!(servers[0].2.contains("Not started"));
+        }
+    }
+
+    #[test]
+    fn first_tab_shows_both_builtins_and_custom_entries() {
+        for official in [true, false] {
+            assert!(included(TABS[0], official));
+            assert_eq!(included(Tab::Official, official), official);
+            assert_ne!(included(Tab::User, official), official);
+        }
     }
 }

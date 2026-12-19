@@ -100,7 +100,10 @@ async fn view(state: &AppState, project: Option<&Path>) -> ExtensionsView {
     let settings = state.settings();
     let servers = extensions
         .mcp()
-        .status(&extensions.servers(project, &settings.mcp_servers))
+        .status(&bh_ext::Extensions::servers_from_plugins(
+            &workspace.plugins,
+            &settings.mcp_servers,
+        ))
         .await;
     let official: Vec<String> = bh_ext::catalog::entries()
         .iter()
@@ -262,23 +265,27 @@ pub fn catalog_list(state: State<'_, AppState>) -> Vec<CatalogView> {
 #[tauri::command]
 pub async fn catalog_install(
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
     id: String,
 ) -> Result<CatalogView, ErrorEnvelope> {
     let entry = bh_ext::catalog::find(&id).ok_or_else(|| catalog_unknown(&id))?;
     let global = state.extensions().global().to_path_buf();
     let outcome = bh_ext::catalog::install(entry, &global).await;
     outcome.map_err(|error| catalog_failure(error.to_string()))?;
+    notify_changes(&app);
     Ok(catalog_entry(entry, &global))
 }
 
 #[tauri::command(async)]
 pub fn catalog_remove(
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
     id: String,
 ) -> Result<CatalogView, ErrorEnvelope> {
     let entry = bh_ext::catalog::find(&id).ok_or_else(|| catalog_unknown(&id))?;
     let global = state.extensions().global().to_path_buf();
     bh_ext::catalog::remove(entry, &global).map_err(catalog_failure)?;
+    notify_changes(&app);
     Ok(catalog_entry(entry, &global))
 }
 
@@ -296,6 +303,12 @@ pub async fn sync_for_turn(
     }
 }
 
+fn notify_changes(app: &tauri::AppHandle) {
+    if let Err(error) = app.emit(EXTENSIONS_CHANGED, ()) {
+        tracing::warn!(%error, "the extensions change could not be announced");
+    }
+}
+
 pub fn spawn_launch_sync(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
@@ -304,6 +317,7 @@ pub fn spawn_launch_sync(app: tauri::AppHandle) {
         let extensions = state.shared_extensions();
         let servers = extensions.servers(project.as_deref(), &settings.mcp_servers);
         extensions.mcp_sync(&servers, project.as_deref()).await;
+        notify_changes(&app);
     });
 }
 

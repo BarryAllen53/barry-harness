@@ -280,24 +280,37 @@ pub fn SettingsView(
     let new_server_url = RwSignal::new(String::new());
     let new_server_http = RwSignal::new(false);
 
-    let project_path = move || {
-        let current = draft.get_untracked();
-        let id = current.active_project?;
-        current
-            .projects
-            .iter()
-            .find(|project| project.id == id)
-            .map(|project| project.path.clone())
-    };
+    let project = Memo::new(move |_| draft.with(ipc::Settings::extension_project));
+    let project_path = move || project.get_untracked();
+    let generation = RwSignal::new(0_u64);
     let refresh_extensions = move || {
-        let project = project_path();
+        let path = project_path();
+        generation.update(|id| *id += 1);
+        let request = generation.get_untracked();
         spawn_local(async move {
-            match ipc::extensions_get(project.as_deref()).await {
-                Ok(view) => extensions.set(Some(view)),
-                Err(error) => extension_error.set(Some(error.message)),
+            let result = ipc::extensions_get(path.as_deref()).await;
+            if generation.try_get_untracked() != Some(request)
+                || project.try_get_untracked() != Some(path)
+            {
+                return;
+            }
+            match result {
+                Ok(view) => {
+                    extensions.set(Some(view));
+                    extension_error.set(None);
+                }
+                Err(error) => {
+                    extensions.set(None);
+                    extension_error.set(Some(error.message));
+                }
             }
         });
     };
+    StoredValue::new_local(ipc::listen_extensions_changed(move || {
+        if tab.try_get_untracked() == Some(Tab::Extensions) {
+            refresh_extensions();
+        }
+    }));
     let refresh_learnings = move || {
         let Some(project) = project_path() else {
             learnings.set(Vec::new());
@@ -312,6 +325,8 @@ pub fn SettingsView(
     };
     Effect::new(move |_| match tab.get() {
         Tab::Extensions | Tab::Agents => {
+            project.track();
+            extensions.set(None);
             refresh_extensions();
             refresh_learnings();
         }
@@ -1188,7 +1203,11 @@ pub fn SettingsView(
                             let view = extensions.get();
                             let rows = draft.get().mcp_servers;
                             if rows.is_empty() {
-                                return view! { <p class="settings-note">"No services added. Plugins may add their own."</p> }.into_any();
+                                return match view {
+                                    Some(data) if data.servers.is_empty() => view! { <p class="settings-note">"No servers configured."</p> }.into_any(),
+                                    None if extension_error.get().is_none() => view! { <p role="status">"Loading servers…"</p> }.into_any(),
+                                    _ => ().into_any(),
+                                };
                             }
                             rows.iter()
                                 .enumerate()
@@ -1424,9 +1443,13 @@ pub fn SettingsView(
                                 class="button button-primary"
                                 on:click=move |_| {
                                     spawn_local(async move {
-                                        match ipc::mcp_sync().await {
-                                            Ok(view) => {
-                                                extensions.set(Some(view));
+                                        let result = ipc::mcp_sync().await;
+                                        if tab.try_get_untracked().is_none() {
+                                            return;
+                                        }
+                                        match result {
+                                            Ok(_) => {
+                                                refresh_extensions();
                                                 extension_error.set(None);
                                                 message.set(Some("Servers synced.".to_owned()));
                                             }
