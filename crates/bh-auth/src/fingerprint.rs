@@ -1,6 +1,5 @@
 use std::{fs, io, path::Path};
 
-use rand::RngExt;
 use sha2::{Digest, Sha256};
 
 use crate::{Credential, ProviderId};
@@ -24,8 +23,7 @@ impl FingerprintSalt {
                 tracing::warn!(%error, "the catalog salt could not be read, a new one is made");
             }
         }
-        let mut salt = [0_u8; SALT_LEN];
-        rand::rng().fill(salt.as_mut_slice());
+        let salt = rand::random::<[u8; SALT_LEN]>();
         if let Err(error) = write(path, &salt) {
             tracing::warn!(%error, "the catalog salt could not be saved, it lasts for this session");
         }

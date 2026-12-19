@@ -1,36 +1,68 @@
 name: dependabot auto-merge
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: dependency-maintenance
+  cancel-in-progress: false
+
 jobs:
-  merge:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
-      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+  select:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pick.outputs.number }}
+      head: ${{ steps.pick.outputs.head }}
+      base: ${{ steps.pick.outputs.base }}
+      merge: ${{ steps.pick.outputs.merge }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/maintenance.py select
+
+  verify:
+    needs: select
+    if: needs.select.outputs.merge != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      candidate: ${{ needs.select.outputs.merge }}
+
+  merge:
+    needs: [select, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
+      checks: read
+      statuses: read
     steps:
-      - name: Merge the pull request that passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Revalidate both revisions and merge
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event.workflow_run.head_branch }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --author "app/dependabot" --state open \
-            --json number,headRefOid --jq ".[] | select(.headRefOid == \"$SHA\") | .number")
-          if [ -z "$number" ]; then
-            echo "No open Dependabot pull request is at $SHA."
-            exit 0
-          fi
-          gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"
+          NUMBER: ${{ needs.select.outputs.number }}
+          HEAD: ${{ needs.select.outputs.head }}
+          BASE: ${{ needs.select.outputs.base }}
+          MERGE: ${{ needs.select.outputs.merge }}
+        run: python3 .github/scripts/maintenance.py merge

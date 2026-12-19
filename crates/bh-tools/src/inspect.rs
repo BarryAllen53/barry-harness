@@ -13,7 +13,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-fn failed(error: std::io::Error) -> ToolError {
+const LIMIT: u64 = 8 * 1024 * 1024;
+
+fn failed(error: impl std::fmt::Display) -> ToolError {
     ToolError::new(
         ErrorCode::ToolFailed,
         format!("cannot inspect file: {error}"),
@@ -28,7 +30,7 @@ pub fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String
     let checked = |key| -> Result<PathBuf, ToolError> {
         let path = resolve(context.root, &string_arg(args, key)?)?;
         crate::ignore_file::refuse(context.root, &path)?;
-        if !path.is_file() && !(name == "file_info" && path.is_dir()) {
+        if !(path.is_file() || name == "file_info" && path.is_dir()) {
             return Err(invalid("expected a regular project file"));
         }
         Ok(path)
@@ -46,7 +48,6 @@ pub fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String
     let file = File::open(path).map_err(failed)?;
     if name == "json_read" {
         let mut bytes = Vec::new();
-        const LIMIT: u64 = 8 * 1024 * 1024;
         file.take(LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(failed)?;
@@ -105,11 +106,12 @@ pub fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String
             offset += n as u64;
         } else {
             if n == 0 {
-                return Ok(hash
-                    .finalize()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect());
+                use std::fmt::Write;
+                let mut digest = String::with_capacity(64);
+                for byte in hash.finalize() {
+                    let _ = write!(digest, "{byte:02x}");
+                }
+                return Ok(digest);
             }
             hash.update(&buf[..n]);
         }

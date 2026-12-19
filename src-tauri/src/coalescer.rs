@@ -70,7 +70,7 @@ fn payload_len(event: &UiEvent) -> usize {
             task,
             ..
         } => provider.len() + model.len() + task.len(),
-        UiEvent::Thinking | UiEvent::Compacting { .. } => 0,
+        UiEvent::Thinking | UiEvent::Compacting { .. } | UiEvent::ToolExit { .. } => 0,
         UiEvent::PreparingTool { name } => name.len(),
         UiEvent::TextDelta { text, .. }
         | UiEvent::ReasoningDelta { text, .. }
@@ -84,7 +84,6 @@ fn payload_len(event: &UiEvent) -> usize {
         UiEvent::ToolCall { name, preview, .. } | UiEvent::ToolResult { name, preview, .. } => {
             name.len() + preview_len(preview)
         }
-        UiEvent::ToolExit { .. } => 0,
     }
 }
 

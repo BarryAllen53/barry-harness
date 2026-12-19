@@ -1,0 +1,33 @@
+name: Security autofix suggestions
+
+on:
+  schedule:
+    - cron: '13 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  suggest:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Request available Copilot Autofix suggestions for open CodeQL alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/code-scanning/alerts"
+          gh api --paginate "$endpoint?state=open&ref=refs/heads/main&tool_name=CodeQL&per_page=100" --jq '.[].number' > "$RUNNER_TEMP/alerts"
+          while read -r id; do
+            [[ "$id" =~ ^[0-9]+$ ]]
+            if gh api "$endpoint/$id/autofix" --silent 2>"$RUNNER_TEMP/status"; then continue; fi
+            grep -q 'HTTP 404' "$RUNNER_TEMP/status" || { cat "$RUNNER_TEMP/status"; exit 1; }
+            if ! gh api -X POST "$endpoint/$id/autofix" --silent 2>"$RUNNER_TEMP/status"; then
+              grep -Eq 'HTTP (422|409)' "$RUNNER_TEMP/status" || { cat "$RUNNER_TEMP/status"; exit 1; }
+              echo "::warning::No automatic fix available for alert $id"
+            fi
+          done < "$RUNNER_TEMP/alerts"

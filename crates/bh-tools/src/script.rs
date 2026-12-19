@@ -154,7 +154,6 @@ async fn capture(pipe: Option<impl AsyncRead + Unpin>, bytes: &mut Vec<u8>) {
             .take(MAX_OUTPUT_BYTES as u64 + 1)
             .read_to_end(bytes)
             .await;
-        // Continue draining so verbose scripts do not fail with EPIPE.
         let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
     }
 }

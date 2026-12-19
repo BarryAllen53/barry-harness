@@ -489,7 +489,6 @@ pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String,
         .get_mut("items")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| invalid("no tracked tasks yet; call tracker_write first"))?;
-    // Preserve exact IDs, including collision suffixes and legacy trailing hyphens.
     let index = if let Some(index) = items.iter().position(|item| item["id"] == id) {
         index
     } else {
@@ -583,10 +582,10 @@ fn write_tracker(
     }
     let body = serde_json::to_string_pretty(&serde_json::json!({ "items": items }))
         .map_err(|error| invalid(format!("the tracker cannot be encoded: {error}")))?;
-    std::fs::write(&path, body).map_err(|error| {
+    std::fs::write(path, body).map_err(|error| {
         invalid(format!(
             "{} cannot be written: {error}",
-            relative(context.root, &path)
+            relative(context.root, path)
         ))
     })
 }

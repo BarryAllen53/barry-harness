@@ -104,7 +104,12 @@ async fn attempt(provider: &str, request: RequestBuilder, body_limit: usize) -> 
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            tracing::warn!(provider, error = %error.without_url(), "the model list request failed");
+            tracing::warn!(
+                provider,
+                timeout = error.is_timeout(),
+                connection = error.is_connect(),
+                "the model list request failed"
+            );
             return Attempt::Again {
                 status: None,
                 retry_after: None,

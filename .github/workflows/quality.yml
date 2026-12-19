@@ -1,0 +1,55 @@
+name: Rust quality bot
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-quality
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+    with:
+      repair: true
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-quality
+          path: ${{ runner.temp }}/verified
+      - name: Apply verified edits to the original revision
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/verified/quality.patch"
+          if [[ ! -s "$patch" ]]; then exit 0; fi
+          git apply --index "$patch"
+          python .github/scripts/maintenance.py validate
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore: apply verified rustfmt and Clippy fixes'
+      - name: Publish only if main is unchanged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]; then exit 0; fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh auth setup-git
+          git push origin HEAD:refs/heads/main

@@ -3,9 +3,13 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+    rebase-strategy: auto
     open-pull-requests-limit: 10
     groups:
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
       cargo-minor-and-patch:
         update-types:
           - minor
@@ -13,8 +17,12 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+    rebase-strategy: auto
+    open-pull-requests-limit: 10
     groups:
-      github-actions:
-        patterns:
-          - "*"
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      actions-minor-and-patch:
+        update-types: [minor, patch]

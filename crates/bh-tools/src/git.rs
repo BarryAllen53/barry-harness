@@ -113,7 +113,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
         "git_branches" => {
             built = ["branch", "--all", "-vv", "--no-color"]
                 .map(str::to_owned)
-                .to_vec()
+                .to_vec();
         }
         "git_tags" => {
             let limit = number_arg(input, "limit")?.unwrap_or(50).clamp(1, 200);
@@ -128,7 +128,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
         "git_worktrees" => {
             built = ["worktree", "list", "--porcelain"]
                 .map(str::to_owned)
-                .to_vec()
+                .to_vec();
         }
         "git_stash_list" => built = ["stash", "list", "-n50"].map(str::to_owned).to_vec(),
         "git_diff_stat" => {

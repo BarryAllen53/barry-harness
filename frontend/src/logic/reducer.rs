@@ -656,7 +656,7 @@ impl TurnView {
     fn apply_event(&mut self, event: UiEvent, now_ms: Option<u64>) {
         match event {
             UiEvent::Compacting { active } => {
-                self.activity = active.then(|| "Compacting context".to_owned())
+                self.activity = active.then(|| "Compacting context".to_owned());
             }
             UiEvent::Thinking => self.activity = Some("Thinking".to_owned()),
             UiEvent::PreparingTool { name } => self.activity = Some(format!("Preparing {name}")),
@@ -1421,7 +1421,7 @@ mod tests {
         view.apply(StreamFrame::Closed {
             reason: bh_types::ipc::CloseReason::Cancelled,
         });
-        assert!(view.approvals.is_empty());
+        assert_eq!(view.approvals, Vec::new());
         assert_eq!(view.waiting_label(), None);
     }
 

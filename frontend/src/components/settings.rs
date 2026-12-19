@@ -2259,8 +2259,6 @@ fn persist(
     in_flight.try_set_value(true);
     let baseline = saved.try_get_value();
     spawn_local(async move {
-        // Take the revision before reading. A concurrent edit after either read
-        // is rejected by the backend's compare-and-set.
         let result = async {
             let base = ipc::settings_revision().await?;
             let current = ipc::settings_get().await?;
@@ -2277,7 +2275,6 @@ fn persist(
         .await;
         match result {
             Ok((current, false)) => {
-                // Never authorize a stale draft with a newer revision.
                 if draft.try_get_untracked().as_ref() == Some(&value) {
                     saved.try_update_value(|last| last.clone_from(&current));
                     draft.try_set(current.clone());

@@ -5,31 +5,64 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
   workflow_call:
+    inputs:
+      candidate:
+        type: string
+        default: ''
+      repair:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.candidate }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec
+        with:
+          fail-on-severity: low
+          retry-on-snapshot-warnings: true
+
   check:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.candidate || github.sha }}
           persist-credentials: false
 
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Apply machine-applicable Rust fixes
+        if: inputs.repair
+        shell: pwsh
+        run: |
+          cargo clippy --locked --fix --workspace --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --all
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git diff --binary --output="$env:RUNNER_TEMP/quality.patch" -- '*.rs'
 
       - name: Install cargo-machete and cargo-deny
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
@@ -58,3 +91,22 @@ jobs:
 
       - name: Run the offline self check
         run: cargo xtask selfcheck
+
+      - name: Check maintenance policy
+        run: python .github/scripts/maintenance.py test
+
+      - name: Verify tested patch
+        if: inputs.repair
+        shell: pwsh
+        run: |
+          git diff --binary --output="$env:RUNNER_TEMP/verified.patch" -- '*.rs'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash "$env:RUNNER_TEMP/quality.patch").Hash -ne (Get-FileHash "$env:RUNNER_TEMP/verified.patch").Hash) { throw "Patch changed during checks" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.repair
+        with:
+          name: verified-quality
+          path: ${{ runner.temp }}/quality.patch
+          if-no-files-found: error
+          retention-days: 1

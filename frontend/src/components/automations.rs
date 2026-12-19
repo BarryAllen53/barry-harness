@@ -37,6 +37,11 @@ struct Schedule {
     last_sent: Option<u64>,
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Date.now returns positive integral milliseconds"
+)]
 fn now() -> u64 {
     js_sys::Date::now() as u64
 }
@@ -77,13 +82,13 @@ pub fn forget(session: &str) {
 }
 
 fn valid(prompt: &str, minutes: u32) -> bool {
-    !prompt.trim().is_empty() && prompt.chars().count() <= 4000 && (1..=525600).contains(&minutes)
+    !prompt.trim().is_empty() && prompt.chars().count() <= 4000 && (1..=525_600).contains(&minutes)
 }
 
-fn next(rows: &[Schedule], project: &Option<String>, at: u64) -> Option<usize> {
+fn next(rows: &[Schedule], project: Option<&str>, at: u64) -> Option<usize> {
     rows.iter()
         .enumerate()
-        .filter(|(_, r)| !r.paused && &r.project == project && r.due <= at)
+        .filter(|(_, r)| !r.paused && r.project.as_deref() == project && r.due <= at)
         .min_by_key(|(_, r)| r.due)
         .map(|(i, _)| i)
 }
@@ -97,6 +102,10 @@ fn advance(rows: &mut Vec<Schedule>, index: usize, at: u64) {
     }
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "JavaScript Date uses IEEE 754 milliseconds"
+)]
 fn date(ms: u64) -> String {
     js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64))
         .to_locale_string("default", &wasm_bindgen::JsValue::UNDEFINED)
@@ -104,6 +113,7 @@ fn date(ms: u64) -> String {
 }
 
 #[component]
+#[allow(clippy::too_many_lines)]
 pub fn Automations(
     session: String,
     project: RwSignal<Option<String>>,
@@ -149,7 +159,7 @@ pub fn Automations(
                 return;
             }
             if rows
-                .with_untracked(|list| next(list, &project.get_untracked(), now()))
+                .with_untracked(|list| next(list, project.get_untracked().as_deref(), now()))
                 .is_none()
             {
                 return;
@@ -167,7 +177,7 @@ pub fn Automations(
                 }
                 let before = rows.get_untracked();
                 let at = now();
-                let Some(index) = next(&before, &project.get_untracked(), at) else {
+                let Some(index) = next(&before, project.get_untracked().as_deref(), at) else {
                     return;
                 };
                 let text = before[index].prompt.clone();
@@ -193,7 +203,7 @@ pub fn Automations(
     view! {
         <div class="automation">
             <button type="button" class="button button-quiet" aria-expanded=move ||opened.get().to_string()
-                on:click=move |_|opened.update(|v|*v=!*v)>
+                on:click=move |_|opened.update(|v|*v= !*v)>
                 {move ||rows.with(|list|if list.is_empty(){"Automations".into()}else{format!("Automations ({})",list.len())})}
             </button>
             <section hidden=move ||!opened.get() class="automation-panel" aria-label="Conversation automations"
@@ -249,7 +259,7 @@ pub fn Automations(
                         <button type="button" class="button button-quiet" disabled=move ||editing.get().is_some() on:click=move |_|{
                             let mut list=rows.get_untracked();
                             let item=&mut list[index];
-                            item.paused=!item.paused;
+                            item.paused= !item.paused;
                             if !item.paused {item.due=now()+u64::from(item.minutes)*60000;}
                             commit(list);
                         }>{if row.paused{"Resume"}else{"Pause"}}</button>
@@ -281,16 +291,16 @@ mod tests {
             project: None,
             last_sent: None,
         }];
-        assert_eq!(next(&rows, &Some("other".into()), 12), None);
-        assert_eq!(next(&rows, &None, 9), None);
-        assert_eq!(next(&rows, &None, 1_000_000), Some(0));
+        assert_eq!(next(&rows, Some("other"), 12), None);
+        assert_eq!(next(&rows, None, 9), None);
+        assert_eq!(next(&rows, None, 1_000_000), Some(0));
         advance(&mut rows, 0, 1_000_000);
         assert_eq!(rows[0].due, 1_300_000);
         rows[0].paused = true;
-        assert_eq!(next(&rows, &None, 2_000_000), None);
+        assert_eq!(next(&rows, None, 2_000_000), None);
         rows[0].recurring = false;
         advance(&mut rows, 0, 2_000_000);
-        assert!(rows.is_empty());
+        assert_eq!(rows, Vec::new());
         assert!(!valid(" ", 2) && !valid("hello", 0));
     }
 }
