@@ -101,15 +101,12 @@ pub async fn json(
 }
 
 async fn attempt(provider: &str, request: RequestBuilder, body_limit: usize) -> Attempt {
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(_) => {
-            tracing::warn!(provider, "the model list request failed");
-            return Attempt::Again {
-                status: None,
-                retry_after: None,
-            };
-        }
+    let Ok(response) = request.send().await else {
+        tracing::warn!(provider, "the model list request failed");
+        return Attempt::Again {
+            status: None,
+            retry_after: None,
+        };
     };
     let status = response.status();
     if status.is_success() {
