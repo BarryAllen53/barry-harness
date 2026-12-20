@@ -416,6 +416,7 @@ impl Provider for OpenAiProvider {
         match &self.capabilities_override {
             Some(capabilities) => ProviderCapabilities {
                 tools: modelled.tools,
+                cache: modelled.cache,
                 ..capabilities.clone()
             },
             None => modelled,

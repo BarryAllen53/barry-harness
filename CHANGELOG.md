@@ -16,6 +16,12 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- File writes and edits now accept nested JavaScript and TypeScript template literals, including interpolations inside expressions, while still rejecting unbalanced delimiters.
+- Large file reads now page within the tool output limit. Follow-up reads can retrieve lines omitted from earlier results, including batched reads.
+- Reusing a conversation summary or trimming the same history no longer clears current file reads. Rewinding or deleting a session clears stale read and context data. Read tracking and file locks now have bounded memory use.
+- Switching to a fallback model now refreshes cache settings and token estimates. Compatible endpoints retain their cache capabilities, and provider-managed caches no longer advertise client-controlled keys.
+- Cache usage reports now include writes missing from partial lifetime breakdowns, keeping input totals and hit rates accurate.
+
 - Deleting a session releases its persistent shells. Cancellation and timeouts now cover waiting for a shell and sending a command.
 - Shell output stays bounded even without line breaks. Final text and error output stay with the right command, and truncation reports account for UTF-8 boundaries.
 - Creating a chat reuses an empty conversation atomically without copying the entire message history. Late list responses no longer undo recent changes in the sidebar.

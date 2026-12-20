@@ -14,20 +14,24 @@ use crate::{
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_LINES: u64 = 400;
 const MAX_LINES: u64 = 2000;
-const MAX_RESULT_BYTES: usize = 64 * 1024;
+const MAX_RESULT_BYTES: usize = crate::RESULT_CAP_BYTES - 512;
 
-pub fn read(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+pub fn read(
+    context: &ToolContext<'_>,
+    args: &Value,
+    track_ranges: bool,
+) -> Result<String, ToolError> {
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     crate::ignore_file::refuse(context.root, &path)?;
     let name = relative(context.root, &path);
-    read_path(context, &path, &name, args)
+    read_path(context, &path, &name, args, track_ranges)
 }
 
 pub fn read_external(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let raw = string_arg(args, "path")?;
     let path = crate::guard::external(&raw)?;
     let name = path.display().to_string();
-    read_path(context, &path, &name, args)
+    read_path(context, &path, &name, args, true)
 }
 
 fn read_path(
@@ -35,6 +39,7 @@ fn read_path(
     path: &Path,
     name: &str,
     args: &Value,
+    track_ranges: bool,
 ) -> Result<String, ToolError> {
     let metadata = std::fs::metadata(path).map_err(|error| read_failure(name, path, &error))?;
     if !metadata.is_file() {
@@ -82,7 +87,7 @@ fn read_path(
         head: None,
         tail: None,
     };
-    if char_offset == 0 && offset <= total {
+    if track_ranges && char_offset == 0 && offset <= total {
         let end = offset.saturating_add(limit - 1).min(total);
         match cache::lookup(context.scope, path, digest, offset, end) {
             Lookup::Known => {
@@ -101,7 +106,15 @@ fn read_path(
             }
         }
     }
-    let rendered = render(context, path, digest, &text, &window, char_offset)?;
+    let rendered = render(
+        context,
+        path,
+        digest,
+        &text,
+        &window,
+        char_offset,
+        track_ranges,
+    )?;
     match rendered {
         Some(rendered) => {
             note_digest(context.scope, path, digest, text.len(), false);
@@ -136,6 +149,7 @@ fn render(
     text: &str,
     window: &Window,
     char_offset: u64,
+    track_ranges: bool,
 ) -> Result<Option<String>, ToolError> {
     let mut out = String::new();
     if let Some((from, to)) = window.head {
@@ -177,7 +191,7 @@ fn render(
     if shown == 0 {
         return Ok(None);
     }
-    if let Some((first, last)) = whole_lines {
+    if track_ranges && let Some((first, last)) = whole_lines {
         cache::record(context.scope, path, digest, first, last);
     }
     if let Some((from, to)) = window.tail

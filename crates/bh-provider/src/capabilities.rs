@@ -29,4 +29,5 @@ pub struct CacheCapabilities {
 pub enum CacheMode {
     ExplicitBreakpoints,
     AutomaticPrefixWithKey,
+    ProviderManaged,
 }

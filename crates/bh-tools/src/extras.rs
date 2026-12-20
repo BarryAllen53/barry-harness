@@ -94,7 +94,7 @@ pub fn read_document(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             kept
         });
     }
-    crate::read::read(context, &serde_json::json!({ "path": raw }))
+    crate::read::read(context, &serde_json::json!({ "path": raw }), true)
 }
 
 pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -117,6 +117,7 @@ pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         match crate::read::read(
             context,
             &serde_json::json!({ "path": path, "limit": limit }),
+            false,
         ) {
             Ok(read) => out.push_str(&read),
             Err(error) => {

@@ -364,6 +364,10 @@ mod tests {
         declared.reasoning = ReasoningStyle::EffortField("reasoning_effort".to_owned());
         let provider = build_for_test(&declared, Some("sk-1")).expect("a provider starts");
         let capabilities = provider.capabilities("anything");
+        assert_eq!(
+            capabilities.cache.mode,
+            bh_provider::CacheMode::AutomaticPrefixWithKey
+        );
         assert_eq!(capabilities.context_window, Some(1_000_000));
         assert_eq!(capabilities.max_output_tokens, 64_000);
         assert_eq!(

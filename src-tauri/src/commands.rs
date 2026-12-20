@@ -677,28 +677,13 @@ async fn start_turn(
         .catalog()
         .context_limit(&settings.provider, &settings.model);
     let history = ticket.history;
-    let cache_enabled = settings.cache.enabled;
-    let mut cache = if cache_enabled {
-        bh_anthropic::plan_cache_with(
-            &tools,
-            &system,
-            &history,
-            &capabilities.cache,
-            settings.cache.long_ttl,
-        )
-    } else {
-        bh_provider::CachePlan {
-            enabled: false,
-            long_ttl: settings.cache.long_ttl,
-            ..bh_provider::CachePlan::default()
-        }
-    };
-    if cache_enabled
-        && capabilities.cache.mode == bh_provider::CacheMode::AutomaticPrefixWithKey
-        && (settings.cache.compatible || provider.kind() != bh_types::ProviderKind::Compatible)
-    {
-        cache.key = Some(bh_provider::cache_key(&session));
-    }
+    let cache = crate::agent::provider_cache(
+        &settings.cache,
+        provider.kind(),
+        capabilities.cache.mode,
+        &session,
+        &settings.model,
+    );
     let delegation_settings = settings.clone();
     let supported_efforts = state.catalog().supported_efforts(
         &settings.provider,

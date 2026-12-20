@@ -4,6 +4,7 @@ use bh_provider::{
     ProviderError, ProviderEvent, ProviderStream, SseDecoder, SseEvent, TimeoutPhase,
 };
 use futures_util::{Stream, StreamExt, stream};
+use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -159,5 +160,43 @@ where
                 self.pending.push_back(item);
             }
         }
+    }
+}
+
+pub(crate) fn cache_writes(details: Option<&Value>, usage: &Value) -> (u64, u64, u64) {
+    let total = details
+        .and_then(|details| details.get("cache_write_tokens"))
+        .or_else(|| usage.get("cache_write_tokens"))
+        .or_else(|| usage.get("cache_creation_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let split = details.and_then(|details| details.get("cache_write_tokens_details"));
+    let short = split
+        .and_then(|split| split.get("ttl_30m_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let long = split
+        .and_then(|split| split.get("ttl_12h_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = total.max(short.saturating_add(long));
+    (total, total - long, long)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_writes;
+    use serde_json::json;
+
+    #[test]
+    fn partial_write_buckets_preserve_the_reported_total() {
+        let details =
+            json!({"cache_write_tokens":200, "cache_write_tokens_details":{"ttl_30m_tokens":50}});
+        assert_eq!(cache_writes(Some(&details), &json!({})), (200, 200, 0));
+        let details = json!({"cache_write_tokens_details":{"ttl_12h_tokens":75}});
+        assert_eq!(
+            cache_writes(Some(&details), &json!({"cache_creation_input_tokens":200})),
+            (200, 125, 75)
+        );
     }
 }

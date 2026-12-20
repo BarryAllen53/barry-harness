@@ -147,11 +147,15 @@ impl Agent<'_> {
     }
 }
 
-struct ScopeGuard(String);
+struct ScopeGuard(String, bool);
 
 impl Drop for ScopeGuard {
     fn drop(&mut self) {
-        bh_tools::forget_scope(&self.0);
+        if self.1 {
+            bh_tools::reset_session(&self.0);
+        } else {
+            bh_tools::forget_scope(&self.0);
+        }
     }
 }
 
@@ -261,7 +265,11 @@ pub async fn run(
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
     slim_tools(&mut request.tools);
-    let _scope = ScopeGuard(agent.conversation_scope().to_owned());
+    let _scope = ScopeGuard(
+        agent.conversation_scope().to_owned(),
+        agent.run.is_some_and(|run| run.role.is_some()),
+    );
+    let mut trimmed_through = request.messages.len();
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let vision = provider.capabilities(&request.model).vision_input;
     sanitize_images(&mut request.messages, vision);
@@ -269,8 +277,18 @@ pub async fn run(
     let mut bridge: Vec<Message> = Vec::new();
     let mut retried_empty = false;
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
-    let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope())
-        .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
+    let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope()).map(
+        |(digest, cut, summary)| {
+            (
+                digest,
+                cut,
+                Some(self::Projection {
+                    summary,
+                    retire_through: request.messages.len().saturating_sub(cut) + 1,
+                }),
+            )
+        },
+    );
     let (primary, primary_renew) = (provider, renew);
     let mut standby: Option<crate::subagents::ResolvedChild> = None;
     let mut tried_fallbacks = 0;
@@ -300,6 +318,8 @@ pub async fn run(
                 iteration.messages.push(injected);
             }
         }
+        let trim_boundary =
+            crate::context_reduction::latest_turn_start(&iteration.messages, agent.text_tools);
         let trimmed_bytes =
             crate::context_reduction::trim_history(&mut iteration.messages, agent.text_tools);
         compact_if_needed(
@@ -320,7 +340,11 @@ pub async fn run(
             flatten_text_calls(&mut iteration.messages);
         }
         if saved_bytes + trimmed_bytes > 0 {
-            if trimmed_bytes > 0 {
+            if trimmed_bytes > 0
+                && let Some(boundary) = trim_boundary
+                && boundary > trimmed_through
+            {
+                trimmed_through = boundary;
                 bh_tools::forget_scope(agent.conversation_scope());
             }
             tracing::debug!(
@@ -384,6 +408,16 @@ pub async fn run(
                 model = %model,
                 "the model failed, continuing with the next fallback model"
             );
+            if let Some(plan) = agent.run.and_then(|run| run.fallback.as_ref()) {
+                request.cache = provider_cache(
+                    &plan.settings.cache,
+                    next.provider.kind(),
+                    next.provider.capabilities(&model).cache.mode,
+                    agent.conversation_scope(),
+                    &model,
+                );
+            }
+            reported_input = None;
             request.model = model;
             request.reasoning.effort = request.reasoning.effort.clamp_to(&next.efforts);
             request.max_output_tokens = next.output_limit;
@@ -562,6 +596,11 @@ impl FrameSink for CompactionSink<'_> {
     }
 }
 
+struct Projection {
+    summary: String,
+    retire_through: usize,
+}
+
 #[allow(clippy::too_many_lines)]
 async fn compact_if_needed(
     sink: &impl FrameSink,
@@ -569,7 +608,7 @@ async fn compact_if_needed(
     request: &mut ProviderRequest,
     agent: &Agent<'_>,
     renew: &Renew,
-    cache: &mut Option<([u8; 32], usize, Option<String>)>,
+    cache: &mut Option<([u8; 32], usize, Option<Projection>)>,
     reported: Option<crate::context_compaction::ReportedInput>,
 ) {
     let capabilities = provider.capabilities(&request.model);
@@ -589,15 +628,15 @@ async fn compact_if_needed(
             && *known == crate::context_compaction::prefix_digest(&request.messages, *cut)
         {
             let mut projected = request.messages.clone();
-            if crate::context_compaction::project(&plan, summary, &mut projected) {
-                crate::context_reduction::retire_stubs(&mut projected, agent.text_tools);
+            if crate::context_compaction::project(&plan, &summary.summary, &mut projected) {
+                let end = projected.len().min(summary.retire_through);
+                crate::context_reduction::retire_stubs(&mut projected[..end], agent.text_tools);
                 let bytes = crate::context_compaction::payload_bytes(&projected, overhead)
                     .unwrap_or(usize::MAX);
                 if crate::context_compaction::estimated_tokens(bytes, reported)
                     < trigger.saturating_mul(9) / 8
                 {
                     request.messages = projected;
-                    bh_tools::forget_scope(agent.conversation_scope());
                     return;
                 }
             }
@@ -661,7 +700,14 @@ async fn compact_if_needed(
             "older context compacted; stored history preserved"
         );
         crate::context_compaction::remember_summary(scope, digest, plan.cut, summary);
-        *cache = Some((digest, plan.cut, Some(summary.clone())));
+        *cache = Some((
+            digest,
+            plan.cut,
+            Some(Projection {
+                summary: summary.clone(),
+                retire_through: request.messages.len(),
+            }),
+        ));
         return;
     }
     tracing::warn!(
@@ -755,12 +801,33 @@ fn request_overhead_bytes(request: &ProviderRequest) -> usize {
         .saturating_add(serde_json::to_string(&request.tools).map_or(0, |value| value.len()))
 }
 
+pub(crate) fn provider_cache(
+    settings: &bh_config::CacheSettings,
+    kind: bh_types::ProviderKind,
+    mode: bh_provider::CacheMode,
+    scope: &str,
+    model: &str,
+) -> bh_provider::CachePlan {
+    let enabled =
+        settings.enabled && (kind != bh_types::ProviderKind::Compatible || settings.compatible);
+    bh_provider::CachePlan {
+        enabled,
+        long_ttl: settings.long_ttl,
+        key: (enabled && mode == bh_provider::CacheMode::AutomaticPrefixWithKey)
+            .then(|| bh_provider::cache_key(&format!("{scope}\0{kind:?}\0{model}"))),
+        breakpoints: Vec::new(),
+    }
+}
+
 fn refresh_cache_plan(
     request: &mut ProviderRequest,
     capabilities: &bh_provider::CacheCapabilities,
 ) {
-    let key = request.cache.key.clone();
     let enabled = request.cache.enabled;
+    request.cache.breakpoints.clear();
+    if !enabled || capabilities.mode != bh_provider::CacheMode::AutomaticPrefixWithKey {
+        request.cache.key = None;
+    }
     if enabled
         && capabilities.mode == bh_provider::CacheMode::ExplicitBreakpoints
         && capabilities.max_breakpoints > 0
@@ -773,8 +840,6 @@ fn refresh_cache_plan(
             request.cache.long_ttl,
         );
     }
-    request.cache.key = key;
-    request.cache.enabled = enabled;
 }
 
 fn is_blank(blocks: &[ContentBlock]) -> bool {
@@ -1740,7 +1805,7 @@ async fn run_background(
     runner.exit(&task_id, code);
 }
 
-const RESULT_CAP_BYTES: usize = 24_000;
+use bh_tools::RESULT_CAP_BYTES;
 const RESULT_HEAD_BYTES: usize = 16_000;
 
 const SPILL_KEEP: std::time::Duration = std::time::Duration::from_hours(7 * 24);
@@ -3834,6 +3899,23 @@ mod tests {
     }
 
     #[test]
+    fn provider_switches_recompute_keys_and_respect_compatible_opt_in() {
+        use bh_provider::CacheMode::{AutomaticPrefixWithKey, ProviderManaged};
+        let mut settings = bh_config::CacheSettings::default();
+        let key = |settings: &bh_config::CacheSettings, mode, model: &str| {
+            super::provider_cache(settings, ProviderKind::Compatible, mode, "s", model).key
+        };
+        assert!(key(&settings, AutomaticPrefixWithKey, "a").is_none());
+        settings.compatible = true;
+        let first = key(&settings, AutomaticPrefixWithKey, "a");
+        assert!(first.is_some());
+        assert_ne!(first, key(&settings, AutomaticPrefixWithKey, "b"));
+        assert!(key(&settings, ProviderManaged, "a").is_none());
+        settings.enabled = false;
+        assert!(key(&settings, AutomaticPrefixWithKey, "a").is_none());
+    }
+
+    #[test]
     fn explicit_cache_plan_tracks_the_current_conversation_tail() {
         use bh_provider::{BreakpointAt, CacheTtl};
         use bh_types::{Message, Role};
@@ -3882,7 +3964,7 @@ mod tests {
                 message: 4,
                 block: 0
             }));
-        assert_eq!(request.cache.key.as_deref(), Some("bh:test"));
+        assert!(request.cache.key.is_none());
         assert!(!request.cache.long_ttl);
         assert!(request.cache.enabled);
     }
@@ -4009,7 +4091,7 @@ mod tests {
             permission: PermissionMode::Deny,
             shell: bh_tools::Shell::Auto,
             approvals: &approvals,
-            cancel: cancel.clone(),
+            cancel,
             correlation: "turn-1",
             store: None,
             tasks: None,
@@ -4049,24 +4131,24 @@ mod tests {
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        let cached = crate::context_compaction::cached_summary("compaction-scope-test")
-            .map(|(digest, cut, summary)| (digest, cut, Some(summary)));
+        let cached = crate::context_compaction::cached_summary("compaction-scope-test").map(
+            |(digest, cut, summary)| {
+                (
+                    digest,
+                    cut,
+                    Some(super::Projection {
+                        summary,
+                        retire_through: first_request.messages.len(),
+                    }),
+                )
+            },
+        );
         assert!(cached.is_some(), "the summary is stored under the session");
         let second_context = crate::run_context::RunContext::root("turn-2".to_owned());
         let second = Agent {
-            session: "compaction-scope-test",
-            project: None,
-            permission: PermissionMode::Deny,
-            shell: bh_tools::Shell::Auto,
-            approvals: &approvals,
-            cancel,
             correlation: "turn-2",
-            store: None,
-            tasks: None,
-            todos: None,
-            extensions: None,
-            text_tools: false,
             run: Some(&second_context),
+            ..first
         };
         let mut second_request = original.clone();
         let mut cache = cached;

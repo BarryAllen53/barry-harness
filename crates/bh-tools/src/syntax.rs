@@ -184,6 +184,7 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
     let mut mode = Mode::Normal;
     let mut block_depth = 0_usize;
     let mut regex_class = false;
+    let mut interpolations = Vec::new();
     let mut branches: Vec<Branches> = Vec::new();
     let mut uncertain = false;
     let mut index = 0_usize;
@@ -266,6 +267,10 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
                 } else if matches!(current, '(' | '[' | '{') {
                     stack.push((current, line));
                 } else if matches!(current, ')' | ']' | '}') {
+                    if current == '}' && interpolations.last() == Some(&stack.len()) {
+                        interpolations.pop();
+                        mode = Mode::Template;
+                    }
                     if let Some((open, at)) = stack.pop() {
                         if !uncertain && !pairs(open, current) {
                             return Err(unbalanced(current, line, Some((open, at))));
@@ -293,6 +298,14 @@ fn check_delimiters(content: &str, rules: Rules) -> Result<(), ToolError> {
                     if chars.get(index + 1) == Some(&'\n') {
                         line += 1;
                     }
+                    index += 1;
+                } else if mode == Mode::Template
+                    && current == '$'
+                    && chars.get(index + 1) == Some(&'{')
+                {
+                    stack.push(('{', line));
+                    interpolations.push(stack.len());
+                    mode = Mode::Normal;
                     index += 1;
                 } else if (mode == Mode::String && current == '"')
                     || (mode == Mode::SingleString && matches!(current, '\'' | '\n'))
@@ -411,7 +424,9 @@ fn word_before(chars: &[char], start: usize) -> String {
 }
 
 fn raw_prefix_len(chars: &[char], start: usize) -> Option<usize> {
-    if !word_before(chars, start).is_empty() {
+    if !matches!(chars.get(start), Some('r' | 'b' | 'c'))
+        || (start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_'))
+    {
         return None;
     }
     match (chars.get(start), chars.get(start + 1)) {
@@ -559,6 +574,28 @@ mod tests {
 
     fn run(name: &str, content: &str) -> Result<(), String> {
         check(Path::new(name), content).map_err(|error| error.message)
+    }
+
+    #[test]
+    fn templates_follow_expression_boundaries_across_script_formats() {
+        for ext in ["js", "mjs", "cjs", "jsx", "ts", "tsx"] {
+            let name = format!("view.{ext}");
+            for valid in [
+                "const value = `${ok ? `<p>${item.name}</p>` : `empty`}`;",
+                r#"const value = `${/}/.test(x) ? `${({a: "}"}).a}` : "`"}`;"#,
+                r#"const value = `\${literal} \` ${list.map(x => `${x / 2}`).join(",")}`;"#,
+                "const value = `${foo(\n{key: `}${{a: 1}.a}`}\n)}`;",
+            ] {
+                assert!(run(&name, valid).is_ok(), "{name} {valid}");
+            }
+            for invalid in [
+                "const x = `${(value]}`;",
+                "const x = `${foo()`",
+                "const x = `${`x`}",
+            ] {
+                assert!(run(&name, invalid).is_err(), "{name} {invalid}");
+            }
+        }
     }
 
     #[test]

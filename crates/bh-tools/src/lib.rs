@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use bh_types::{ErrorCode, ToolOrigin, ToolSpec};
@@ -68,12 +68,13 @@ pub(crate) struct ReadRecord {
     pub digest: [u8; 32],
     pub bytes: usize,
     pub written: bool,
+    updated: std::time::Instant,
 }
 
 type ReadMap = Mutex<HashMap<(String, PathBuf), ReadRecord>>;
 
 static READS: OnceLock<ReadMap> = OnceLock::new();
-static FILE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+pub const RESULT_CAP_BYTES: usize = 24_000;
 
 pub struct ToolContext<'a> {
     pub session: &'a str,
@@ -140,17 +141,23 @@ pub(crate) fn note_write(scope: &str, path: &Path, content: &str) {
 }
 
 pub(crate) fn note_digest(scope: &str, path: &Path, digest: [u8; 32], bytes: usize, written: bool) {
-    reads()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            (scope.to_owned(), path.to_path_buf()),
-            ReadRecord {
-                digest,
-                bytes,
-                written,
-            },
-        );
+    const MAX_RECORDS: usize = 8192;
+    let key = (scope.to_owned(), path.to_path_buf());
+    let mut records = reads().lock().unwrap_or_else(PoisonError::into_inner);
+    if records.len() >= MAX_RECORDS && !records.contains_key(&key) {
+        let mut times: Vec<_> = records.values().map(|record| record.updated).collect();
+        let cutoff = *times.select_nth_unstable(MAX_RECORDS / 8).1;
+        records.retain(|_, record| record.updated > cutoff);
+    }
+    records.insert(
+        key,
+        ReadRecord {
+            digest,
+            bytes,
+            written,
+            updated: std::time::Instant::now(),
+        },
+    );
 }
 
 pub(crate) fn read_record(scope: &str, path: &Path) -> Option<ReadRecord> {
@@ -165,17 +172,16 @@ pub(crate) fn was_read(scope: &str, path: &Path, content: &str) -> bool {
     read_record(scope, path).is_some_and(|known| known.digest == content_digest(content))
 }
 
-pub(crate) fn file_lock(path: &Path) -> Arc<Mutex<()>> {
-    FILE_LOCKS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(path.to_path_buf())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+pub(crate) fn file_lock(path: &Path) -> &'static Mutex<()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static LOCKS: [Mutex<()>; 256] = [const { Mutex::new(()) }; 256];
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    &LOCKS[usize::from(hash.finish().to_le_bytes()[0])]
 }
 
 pub fn reset_session(scope: &str) {
+    forget_scope(scope);
     reads()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -924,7 +930,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                     output: None,
                 };
                 match name.as_str() {
-                    "read_file" => read::read(&context, &worker_args),
+                    "read_file" => read::read(&context, &worker_args, true),
                     "read_external" => read::read_external(&context, &worker_args),
                     "list_dir" => search::list_dir(&context, &worker_args),
                     "glob" => search::glob(&context, &worker_args),
@@ -1089,7 +1095,9 @@ async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, 
 }
 
 fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: String) -> String {
-    if !matches!(name, "list_dir" | "glob" | "grep") || output.len() < cache::MIN_REPEAT_BYTES {
+    if !matches!(name, "list_dir" | "glob" | "grep")
+        || !(cache::MIN_REPEAT_BYTES..=RESULT_CAP_BYTES).contains(&output.len())
+    {
         return output;
     }
     if cache::repeated_output(context.scope, format!("{name} {args}"), &output) {
@@ -2051,6 +2059,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nested_templates_survive_write_and_edit_without_shell_fallback() {
+        let root = scratch();
+        let context = context(&root);
+        let source = r#"const html = `<ul>${items.map(x => `<li>${x.name}</li>`).join("")}</ul>`;"#;
+        let write = serde_json::json!({"path":"view.js","content":source});
+        let written = execute("write_file", &write.to_string(), &context).await;
+        assert!(!written.is_error, "{}", written.content);
+        let edit = serde_json::json!({"path":"view.js","old_string":"x.name","new_string":"x.title ?? `${x.id} (unknown)`"});
+        let edited = execute("edit_file", &edit.to_string(), &context).await;
+        assert!(!edited.is_error, "{}", edited.content);
+        let expected = source.replace("x.name", edit["new_string"].as_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join("view.js")).unwrap(),
+            expected
+        );
+        let invalid = serde_json::json!({"path":"view.js","content":"const broken = `${(x]}`;"});
+        assert!(
+            execute("write_file", &invalid.to_string(), &context)
+                .await
+                .is_error
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("view.js")).unwrap(),
+            expected
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
     async fn read_file_numbers_its_lines() {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
@@ -2085,16 +2122,31 @@ mod tests {
         let long = execute("read_file", r#"{"path":"long.txt"}"#, &context(&root)).await;
         assert!(!long.is_error);
         assert!(long.content.contains("was truncated"));
-        assert!(long.content.contains("char_offset 32768"));
-        let remainder = execute(
+        assert!(long.content.contains("char_offset 11744"));
+        let mut offset = long.content.matches('ü').count();
+        while offset < 40_000 {
+            let args =
+                serde_json::json!({"path":"long.txt","offset":1,"limit":1,"char_offset":offset});
+            let page = execute("read_file", &args.to_string(), &context(&root)).await;
+            assert!(!page.is_error, "{}", page.content);
+            assert!(page.content.len() <= super::RESULT_CAP_BYTES);
+            let chars = page.content.matches('ü').count();
+            assert!(chars > 0);
+            offset += chars;
+            assert_eq!(page.content.contains("was truncated"), offset < 40_000);
+        }
+        assert_eq!(offset, 40_000);
+        let wide = format!("{}\n", "x".repeat(100)).repeat(400);
+        std::fs::write(root.join("wide.txt"), wide).unwrap();
+        let page = execute("read_file", r#"{"path":"wide.txt"}"#, &context(&root)).await;
+        assert!(page.content.len() <= super::RESULT_CAP_BYTES);
+        let next = execute(
             "read_file",
-            r#"{"path":"long.txt","offset":1,"limit":1,"char_offset":32768}"#,
+            r#"{"path":"wide.txt","offset":260,"limit":1}"#,
             &context(&root),
         )
         .await;
-        assert!(!remainder.is_error, "{}", remainder.content);
-        assert_eq!(remainder.content.matches('ü').count(), 40_000 - 32_768);
-        assert!(!remainder.content.contains("was truncated"));
+        assert!(next.content.contains(&"x".repeat(100)), "{}", next.content);
         let bad = execute(
             "read_file",
             r#"{"path":"long.txt","offset":1,"limit":2,"char_offset":5}"#,

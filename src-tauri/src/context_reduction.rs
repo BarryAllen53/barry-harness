@@ -234,7 +234,7 @@ fn replacement(pass: Pass, name: &str, description: &str, ok: bool, text: &str) 
     }
 }
 
-fn latest_turn_start(messages: &[Message], text_tools: bool) -> Option<usize> {
+pub(crate) fn latest_turn_start(messages: &[Message], text_tools: bool) -> Option<usize> {
     messages.iter().rposition(|message| {
         message.role == Role::User
             && !message

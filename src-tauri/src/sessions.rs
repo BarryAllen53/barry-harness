@@ -143,6 +143,7 @@ pub async fn session_delete(
     let store = open(&state)?;
     let sessions = delete(&store, &id)?;
     bh_tools::forget_shells(&id).await;
+    bh_tools::reset_session(&id);
     crate::context_compaction::forget_summary(&id);
     crate::graphify::forget_session(&id);
     state.messages().forget_session(&id);
@@ -240,8 +241,10 @@ pub async fn rewind_apply(
         store
             .truncate_messages(&session, index)
             .map_err(|error| store_error(&error))?;
+        crate::context_compaction::forget_summary(&session);
         state.seed_session(&session, &messages[..index]);
     }
+    bh_tools::reset_session(&session);
     crate::checkpoints::forget_from(&session, index);
     Ok(RewindOutcome { prompt, restored })
 }

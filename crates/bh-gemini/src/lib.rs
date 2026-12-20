@@ -567,7 +567,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
         parallel_tool_calls: true,
         vision_input: known,
         cache: CacheCapabilities {
-            mode: CacheMode::AutomaticPrefixWithKey,
+            mode: CacheMode::ProviderManaged,
             max_breakpoints: 0,
             min_prefix_tokens: 1_024,
             ttls: Vec::new(),

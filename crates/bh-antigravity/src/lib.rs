@@ -263,7 +263,7 @@ impl Provider for AntigravityProvider {
             parallel_tool_calls: false,
             vision_input: false,
             cache: CacheCapabilities {
-                mode: CacheMode::AutomaticPrefixWithKey,
+                mode: CacheMode::ProviderManaged,
                 max_breakpoints: 0,
                 min_prefix_tokens: 0,
                 ttls: Vec::new(),

@@ -6,7 +6,7 @@ use std::{
 };
 
 use bh_config::Settings;
-use bh_provider::{CachePlan, Provider, ProviderRequest, ReasoningConfig, ReasoningDisplay};
+use bh_provider::{Provider, ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_router::AgentRole;
 use bh_types::{
     ContentBlock, Effort, Message, Role, Stability, StopReason, SystemPrompt, SystemSegment,
@@ -482,15 +482,13 @@ impl Runtime {
                     effort,
                     display: ReasoningDisplay::Summarized,
                 },
-                cache: CachePlan {
-                    enabled: settings.cache.enabled,
-                    long_ttl: settings.cache.long_ttl,
-                    key: (settings.cache.enabled
-                        && (settings.cache.compatible
-                            || resolved.provider.kind() != bh_types::ProviderKind::Compatible))
-                        .then(|| bh_provider::cache_key(&context.id)),
-                    ..CachePlan::default()
-                },
+                cache: agent::provider_cache(
+                    &settings.cache,
+                    resolved.provider.kind(),
+                    capabilities.cache.mode,
+                    &context.id,
+                    &settings.model,
+                ),
             };
             let run = Box::pin(agent::run(
                 resolved.provider.as_ref(),
