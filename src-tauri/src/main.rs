@@ -108,6 +108,12 @@ fn main() -> ExitCode {
                 }));
             let tasks = app.state::<AppState>().tasks();
             let history = app.state::<AppState>().history().cloned();
+            let terminal_handle = app.handle().clone();
+            tasks.on_terminal(Arc::new(move |session, event| {
+                if let Err(error) = terminal_handle.emit("powershell-event", (session, event)) {
+                    tracing::warn!(%error, "the PowerShell event was not delivered");
+                }
+            }));
             let task_handle = app.handle().clone();
             tasks.on_finished(Arc::new(move |finished: tasks::FinishedTask| {
                 let note = messaging::task_note(&finished);

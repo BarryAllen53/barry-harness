@@ -206,6 +206,10 @@ pub enum UiEvent {
         ok: bool,
         preview: ToolPreview,
     },
+    PowerShellStarted {
+        call_id: String,
+        command: String,
+    },
     ToolOutput {
         call_id: String,
         stream: ToolStream,

@@ -142,6 +142,7 @@ pub async fn session_delete(
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
     let sessions = delete(&store, &id)?;
+    bh_tools::forget_shells(&id).await;
     crate::context_compaction::forget_summary(&id);
     crate::graphify::forget_session(&id);
     state.messages().forget_session(&id);
@@ -277,8 +278,7 @@ pub async fn session_export(
         .map(|home| PathBuf::from(home).join("Downloads"))
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    let path = free_path(&folder, &file_stem(&view.title));
-    std::fs::write(&path, export_markdown(&view))
+    let path = write_export(&folder, &file_stem(&view.title), &export_markdown(&view))
         .map_err(|error| invalid(&format!("The conversation could not be saved: {error}")))?;
     Ok(path.display().to_string())
 }
@@ -297,22 +297,72 @@ fn file_stem(title: &str) -> String {
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned: String = cleaned.chars().take(80).collect();
     let cleaned = cleaned.trim().trim_end_matches('.').to_owned();
+    let base = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        base.as_str(),
+        "CON" | "AUX" | "NUL" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2"
+                    | "3"
+                    | "4"
+                    | "5"
+                    | "6"
+                    | "7"
+                    | "8"
+                    | "9"
+                    | "\u{b9}"
+                    | "\u{b2}"
+                    | "\u{b3}"
+            )
+        });
     if cleaned.is_empty() {
         "Barry conversation".to_owned()
+    } else if reserved {
+        format!("_{cleaned}")
     } else {
         cleaned
     }
 }
 
-fn free_path(folder: &Path, stem: &str) -> PathBuf {
-    let first = folder.join(format!("{stem}.md"));
-    if !first.exists() {
-        return first;
+fn write_export(folder: &Path, stem: &str, contents: &str) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write as _};
+    for index in 1..=u32::MAX {
+        let name = if index == 1 {
+            format!("{stem}.md")
+        } else {
+            format!("{stem} ({index}).md")
+        };
+        let path = folder.join(name);
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file
+                    .write_all(contents.as_bytes())
+                    .and_then(|()| file.sync_all())
+                {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
     }
-    (2..1000)
-        .map(|number| folder.join(format!("{stem} ({number}).md")))
-        .find(|candidate| !candidate.exists())
-        .unwrap_or(first)
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "No available export name",
+    ))
 }
 
 fn export_markdown(view: &SessionView) -> String {
@@ -384,26 +434,10 @@ pub fn create(
             .and_then(|id| known_project(settings, id).ok())
             .map(|entry| entry.id.clone()),
     };
-    if let Some(existing) = empty_session(store, project.as_deref())? {
-        return load(store, &existing);
-    }
-    let id = store.new_session_id();
-    store
-        .create_session(&id, "New session", project.as_deref())
+    let id = store
+        .open_empty_session(project.as_deref())
         .map_err(|error| store_error(&error))?;
     load(store, &id)
-}
-
-fn empty_session(store: &Store, project: Option<&str>) -> Result<Option<String>, ErrorEnvelope> {
-    for summary in list(store, u32::try_from(LIST_LIMIT).unwrap_or(200))? {
-        if summary.project.as_deref() != project {
-            continue;
-        }
-        if load(store, &summary.id)?.messages.is_empty() {
-            return Ok(Some(summary.id));
-        }
-    }
-    Ok(None)
 }
 
 pub fn load(store: &Store, id: &str) -> Result<SessionView, ErrorEnvelope> {
@@ -544,9 +578,11 @@ mod tests {
         assert_eq!(super::file_stem("   "), "Barry conversation");
         let folder = std::env::temp_dir().join(format!("bh-export-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let first = super::free_path(&folder, "Chat");
-        std::fs::write(&first, "x").unwrap();
-        let second = super::free_path(&folder, "Chat");
+        assert_eq!(super::file_stem("nul.txt"), "_nul.txt");
+        assert_eq!(super::file_stem("COM1"), "_COM1");
+        let first = super::write_export(&folder, "Chat", "first").unwrap();
+        let second = super::write_export(&folder, "Chat", "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
         assert_ne!(first, second);
         assert!(second.to_string_lossy().contains("Chat (2).md"));
         std::fs::remove_dir_all(folder).ok();

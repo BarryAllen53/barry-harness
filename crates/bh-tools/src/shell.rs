@@ -24,6 +24,13 @@ fn cwds() -> &'static ShellCwds {
     CWDS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn forget_directory(session: &str) {
+    cwds()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(session);
+}
+
 fn working_directory(session: &str, root: &Path) -> PathBuf {
     let mut cwds = cwds().lock().unwrap_or_else(PoisonError::into_inner);
     match cwds.get(session) {
@@ -365,6 +372,11 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     let timeout = number_arg(args, "timeout_ms")?
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
+    if matches!(shell, Shell::PowerShell | Shell::Pwsh)
+        && let Some(sink) = context.output
+    {
+        sink.powershell_started(&command);
+    }
     if !crate::elevation::enabled() && !cfg!(test) {
         let result = crate::shell_session::run(
             context.session,

@@ -54,6 +54,8 @@ pub struct FinishedTask {
     pub tail: String,
 }
 
+type TerminalHook = Arc<dyn Fn(&str, bh_types::ipc::UiEvent) + Send + Sync>;
+
 type FinishedHook = Arc<dyn Fn(FinishedTask) + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,6 +194,7 @@ pub struct Registry {
     next: Mutex<u64>,
     changed: tokio::sync::Notify,
     finished: Mutex<Option<FinishedHook>>,
+    terminal: std::sync::OnceLock<TerminalHook>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -250,6 +253,7 @@ impl Registry {
             next: Mutex::new(highest),
             changed: tokio::sync::Notify::new(),
             finished: Mutex::new(None),
+            terminal: std::sync::OnceLock::new(),
         }
     }
 
@@ -316,6 +320,16 @@ impl Registry {
             Retention::UntilRead,
             Some(label),
         )
+    }
+
+    pub fn on_terminal(&self, hook: TerminalHook) {
+        self.terminal.get_or_init(|| hook);
+    }
+
+    pub fn terminal(&self, session: &str, event: bh_types::ipc::UiEvent) {
+        if let Some(hook) = self.terminal.get() {
+            hook(session, event);
+        }
     }
 
     pub fn on_finished(&self, hook: FinishedHook) {

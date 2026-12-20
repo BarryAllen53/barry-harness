@@ -97,22 +97,38 @@ impl Drop for TempFile {
     }
 }
 
-fn image_blocks(messages: &[bh_types::Message]) -> Vec<serde_json::Value> {
-    messages
+fn multimodal_transcript(messages: &[bh_types::Message]) -> Option<Vec<serde_json::Value>> {
+    use serde_json::json;
+    if !messages
         .iter()
         .flat_map(|message| &message.blocks)
-        .filter_map(|block| match block {
-            ContentBlock::Image(image) => Some(serde_json::json!({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": image.media_type,
-                    "data": image.data,
+        .any(|block| matches!(block, ContentBlock::Image(_)))
+    {
+        return None;
+    }
+    let mut content = Vec::new();
+    for message in messages {
+        let role = match message.role {
+            bh_types::Role::User => "user",
+            bh_types::Role::Assistant => "assistant",
+        };
+        content.push(json!({"type":"text","text":format!("<turn role=\"{role}\">\n")}));
+        for block in &message.blocks {
+            match block {
+                ContentBlock::Text(text) if !text.text.is_empty() => {
+                    content.push(json!({"type":"text","text":text.text}));
                 }
-            })),
-            _ => None,
-        })
-        .collect()
+                ContentBlock::Image(image) => content.push(json!({
+                    "type":"image",
+                    "source":{"type":"base64","media_type":image.media_type,"data":image.data}
+                })),
+                _ => {}
+            }
+        }
+        content.push(json!({"type":"text","text":"\n</turn>\n"}));
+    }
+    content.push(json!({"type":"text","text":"Reply to the last user turn as the assistant. Do not write a turn tag."}));
+    Some(content)
 }
 
 fn cli_effort(effort: Effort) -> Option<String> {
@@ -341,8 +357,11 @@ impl Provider for ClaudeCliProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let prompt = plain_transcript(&request.messages);
-            if prompt.is_empty() {
+            let content = multimodal_transcript(&request.messages);
+            let prompt = content
+                .is_none()
+                .then(|| plain_transcript(&request.messages));
+            if prompt.as_ref().is_some_and(String::is_empty) {
                 return Err(ProviderError::InvalidRequest {
                     reason: "there is no message to send".to_owned(),
                 });
@@ -370,13 +389,12 @@ impl Provider for ClaudeCliProvider {
                 Session::start(&config).map_err(|error| ProviderError::Transport {
                     message: error.to_string(),
                 })?;
-            let images = image_blocks(&request.messages);
-            let sent = if images.is_empty() {
-                session.send_user(&prompt).await
+            let sent = if let Some(blocks) = content {
+                session.send_user_blocks(blocks).await
             } else {
-                let mut content = vec![serde_json::json!({ "type": "text", "text": prompt })];
-                content.extend(images);
-                session.send_user_blocks(content).await
+                session
+                    .send_user(prompt.as_deref().unwrap_or_default())
+                    .await
             };
             sent.map_err(|error| ProviderError::Transport {
                 message: error.to_string(),
@@ -415,6 +433,24 @@ mod tests {
             })],
             origin: None,
         }
+    }
+
+    #[test]
+    fn images_stay_in_their_original_turns() {
+        let mut first = message(Role::User, "First");
+        first.blocks.push(ContentBlock::Image(bh_types::ImageBlock {
+            media_type: "image/png".into(),
+            data: "YQ==".into(),
+        }));
+        let blocks = super::multimodal_transcript(&[
+            first,
+            message(Role::Assistant, "Answer"),
+            message(Role::User, "Next"),
+        ])
+        .unwrap();
+        assert_eq!(blocks[2]["type"], "image");
+        assert_eq!(blocks[5]["text"], "Answer");
+        assert_eq!(blocks[8]["text"], "Next");
     }
 
     #[tokio::test]

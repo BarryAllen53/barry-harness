@@ -6,16 +6,11 @@ use crate::{
     router::{Route, navigate},
 };
 
-fn save(
-    id: String,
-    title: String,
-    sessions: RwSignal<Vec<ipc::SessionSummary>>,
-    editing: RwSignal<bool>,
-) {
+fn save(id: String, title: String, refresh: Callback<()>, editing: RwSignal<bool>) {
     spawn_local(async move {
         match ipc::session_rename(&id, &title).await {
-            Ok(list) => {
-                sessions.set(list);
+            Ok(_) => {
+                refresh.run(());
                 editing.set(false);
             }
             Err(error) => {
@@ -29,6 +24,7 @@ fn save(
 fn SessionRow(
     id: String,
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    refresh: Callback<()>,
     route: RwSignal<Route>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
@@ -71,9 +67,9 @@ fn SessionRow(
                             let remove = id.get_value();
                             spawn_local(async move {
                                 match ipc::session_delete(&remove).await {
-                                    Ok(list) => {
+                                    Ok(_) => {
                                         crate::components::automations::forget(&remove);
-                                        sessions.set(list);
+                                        refresh.run(());
                                         if matches!(route.get_untracked(), Route::Conversation(ref current) if *current == remove) {
                                             navigate(route, Route::Root);
                                         }
@@ -101,7 +97,7 @@ fn SessionRow(
                         on:input=move |event| draft.set(event_target_value(&event))
                         on:keydown=move |event| {
                             match event.key().as_str() {
-                                "Enter" => save(id.get_value(), draft.get_untracked(), sessions, editing),
+                                "Enter" => save(id.get_value(), draft.get_untracked(), refresh, editing),
                                 "Escape" => editing.set(false),
                                 _ => {}
                             }
@@ -110,7 +106,7 @@ fn SessionRow(
                     <button
                         type="button"
                         class="button"
-                        on:click=move |_| save(id.get_value(), draft.get_untracked(), sessions, editing)
+                        on:click=move |_| save(id.get_value(), draft.get_untracked(), refresh, editing)
                     >
                         "Save"
                     </button>
@@ -144,15 +140,15 @@ fn refresh_deleted(
 
 fn restore_session(
     id: String,
-    sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    refresh: Callback<()>,
     deleted: RwSignal<Vec<ipc::SessionSummary>>,
     route: RwSignal<Route>,
     session_error: RwSignal<Option<String>>,
 ) {
     spawn_local(async move {
         match ipc::session_restore(&id).await {
-            Ok(list) => {
-                sessions.set(list);
+            Ok(_) => {
+                refresh.run(());
                 deleted.update(|entries| entries.retain(|entry| entry.id != id));
                 session_error.set(None);
                 navigate(route, Route::Conversation(id));
@@ -166,7 +162,7 @@ fn restore_session(
 fn DeletedSessions(
     deleted: RwSignal<Vec<ipc::SessionSummary>>,
     show_deleted: RwSignal<bool>,
-    sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    refresh: Callback<()>,
     route: RwSignal<Route>,
     session_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
@@ -182,7 +178,7 @@ fn DeletedSessions(
                                 <li>
                                     <span>{item.title}</span>
                                     <button type="button" class="button" on:click=move |_| {
-                                        restore_session(id.clone(), sessions, deleted, route, session_error);
+                                        restore_session(id.clone(), refresh, deleted, route, session_error);
                                     }>"Restore"</button>
                                 </li>
                             }}
@@ -197,6 +193,7 @@ fn DeletedSessions(
 #[component]
 pub fn SessionRail(
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
+    refresh: Callback<()>,
     route: RwSignal<Route>,
     session_error: RwSignal<Option<String>>,
     project: Signal<Option<String>>,
@@ -221,9 +218,7 @@ pub fn SessionRail(
             match ipc::session_new(None).await {
                 Ok(view) => {
                     navigate(route, Route::Conversation(view.id));
-                    if let Ok(list) = ipc::session_list().await {
-                        sessions.set(list);
-                    }
+                    refresh.run(());
                 }
                 Err(error) => {
                     session_error.set(Some(error.message.clone()));
@@ -262,7 +257,7 @@ pub fn SessionRail(
             })}
             <ul class="session-list">
                 <For each=move || filtered.get() key=|session| session.id.clone() let:session>
-                    <SessionRow id=session.id sessions=sessions route=route />
+                    <SessionRow id=session.id sessions=sessions refresh=refresh route=route />
                 </For>
             </ul>
             <button type="button" class="button button-quiet" aria-expanded=move || show_deleted.get().to_string()
@@ -273,7 +268,7 @@ pub fn SessionRail(
                 }>
                 "Deleted sessions"
             </button>
-            <DeletedSessions deleted=deleted show_deleted=show_deleted sessions=sessions route=route session_error=session_error />
+            <DeletedSessions deleted=deleted show_deleted=show_deleted refresh=refresh route=route session_error=session_error />
         </aside>
     }
 }

@@ -38,6 +38,7 @@ impl FrameSink for RunSink<'_> {
                     match event {
                         UiEvent::ToolCall { call_id, .. }
                         | UiEvent::ToolResult { call_id, .. }
+                        | UiEvent::PowerShellStarted { call_id, .. }
                         | UiEvent::ToolOutput { call_id, .. }
                         | UiEvent::ToolExit { call_id, .. }
                         | UiEvent::BlockDone {

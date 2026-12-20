@@ -658,6 +658,9 @@ impl TurnView {
             UiEvent::Compacting { active } => {
                 self.activity = active.then(|| "Compacting context".to_owned());
             }
+            UiEvent::PowerShellStarted { .. } => {
+                self.activity = Some("Running PowerShell".to_owned());
+            }
             UiEvent::Thinking => self.activity = Some("Thinking".to_owned()),
             UiEvent::PreparingTool { name } => self.activity = Some(format!("Preparing {name}")),
             UiEvent::Subagent {

@@ -160,9 +160,6 @@ struct ScreenshotGuard(String);
 impl Drop for ScreenshotGuard {
     fn drop(&mut self) {
         bh_tools::cleanup_screenshots(&self.0);
-        if cfg!(test) {
-            bh_tools::shutdown_shells();
-        }
     }
 }
 
@@ -1180,6 +1177,16 @@ struct ToolOutput<'a, S: FrameSink> {
 }
 
 impl<S: FrameSink> bh_tools::OutputSink for ToolOutput<'_, S> {
+    fn powershell_started(&self, command: &str) {
+        let _ = emit(
+            self.sink,
+            UiEvent::PowerShellStarted {
+                call_id: self.call_id.to_owned(),
+                command: command.chars().take(8192).collect(),
+            },
+        );
+    }
+
     fn output(&self, stream: bh_tools::Stream, text: &str) {
         let stream = match stream {
             bh_tools::Stream::Stdout => ToolStream::Stdout,
@@ -1630,35 +1637,27 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     let mut spec =
         bh_tools::supervise::Spec::new(program, root.to_path_buf(), Duration::from_millis(timeout));
     spec.args = args;
-    let runner = std::sync::Arc::clone(&tasks);
-    let task_id = id.clone();
-    tokio::spawn(async move {
-        let outcome = bh_tools::supervise::run(
-            &spec,
-            &cancel,
-            |_stream, text| {
-                runner.output(&task_id, text);
+    let terminal = matches!(shell, bh_tools::Shell::PowerShell | bh_tools::Shell::Pwsh)
+        .then(|| agent.session.to_owned());
+    if let Some(session) = terminal.as_deref() {
+        tasks.terminal(
+            session,
+            UiEvent::PowerShellStarted {
+                call_id: id.clone(),
+                command: command.chars().take(8192).collect(),
             },
-            Some(input_receiver),
-        )
-        .await;
-        std::fs::remove_file(&script).ok();
-        let (code, note): (Option<i32>, Option<String>) = match outcome {
-            Ok((bh_tools::supervise::Finished::Exited, output)) => (output.code, None),
-            Ok((bh_tools::supervise::Finished::TimedOut, _)) => (
-                None,
-                Some("the background command reached its timeout and was stopped".to_owned()),
-            ),
-            Ok((bh_tools::supervise::Finished::Cancelled, _)) => {
-                (None, Some("the background command was stopped".to_owned()))
-            }
-            Err(error) => (Some(1), Some(error.message)),
-        };
-        if let Some(note) = note {
-            runner.output(&task_id, &format!("{note}\n"));
-        }
-        runner.exit(&task_id, code);
-    });
+        );
+    }
+    tokio::spawn(run_background(
+        tasks,
+        id.clone(),
+        terminal,
+        spec,
+        cancel,
+        input_receiver,
+        script,
+    ));
+
     bh_tools::ToolOutcome {
         content: format!(
             "started {id}. The command keeps running after this reply; you will be woken with its result when it lands, so end the turn now instead of waiting or polling. Read it early with task_output, or stop it with task_stop, only if you need to."
@@ -1666,6 +1665,79 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         is_error: false,
         media: Vec::new(),
     }
+}
+
+async fn run_background(
+    runner: Arc<crate::tasks::Registry>,
+    task_id: String,
+    terminal: Option<String>,
+    spec: bh_tools::supervise::Spec,
+    cancel: CancellationToken,
+    input_receiver: tokio::sync::mpsc::UnboundedReceiver<String>,
+    script: std::path::PathBuf,
+) {
+    let started = std::time::Instant::now();
+    let outcome = bh_tools::supervise::run(
+        &spec,
+        &cancel,
+        |stream, text| {
+            runner.output(&task_id, text);
+            if let Some(session) = terminal.as_deref() {
+                let stream = match stream {
+                    bh_tools::Stream::Stdout => ToolStream::Stdout,
+                    bh_tools::Stream::Stderr => ToolStream::Stderr,
+                };
+                runner.terminal(
+                    session,
+                    UiEvent::ToolOutput {
+                        call_id: task_id.clone(),
+                        stream,
+                        text: text.to_owned(),
+                    },
+                );
+            }
+        },
+        Some(input_receiver),
+    )
+    .await;
+    std::fs::remove_file(&script).ok();
+    let truncated = outcome.as_ref().is_ok_and(|(_, output)| output.truncated);
+    let (code, note): (Option<i32>, Option<String>) = match outcome {
+        Ok((bh_tools::supervise::Finished::Exited, output)) => (output.code, None),
+        Ok((bh_tools::supervise::Finished::TimedOut, _)) => (
+            None,
+            Some("the background command reached its timeout and was stopped".to_owned()),
+        ),
+        Ok((bh_tools::supervise::Finished::Cancelled, _)) => {
+            (None, Some("the background command was stopped".to_owned()))
+        }
+        Err(error) => (Some(1), Some(error.message)),
+    };
+    if let Some(note) = note {
+        runner.output(&task_id, &format!("{note}\n"));
+        if let Some(session) = terminal.as_deref() {
+            runner.terminal(
+                session,
+                UiEvent::ToolOutput {
+                    call_id: task_id.clone(),
+                    stream: ToolStream::Stderr,
+                    text: note,
+                },
+            );
+        }
+    }
+    if let Some(session) = terminal.as_deref() {
+        runner.terminal(
+            session,
+            UiEvent::ToolExit {
+                call_id: task_id.clone(),
+                code,
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                truncated,
+            },
+        );
+    }
+    runner.exit(&task_id, code);
 }
 
 const RESULT_CAP_BYTES: usize = 24_000;
@@ -4878,7 +4950,7 @@ mod tests {
         };
         let approvals = Approvals::default();
         let agent = Agent {
-            session: "s-1",
+            session: "allow-shell-test",
             project: Some(&root),
             permission: PermissionMode::Allow,
             shell: bh_tools::Shell::Auto,
@@ -4894,6 +4966,14 @@ mod tests {
         };
         let frames = Recording::new();
         let run = run(&provider, request(), &agent, &frames, &renew()).await;
+        bh_tools::forget_shells(agent.session).await;
+        if matches!(
+            agent.shell.resolve(),
+            bh_tools::Shell::PowerShell | bh_tools::Shell::Pwsh
+        ) {
+            let captured = frames.frames.lock().unwrap();
+            assert!(captured.iter().any(|frame| matches!(frame, StreamFrame::Batch { events } if events.iter().any(|event| matches!(event, UiEvent::PowerShellStarted { command, .. } if command == "echo hi")))));
+        }
         assert_eq!(frames.approvals(), 0, "allow mode must not ask");
         assert!(matches!(
             run.close,

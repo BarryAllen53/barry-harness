@@ -30,8 +30,15 @@ pub struct Manager {
 #[derive(Default)]
 struct Inner {
     running: HashMap<String, Running>,
-    failed: HashMap<String, (String, Instant)>,
+    failed: HashMap<String, FailedConnection>,
     aliases: HashMap<String, (String, String)>,
+}
+
+struct FailedConnection {
+    spec: McpServerSpec,
+    cwd: Option<PathBuf>,
+    message: String,
+    at: Instant,
 }
 
 struct Running {
@@ -179,6 +186,9 @@ impl Manager {
         let mut starting: Vec<McpServerSpec> = Vec::new();
         {
             let mut inner = self.inner.lock().await;
+            inner.failed.retain(|_, failure| {
+                failure.cwd.as_deref() == cwd && wanted.contains(&failure.spec)
+            });
             let stale: Vec<String> = inner
                 .running
                 .iter()
@@ -204,7 +214,7 @@ impl Manager {
                 if inner
                     .failed
                     .get(&spec.id)
-                    .is_some_and(|(_, at)| at.elapsed() < RETRY_AFTER)
+                    .is_some_and(|failure| failure.at.elapsed() < RETRY_AFTER)
                 {
                     continue;
                 }
@@ -264,9 +274,15 @@ impl Manager {
                 }
                 Err(error) => {
                     tracing::warn!(server = %spec.id, %error, "an mcp server did not start");
-                    inner
-                        .failed
-                        .insert(spec.id.clone(), (error.to_string(), Instant::now()));
+                    inner.failed.insert(
+                        spec.id.clone(),
+                        FailedConnection {
+                            message: error.to_string(),
+                            at: Instant::now(),
+                            spec,
+                            cwd: cwd.map(Path::to_owned),
+                        },
+                    );
                     report.failed += 1;
                 }
             }
@@ -497,7 +513,7 @@ impl Manager {
                             inner
                                 .failed
                                 .get(&spec.id)
-                                .map(|(message, _)| message.clone())
+                                .map(|failure| failure.message.clone())
                         })
                         .flatten(),
                 }
@@ -625,6 +641,22 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{MAX_NAME, expose};
+
+    #[tokio::test]
+    async fn a_changed_server_or_project_bypasses_the_failure_cooldown() {
+        let manager = super::Manager::new();
+        let mut spec: bh_types::McpServerSpec =
+            serde_json::from_str(r#"{"id":"missing","command":"bh-missing-test-program"}"#)
+                .unwrap();
+        let servers = std::slice::from_ref(&spec);
+        assert_eq!(manager.sync(servers, None).await.failed, 1);
+        assert_eq!(manager.sync(servers, None).await.failed, 0);
+        spec.command.push_str("-updated");
+        let servers = std::slice::from_ref(&spec);
+        assert_eq!(manager.sync(servers, None).await.failed, 1);
+        let root = std::env::temp_dir();
+        assert_eq!(manager.sync(servers, Some(&root)).await.failed, 1);
+    }
 
     #[test]
     fn a_name_is_safe_for_a_provider() {

@@ -15,6 +15,7 @@ pub mod settings;
 pub mod status_bar;
 pub mod subagents;
 pub mod tasks_panel;
+pub mod terminal;
 pub mod theme;
 pub mod todo_panel;
 pub mod toolbar;

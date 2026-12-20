@@ -409,6 +409,14 @@ fn sync_label(data: &WorkspaceOverview) -> String {
     }
 }
 
+fn branch_path(branch: &str) -> String {
+    branch
+        .split('/')
+        .map(|part| String::from(js_sys::encode_uri_component(part)))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn compare_url(data: &WorkspaceOverview) -> Option<String> {
     let base = data.github_url.as_deref()?;
     let branch = data
@@ -417,7 +425,11 @@ fn compare_url(data: &WorkspaceOverview) -> Option<String> {
         .filter(|branch| *branch != "Detached HEAD")?;
     let upstream = data.upstream.as_deref()?;
     let target = upstream.split_once('/').map_or(upstream, |(_, name)| name);
-    Some(format!("{base}/compare/{target}...{branch}"))
+    Some(format!(
+        "{base}/compare/{}...{}",
+        branch_path(target),
+        branch_path(branch)
+    ))
 }
 
 fn branch_url(data: &WorkspaceOverview) -> Option<String> {
@@ -426,7 +438,7 @@ fn branch_url(data: &WorkspaceOverview) -> Option<String> {
         .branch
         .as_deref()
         .filter(|branch| *branch != "Detached HEAD")?;
-    Some(format!("{base}/tree/{branch}"))
+    Some(format!("{base}/tree/{}", branch_path(branch)))
 }
 
 fn github_link(data: &WorkspaceOverview) -> AnyView {

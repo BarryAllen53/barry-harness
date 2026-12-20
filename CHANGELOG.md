@@ -4,14 +4,26 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
 ### Added
 
+- A PowerShell panel opens below the conversation when the agent runs a PowerShell command. Follow live output, review recent commands, copy results, and collapse or expand the panel without interrupting work.
+- Installed skills, plugins and Browse MCP are visible by default. The extension view refreshes their status automatically.
 - ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.
 - Switch ChatGPT workspaces through browser sign-in from account settings. This updates the shared Codex session.
 - The ChatGPT picker includes hidden chat models reported by Codex, labeled as hidden. Availability depends on your workspace.
 
 ### Fixed
 
+- Deleting a session releases its persistent shells. Cancellation and timeouts now cover waiting for a shell and sending a command.
+- Shell output stays bounded even without line breaks. Final text and error output stay with the right command, and truncation reports account for UTF-8 boundaries.
+- Creating a chat reuses an empty conversation atomically without copying the entire message history. Late list responses no longer undo recent changes in the sidebar.
+- Markdown exports reserve a unique filename before writing and handle Windows device names.
+- Changing an MCP server configuration or project clears its old connection cooldown.
+- Images keep their original positions in multi-turn conversations sent through the CLI.
+- GitHub links encode special characters in branch names.
+- Catalog diagnostics omit raw request errors. Dependency checks now test updates against the latest main branch.
 - Fixed ChatGPT getting stuck on “Checking Codex” when the installed Codex CLI no longer recognizes a feature flag. Failed checks now show the error and a “Check again” button.
 
 ## [0.7.0] - 2026-12-11
@@ -389,6 +401,7 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[0.8.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.5.0

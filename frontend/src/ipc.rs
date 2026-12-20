@@ -1617,6 +1617,12 @@ pub fn listen_agent_message(
     listen_payload("agent-message", handler)
 }
 
+pub fn listen_terminal(
+    handler: impl Fn((String, bh_types::ipc::UiEvent)) + 'static,
+) -> Option<Listener> {
+    listen_payload("powershell-event", handler)
+}
+
 pub fn listen_task_finished(handler: impl Fn(FinishedTask) + 'static) -> Option<Listener> {
     listen_payload("task-finished", handler)
 }

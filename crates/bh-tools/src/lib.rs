@@ -85,6 +85,7 @@ pub struct ToolContext<'a> {
 }
 
 pub trait OutputSink: Sync {
+    fn powershell_started(&self, command: &str);
     fn output(&self, stream: supervise::Stream, text: &str);
     fn exit(&self, code: Option<i32>, duration: std::time::Duration, truncated: bool);
 }
@@ -96,6 +97,11 @@ pub use guard::resolve as resolve_project_path;
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use shell_session::shutdown as shutdown_shells;
+
+pub async fn forget_shells(session: &str) {
+    shell::forget_directory(session);
+    shell_session::forget(session).await;
+}
 pub use supervise::Stream;
 pub use web_search::configure as configure_web_search;
 

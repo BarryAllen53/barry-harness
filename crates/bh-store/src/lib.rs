@@ -300,13 +300,46 @@ impl Store {
         title: &str,
         project: Option<&str>,
     ) -> Result<(), StoreError> {
-        let now = now();
         let mut data = self.lock();
         data.ensure_writable()?;
         if data.sessions.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
-        let previous = data.clone();
+        self.insert_session(&mut data, id, title, project)
+    }
+
+    pub fn open_empty_session(&self, project: Option<&str>) -> Result<String, StoreError> {
+        let mut data = self.lock();
+        if let Some(entry) = data
+            .sessions
+            .iter()
+            .filter(|entry| {
+                entry.deleted_at.is_none()
+                    && entry.project.as_deref() == project
+                    && entry.messages.is_empty()
+            })
+            .max_by_key(|entry| (entry.updated_at, entry.change))
+        {
+            return Ok(entry.id.clone());
+        }
+        data.ensure_writable()?;
+        let mut id = self.new_session_id();
+        while data.sessions.iter().any(|entry| entry.id == id) {
+            id = self.new_session_id();
+        }
+        self.insert_session(&mut data, &id, "New session", project)?;
+        Ok(id)
+    }
+
+    fn insert_session(
+        &self,
+        data: &mut Data,
+        id: &str,
+        title: &str,
+        project: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let now = now();
+        let previous_change = data.changes;
         let change = data.next_change();
         data.sessions.push(Session {
             id: id.to_owned(),
@@ -324,7 +357,12 @@ impl Store {
             pending_question: None,
             inbox: Vec::new(),
         });
-        self.commit(&mut data, previous)
+        if let Err(error) = self.persist(data) {
+            data.sessions.pop();
+            data.changes = previous_change;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn append_message(
@@ -1104,6 +1142,25 @@ mod tests {
         assert_eq!(view.messages[0].text, "legacy");
         assert!(view.messages[0].blocks.is_none());
         assert_eq!(store.list(10).unwrap()[0].project, None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn concurrent_requests_reuse_one_empty_session_per_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| store.open_empty_session(Some("p")).unwrap()))
+                .collect();
+            let ids: Vec<_> = handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect();
+            assert!(ids.iter().all(|id| *id == ids[0]));
+            assert_ne!(store.open_empty_session(None).unwrap(), ids[0]);
+        });
+        assert_eq!(store.list(10).unwrap().len(), 2);
         std::fs::remove_file(path).ok();
     }
 

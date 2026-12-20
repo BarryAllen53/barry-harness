@@ -9,8 +9,8 @@ use std::{
 use base64::Engine as _;
 use bh_types::ErrorCode;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex as AsyncMutex,
 };
 use tokio_util::sync::CancellationToken;
@@ -33,7 +33,13 @@ struct Key {
     shell: Shell,
 }
 
-type Slot = Arc<AsyncMutex<Option<Session>>>;
+#[derive(Default)]
+struct ShellSlot {
+    shell: AsyncMutex<Option<Session>>,
+    removed: CancellationToken,
+}
+
+type Slot = Arc<ShellSlot>;
 
 fn sessions() -> &'static Mutex<HashMap<Key, Slot>> {
     static SESSIONS: std::sync::OnceLock<Mutex<HashMap<Key, Slot>>> = std::sync::OnceLock::new();
@@ -42,17 +48,14 @@ fn sessions() -> &'static Mutex<HashMap<Key, Slot>> {
 
 fn slot(key: Key) -> Slot {
     let mut map = sessions().lock().unwrap_or_else(PoisonError::into_inner);
-    Arc::clone(
-        map.entry(key)
-            .or_insert_with(|| Arc::new(AsyncMutex::new(None))),
-    )
+    Arc::clone(map.entry(key).or_default())
 }
 
 struct Session {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    errors: Arc<Mutex<String>>,
+    stderr: BufReader<ChildStderr>,
     shell: Shell,
     sequence: u64,
     alive: bool,
@@ -114,24 +117,11 @@ impl Session {
         let stderr = child.stderr.take().ok_or_else(|| {
             ToolError::new(ErrorCode::Internal, "the shell stderr is unavailable")
         })?;
-        let errors = Arc::new(Mutex::new(String::new()));
-        let sink = Arc::clone(&errors);
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                match reader.read_until(b'\n', &mut line).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => append_arc(&sink, &String::from_utf8_lossy(&line)),
-                }
-            }
-        });
         Ok(Self {
             child,
             stdin,
             stdout: BufReader::new(stdout),
-            errors,
+            stderr: BufReader::new(stderr),
             shell,
             sequence: 0,
             alive: true,
@@ -152,128 +142,125 @@ impl Session {
                 let body = format!("{command}\n{STATUS_TRAILER}\n");
                 let encoded = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
                 format!(
-                    "{init}$global:__bh_ok = $false\n$global:LASTEXITCODE = $null\n. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))))\n$__bh_code = if ($global:__bh_ok) {{ 0 }} elseif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {{ $LASTEXITCODE }} else {{ 1 }}\nWrite-Output \"__BH_CWD_{sequence}__ $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).ProviderPath)))\"\nWrite-Output \"__BH_DONE_{sequence}__ $__bh_code\"\n"
+                    "{init}$global:__bh_ok = $false\n$global:LASTEXITCODE = $null\n. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))))\n$__bh_code = if ($global:__bh_ok) {{ 0 }} elseif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {{ $LASTEXITCODE }} else {{ 1 }}\nWrite-Output \"__BH_CWD_{sequence}__ $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).ProviderPath)))\"\n[Console]::Error.WriteLine(\"__BH_STDERR_{sequence}__\")\nWrite-Output \"__BH_DONE_{sequence}__ $__bh_code\"\n"
                 )
             }
             Shell::Cmd => format!(
-                "{init}{command}\r\necho __BH_CWD_{sequence}__%CD%\r\necho __BH_DONE_{sequence}__ %errorlevel%\r\n"
+                "{init}{command}\r\nset \"__bh_code=%errorlevel%\"\r\necho __BH_CWD_{sequence}__%CD%\r\necho __BH_STDERR_{sequence}__ 1>&2\r\necho __BH_DONE_{sequence}__ %__bh_code%\r\n"
             ),
             Shell::Bash => format!(
-                "{init}{command}\n__bh_status=$?\nprintf '\\n__BH_CWD_{sequence}__%s\\n' \"$PWD\"\nprintf '\\n__BH_DONE_{sequence}__ %s\\n' \"$__bh_status\"\n"
+                "{init}{command}\n__bh_status=$?\nprintf '\\n__BH_CWD_{sequence}__%s\\n' \"$PWD\"\nprintf '__BH_STDERR_{sequence}__\\n' >&2\nprintf '\\n__BH_DONE_{sequence}__ %s\\n' \"$__bh_status\"\n"
             ),
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn execute(
         &mut self,
         command: &str,
-        timeout: Duration,
+        deadline: tokio::time::Instant,
         cancel: &CancellationToken,
+        removed: &CancellationToken,
         sink: Option<&dyn OutputSink>,
     ) -> Outcome {
+        let started = Instant::now();
         self.sequence = self.sequence.wrapping_add(1);
-        let sequence = self.sequence;
-        let marker = format!("__BH_DONE_{sequence}__ ");
-        let script = self.script(command, sequence);
-        if self.stdin.write_all(script.as_bytes()).await.is_err()
-            || self.stdin.flush().await.is_err()
-        {
-            self.alive = false;
-            return Outcome::Dead {
-                output: String::new(),
-                truncated: false,
-                message: "the shell stopped accepting commands".to_owned(),
-                elapsed: Duration::ZERO,
+        let script = self.script(command, self.sequence);
+        let mut capture = Capture::default();
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            () = removed.cancelled() => None,
+            () = tokio::time::sleep_until(deadline) => None,
+            result = self.exchange(&script, &mut capture, sink) => Some(result),
+        };
+        let elapsed = started.elapsed();
+        let Capture { output, truncated } = capture;
+        if let Some(Ok(code)) = result {
+            return Outcome::Done {
+                code,
+                output,
+                truncated,
+                elapsed,
             };
         }
-        let started = Instant::now();
-        let deadline = tokio::time::Instant::now() + timeout;
-        let mut output = String::new();
-        let mut truncated = false;
-        let mut line = Vec::new();
+        self.kill().await;
+        if let Some(Err(error)) = result {
+            Outcome::Dead {
+                output,
+                truncated,
+                elapsed,
+                message: format!("the shell stopped: {error}"),
+            }
+        } else if cancel.is_cancelled() || removed.is_cancelled() {
+            Outcome::Cancelled {
+                output,
+                truncated,
+                elapsed,
+            }
+        } else {
+            Outcome::TimedOut {
+                output,
+                truncated,
+                elapsed,
+            }
+        }
+    }
+
+    async fn exchange(
+        &mut self,
+        script: &str,
+        capture: &mut Capture,
+        sink: Option<&dyn OutputSink>,
+    ) -> std::io::Result<i32> {
+        let sequence = self.sequence;
+        let done = format!("__BH_DONE_{sequence}__ ");
+        let errors_done = format!("__BH_STDERR_{sequence}__");
+        let cwd = format!("__BH_CWD_{sequence}__");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut code = None;
+        let mut drained = false;
+        let write = async {
+            self.stdin.write_all(script.as_bytes()).await?;
+            self.stdin.flush().await
+        };
+        tokio::pin!(write);
+        let mut written = false;
         loop {
             tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    let elapsed = started.elapsed();
-                    self.kill().await;
-                    let extra = take_errors(&self.errors);
-                    collect(&mut output, &extra, &mut truncated);
-                    return Outcome::Cancelled { output, truncated, elapsed };
+                result = &mut write, if !written => {
+                    result?;
+                    written = true;
                 }
-                () = tokio::time::sleep_until(deadline) => {
-                    let elapsed = started.elapsed();
-                    self.kill().await;
-                    let extra = take_errors(&self.errors);
-                    collect(&mut output, &extra, &mut truncated);
-                    return Outcome::TimedOut { output, truncated, elapsed };
-                }
-                read = self.stdout.read_until(b'\n', &mut line) => {
-                    match read {
-                        Ok(0) | Err(_) => {
-                            self.alive = false;
-                            let extra = take_errors(&self.errors);
-                            collect(&mut output, &extra, &mut truncated);
-                            return Outcome::Dead {
-                                output,
-                                truncated,
-                                message: "the shell exited".to_owned(),
-                                elapsed: started.elapsed(),
-                            };
-                        }
-                        Ok(_) => {
-                            let text = String::from_utf8_lossy(&line);
-                            let trimmed = text.trim_end_matches(['\r', '\n']);
-                            let cwd_marker = format!("__BH_CWD_{sequence}__");
-                            if let Some(at) = trimmed.find(&cwd_marker) {
-                                let encoded = trimmed[at + cwd_marker.len()..].trim();
-                                let path = if matches!(
-                                    self.shell,
-                                    Shell::Pwsh | Shell::PowerShell | Shell::Auto
-                                ) {
-                                    base64::engine::general_purpose::STANDARD
-                                        .decode(encoded)
-                                        .ok()
-                                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                                        .map(PathBuf::from)
-                                } else {
-                                    Some(PathBuf::from(encoded))
-                                };
-                                if let Some(path) = path
-                                    && path.is_dir()
-                                {
-                                    self.cwd = path;
-                                }
-                                line.clear();
-                                continue;
-                            }
-                            if let Some(code) = trimmed
-                                .find(&marker)
-                                .map(|at| exit_code(&trimmed[at + marker.len()..]))
-                            {
-                                let extra = take_errors(&self.errors);
-                                if let Some(sink) = sink
-                                    && !extra.is_empty()
-                                {
-                                    sink.output(Stream::Stderr, &extra);
-                                }
-                                collect(&mut output, &extra, &mut truncated);
-                                return Outcome::Done {
-                                    code,
-                                    output,
-                                    truncated,
-                                    elapsed: started.elapsed(),
-                                };
-                            }
-                            if let Some(sink) = sink {
-                                sink.output(Stream::Stdout, &text);
-                            }
-                            collect(&mut output, &text, &mut truncated);
-                        }
+                result = read_chunk(&mut self.stderr, &mut stderr), if !drained => {
+                    let text = result?;
+                    if let Some((prefix, _)) = text.split_once(&errors_done) {
+                        capture.push(Stream::Stderr, prefix, sink);
+                        drained = true;
+                    } else if text.trim() != STATUS_TRAILER {
+                        capture.push(Stream::Stderr, &text, sink);
                     }
-                    line.clear();
                 }
+                result = read_chunk(&mut self.stdout, &mut stdout), if code.is_none() => {
+                    let text = result?;
+                    if let Some((prefix, encoded)) = text.split_once(&cwd) {
+                        capture.push(Stream::Stdout, prefix, sink);
+                        if let Some(path) = working_path(self.shell, encoded.trim()) {
+                            self.cwd = path;
+                        }
+                    } else if let Some((prefix, value)) = text.split_once(&done) {
+                        capture.push(Stream::Stdout, prefix, sink);
+                        code = Some(exit_code(value));
+                    } else {
+                        capture.push(Stream::Stdout, &text, sink);
+                    }
+                }
+            }
+            if written
+                && drained
+                && let Some(code) = code
+            {
+                return Ok(code);
             }
         }
     }
@@ -300,7 +287,14 @@ pub async fn run(
         shell,
     };
     let cell = slot(key);
-    let mut guard = cell.lock().await;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut guard = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(ToolError::new(ErrorCode::Cancelled, "the command was cancelled before it started")),
+        () = cell.removed.cancelled() => return Err(ToolError::new(ErrorCode::Cancelled, "the session was closed")),
+        () = tokio::time::sleep_until(deadline) => return Err(ToolError::new(ErrorCode::ToolTimeout, "timed out waiting for the shell")),
+        guard = cell.shell.lock() => guard,
+    };
     if guard.as_ref().is_none_or(|session| !session.alive) {
         let cwd = guard
             .as_ref()
@@ -316,7 +310,18 @@ pub async fn run(
         ));
     };
     let anchored = crate::shell::anchor_graph(command, &session.cwd, root);
-    let outcome = session.execute(&anchored, timeout, cancel, sink).await;
+    let outcome = session
+        .execute(&anchored, deadline, cancel, &cell.removed, sink)
+        .await;
+    drop(guard);
+    report_outcome(outcome, timeout, sink)
+}
+
+fn report_outcome(
+    outcome: Outcome,
+    timeout: Duration,
+    sink: Option<&dyn OutputSink>,
+) -> Result<String, ToolError> {
     match outcome {
         Outcome::Done {
             code,
@@ -400,7 +405,8 @@ pub fn shutdown() {
         map.drain().map(|(_, slot)| slot).collect()
     };
     for slot in slots {
-        if let Ok(mut guard) = slot.try_lock()
+        slot.removed.cancel();
+        if let Ok(mut guard) = slot.shell.try_lock()
             && let Some(mut shell) = guard.take()
         {
             let _ = shell.child.start_kill();
@@ -408,7 +414,6 @@ pub fn shutdown() {
     }
 }
 
-#[cfg(test)]
 pub async fn forget(session: &str) {
     let slots: Vec<Slot> = {
         let mut map = sessions().lock().unwrap_or_else(PoisonError::into_inner);
@@ -422,7 +427,8 @@ pub async fn forget(session: &str) {
             .collect()
     };
     for slot in slots {
-        if let Some(mut shell) = slot.lock().await.take() {
+        slot.removed.cancel();
+        if let Some(mut shell) = slot.shell.lock().await.take() {
             shell.kill().await;
         }
     }
@@ -436,44 +442,74 @@ fn exit_code(value: &str) -> i32 {
     }
 }
 
-fn append(target: &mut String, text: &str) {
-    if target.len() >= OUTPUT_LIMIT {
-        return;
-    }
-    let room = OUTPUT_LIMIT - target.len();
-    if text.len() <= room {
-        target.push_str(text);
-    } else {
-        let mut cut = room;
-        while cut > 0 && !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        target.push_str(&text[..cut]);
-    }
-}
-
-fn collect(target: &mut String, text: &str, truncated: &mut bool) {
-    append(target, text);
-    if target.len() >= OUTPUT_LIMIT {
-        *truncated = true;
-    }
-}
-
-fn append_arc(target: &Arc<Mutex<String>>, text: &str) {
-    let mut buffer = target.lock().unwrap_or_else(PoisonError::into_inner);
-    append(&mut buffer, text);
-}
-
 const STATUS_TRAILER: &str = "$global:__bh_ok = $?";
+const CHUNK_LIMIT: usize = 32 * 1024;
 
-fn take_errors(target: &Arc<Mutex<String>>) -> String {
-    let text = std::mem::take(&mut *target.lock().unwrap_or_else(PoisonError::into_inner));
-    if !text.contains(STATUS_TRAILER) {
-        return text;
+fn working_path(shell: Shell, encoded: &str) -> Option<PathBuf> {
+    let path = if matches!(shell, Shell::Pwsh | Shell::PowerShell | Shell::Auto) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        PathBuf::from(String::from_utf8(bytes).ok()?)
+    } else {
+        PathBuf::from(encoded)
+    };
+    path.is_dir().then_some(path)
+}
+
+async fn read_chunk(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<String> {
+    let remaining = CHUNK_LIMIT - pending.len();
+    let count = reader
+        .take(remaining as u64)
+        .read_until(b'\n', pending)
+        .await?;
+    if count == 0 && pending.is_empty() {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
     }
-    text.split_inclusive('\n')
-        .filter(|line| line.trim() != STATUS_TRAILER)
-        .collect()
+    let mut end = pending.len();
+    if end == CHUNK_LIMIT && pending.last() != Some(&b'\n') {
+        end = pending
+            .windows(5)
+            .rposition(|bytes| bytes == b"__BH_")
+            .filter(|offset| *offset > 0)
+            .unwrap_or(end - 128);
+        while end > 0 && pending[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+        if end == 0 {
+            end = CHUNK_LIMIT - 128;
+        }
+    }
+    let text = String::from_utf8_lossy(&pending[..end]).into_owned();
+    pending.drain(..end);
+    Ok(text)
+}
+
+#[derive(Default)]
+struct Capture {
+    output: String,
+    truncated: bool,
+}
+
+impl Capture {
+    fn push(&mut self, stream: Stream, text: &str, sink: Option<&dyn OutputSink>) {
+        if self.truncated || text.is_empty() {
+            return;
+        }
+        let room = OUTPUT_LIMIT - self.output.len();
+        let end = text.floor_char_boundary(room.min(text.len()));
+        self.truncated = end < text.len();
+        if end > 0 {
+            let kept = &text[..end];
+            self.output.push_str(kept);
+            if let Some(sink) = sink {
+                sink.output(stream, kept);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -484,6 +520,91 @@ mod tests {
 
     use super::{exit_code, run};
     use crate::shell::Shell;
+
+    #[tokio::test]
+    async fn waiting_for_a_busy_shell_can_time_out_or_be_cancelled() {
+        let root = std::env::temp_dir();
+        let session = "queued-shell";
+        let cell = super::slot(super::Key {
+            session: session.into(),
+            root: root.clone(),
+            shell: Shell::PowerShell,
+        });
+        let guard = cell.shell.lock().await;
+        let token = CancellationToken::new();
+        let attempt = || {
+            run(
+                session,
+                &root,
+                Shell::PowerShell,
+                "Get-Date",
+                Duration::from_millis(10),
+                &token,
+                None,
+            )
+        };
+        assert_eq!(
+            attempt().await.unwrap_err().code,
+            super::ErrorCode::ToolTimeout
+        );
+        token.cancel();
+        assert_eq!(
+            attempt().await.unwrap_err().code,
+            super::ErrorCode::Cancelled
+        );
+        drop(guard);
+        super::forget(session).await;
+        assert!(cell.removed.is_cancelled());
+    }
+
+    #[test]
+    fn truncation_reports_only_dropped_bytes() {
+        let mut capture = super::Capture::default();
+        capture.push(
+            super::Stream::Stdout,
+            &"a".repeat(super::OUTPUT_LIMIT),
+            None,
+        );
+        assert!(!capture.truncated);
+        capture.output.pop();
+        capture.push(super::Stream::Stdout, "\u{11f}", None);
+        assert!(capture.truncated);
+        assert_eq!(capture.output.len(), super::OUTPUT_LIMIT - 1);
+    }
+
+    #[tokio::test]
+    async fn a_long_unterminated_line_is_read_in_bounded_chunks() {
+        let data = "x".repeat(super::CHUNK_LIMIT * 4);
+        let mut reader = super::BufReader::new(data.as_bytes());
+        let mut pending = Vec::new();
+        let mut total = 0;
+        while let Ok(chunk) = super::read_chunk(&mut reader, &mut pending).await {
+            total += chunk.len();
+            assert!(chunk.len() <= super::CHUNK_LIMIT);
+        }
+        assert_eq!(total, data.len());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn unterminated_output_and_errors_stay_with_their_command() {
+        let root = std::env::temp_dir();
+        let session = "shell-ordered-streams";
+        let text = powershell(
+            session,
+            &root,
+            "[Console]::Write('payload'); [Console]::Error.Write('diagnostic')",
+        )
+        .await
+        .unwrap();
+        assert!(
+            text.contains("payload") && text.contains("diagnostic"),
+            "{text}"
+        );
+        let next = powershell(session, &root, "'next'").await.unwrap();
+        assert!(!next.contains("diagnostic"));
+        super::forget(session).await;
+    }
 
     #[test]
     fn exit_codes_understand_powershell_and_numbers() {

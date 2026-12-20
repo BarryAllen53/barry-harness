@@ -244,6 +244,41 @@ textarea {
   .workspace-panel { position: absolute; z-index: 5; inset-block: 0; inset-inline-end: 0; inline-size: min(420px, 96%); box-shadow: 0 8px 32px rgb(0 0 0 / .18); }
 }
 
+.ps-panel {
+  flex: none;
+  min-inline-size: 0;
+  border-block: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-code-bg);
+  font-size: var(--text-xs);
+}
+.ps-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  overflow-x: auto;
+  white-space: nowrap;
+  background: var(--color-sunken);
+}
+.ps-header > * { flex: none; }
+.ps-header .button { font-size: inherit; }
+.ps-status { margin-inline-end: auto; color: var(--color-text-muted); }
+.ps-output {
+  block-size: clamp(5rem, 20vh, 18rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3) var(--space-4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--text-code)/1.5 var(--font-mono);
+  user-select: text;
+}
+.ps-panel.expanded .ps-output { block-size: 45vh; }
+@media (max-height: 620px) {
+  .ps-output { block-size: 14vh; }
+  .ps-panel.expanded .ps-output { block-size: 28vh; }
+}
+
 .chat-title {
   margin: 0;
   padding: var(--space-4) var(--space-5) var(--space-3);
@@ -2533,4 +2568,31 @@ p code {
   cursor: pointer;
   color: var(--color-text-muted);
   font-size: var(--text-sm);
+}
+
+@media (max-width: 1000px), (max-height: 760px) {
+  body:has(.ps-panel) { block-size: 100dvh; overflow: hidden; }
+  .app-main:has(.ps-panel) .app-header {
+    position: relative;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    min-block-size: 0;
+    padding: var(--space-1) var(--space-3);
+  }
+  .app-main:has(.ps-panel) .app-header > * { flex: none; white-space: nowrap; }
+  .chat:has(.ps-panel) { overflow-y: auto; }
+  .chat:has(.ps-panel) > * { flex-shrink: 0; }
+  .chat:has(.ps-panel) .chat-heading, .chat:has(.ps-panel) .project-bar {
+    max-block-size: 2.75rem;
+    overflow: auto;
+  }
+  .chat:has(.ps-panel) .conversation { min-block-size: 4rem; overflow-y: auto; }
+  .chat:has(.ps-panel) .composer { position: static; gap: var(--space-1); padding: var(--space-2); }
+  .chat:has(.ps-panel) .status-shell { max-block-size: 4rem; overflow: auto; }
+  .ps-header { gap: var(--space-1); padding-inline: var(--space-1); }
+  .ps-header .button { padding: var(--space-1) var(--space-2); min-block-size: 2rem; }
+}
+@media (max-width: 900px) {
+  .app-shell:has(.ps-panel) .session-rail { max-block-size: 3rem; flex-direction: row; overflow: auto; padding: var(--space-1); }
+  .app-shell:has(.ps-panel) .session-rail > * { flex: none; white-space: nowrap; }
 }

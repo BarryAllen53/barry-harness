@@ -567,7 +567,7 @@ fn child_panel(
     .into_any()
 }
 
-fn copy_text(text: String) {
+pub(super) fn copy_text(text: String) {
     spawn_local(async move {
         let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
             return;

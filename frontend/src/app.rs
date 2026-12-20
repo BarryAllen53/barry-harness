@@ -20,6 +20,7 @@ use crate::{
         status_bar::StatusBar,
         subagents::{SubagentsMenu, collect},
         tasks_panel::TasksPanel,
+        terminal::{PowerShellPanel, Terminal},
         theme::ThemePicker,
         todo_panel::TodoPanel,
         toolbar::{ComposerToolbar, ProjectBar},
@@ -85,6 +86,7 @@ const MAX_WAKES: u32 = 25;
 
 #[derive(Clone, Copy)]
 struct Chat {
+    terminal: RwSignal<Terminal>,
     entries: RwSignal<Vec<Entry>>,
     generating: RwSignal<bool>,
     next_id: StoredValue<u64>,
@@ -316,6 +318,7 @@ impl Chat {
             let mut plan_requested = false;
             let asked_before = current.view.questions().len();
             for (frame, received_ms) in frames {
+                Terminal::receive(self.terminal, frame);
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
                     plan_ready |= events.iter().any(|event| {
                         matches!(
@@ -391,6 +394,7 @@ impl Chat {
         if self.turn.get_value() != turn {
             return;
         }
+        self.terminal.update(Terminal::finish_turn);
         self.generating.set(false);
         self.drain();
         if let Some(session) = self.session.get_value() {
@@ -420,6 +424,7 @@ impl Chat {
         self.loading.set(true);
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
+        self.terminal.set(Terminal::default());
         self.generating.set(false);
         self.usage.set(None);
         self.throughput.set(None);
@@ -522,6 +527,7 @@ pub fn App() -> impl IntoView {
     router::listen(route);
     let compacting = RwSignal::new(false);
     let chat = Chat {
+        terminal: RwSignal::new(Terminal::default()),
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
         next_id: StoredValue::new(0),
@@ -842,6 +848,12 @@ pub fn App() -> impl IntoView {
                 }
             }
         });
+    }));
+    StoredValue::new_local(ipc::listen_terminal(move |(session, event)| {
+        if active.get_untracked().as_deref() == Some(&session) {
+            chat.terminal
+                .update(|terminal| terminal.apply(&event, true));
+        }
     }));
     StoredValue::new_local(ipc::listen_task_finished(move |task: ipc::FinishedTask| {
         if active.get_untracked().as_deref() != Some(task.session.as_str()) {
@@ -1214,7 +1226,7 @@ pub fn App() -> impl IntoView {
             "Skip to message box"
         </a>
         <div class="app-shell" class:rail-hidden=move || !rail.get()>
-            <SessionRail sessions=sessions route=route session_error=session_error project=list_project.into() />
+            <SessionRail refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
             <div class="app-main">
                 <UpdateBanner updates=updates />
                 {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}
@@ -1470,6 +1482,7 @@ pub fn App() -> impl IntoView {
                                             }
                                         })
                                 }}
+                                <PowerShellPanel terminal=chat.terminal workspace_open=workspace_open />
                                 <Show
                                     when=move || !question_waiting.get()
                                     fallback=move || view! {
