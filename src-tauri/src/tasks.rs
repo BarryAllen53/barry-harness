@@ -471,11 +471,12 @@ impl Registry {
         true
     }
 
-    pub fn revision(&self, session: &str, id: &str) -> Option<u64> {
+    pub fn wait_revision(&self, session: &str, id: &str) -> Option<u64> {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks
             .get(id)
             .filter(|(owner, _)| owner == session)
+            .filter(|(_, task)| task.read_offset == task.output.len())
             .map(|(_, task)| task.revision)
     }
 
@@ -543,6 +544,20 @@ impl Registry {
     }
 
     pub fn read(&self, session: &str, id: &str, tail: usize) -> Result<String, ReadMiss> {
+        self.snapshot(session, id, tail, false)
+    }
+
+    pub fn read_for_model(&self, session: &str, id: &str, tail: usize) -> Result<String, ReadMiss> {
+        self.snapshot(session, id, tail, true)
+    }
+
+    fn snapshot(
+        &self,
+        session: &str,
+        id: &str,
+        tail: usize,
+        advance: bool,
+    ) -> Result<String, ReadMiss> {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let Some((owner, task)) = tasks.get_mut(id) else {
             return Err(self.miss(session, id));
@@ -552,6 +567,9 @@ impl Registry {
         }
         if task.state != TaskState::Running {
             task.retention = Retention::Disposable;
+        }
+        if advance {
+            task.read_offset = task.output.len();
         }
         let note = if task.dropped > 0 {
             format!(
@@ -1070,7 +1088,7 @@ mod tests {
     async fn waiting_wakes_as_soon_as_output_arrives() {
         let registry = Arc::new(Registry::default());
         let (id, _) = registry.begin_background("s-1", "cargo build", None);
-        let seen = registry.revision("s-1", &id).unwrap();
+        let seen = registry.wait_revision("s-1", &id).unwrap();
         let writer = Arc::clone(&registry);
         let written = id.clone();
         tokio::spawn(async move {
@@ -1091,11 +1109,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn waiting_skips_the_delay_for_unread_output() {
+        let registry = Registry::default();
+        let (id, _) = registry.begin_background("s-1", "cargo build", None);
+        registry.output(&id, "initial");
+        registry.read("s-1", &id, 0).unwrap();
+        assert!(registry.wait_revision("s-1", &id).is_none());
+        registry.read_for_model("s-1", &id, 0).unwrap();
+        assert!(registry.wait_revision("s-1", &id).is_some());
+        registry.output(&id, "ready");
+        assert!(registry.wait_revision("s-1", &id).is_none());
+        registry.read_delta("s-1", &id).unwrap();
+        assert!(registry.wait_revision("s-1", &id).is_some());
+    }
+
     #[tokio::test]
     async fn waiting_times_out_without_new_output() {
         let registry = Registry::default();
         let (id, _) = registry.begin_background("s-1", "cargo build", None);
-        let seen = registry.revision("s-1", &id).unwrap();
+        let seen = registry.wait_revision("s-1", &id).unwrap();
         assert!(
             !registry
                 .changed_since("s-1", &id, seen, Duration::from_millis(40))
@@ -1107,7 +1140,7 @@ mod tests {
     async fn waiting_wakes_when_the_task_exits() {
         let registry = Arc::new(Registry::default());
         let (id, _) = registry.begin_background("s-1", "cargo build", None);
-        let seen = registry.revision("s-1", &id).unwrap();
+        let seen = registry.wait_revision("s-1", &id).unwrap();
         let writer = Arc::clone(&registry);
         let ended = id.clone();
         tokio::spawn(async move {

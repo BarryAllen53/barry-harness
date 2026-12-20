@@ -45,21 +45,24 @@ impl Frame {
     }
 }
 
-fn last_frame() -> &'static Mutex<Option<Frame>> {
-    static LAST: OnceLock<Mutex<Option<Frame>>> = OnceLock::new();
-    LAST.get_or_init(|| Mutex::new(None))
+fn frames() -> &'static Mutex<HashMap<String, Frame>> {
+    static FRAMES: OnceLock<Mutex<HashMap<String, Frame>>> = OnceLock::new();
+    FRAMES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn last_capture() -> Option<Frame> {
-    *last_frame().lock().unwrap_or_else(PoisonError::into_inner)
+pub fn last_capture(scope: &str) -> Option<Frame> {
+    frames()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(scope)
+        .copied()
 }
 
-fn remember_frame(frame: Frame) {
-    *last_frame().lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
-}
-
-fn forget_frame() {
-    *last_frame().lock().unwrap_or_else(PoisonError::into_inner) = None;
+fn forget_frame(scope: &str) {
+    frames()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(scope);
 }
 
 type Shots = Mutex<HashMap<String, Vec<PathBuf>>>;
@@ -79,6 +82,7 @@ fn remember(scope: &str, path: PathBuf) {
 }
 
 pub fn cleanup_screenshots(scope: &str) {
+    forget_frame(scope);
     let paths = shots()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -127,7 +131,8 @@ fn prune(directory: &std::path::Path) {
 }
 
 pub fn run(scope: &str, args: &Value) -> ToolOutcome {
-    match capture(args).map(|(outcome, saved)| {
+    forget_frame(scope);
+    match capture(scope, args).map(|(outcome, saved)| {
         if let Some(saved) = saved {
             remember(scope, saved);
         }
@@ -143,7 +148,7 @@ pub fn run(scope: &str, args: &Value) -> ToolOutcome {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
+fn capture(scope: &str, args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     let target = args
         .get("target")
         .and_then(Value::as_str)
@@ -185,7 +190,6 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
     let (sent_width, sent_height) = (image.width(), image.height());
     let mut mapping = String::new();
     if origin.is_none() {
-        forget_frame();
         mapping.push_str(" A window screenshot is captured without screen origin, so its pixels are not mapped to computer_click; read the window with computer_read and click named controls, or take a screen screenshot for coordinate clicks.");
     }
     if let Some((x, y, screen_width, screen_height)) = origin {
@@ -197,7 +201,10 @@ fn capture(args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), ToolError> {
             image_width: sent_width,
             image_height: sent_height,
         };
-        remember_frame(frame);
+        frames()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(scope.to_owned(), frame);
         let scale_x = f64::from(screen_width) / f64::from(sent_width.max(1));
         let scale_y = f64::from(screen_height) / f64::from(sent_height.max(1));
         mapping = format!(
@@ -403,6 +410,14 @@ mod tests {
             image_width: 1568,
             image_height: 882,
         };
+        super::frames()
+            .lock()
+            .unwrap()
+            .insert("frame-a".to_owned(), frame);
+        assert!(super::last_capture("frame-b").is_none());
+        assert!(super::last_capture("frame-a").is_some());
+        super::cleanup_screenshots("frame-a");
+        assert!(super::last_capture("frame-a").is_none());
         assert_eq!(frame.to_screen(400.0, 300.0), (490, 367));
         assert_eq!(frame.to_screen(0.0, 0.0), (0, 0));
         assert!(frame.covers(1567.0, 881.0));

@@ -16,6 +16,12 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Tool calls now follow the fallback model's capabilities and retain images across retries. Text-based calls require a closed `tool run` fence, use distinct IDs and get one correction attempt for malformed batches.
+- Continuing a delegated task now reaches the original agent. Completed parallel results survive cancellation, waits return unread output immediately, and sleep responds to cancellation.
+- File edits handle mixed line endings. Writes and notebook changes use staged replacements and check for stale content. Patches respect anchors, insertion order and end-of-file matches, and attempt rollback if a file cannot be installed.
+- Browser pages and screenshot coordinates are isolated by conversation. Desktop typing verifies focus before sending input.
+- Batch reads report an error when no files could be read. Diagnostics filter failed checks by the requested path.
+
 - File writes and edits now accept nested JavaScript and TypeScript template literals, including interpolations inside expressions, while still rejecting unbalanced delimiters.
 - Large file reads now page within the tool output limit. Follow-up reads can retrieve lines omitted from earlier results, including batched reads.
 - Reusing a conversation summary or trimming the same history no longer clears current file reads. Rewinding or deleting a session clears stale read and context data. Read tracking and file locks now have bounded memory use.

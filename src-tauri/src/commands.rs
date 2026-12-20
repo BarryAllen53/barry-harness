@@ -233,6 +233,7 @@ pub fn close_guard_ready(state: tauri::State<'_, AppState>) {
 pub async fn finish_close(window: Window, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.stop_turns_before_closing(CLOSE_WAIT).await;
     bh_tools::shutdown_shells();
+    bh_tools::shutdown_browsers().await;
     window.destroy().map_err(|error| error.to_string())
 }
 
@@ -530,8 +531,9 @@ async fn turn_tools(
         &tool_list,
         extra,
     );
+    let tools = if text_tools { tool_list } else { tools };
     bh_tools::configure_tools(
-        tool_list
+        tools
             .iter()
             .map(|tool| (tool.name.clone(), tool.description.clone())),
     );

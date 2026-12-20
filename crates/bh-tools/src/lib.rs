@@ -21,6 +21,7 @@ mod computer {
     use crate::guard::ToolError;
 
     pub fn run(
+        _scope: &str,
         _name: &str,
         _args: &Value,
         _cancel: &tokio_util::sync::CancellationToken,
@@ -91,6 +92,7 @@ pub trait OutputSink: Sync {
     fn exit(&self, code: Option<i32>, duration: std::time::Duration, truncated: bool);
 }
 
+pub use browser::shutdown as shutdown_browsers;
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use elevation::set_enabled;
 pub use extras::{configure_tools, memory_file, user_memory_file};
@@ -181,6 +183,8 @@ pub(crate) fn file_lock(path: &Path) -> &'static Mutex<()> {
 }
 
 pub fn reset_session(scope: &str) {
+    browser::reset(scope);
+    screen::cleanup_screenshots(scope);
     forget_scope(scope);
     reads()
         .lock()
@@ -982,7 +986,10 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "web_fetch" => return web::run(&args).await,
         "web_search" => web_search::run(&args).await,
         "current_time" => Ok(extras::current_time()),
-        "sleep" => extras::sleep(&args).await,
+        "sleep" => tokio::select! {
+            ()=context.cancel.cancelled()=>Err(ToolError::new(ErrorCode::Cancelled,"the wait was cancelled")),
+            result=extras::sleep(&args)=>result,
+        },
         "execute" => script::run(context, &args).await,
         "memory_read" => extras::memory_read(context),
         "memory_write" => extras::memory_write(context, &args),
@@ -1009,15 +1016,14 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             let args = args.clone();
             let job = tokio::time::timeout(
                 std::time::Duration::from_secs(60),
-                browser::run(&name, &args),
+                browser::run(context.scope, &name, &args),
             );
             if let Ok(result) = job.await {
-                if result.is_err() {
-                    browser::reset().await;
-                }
                 result
             } else {
-                browser::reset().await;
+                if name != "browser_attach" {
+                    browser::reset(context.scope);
+                }
                 Err(ToolError::new(
                     ErrorCode::ToolFailed,
                     "the browser did not answer within 60 seconds; the page may never finish loading. Try a different URL, use browser_attach with a real Chrome, or use web_fetch for static text.",
@@ -1051,7 +1057,8 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             let name = other.to_owned();
             let args = args.clone();
             let cancel = context.cancel.clone();
-            tokio::task::spawn_blocking(move || computer::run(&name, &args, &cancel))
+            let scope = context.scope.to_owned();
+            tokio::task::spawn_blocking(move || computer::run(&scope, &name, &args, &cancel))
                 .await
                 .unwrap_or_else(|error| {
                     Err(ToolError::new(
@@ -1077,12 +1084,20 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
 
 async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = string_arg(args, "path")?;
-    let output = quality::diagnostics(context).await?;
-    let needle = path.replace('\\', "/");
-    let matched: Vec<&str> = output
-        .lines()
-        .filter(|line| line.replace('\\', "/").contains(&needle))
-        .collect();
+    let output = quality::diagnostics(context).await.map_err(|mut error| {
+        if error.code == ErrorCode::ToolFailed {
+            let lines = matching_diagnostics(&error.message, &path);
+            if !lines.is_empty() {
+                error.message = format!(
+                    "{}\n{}",
+                    error.message.lines().next().unwrap_or("check failed"),
+                    lines.join("\n")
+                );
+            }
+        }
+        error
+    })?;
+    let matched = matching_diagnostics(&output, &path);
     if matched.is_empty() {
         let mut tail: Vec<&str> = output.lines().rev().take(40).collect();
         tail.reverse();
@@ -1092,6 +1107,14 @@ async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, 
         ));
     }
     Ok(matched.join("\n"))
+}
+
+fn matching_diagnostics<'a>(output: &'a str, path: &str) -> Vec<&'a str> {
+    let needle = path.replace('\\', "/");
+    output
+        .lines()
+        .filter(|line| line.replace('\\', "/").contains(&needle))
+        .collect()
 }
 
 fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: String) -> String {
@@ -1682,6 +1705,63 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("a.txt")).unwrap(),
             "three\r\n"
+        );
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn mixed_endings_are_matched_without_rewriting_other_lines() {
+        let root = scratch();
+        let path = root.join("mixed.txt");
+        std::fs::write(&path, "a\r\nb\nc\nd\r\n").unwrap();
+        let ctx = context(&root);
+        execute("read_file", r#"{"path":"mixed.txt"}"#, &ctx).await;
+        let result = execute(
+            "edit_file",
+            r#"{"path":"mixed.txt","old_string":"b\nc","new_string":"x\ny"}"#,
+            &ctx,
+        )
+        .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "a\r\nx\ny\nd\r\n");
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn stale_notebooks_failed_batches_and_cancelled_waits_report_errors() {
+        let root = scratch();
+        let ctx = context(&root);
+        let notebook = root.join("book.ipynb");
+        std::fs::write(&notebook, r#"{"cells":[]}"#).unwrap();
+        let args = r#"{"path":"book.ipynb","action":"insert","source":"print(1)","cell":0}"#;
+        assert!(execute("notebook_edit", args, &ctx).await.is_error);
+        execute("read_file", r#"{"path":"book.ipynb"}"#, &ctx).await;
+        assert!(!execute("notebook_edit", args, &ctx).await.is_error);
+        std::fs::write(&notebook, r#"{"cells":[]}"#).unwrap();
+        assert!(execute("notebook_edit", args, &ctx).await.is_error);
+        assert!(
+            execute("read_many_files", r#"{"paths":["missing"]}"#, &ctx)
+                .await
+                .is_error
+        );
+        assert!(
+            !execute(
+                "read_many_files",
+                r#"{"paths":["missing","book.ipynb"]}"#,
+                &ctx
+            )
+            .await
+            .is_error
+        );
+        ctx.cancel.cancel();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                execute("sleep", r#"{"seconds":60}"#, &ctx)
+            )
+            .await
+            .unwrap()
+            .is_error
         );
         clean(&root);
     }

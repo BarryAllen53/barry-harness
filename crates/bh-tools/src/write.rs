@@ -24,14 +24,8 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
             format!("{name} is a directory"),
         ));
     }
-    if let Ok(existing) = std::fs::read(&path) {
-        let existing = String::from_utf8(existing).map_err(|_| {
-            ToolError::new(
-                ErrorCode::ToolInvalidInput,
-                format!("{name} is not UTF-8 text"),
-            )
-        })?;
-        if !was_read(context.scope, &path, &existing) {
+    match std::fs::read_to_string(&path) {
+        Ok(existing) if !was_read(context.scope, &path, &existing) => {
             return Err(changed_error(
                 context,
                 &path,
@@ -40,15 +34,13 @@ pub fn write(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolErro
                 "writing",
             ));
         }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(&path, &error)),
     }
-    ensure_parent(&path)?;
     crate::syntax::check(&path, &text)?;
-    std::fs::write(&path, &text).map_err(|error| {
-        ToolError::new(
-            ErrorCode::ToolFailed,
-            format!("{name} cannot be written: {error}"),
-        )
-    })?;
+    ensure_parent(&path)?;
+    atomic_write(&path, &text)?;
     note_write(context.scope, &path, &text);
     crate::cache::invalidate(&path);
     Ok(format!("wrote {} bytes to {name}", text.len()))
@@ -79,9 +71,9 @@ impl Replacement {
     }
 
     fn apply(&self, text: &str, name: &str) -> Result<(String, usize), ToolError> {
-        let old = match_line_endings(text, &self.old);
-        let new = match_line_endings(text, &self.new);
-        let count = text.matches(&old).count();
+        let normalized = text.replace("\r\n", "\n");
+        let old = self.old.replace("\r\n", "\n");
+        let count = normalized.matches(&old).count();
         if count == 0 {
             return Err(ToolError::new(
                 ErrorCode::ToolInvalidInput,
@@ -96,13 +88,39 @@ impl Replacement {
                 ),
             ));
         }
-        let edited = if self.replace_all {
-            text.replace(&old, &new)
-        } else {
-            text.replacen(&old, &new, 1)
-        };
+        let mut edited = String::with_capacity(text.len());
+        let default_new = match_line_endings(text, &self.new);
+        let mut source = text;
+        let mut previous = 0;
+        for (start, _) in normalized.match_indices(&old) {
+            let prefix = original_len(source, start - previous);
+            edited.push_str(&source[..prefix]);
+            source = &source[prefix..];
+            let used = original_len(source, old.len());
+            let matched = &source[..used];
+            if matched.contains('\n') {
+                edited.push_str(&match_line_endings(matched, &self.new));
+            } else {
+                edited.push_str(&default_new);
+            }
+            source = &source[used..];
+            previous = start + old.len();
+        }
+        edited.push_str(source);
         Ok((edited, count))
     }
+}
+
+fn original_len(text: &str, normalized_len: usize) -> usize {
+    let mut consumed = 0;
+    for _ in 0..normalized_len {
+        consumed += if text.as_bytes()[consumed..].starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+    }
+    consumed
 }
 
 fn match_line_endings(text: &str, value: &str) -> String {
@@ -181,7 +199,11 @@ fn numbered(index: usize, total: usize, error: &ToolError) -> ToolError {
     )
 }
 
-fn read_for_edit(context: &ToolContext<'_>, path: &Path, name: &str) -> Result<String, ToolError> {
+pub(crate) fn read_for_edit(
+    context: &ToolContext<'_>,
+    path: &Path,
+    name: &str,
+) -> Result<String, ToolError> {
     let original = std::fs::read_to_string(path).map_err(|error| {
         ToolError::new(
             ErrorCode::InvalidRequest,
@@ -221,19 +243,42 @@ pub(crate) fn changed_error(
     ToolError::new(ErrorCode::PolicyDenied, message)
 }
 
-fn store_edit(
-    context: &ToolContext<'_>,
-    path: &Path,
-    name: &str,
-    edited: &str,
-) -> Result<(), ToolError> {
+pub(crate) fn io_error(path: &Path, error: &std::io::Error) -> ToolError {
+    ToolError::new(
+        ErrorCode::ToolFailed,
+        format!("{}: {error}", path.display()),
+    )
+}
+
+pub(crate) fn stage(path: &Path, text: &str) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write as _;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if meta.permissions().readonly() || !meta.is_file() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            file.as_file().set_permissions(meta.permissions())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+pub(crate) fn atomic_write(path: &Path, text: &str) -> Result<(), ToolError> {
+    stage(path, text)
+        .and_then(|file| file.persist(path).map_err(|e| e.error))
+        .map_err(|e| io_error(path, &e))?;
+    Ok(())
+}
+
+fn store_edit(context: &ToolContext<'_>, path: &Path, edited: &str) -> Result<(), ToolError> {
     crate::syntax::check(path, edited)?;
-    std::fs::write(path, edited).map_err(|error| {
-        ToolError::new(
-            ErrorCode::ToolFailed,
-            format!("{name} cannot be written: {error}"),
-        )
-    })?;
+    atomic_write(path, edited)?;
     note_write(context.scope, path, edited);
     crate::cache::invalidate(path);
     Ok(())
@@ -254,7 +299,7 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;
     let (edited, count) = replacement.apply(&original, &name)?;
-    store_edit(context, &path, &name, &edited)?;
+    store_edit(context, &path, &edited)?;
     Ok(format!("edited {name}, {count} replacement(s)"))
 }
 
@@ -269,7 +314,7 @@ pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, Too
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;
     let (edited, count) = apply_replacements(&original, &replacements, &name)?;
-    store_edit(context, &path, &name, &edited)?;
+    store_edit(context, &path, &edited)?;
     Ok(format!(
         "edited {name}, {} edit(s), {count} replacement(s)",
         replacements.len()

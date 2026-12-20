@@ -3,14 +3,15 @@ use std::{
     io::{Read as _, Write as _},
     net::TcpStream,
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Arc, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use serde_json::Value;
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::sync::Mutex;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::guard::ToolError;
 
@@ -18,38 +19,103 @@ const MAX_TEXT: usize = 20_000;
 const NAV_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Session {
-    _browser: Browser,
+    browser: Browser,
     page: Page,
     url: String,
-    handler: JoinHandle<()>,
+    handler: AbortOnDropHandle<()>,
+    profile: Option<tempfile::TempDir>,
 }
 
-fn session() -> &'static Mutex<Option<Session>> {
-    static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
-    SESSION.get_or_init(|| Mutex::new(None))
-}
-
-pub async fn reset() {
-    if let Some(session) = session().lock().await.take() {
-        session.handler.abort();
+impl Drop for Session {
+    fn drop(&mut self) {
+        let Some(profile) = self.profile.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || remove_profile(profile.path()));
+        } else {
+            remove_profile(profile.path());
+        }
     }
 }
 
-pub async fn run(name: &str, args: &Value) -> Result<String, ToolError> {
+fn remove_profile(profile: &std::path::Path) {
+    for delay in [0, 25, 75, 150, 300, 600] {
+        std::thread::sleep(Duration::from_millis(delay));
+        match std::fs::remove_dir_all(profile) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {}
+        }
+    }
+}
+
+pub async fn shutdown() {
+    let slots = std::mem::take(&mut *sessions().lock().unwrap_or_else(PoisonError::into_inner));
+    futures_util::future::join_all(slots.into_iter().map(|(_, slot)| async move {
+        if let Ok(mut guard) = slot.try_lock()
+            && let Some(mut session) = guard.take()
+        {
+            let _ = session.browser.kill().await;
+            if let Some(profile) = session.profile.take() {
+                let _ = tokio::task::spawn_blocking(move || remove_profile(profile.path())).await;
+            }
+        }
+    }))
+    .await;
+}
+
+type Slot = Arc<Mutex<Option<Session>>>;
+type Sessions = std::sync::Mutex<std::collections::VecDeque<(String, Slot)>>;
+
+fn sessions() -> &'static Sessions {
+    static SESSIONS: OnceLock<Sessions> = OnceLock::new();
+    SESSIONS.get_or_init(Sessions::default)
+}
+
+fn slot(scope: &str) -> Result<Slot, ToolError> {
+    let mut all = sessions().lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = if let Some(i) = all.iter().position(|(id, _)| id == scope) {
+        all.remove(i)
+            .ok_or_else(|| failed("browser session disappeared"))?
+    } else {
+        if all.len() >= 8 {
+            let idle = all
+                .iter()
+                .position(|(_, slot)| Arc::strong_count(slot) == 1)
+                .ok_or_else(|| failed("all browser sessions are busy"))?;
+            all.remove(idle);
+        }
+        (scope.to_owned(), Slot::default())
+    };
+    let slot = entry.1.clone();
+    all.push_back(entry);
+    Ok(slot)
+}
+
+pub fn reset(scope: &str) {
+    sessions()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(id, _)| id != scope);
+}
+
+pub async fn run(scope: &str, name: &str, args: &Value) -> Result<String, ToolError> {
     if name == "browser_attach" {
         return attach(args).await;
     }
     let url = string(args, "url")?;
     check_url(&url)?;
-    let mut guard = session().lock().await;
+    let slot = slot(scope)?;
+    let mut guard = slot.lock().await;
+    if guard
+        .as_ref()
+        .is_some_and(|session| session.handler.is_finished())
+    {
+        *guard = None;
+    }
     if guard.is_none() {
-        let (browser, page, handler) = launch().await?;
-        *guard = Some(Session {
-            _browser: browser,
-            page,
-            url: String::new(),
-            handler,
-        });
+        *guard = Some(launch().await?);
     }
     let held = guard
         .as_mut()
@@ -147,14 +213,15 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                 "Chrome on port {port} could not be attached: {error}"
             ))
         })?;
-    let handler = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let _handler = AbortOnDropHandle::new(tokio::spawn(async move {
+        while handler.next().await.is_some() {}
+    }));
     let pages = browser.pages().await.map_err(|error| {
         failed(format!(
             "the attached browser pages could not be listed: {error}"
         ))
     })?;
     if pages.is_empty() {
-        handler.abort();
         return Ok("the attached browser has no open pages".to_owned());
     }
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
@@ -165,7 +232,6 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
             let url = page.url().await.ok().flatten().unwrap_or_default();
             let _ = writeln!(out, "{title}\n    {url}");
         }
-        handler.abort();
         return Ok(out);
     }
     let wanted = args
@@ -186,10 +252,9 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
         }
     }
     let Some(page) = selected else {
-        handler.abort();
         return Err(failed(format!("no attached page matches {wanted}")));
     };
-    let outcome = match action {
+    match action {
         "read" => Ok(page_text(&page).await),
         "navigate" => {
             let url = string(args, "url")?;
@@ -250,13 +315,16 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
         other => Err(failed(format!(
             "action must be list, read, navigate, click, fill or evaluate, not {other}"
         ))),
-    };
-    handler.abort();
-    outcome
+    }
 }
 
-async fn launch() -> Result<(Browser, Page, JoinHandle<()>), ToolError> {
+async fn launch() -> Result<Session, ToolError> {
+    let profile = tempfile::Builder::new()
+        .prefix("barry-browser-")
+        .tempdir()
+        .map_err(|e| failed(format!("could not create a browser profile: {e}")))?;
     let mut builder = BrowserConfig::builder()
+        .user_data_dir(profile.path())
         .no_sandbox()
         .new_headless_mode()
         .arg("--hide-scrollbars");
@@ -271,12 +339,20 @@ async fn launch() -> Result<(Browser, Page, JoinHandle<()>), ToolError> {
             "the built-in browser needs Microsoft Edge or Chrome: {error}"
         ))
     })?;
-    let handler = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let handler = AbortOnDropHandle::new(tokio::spawn(async move {
+        while handler.next().await.is_some() {}
+    }));
     let page = browser
         .new_page("about:blank")
         .await
         .map_err(|error| failed(format!("a browser tab could not open: {error}")))?;
-    Ok((browser, page, handler))
+    Ok(Session {
+        browser,
+        page,
+        handler,
+        profile: Some(profile),
+        url: String::new(),
+    })
 }
 
 async fn wait_ready(page: &Page, label: &str) -> Result<(), ToolError> {
@@ -424,6 +500,21 @@ mod tests {
     use super::check_url;
 
     #[test]
+    fn sessions_are_isolated_and_reset_independently() {
+        let a = super::slot("scope-a").unwrap();
+        let b = super::slot("scope-b").unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &b));
+        super::reset("scope-a");
+        assert!(std::sync::Arc::ptr_eq(&b, &super::slot("scope-b").unwrap()));
+        assert!(!std::sync::Arc::ptr_eq(
+            &a,
+            &super::slot("scope-a").unwrap()
+        ));
+        super::reset("scope-a");
+        super::reset("scope-b");
+    }
+
+    #[test]
     fn only_web_addresses_outside_the_metadata_range_are_opened() {
         assert!(check_url("https://example.com/page").is_ok());
         assert!(check_url("http://localhost:3000").is_ok());
@@ -439,11 +530,55 @@ mod tests {
     #[tokio::test]
     #[ignore = "starts a real headless browser"]
     async fn a_page_can_be_opened_and_reused() {
-        let args = serde_json::json!({ "url": "https://example.com" });
-        let output = super::run("browser_open", &args).await.unwrap();
-        assert!(output.contains("Example"), "{output}");
-        let again = super::run("browser_read", &args).await.unwrap();
-        assert!(again.contains("Example"), "{again}");
-        super::reset().await;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let _server = super::AbortOnDropHandle::new(tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 2048];
+                    if client.read(&mut request).await.is_ok() {
+                        let _=client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<body>Initial</body>").await;
+                    }
+                });
+            }
+        }));
+        let args = serde_json::json!({"url":url,"script":"localStorage.setItem('key','private'); document.body.innerText='Changed'"});
+        super::run("browser-test", "browser_evaluate", &args)
+            .await
+            .unwrap();
+        let again = super::run("browser-test", "browser_read", &args)
+            .await
+            .unwrap();
+        assert!(again.contains("Changed"), "{again}");
+        let check =
+            serde_json::json!({"url":url,"script":"localStorage.getItem('key') || 'isolated'"});
+        let other = super::run("browser-other", "browser_evaluate", &check)
+            .await
+            .unwrap();
+        assert!(other.contains("isolated"), "{other}");
+        let mut profiles = Vec::new();
+        for name in ["browser-test", "browser-other"] {
+            let slot = super::slot(name).unwrap();
+            let guard = slot.lock().await;
+            profiles.push(
+                guard
+                    .as_ref()
+                    .unwrap()
+                    .profile
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .to_owned(),
+            );
+        }
+        super::shutdown().await;
+        for _ in 0..60 {
+            if profiles.iter().all(|path| !path.exists()) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("browser profiles were not removed");
     }
 }

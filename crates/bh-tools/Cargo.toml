@@ -17,6 +17,7 @@ categories.workspace = true
 uiautomation = "0.26"
 
 [dependencies]
+tempfile = "3.27"
 base64.workspace = true
 bh-process.workspace = true
 bh-types.workspace = true
@@ -31,7 +32,7 @@ reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 walkdir.workspace = true
 xcap = "0.10.1"
 

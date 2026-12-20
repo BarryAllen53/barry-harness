@@ -49,6 +49,25 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
     if operations.is_empty() {
         return Err(invalid("the patch has no file sections"));
     }
+    let mut locks = Vec::new();
+    for op in &operations {
+        let (source, destination) = match op {
+            Operation::Add { path, .. } | Operation::Delete { path } => (path, None),
+            Operation::Update { path, move_to, .. } => (path, move_to.as_ref()),
+        };
+        for raw in std::iter::once(source).chain(destination) {
+            locks.push(crate::file_lock(&resolve(context.root, raw)?));
+        }
+    }
+    locks.sort_unstable_by_key(|lock| std::ptr::from_ref(*lock));
+    locks.dedup_by_key(|lock| std::ptr::from_ref(*lock));
+    let _guards: Vec<_> = locks
+        .into_iter()
+        .map(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+        .collect();
     let mut overlay: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut touched: Vec<String> = Vec::new();
     for operation in operations {
@@ -106,48 +125,84 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             crate::syntax::check(path, body)?;
         }
     }
-    for (path, body) in &overlay {
-        match body {
-            Some(body) => {
-                if let Some(parent) = path.parent()
-                    && !parent.exists()
-                {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        ToolError::new(
-                            bh_types::ErrorCode::ToolFailed,
-                            format!("{} could not be created: {error}", parent.display()),
-                        )
-                    })?;
-                }
-                let temporary = path.with_extension(format!("bh-{}.tmp", std::process::id()));
-                std::fs::write(&temporary, body).map_err(|error| {
-                    ToolError::new(
-                        bh_types::ErrorCode::ToolFailed,
-                        format!("{} could not be written: {error}", path.display()),
-                    )
-                })?;
-                std::fs::rename(&temporary, path).map_err(|error| {
-                    ToolError::new(
-                        bh_types::ErrorCode::ToolFailed,
-                        format!("{} could not be replaced: {error}", path.display()),
-                    )
-                })?;
-                crate::note_write(context.scope, path, body);
-                crate::cache::invalidate(path);
-            }
-            None => {
-                if path.exists() {
-                    std::fs::remove_file(path).map_err(|error| {
-                        ToolError::new(
-                            bh_types::ErrorCode::ToolFailed,
-                            format!("{} could not be deleted: {error}", path.display()),
-                        )
-                    })?;
-                }
-            }
-        }
-    }
+    commit(context, &overlay)?;
     Ok(format!("{}.", touched.join("; ")))
+}
+
+fn install(path: &Path, file: Option<tempfile::NamedTempFile>) -> std::io::Result<()> {
+    if let Some(file) = file {
+        file.persist(path).map_err(|e| e.error)?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn commit(
+    context: &ToolContext<'_>,
+    overlay: &BTreeMap<PathBuf, Option<String>>,
+) -> Result<(), ToolError> {
+    let mut prepared = Vec::new();
+    for (path, body) in overlay {
+        let fail = |e: std::io::Error| crate::write::io_error(path, &e);
+        let backup = match std::fs::read_to_string(path) {
+            Ok(old) => {
+                if !crate::was_read(context.scope, path, &old) {
+                    return Err(invalid(format!(
+                        "{} changed before the patch could be applied",
+                        path.display()
+                    )));
+                }
+                Some(crate::write::stage(path, &old).map_err(fail)?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(fail(e)),
+        };
+        if backup.is_none() && body.is_none() {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(fail)?;
+        }
+        let next = body
+            .as_ref()
+            .map(|text| crate::write::stage(path, text))
+            .transpose()
+            .map_err(fail)?;
+        prepared.push((path.as_path(), next, backup));
+    }
+    install_all(prepared)?;
+    for (path, body) in overlay {
+        if let Some(text) = body {
+            crate::note_write(context.scope, path, text);
+        }
+        crate::cache::invalidate(path);
+    }
+    Ok(())
+}
+
+fn install_all(
+    prepared: Vec<(
+        &Path,
+        Option<tempfile::NamedTempFile>,
+        Option<tempfile::NamedTempFile>,
+    )>,
+) -> Result<(), ToolError> {
+    let mut applied = Vec::new();
+    for (path, next, backup) in prepared {
+        if let Err(error) = install(path, next) {
+            let mut message = format!("{}: {error}", path.display());
+            for (prior, original) in applied.into_iter().rev() {
+                if let Err(e) = install(prior, original) {
+                    use std::fmt::Write as _;
+                    let _ = write!(message, "; rollback failed for {}: {e}", prior.display());
+                }
+            }
+            return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, message));
+        }
+        applied.push((path, backup));
+    }
+    Ok(())
 }
 
 fn staged_checked(
@@ -365,36 +420,38 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
             return Err("a hunk has no lines".to_owned());
         }
         let mut start = cursor;
-        if let Some(anchor) = &hunk.anchor
-            && let Some(found) = find(&lines, 0, &[anchor.as_str()], false)
-        {
-            start = start.max(found);
+        if let Some(anchor) = &hunk.anchor {
+            start = find(&lines, cursor, &[anchor.as_str()], false)
+                .ok_or_else(|| format!("anchor {anchor:?} was not found"))?;
+            if old.is_empty() {
+                start += 1;
+            }
         }
-        let Some(position) = find(&lines, start, &old, false) else {
+        let Some(position) = find(&lines, start, &old, hunk.at_eof) else {
             return Err(format!(
                 "the lines below the anchor {:?} were not found; read the file again and retry",
                 hunk.anchor.as_deref().unwrap_or("")
             ));
         };
         let end = position + old.len();
-        if hunk.at_eof {
-            let last = if lines.last().is_some_and(String::is_empty) {
-                lines.len() - 1
-            } else {
-                lines.len()
-            };
-            if end != last {
-                return Err("the change must be at the end of the file".to_owned());
-            }
-        }
+        cursor = position + new.len();
         lines.splice(position..end, new);
-        cursor = position;
     }
     *content = lines.join(separator);
     Ok(())
 }
 
-fn find(lines: &[String], from: usize, wanted: &[&str], _at_eof: bool) -> Option<usize> {
+fn find(lines: &[String], from: usize, wanted: &[&str], at_eof: bool) -> Option<usize> {
+    if at_eof {
+        let end = lines.len() - usize::from(lines.last().is_some_and(String::is_empty));
+        let start = end.checked_sub(wanted.len())?;
+        return (start >= from
+            && lines[start..end]
+                .iter()
+                .zip(wanted)
+                .all(|(a, b)| a.trim() == b.trim()))
+        .then_some(start);
+    }
     if wanted.is_empty() {
         return Some(from);
     }
@@ -536,6 +593,48 @@ mod tests {
             at_eof: false,
         };
         assert!(apply_hunks(&mut content, &[hunk]).is_err());
+    }
+
+    #[test]
+    fn a_failed_install_restores_replacements_deletions_and_additions() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("existing");
+        let deleted = dir.path().join("deleted");
+        let new = dir.path().join("added");
+        let missing = dir.path().join("missing");
+        std::fs::write(&first, "original").unwrap();
+        std::fs::write(&deleted, "saved").unwrap();
+        let stage =
+            |path: &std::path::Path, text: &str| Some(crate::write::stage(path, text).unwrap());
+        let result = super::install_all(vec![
+            (&first, stage(&first, "changed"), stage(&first, "original")),
+            (&deleted, None, stage(&deleted, "saved")),
+            (&new, stage(&new, "new"), None),
+            (&missing, None, None),
+        ]);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(deleted).unwrap(), "saved");
+        assert!(!new.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn multiple_hunks_only_match_remaining_original_lines() {
+        for (original, body, expected) in [
+            ("x\ny\nx\n", "@@\n-x\n+z\n*** End of File", "x\ny\nz\n"),
+            ("x\nx\n", "@@\n-x\n+x\n+y\n@@\n-x\n+z", "x\ny\nz\n"),
+            ("a\nb\n", "@@\n+first\n@@\n+second", "first\nsecond\na\nb\n"),
+        ] {
+            let patch = format!("*** Begin Patch\n*** Update File: f.txt\n{body}\n*** End Patch");
+            assert_eq!(applied(original, hunks(update(&patch))), expected);
+        }
+        let mut text = "a\nx\n".to_owned();
+        let changes = hunks(update(
+            "*** Begin Patch\n*** Update File: f.txt\n@@ absent\n-x\n+z\n*** End Patch",
+        ));
+        assert!(apply_hunks(&mut text, &changes).is_err());
+        assert_eq!(text, "a\nx\n");
     }
 
     #[test]

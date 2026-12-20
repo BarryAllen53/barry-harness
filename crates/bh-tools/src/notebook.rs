@@ -20,12 +20,10 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 "cell must be a whole number (0 is the first cell)",
             )
         })?;
-    let text = std::fs::read_to_string(&path).map_err(|error| {
-        ToolError::new(
-            bh_types::ErrorCode::InvalidRequest,
-            format!("{name} cannot be read: {error}"),
-        )
-    })?;
+    let _guard = crate::file_lock(&path)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let text = crate::write::read_for_edit(context, &path, &name)?;
     let mut notebook: Value = serde_json::from_str(&text).map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ToolInvalidInput,
@@ -92,12 +90,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
     })?;
     let mut document = pretty;
     document.push('\n');
-    std::fs::write(&path, &document).map_err(|error| {
-        ToolError::new(
-            bh_types::ErrorCode::ToolFailed,
-            format!("{name} could not be written: {error}"),
-        )
-    })?;
+    crate::write::atomic_write(&path, &document)?;
     crate::note_write(context.scope, &path, &document);
     crate::cache::invalidate(&path);
     Ok(format!(

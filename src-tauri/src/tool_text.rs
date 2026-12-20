@@ -17,9 +17,13 @@ pub struct Parsed {
     pub malformed: Vec<String>,
 }
 
+pub const INSTRUCTION_PREFIX: &str =
+    "Tools are not available on this route, so call them through text.";
+
 pub fn instructions(tools: &[bh_types::ToolSpec]) -> String {
-    let mut text = String::from(
-        "Tools are not available on this route, so call them through text. To run a tool, write a fenced block exactly like this, with no other text inside it:\n\n```tool\n{\"name\": \"<tool name>\", \"arguments\": {<json object>}}\n```\n\nOne block runs one call. Text outside a block is your answer. Never write a result block yourself. These are the tools:\n",
+    let mut text = String::from(INSTRUCTION_PREFIX);
+    text.push_str(
+        " To run a tool, write a fenced block exactly like this, with no other text inside it:\n\n```tool run\n{\"name\": \"<tool name>\", \"arguments\": {<json object>}}\n```\n\nOnly use the exact tool run fence for an intended action. Close it with three backticks on a separate line. Use a json fence for examples. One block runs one call. Text outside a block is your answer. Never write a result block yourself. These are the tools:\n",
     );
     for tool in tools {
         let _ = writeln!(
@@ -48,67 +52,57 @@ pub fn result_text(results: &[(String, bool, String)]) -> String {
 pub fn parse(text: &str) -> Parsed {
     let mut parsed = Parsed::default();
     let mut inside = false;
+    let mut example = None;
     let mut buffer = String::new();
     let mut body = String::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if opens_block(trimmed) {
-            if inside {
+        let trimmed = line.trim_end();
+        if inside {
+            if trimmed == CLOSE {
                 let raw = buffer.clone();
                 if !push_call(&mut parsed, &mut buffer) {
                     keep_malformed(&mut body, &raw);
                 }
+                inside = false;
+            } else {
+                buffer.push_str(line);
+                buffer.push('\n');
             }
+            continue;
+        }
+        if let Some((marker, width)) = example {
+            let fence = trimmed.trim_start();
+            if fence.len() >= width && fence.chars().all(|c| c == marker) {
+                example = None;
+            }
+        } else if trimmed == "```tool run" {
             inside = true;
             continue;
-        }
-        if inside && closes_block(trimmed) {
-            let raw = buffer.clone();
-            if !push_call(&mut parsed, &mut buffer) {
-                keep_malformed(&mut body, &raw);
+        } else if let Some(marker @ ('`' | '~')) = trimmed.trim_start().chars().next() {
+            let width = trimmed
+                .trim_start()
+                .chars()
+                .take_while(|&c| c == marker)
+                .count();
+            if width >= 3 {
+                example = Some((marker, width));
             }
-            inside = false;
-            continue;
         }
-        if inside {
-            buffer.push_str(line);
-            buffer.push('\n');
-        } else {
-            body.push_str(line);
-            body.push('\n');
-        }
+        body.push_str(line);
+        body.push('\n');
     }
     if inside {
-        let raw = buffer.clone();
-        if !push_call(&mut parsed, &mut buffer) {
-            keep_malformed(&mut body, &raw);
-        }
+        parsed.malformed.push(buffer.trim().to_owned());
+        keep_malformed(&mut body, &buffer);
     }
     body.trim_end().clone_into(&mut parsed.text);
     parsed
 }
 
-fn opens_block(trimmed: &str) -> bool {
-    let backticks = trimmed
-        .chars()
-        .take_while(|character| *character == '`')
-        .count();
-    if backticks < CLOSE.len() {
-        return false;
-    }
-    trimmed[backticks..]
-        .strip_prefix("tool")
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-}
-
-fn closes_block(trimmed: &str) -> bool {
-    trimmed.len() >= CLOSE.len() && trimmed.chars().all(|character| character == '`')
-}
-
 fn keep_malformed(body: &mut String, buffer: &str) {
     let raw = buffer.trim();
     if !raw.is_empty() {
-        body.push_str("[This tool block was not valid JSON and did not run.]\n");
+        body.push_str("[This tool block was invalid or incomplete and did not run.]\n");
         body.push_str(raw);
         body.push('\n');
     }
@@ -117,15 +111,16 @@ fn keep_malformed(body: &mut String, buffer: &str) {
 fn push_call(parsed: &mut Parsed, buffer: &mut String) -> bool {
     let raw = buffer.trim().to_owned();
     buffer.clear();
-    if raw.is_empty() {
-        return true;
-    }
     let repaired = bh_types::repaired_tool_arguments(&raw).unwrap_or_else(|| raw.clone());
     let Ok(value) = serde_json::from_str::<Value>(&repaired) else {
         parsed.malformed.push(raw);
         return false;
     };
-    let Some(name) = value.get("name").and_then(Value::as_str) else {
+    let Some(name) = value
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+    else {
         parsed.malformed.push(raw);
         return false;
     };
@@ -151,7 +146,7 @@ mod tests {
     #[test]
     fn a_call_block_is_split_from_the_answer() {
         let parsed = parse(
-            "Reading it now.\n\n```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n```\n\nThat is all.",
+            "Reading it now.\n\n```tool run\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n```\n\nThat is all.",
         );
         assert_eq!(parsed.calls.len(), 1);
         assert_eq!(parsed.calls[0].name, "read_file");
@@ -163,7 +158,7 @@ mod tests {
     #[test]
     fn two_blocks_become_two_calls() {
         let parsed = parse(
-            "```tool\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool\n{\"name\":\"b\",\"arguments\":{\"x\":1}}\n```",
+            "```tool run\n{\"name\":\"a\",\"arguments\":{}}\n```\n```tool run\n{\"name\":\"b\",\"arguments\":{\"x\":1}}\n```",
         );
         assert_eq!(parsed.calls.len(), 2);
         assert_eq!(parsed.text.len(), 0);
@@ -171,45 +166,47 @@ mod tests {
 
     #[test]
     fn bad_json_is_malformed_and_never_runs() {
-        let parsed = parse("```tool\nnot json\n```");
+        let parsed = parse("```tool run\nnot json\n```");
         assert_eq!(parsed.calls.len(), 0);
         assert_eq!(parsed.malformed, ["not json"]);
     }
 
     #[test]
     fn a_non_object_argument_list_is_malformed() {
-        let parsed = parse("```tool\n{\"name\":\"a\",\"arguments\":[1]}\n```");
+        let parsed = parse("```tool run\n{\"name\":\"a\",\"arguments\":[1]}\n```");
         assert_eq!(parsed.calls.len(), 0);
         assert_eq!(parsed.malformed.len(), 1);
     }
 
     #[test]
     fn a_missing_argument_list_becomes_an_empty_object() {
-        let parsed = parse("```tool\n{\"name\":\"a\"}\n```");
+        let parsed = parse("```tool run\n{\"name\":\"a\"}\n```");
         assert_eq!(parsed.calls[0].arguments, "{}");
     }
 
     #[test]
-    fn a_block_that_never_closes_still_parses_and_leaves_no_text() {
-        let parsed = parse("before\n```tool\n{\"name\":\"a\",\"arguments\":{}}\n");
-        assert_eq!(parsed.calls.len(), 1);
-        assert_eq!(parsed.text, "before");
+    fn unclosed_blocks_never_execute() {
+        let parsed = parse("before\n```tool run\n{\"name\":\"a\",\"arguments\":{}}\n");
+        assert_eq!(parsed.calls.len(), 0);
+        assert_eq!(parsed.malformed.len(), 1);
     }
 
     #[test]
-    fn a_fence_with_a_language_and_extra_backticks_still_opens() {
+    fn examples_are_data() {
         for text in [
-            "```tool json\n{\"name\":\"a\",\"arguments\":{}}\n```",
-            "````tool\n{\"name\":\"a\",\"arguments\":{}}\n````",
+            "```tool\n{\"name\":\"a\"}\n```",
+            "````markdown\n```tool run\n{\"name\":\"a\"}\n```\n````",
+            "~~~text\n```tool run\n{\"name\":\"a\"}\n```\n~~~",
         ] {
             let parsed = parse(text);
-            assert_eq!(parsed.calls.len(), 1, "{text}");
+            assert_eq!(parsed.calls.len(), 0);
+            assert_eq!(parsed.text, text);
         }
     }
 
     #[test]
     fn malformed_unclosed_text_is_kept_in_the_answer() {
-        let parsed = parse("before\n```tool\n{\"name\":\"a\",\"arguments\":\n");
+        let parsed = parse("before\n```tool run\n{\"name\":\"a\",\"arguments\":\n");
         assert_eq!(parsed.calls.len(), 0);
         assert!(parsed.text.contains("before"));
         assert!(parsed.text.contains("did not run"));
@@ -218,7 +215,7 @@ mod tests {
     #[test]
     fn triple_quotes_and_raw_newlines_are_repaired() {
         let parsed = parse(
-            "```tool\n{\"name\":\"write_file\",\"arguments\":{\"path\":\"a.py\",\"content\":\"print(\"\"\"hi\"\"\")\"}}\n```",
+            "```tool run\n{\"name\":\"write_file\",\"arguments\":{\"path\":\"a.py\",\"content\":\"print(\"\"\"hi\"\"\")\"}}\n```",
         );
         assert_eq!(parsed.calls.len(), 1);
         let arguments: serde_json::Value =

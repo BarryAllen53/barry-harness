@@ -118,6 +118,7 @@ impl AgentStore {
     }
 }
 
+#[derive(Clone)]
 pub struct Agent<'a> {
     pub session: &'a str,
     pub project: Option<&'a Path>,
@@ -264,17 +265,21 @@ pub async fn run(
             .tools
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
-    slim_tools(&mut request.tools);
+    let mut route = agent.clone();
+    sanitize_images(&mut request.messages, true);
+    let mut catalog = std::mem::take(&mut request.tools);
+    slim_tools(&mut catalog);
+    if !agent.text_tools {
+        request.tools.clone_from(&catalog);
+    }
     let _scope = ScopeGuard(
         agent.conversation_scope().to_owned(),
         agent.run.is_some_and(|run| run.role.is_some()),
     );
     let mut trimmed_through = request.messages.len();
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
-    let vision = provider.capabilities(&request.model).vision_input;
-    sanitize_images(&mut request.messages, vision);
     let mut messages: Vec<Message> = Vec::new();
-    let mut bridge: Vec<Message> = Vec::new();
+    let mut retry_text = false;
     let mut retried_empty = false;
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope()).map(
@@ -300,9 +305,23 @@ pub async fn run(
         if let Some(run) = agent.run {
             run.note_iteration();
         }
+        let agent = &route;
+        let vision = provider.capabilities(&request.model).vision_input;
         let mut iteration = request.clone();
         iteration.messages.extend(messages.iter().cloned());
-        iteration.messages.append(&mut bridge);
+        if retry_text {
+            let text = "No tools ran. Resend the intended calls using complete tool run blocks, each with a name, a JSON arguments object and a closing fence.";
+            iteration.messages.push(Message {
+                role: Role::User,
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: text.to_owned(),
+                })],
+            });
+        }
+        if !vision {
+            sanitize_images(&mut iteration.messages, false);
+        }
         if let Some(run) = agent.run
             && let Some(bus) = &run.bus
         {
@@ -336,9 +355,11 @@ pub async fn run(
             &mut iteration.messages,
             agent.text_tools,
         );
-        if agent.text_tools {
-            flatten_text_calls(&mut iteration.messages);
-        }
+        prepare_tool_history(
+            &mut iteration.messages,
+            agent.text_tools,
+            vision && needs_image_bridge(provider.kind()),
+        );
         if saved_bytes + trimmed_bytes > 0 {
             if trimmed_bytes > 0
                 && let Some(boundary) = trim_boundary
@@ -396,7 +417,17 @@ pub async fn run(
             crate::context_compaction::remember_reported(agent.conversation_scope(), reported);
             reported_input = Some(reported);
         }
-        apply_text_tools(agent, &mut outcome, sink);
+        if !apply_text_tools(agent, &mut outcome, sink) {
+            if retry_text {
+                return stopped(
+                    agent,
+                    messages,
+                    "The model returned invalid or incomplete tool calls twice. No tools from either attempt ran.",
+                );
+            }
+            retry_text = true;
+            continue;
+        }
         if let CloseReason::Failed { error } = &outcome.close
             && is_blank(&outcome.blocks)
             && fallback_eligible(error.code)
@@ -418,6 +449,16 @@ pub async fn run(
                 );
             }
             reported_input = None;
+            let next_text_tools = configure_fallback_tools(
+                &mut request,
+                &catalog,
+                next.provider.capabilities(&model).tools,
+                agent.project.is_some(),
+            );
+            route.text_tools = next_text_tools;
+            if !next_text_tools {
+                retry_text = false;
+            }
             request.model = model;
             request.reasoning.effort = request.reasoning.effort.clamp_to(&next.efforts);
             request.max_output_tokens = next.output_limit;
@@ -446,6 +487,7 @@ pub async fn run(
             }
             _ => {}
         }
+        retry_text = false;
         retried_empty = false;
         let uses = tool_calls(&outcome.blocks);
         let assistant = Message {
@@ -493,11 +535,9 @@ pub async fn run(
         let mut results = Vec::with_capacity(uses.len());
         let mut persisted = 0;
         let mut saved = Ok(());
-        let mut started = 0;
         let mut close = None;
         let malformed = &outcome.malformed;
         'groups: for group in call_groups(&uses, malformed) {
-            started += group.len();
             let steps =
                 futures_util::future::join_all(group.iter().map(|(index, call)| async move {
                     if let Some(run) = agent.run {
@@ -509,14 +549,17 @@ pub async fn run(
                     execute_call(agent, *index, call, sink).await
                 }))
                 .await;
-            for step in steps {
+            for ((_, call), step) in group.iter().zip(steps) {
                 match step {
                     CallOutcome::Result(block) => results.push(block),
                     CallOutcome::Stopped => {
                         close = Some(CloseReason::Cancelled);
-                        break 'groups;
+                        results.push(result(call, CANCELLED_RUNNING_CALL, true));
                     }
                 }
+            }
+            if close.is_some() {
+                break 'groups;
             }
             if !agent.text_tools {
                 saved = record_results(agent, &mut persisted, &results);
@@ -525,10 +568,8 @@ pub async fn run(
                 }
             }
         }
-        for (position, (_, call)) in uses.iter().enumerate().skip(results.len()) {
-            let text = if position < started {
-                CANCELLED_RUNNING_CALL
-            } else if saved.is_err() {
+        for (_, call) in uses.iter().skip(results.len()) {
+            let text = if saved.is_err() {
                 UNSAVED_UNSTARTED_CALL
             } else {
                 CANCELLED_UNSTARTED_CALL
@@ -538,30 +579,14 @@ pub async fn run(
         if saved.is_ok() && !agent.text_tools {
             saved = record_results(agent, &mut persisted, &results);
         }
+        fit_tool_images(&mut results, true);
         let results = if agent.text_tools {
-            text_tool_results(&results)
+            let mut blocks = text_tool_results(&results);
+            blocks.extend(take_tool_images(&mut results));
+            blocks
         } else {
             results
         };
-        let mut results = results;
-        if !agent.text_tools {
-            fit_tool_images(&mut results, vision);
-        }
-        if !agent.text_tools && vision && needs_image_bridge(provider.kind()) {
-            let images = take_tool_images(&mut results);
-            if !images.is_empty() {
-                let mut blocks = Vec::with_capacity(images.len() + 1);
-                blocks.push(ContentBlock::Text(TextBlock {
-                    text: "The tools above returned the picture or pictures below. Look at them before you continue.".to_owned(),
-                }));
-                blocks.extend(images);
-                bridge.push(Message {
-                    role: Role::User,
-                    blocks,
-                    origin: None,
-                });
-            }
-        }
         let results = Message {
             role: Role::User,
             blocks: results,
@@ -901,7 +926,7 @@ async fn execute_call(
         }
         return CallOutcome::Result(result(call, message, true));
     }
-    if call.name == "delegate" {
+    if matches!(call.name.as_str(), "delegate" | "delegate_continue") {
         return crate::subagents::execute(agent, index, call, sink).await;
     }
     if call.name == "send_message" {
@@ -2086,7 +2111,31 @@ fn excerpt(text: &str, limit: usize) -> String {
     kept
 }
 
-fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl FrameSink) {
+fn configure_fallback_tools(
+    request: &mut ProviderRequest,
+    catalog: &[ToolSpec],
+    native: bool,
+    project: bool,
+) -> bool {
+    request.system.segments.retain(|segment| {
+        !segment
+            .text
+            .starts_with(crate::tool_text::INSTRUCTION_PREFIX)
+    });
+    request.tools.clear();
+    if native {
+        request.tools.extend_from_slice(catalog);
+    } else if project && !catalog.is_empty() {
+        request.system.segments.push(bh_types::SystemSegment {
+            text: crate::tool_text::instructions(catalog),
+            stability: bh_types::Stability::Static,
+        });
+        return true;
+    }
+    false
+}
+
+fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl FrameSink) -> bool {
     if !agent.text_tools
         || !matches!(
             outcome.close,
@@ -2095,10 +2144,12 @@ fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl 
             }
         )
     {
-        return;
+        return true;
     }
     let mut rewritten = Vec::new();
-    let calls = take_text_calls(&mut outcome.blocks, &mut rewritten);
+    let Some(calls) = take_text_calls(&mut outcome.blocks, &mut rewritten) else {
+        return false;
+    };
     for (index, text) in rewritten {
         let _ = emit(
             sink,
@@ -2109,7 +2160,7 @@ fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl 
         );
     }
     if calls.is_empty() {
-        return;
+        return true;
     }
     outcome
         .blocks
@@ -2117,6 +2168,7 @@ fn apply_text_tools(agent: &Agent<'_>, outcome: &mut turn::TurnRun, sink: &impl 
     outcome.close = CloseReason::Completed {
         stop_reason: StopReason::ToolUse,
     };
+    true
 }
 
 fn needs_image_bridge(kind: ProviderKind) -> bool {
@@ -2237,7 +2289,44 @@ fn text_tool_results(results: &[ContentBlock]) -> Vec<ContentBlock> {
 
 const TEXT_CALL_PREFIX: &str = "text-";
 
-fn flatten_text_calls(messages: &mut [Message]) {
+fn prepare_tool_history(messages: &mut Vec<Message>, text_tools: bool, bridge: bool) {
+    if text_tools || bridge {
+        let mut index = 0;
+        while index < messages.len() {
+            let message = &mut messages[index];
+            index += 1;
+            if !message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+            {
+                continue;
+            }
+            let images = take_tool_images(&mut message.blocks);
+            if text_tools {
+                let results = text_tool_results(&message.blocks);
+                message
+                    .blocks
+                    .retain(|block| !matches!(block, ContentBlock::ToolResult(_)));
+                message.blocks.extend(results);
+                message.blocks.extend(images);
+            } else if !images.is_empty() {
+                let mut blocks = vec![ContentBlock::Text(TextBlock {
+                    text: "The tools above returned the following pictures.".to_owned(),
+                })];
+                blocks.extend(images);
+                messages.insert(
+                    index,
+                    Message {
+                        role: Role::User,
+                        blocks,
+                        origin: None,
+                    },
+                );
+                index += 1;
+            }
+        }
+    }
     for message in messages
         .iter_mut()
         .filter(|message| message.role == Role::Assistant)
@@ -2247,12 +2336,12 @@ fn flatten_text_calls(messages: &mut [Message]) {
             let ContentBlock::ToolUse(call) = block else {
                 return true;
             };
-            if !call.call_id.as_str().starts_with(TEXT_CALL_PREFIX) {
+            if !text_tools && !call.call_id.as_str().starts_with(TEXT_CALL_PREFIX) {
                 return true;
             }
             let name = serde_json::Value::String(call.name.clone());
             fences.push(format!(
-                "```tool\n{{\"name\":{name},\"arguments\":{}}}\n```",
+                "```tool run\n{{\"name\":{name},\"arguments\":{}}}\n```",
                 call.arguments.as_str()
             ));
             false
@@ -2268,20 +2357,24 @@ fn flatten_text_calls(messages: &mut [Message]) {
 fn take_text_calls(
     blocks: &mut [ContentBlock],
     rewritten: &mut Vec<(u32, String)>,
-) -> Vec<ToolUseBlock> {
+) -> Option<Vec<ToolUseBlock>> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     let mut calls = Vec::new();
-    let mut next = 0_u32;
     for (index, block) in blocks.iter_mut().enumerate() {
         let ContentBlock::Text(text) = block else {
             continue;
         };
         let parsed = crate::tool_text::parse(&text.text);
+        if !parsed.malformed.is_empty() {
+            return None;
+        }
         if parsed.text != text.text {
             rewritten.push((u32::try_from(index).unwrap_or(0), parsed.text.clone()));
         }
         text.text = parsed.text;
         for call in parsed.calls {
-            next = next.saturating_add(1);
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
             let Ok(arguments) = JsonText::new(call.arguments) else {
                 continue;
             };
@@ -2293,7 +2386,7 @@ fn take_text_calls(
             });
         }
     }
-    calls
+    Some(calls)
 }
 
 fn tool_calls(blocks: &[ContentBlock]) -> Vec<(u32, ToolUseBlock)> {
@@ -2655,7 +2748,7 @@ async fn task_call(
                 .get("timeout_ms")
                 .and_then(serde_json::Value::as_u64)
                 .map_or(30_000, |value| value.clamp(1_000, 600_000));
-            if let Some(seen) = tasks.revision(agent.session, task) {
+            if let Some(seen) = tasks.wait_revision(agent.session, task) {
                 tokio::select! {
                     _ = tasks.changed_since(
                         agent.session,
@@ -2727,7 +2820,7 @@ async fn task_call(
             Some(tasks) if !task.is_empty() => {
                 if call.name == "task_output" || call.name == "task_wait" {
                     if full {
-                        match tasks.read(agent.session, task, tail) {
+                        match tasks.read_for_model(agent.session, task, tail) {
                             Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
                                 content: text,
                                 is_error: false,
@@ -3617,6 +3710,49 @@ mod tests {
     use crate::turn::FrameSink;
 
     #[test]
+    fn text_call_ids_do_not_repeat_and_partial_batches_do_not_run() {
+        let parse = |text: &str| {
+            super::take_text_calls(
+                &mut [ContentBlock::Text(TextBlock {
+                    text: text.to_owned(),
+                })],
+                &mut Vec::new(),
+            )
+        };
+        let call = "```tool run\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a\"}}\n```";
+        assert_ne!(
+            parse(call).unwrap()[0].call_id,
+            parse(call).unwrap()[0].call_id
+        );
+        assert!(parse(&format!("{call}\n```tool run\n{{")).is_none());
+    }
+
+    #[test]
+    fn fallback_rebuilds_the_tool_protocol_without_duplicating_instructions() {
+        let mut request = request();
+        let tools = bh_tools::builtins();
+        let segments = request.system.segments.len();
+        for _ in 0..2 {
+            assert!(super::configure_fallback_tools(
+                &mut request,
+                &tools,
+                false,
+                true
+            ));
+            assert_eq!(request.tools.len(), 0);
+            assert_eq!(request.system.segments.len(), segments + 1);
+        }
+        assert!(!super::configure_fallback_tools(
+            &mut request,
+            &tools,
+            true,
+            true
+        ));
+        assert_eq!(request.tools.len(), tools.len());
+        assert_eq!(request.system.segments.len(), segments);
+    }
+
+    #[test]
     fn pictures_in_tool_results_move_to_the_next_message_for_routes_without_tool_vision() {
         assert!(needs_image_bridge(ProviderKind::OpenAi));
         assert!(needs_image_bridge(ProviderKind::Compatible));
@@ -3635,6 +3771,24 @@ mod tests {
             ],
             is_error: false,
         })];
+        for text_tools in [true, false] {
+            for _ in 0..2 {
+                let mut history = vec![bh_types::Message {
+                    role: bh_types::Role::User,
+                    origin: None,
+                    blocks: results.clone(),
+                }];
+                super::prepare_tool_history(&mut history, text_tools, true);
+                assert_eq!(
+                    history
+                        .iter()
+                        .flat_map(|m| &m.blocks)
+                        .filter(|b| matches!(b, ContentBlock::Image(_)))
+                        .count(),
+                    1
+                );
+            }
+        }
         let images = take_tool_images(&mut results);
         assert_eq!(images.len(), 1);
         let ContentBlock::ToolResult(result) = &results[0] else {
@@ -4555,13 +4709,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_text_is_corrected_before_any_tool_runs() {
+        let root = scratch();
+        let provider = TextScripted::new(vec![
+            "```tool run\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"absent\"}}".to_owned(),
+            "```tool run\n{\"name\":\"current_time\",\"arguments\":{}}\n```".to_owned(),
+            "Done".to_owned(),
+        ]);
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "retry-text",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "retry-text",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: true,
+            run: None,
+        };
+        let result = run(&provider, request(), &agent, &Recording::new(), &renew()).await;
+        let seen = provider.seen();
+        assert_eq!(seen.len(), 3);
+        assert!(text_of(&seen[1]).contains("No tools ran"));
+        assert!(!text_of(&seen[1]).contains("absent"));
+        assert!(text_of(&seen[2]).contains("```tool_result"));
+        assert!(matches!(result.close, CloseReason::Completed { .. }));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_text_tool_call_runs_and_its_result_reaches_the_next_request() {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         let provider = TextScripted::new(vec![
             concat!(
                 "Reading the file.\n",
-                "```tool\n",
+                "```tool run\n",
                 "{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n",
                 "```\n"
             )
@@ -4608,7 +4796,7 @@ mod tests {
         assert!(second.contains("```tool_result"), "{second}");
         assert!(second.contains("\"ok\": true"), "{second}");
         assert!(second.contains("one"), "{second}");
-        assert!(second.contains("```tool\n"), "{second}");
+        assert!(second.contains("```tool run\n"), "{second}");
         assert!(
             seen[1]
                 .messages
@@ -4624,7 +4812,8 @@ mod tests {
     async fn a_text_tool_call_in_a_failed_reply_does_not_run() {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
-        let fence = "```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n```\n";
+        let fence =
+            "```tool run\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\"}}\n```\n";
         let provider = Scripted {
             calls: AtomicUsize::new(0),
             script: Box::new(move |_| {

@@ -109,6 +109,7 @@ pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     }
     let limit = number_arg(args, "limit")?.unwrap_or(400).clamp(1, 2_000);
     let mut out = String::new();
+    let mut any_read = false;
     for path in paths {
         let Some(path) = path.as_str() else {
             return Err(invalid("each path must be a string"));
@@ -119,12 +120,18 @@ pub fn read_many(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
             &serde_json::json!({ "path": path, "limit": limit }),
             false,
         ) {
-            Ok(read) => out.push_str(&read),
+            Ok(read) => {
+                any_read = true;
+                out.push_str(&read);
+            }
             Err(error) => {
                 let _ = write!(out, "[not read: {}]", error.message);
             }
         }
         out.push_str("\n\n");
+    }
+    if !any_read {
+        return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, out));
     }
     Ok(out)
 }

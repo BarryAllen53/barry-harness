@@ -13,6 +13,7 @@ const MAX_NODES: usize = 400;
 const MAX_DEPTH: usize = 6;
 
 pub fn run(
+    scope: &str,
     name: &str,
     args: &Value,
     cancel: &tokio_util::sync::CancellationToken,
@@ -22,7 +23,7 @@ pub fn run(
     match name {
         "computer_windows" => windows(&automation),
         "computer_read" => read(&automation, args),
-        "computer_click" => click(&automation, args),
+        "computer_click" => click(scope, &automation, args),
         "computer_type" => type_text(&automation, args),
         "computer_key" => keys(&automation, args),
         "computer_focus" => focus(&automation, args),
@@ -79,7 +80,7 @@ fn read(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
     }
 }
 
-fn click(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
+fn click(scope: &str, automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
     let right = args.get("button").and_then(Value::as_str) == Some("right");
     let double = crate::flag_arg(args, "double");
     if let (Some(x), Some(y)) = (number(args, "x"), number(args, "y")) {
@@ -93,7 +94,7 @@ fn click(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
             .unwrap_or("image")
             != "screen";
         if image_space {
-            let Some(frame) = crate::screen::last_capture() else {
+            let Some(frame) = crate::screen::last_capture(scope) else {
                 return Err(failed(
                     "there is no screen screenshot to map image coordinates from. Take a screenshot with target screen, or pass coordinates \"screen\" for real desktop pixels.",
                 ));
@@ -175,18 +176,45 @@ fn focus_window_at(automation: &UIAutomation, x: i32, y: i32) -> Result<(), Tool
     Ok(())
 }
 
+fn focused_control(automation: &UIAutomation, window: &UIElement) -> Result<UIElement, ToolError> {
+    let focused = automation.get_focused_element().map_err(uia)?;
+    let walker = automation.get_control_view_walker().map_err(uia)?;
+    let mut current = focused.clone();
+    for _ in 0..64 {
+        if automation.compare_elements(&current, window).map_err(uia)? {
+            return Ok(focused);
+        }
+        let Ok(parent) = walker.get_parent(&current) else {
+            break;
+        };
+        current = parent;
+    }
+    Err(failed(
+        "the focused control is outside the requested window",
+    ))
+}
+
 fn type_text(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
     let text = args
         .get("text")
         .and_then(Value::as_str)
         .ok_or_else(|| failed("text must be a string"))?;
-    let names_a_target = args.get("name").is_some() || args.get("automation_id").is_some();
-    let element = match find_target(automation, args) {
-        Ok(element) => element,
-        Err(error) if names_a_target => return Err(error),
-        Err(_) => automation.get_focused_element().map_err(uia)?,
+    let named = args.get("name").is_some() || args.get("automation_id").is_some();
+    let element = if named {
+        let target = find_target(automation, args)?;
+        target.set_focus().map_err(uia)?;
+        let actual = automation.get_focused_element().map_err(uia)?;
+        if !automation.compare_elements(&target, &actual).map_err(uia)? {
+            return Err(failed("the requested control did not receive focus"));
+        }
+        target
+    } else if args.get("window").is_some() {
+        let window = find_window(automation, args)?;
+        focus_element(&window)?;
+        focused_control(automation, &window)?
+    } else {
+        automation.get_focused_element().map_err(uia)?
     };
-    element.set_focus().ok();
     element.send_text(text, 10).map_err(uia)?;
     Ok(format!("typed {} characters", text.chars().count()))
 }
@@ -273,6 +301,9 @@ fn find_window(automation: &UIAutomation, args: &Value) -> Result<UIElement, Too
         .or_else(|| args.get("title").and_then(Value::as_str))
         .unwrap_or_default()
         .to_lowercase();
+    if args.get("window").is_some() && wanted.trim().is_empty() {
+        return Err(failed("window must contain a window title"));
+    }
     let root = automation.get_root_element().map_err(uia)?;
     let walker = automation.get_control_view_walker().map_err(uia)?;
     let mut child = walker.get_first_child(&root).ok();
@@ -302,8 +333,11 @@ fn find_target(automation: &UIAutomation, args: &Value) -> Result<UIElement, Too
     if name.is_none() && id.is_none() {
         return Err(failed("give name, automation_id or x and y"));
     }
-    let window =
-        find_window(automation, args).or_else(|_| automation.get_focused_element().map_err(uia))?;
+    let window = if args.get("window").is_some() {
+        find_window(automation, args)?
+    } else {
+        find_window(automation, args).or_else(|_| automation.get_focused_element().map_err(uia))?
+    };
     let walker = automation.get_control_view_walker().map_err(uia)?;
     let depth = depth(args).min(MAX_DEPTH);
     let mut nodes = 0;
@@ -427,6 +461,7 @@ mod tests {
     #[ignore = "reads the real desktop"]
     fn windows_are_listed() {
         let output = super::run(
+            "computer-test",
             "computer_windows",
             &serde_json::json!({}),
             &tokio_util::sync::CancellationToken::new(),
