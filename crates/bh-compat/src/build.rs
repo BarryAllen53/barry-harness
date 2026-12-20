@@ -221,6 +221,28 @@ mod tests {
 
     use super::build;
 
+    #[test]
+    fn every_ready_preset_resolves_a_usable_cache_policy() {
+        let presets = crate::presets::ready();
+        assert_ne!(presets.len(), 0);
+        for preset in presets {
+            let key = (preset.auth != AuthStyle::None).then_some("test-key");
+            let provider = build(&preset, key, Some("session"), true).unwrap();
+            let cache = provider.capabilities("model").cache;
+            if preset.group == ProviderGroup::Local {
+                assert_eq!(
+                    cache.mode,
+                    bh_provider::CacheMode::ProviderManaged,
+                    "{}",
+                    preset.id
+                );
+            }
+            if cache.mode == bh_provider::CacheMode::ExplicitBreakpoints {
+                assert!(cache.max_breakpoints > 0, "{}", preset.id);
+            }
+        }
+    }
+
     fn build_for_test(
         spec: &ProviderSpec,
         key: Option<&str>,

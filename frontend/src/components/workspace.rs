@@ -925,6 +925,7 @@ fn context_details(
                 <dt>"Cache hit rate"</dt>
                 <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_hit)}</dd>
             </div>
+            {move || usage.get().and_then(|request| request.cache).map(super::status_bar::cache_report)}
             <div>
                 <dt>"User messages"</dt>
                 <dd>

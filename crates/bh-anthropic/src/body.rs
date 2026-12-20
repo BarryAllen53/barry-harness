@@ -170,6 +170,7 @@ pub(crate) fn encode(
     capabilities: &ProviderCapabilities,
     reasoning_origin: &ReasoningOrigin,
     dialect: Dialect,
+    stream: bool,
 ) -> Result<Vec<u8>, ProviderError> {
     let reasoning = reasoning_config(request, capabilities, dialect)?;
     let markers = if capabilities.cache.max_breakpoints > 0 {
@@ -208,8 +209,8 @@ pub(crate) fn encode(
     let (thinking, output_config) = reasoning.unzip();
     let body = MessagesBody {
         model: &request.model,
-        max_tokens: request.max_output_tokens,
-        stream: true,
+        max_tokens: if stream { request.max_output_tokens } else { 0 },
+        stream,
         thinking,
         output_config,
         tools,
@@ -546,6 +547,36 @@ mod tests {
         assert!(enabled_markers.system(0).is_some());
         let disabled = compatible_capabilities(None, false);
         assert!(markers(&request.cache, &request, &disabled).is_err());
+    }
+
+    #[test]
+    fn refresh_keeps_the_same_prefix_without_requesting_output() {
+        let mut input = request(Effort::None);
+        input.system.segments.push(SystemSegment {
+            text: "stable system text".repeat(1500),
+            stability: Stability::Static,
+        });
+        input.cache.enabled = true;
+        input.cache.breakpoints.push(Breakpoint {
+            at: BreakpointAt::SystemSegment(0),
+            ttl: CacheTtl::FiveMinutes,
+        });
+        let origin = super::ReasoningOrigin {
+            kind: bh_types::ProviderKind::Anthropic,
+            origin: None,
+        };
+        let caps = official_capabilities(&input.model, None);
+        let payload = |stream| {
+            serde_json::from_slice::<serde_json::Value>(
+                &super::encode(&input, &caps, &origin, Dialect::Official, stream).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut expected = payload(true);
+        assert_eq!(expected["system"][0]["cache_control"]["type"], "ephemeral");
+        expected["max_tokens"] = 0.into();
+        expected["stream"] = false.into();
+        assert_eq!(expected, payload(false));
     }
 
     #[test]

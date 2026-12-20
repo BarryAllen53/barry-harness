@@ -207,7 +207,11 @@ impl LogSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CacheSettings {
+    pub extended_retention: bool,
+    pub warm_prefix: bool,
+    pub stored_continuation: bool,
     pub enabled: bool,
     pub long_ttl: bool,
     pub compatible: bool,
@@ -218,6 +222,9 @@ impl Default for CacheSettings {
         Self {
             enabled: true,
             long_ttl: true,
+            extended_retention: false,
+            warm_prefix: false,
+            stored_continuation: false,
             compatible: false,
         }
     }

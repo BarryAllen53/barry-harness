@@ -120,7 +120,7 @@ struct WireError {
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
-struct WireUsage {
+pub(crate) struct WireUsage {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
@@ -159,7 +159,7 @@ impl WireUsage {
         }
     }
 
-    fn normalize(&self) -> Usage {
+    pub(crate) fn normalize(&self) -> Usage {
         let (five_minute_writes, one_hour_writes) = match self.cache_creation {
             Some(creation) => (
                 creation.ephemeral_5m_input_tokens.unwrap_or(0),
@@ -171,7 +171,11 @@ impl WireUsage {
             input_tokens: self.input_tokens.unwrap_or(0),
             output_tokens: self.output_tokens.unwrap_or(0),
             cache_read_tokens: self.cache_read_input_tokens.unwrap_or(0),
-            cache_write_5m_tokens: five_minute_writes,
+            cache_write_5m_tokens: five_minute_writes.max(
+                self.cache_creation_input_tokens
+                    .unwrap_or(0)
+                    .saturating_sub(one_hour_writes),
+            ),
             cache_write_1h_tokens: one_hour_writes,
             reasoning_tokens: 0,
         }

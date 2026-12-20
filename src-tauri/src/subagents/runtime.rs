@@ -402,6 +402,7 @@ impl Runtime {
             tools.push(extensions.skill_spec());
         }
         tools.retain(|tool| role.permits_tool_with(&tool.name, context.tool_access));
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
         let mut system = SystemPrompt {
             segments: vec![SystemSegment {
                 text: format!(

@@ -240,6 +240,7 @@ pub async fn drive(
     );
     if usage.is_some() || context_window.is_some() {
         let frame = StreamFrame::Usage(RequestUsage {
+            cache: None,
             usage,
             context: Some(ContextLimit {
                 tokens: context_window,

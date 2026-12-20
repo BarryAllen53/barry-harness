@@ -257,6 +257,7 @@ mod tests {
         let context = RunContext::root("usage".to_owned());
         for index in 0..60_u64 {
             context.note_usage(bh_types::ipc::RequestUsage {
+                cache: None,
                 usage: Some(bh_types::Usage {
                     input_tokens: index,
                     ..bh_types::Usage::default()

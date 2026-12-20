@@ -299,6 +299,7 @@ fn context_facts(
                 <dt>"Cache hit rate"</dt>
                 <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_hit)}</dd>
             </div>
+            {move || usage.get().and_then(|request| request.cache).map(super::status_bar::cache_report)}
             <div>
                 <dt>"User messages"</dt>
                 <dd>
@@ -429,4 +430,24 @@ fn window_label(window: Option<&ipc::UsageWindow>, with_day: bool) -> String {
 
 fn detail(meter: &ContextMeter) -> String {
     format!("{} of {}.", meter.tokens_label(), meter.detail())
+}
+
+pub(super) fn cache_report(report: bh_types::ipc::CacheReport) -> impl IntoView {
+    view! {
+                <div>
+                    <dt>"Prompt comparison"</dt>
+                    <dd>{report.prefix}</dd>
+                </div>
+                <div>
+                    <dt>"Reused input this run"</dt>
+                    <dd>{format!("{} of {} tokens across {} requests", number(report.reused), number(report.total), number(report.requests))}</dd>
+                </div>
+                <div>
+                    <dt>"Cache writes this run"</dt>
+                    <dd>{number(report.writes)}</dd>
+                </div>
+                {(report.refresh_input>0).then(||view!{
+                    <div><dt>"Refresh input"</dt><dd>{number(report.refresh_input)}</dd></div>
+                })}
+    }
 }

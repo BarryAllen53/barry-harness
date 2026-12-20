@@ -225,7 +225,7 @@ impl AnthropicProvider {
         first_event: Duration,
     ) -> Result<(Response, Instant), ProviderError> {
         let deadline = deadline_after(first_event);
-        let response = tokio::time::timeout_at(deadline, self.send(body))
+        let response = tokio::time::timeout_at(deadline, self.send(body, true))
             .await
             .map_err(|_| ProviderError::Timeout {
                 phase: TimeoutPhase::FirstEvent,
@@ -246,14 +246,21 @@ impl AnthropicProvider {
         redact_exact(text, &self.secret)
     }
 
-    async fn send(&self, body: Vec<u8>) -> Result<Response, ProviderError> {
+    async fn send(&self, body: Vec<u8>, stream: bool) -> Result<Response, ProviderError> {
         let mut request = self
             .http
             .post(self.endpoint.clone())
             .headers(self.extra_headers.clone())
             .header(self.header_name, self.header.clone())
             .header(CONTENT_TYPE, "application/json")
-            .header(ACCEPT, "text/event-stream")
+            .header(
+                ACCEPT,
+                if stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                },
+            )
             .body(body);
         if self.send_version {
             request = request.header(VERSION_HEADER, ANTHROPIC_VERSION);
@@ -328,6 +335,52 @@ impl AnthropicProvider {
 }
 
 impl Provider for AnthropicProvider {
+    fn warm_prefix(
+        &self,
+        request: &ProviderRequest,
+    ) -> Option<BoxFuture<'_, Result<bh_types::Usage, ProviderError>>> {
+        if self.kind() != ProviderKind::Anthropic
+            || !request.cache.enabled
+            || !request.cache.warm_prefix
+            || !request
+                .cache
+                .breakpoints
+                .iter()
+                .any(|point| point.ttl == bh_provider::CacheTtl::FiveMinutes)
+        {
+            return None;
+        }
+        let bytes = body::encode(
+            request,
+            &self.resolve_capabilities(&request.model),
+            &self.reasoning_origin,
+            self.dialect,
+            false,
+        )
+        .ok()?;
+        Some(Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            struct Reply {
+                usage: assembler::WireUsage,
+            }
+            let mut response = self.send(bytes, false).await?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(transport)? {
+                if bytes.len() + chunk.len() > 65536 {
+                    return Err(ProviderError::Protocol {
+                        message: "cache response too large".to_owned(),
+                    });
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice::<Reply>(&bytes)
+                .map(|reply| reply.usage.normalize())
+                .map_err(|_| ProviderError::Protocol {
+                    message: "missing cache usage".to_owned(),
+                })
+        }))
+    }
+
     fn kind(&self) -> ProviderKind {
         self.reasoning_origin.kind
     }
@@ -347,6 +400,7 @@ impl Provider for AnthropicProvider {
                 &self.resolve_capabilities(&request.model),
                 &self.reasoning_origin,
                 self.dialect,
+                true,
             )?;
             let first_event = if request.reasoning.effort >= Effort::High {
                 self.timeouts.first_event_high_effort

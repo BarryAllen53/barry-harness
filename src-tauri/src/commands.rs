@@ -434,6 +434,7 @@ async fn turn_tools(
             tools.push(crate::learning::spec());
         }
         tools.extend(extensions.mcp().tools().await);
+        tools.sort_by(|left, right| left.name.cmp(&right.name));
         if settings.plan_mode {
             tools.retain(|tool| {
                 matches!(tool.origin, bh_types::ToolOrigin::Builtin)

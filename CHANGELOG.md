@@ -8,6 +8,11 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
+- Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
+- Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.
+- Optionally refresh a five-minute cache once during a long tool operation. Refreshes can incur additional input charges and are disabled by default.
+
 - A PowerShell panel opens below the conversation when the agent runs a PowerShell command. Follow live output, review recent commands, copy results, and collapse or expand the panel without interrupting work.
 - Installed skills, plugins and Browse MCP are visible by default. The extension view refreshes their status automatically.
 - ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.

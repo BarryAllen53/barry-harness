@@ -131,6 +131,7 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
     frames.extend(child_pass());
     frames.extend(second_pass());
     frames.push(StreamFrame::Usage(RequestUsage {
+        cache: None,
         usage: Some(bh_types::Usage {
             input_tokens: 12_400,
             output_tokens: 320,
@@ -279,6 +280,7 @@ fn child_pass() -> Vec<StreamFrame> {
             preview: write,
         }),
         child(StreamFrame::Usage(RequestUsage {
+            cache: None,
             usage: None,
             context: Some(bh_types::ipc::ContextLimit {
                 tokens: Some(200_000),

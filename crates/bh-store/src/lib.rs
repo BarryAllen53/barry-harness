@@ -1558,6 +1558,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.create_session("s-meter", "Meter", None).unwrap();
         let usage = bh_types::ipc::RequestUsage {
+            cache: None,
             usage: Some(bh_types::Usage {
                 input_tokens: 10,
                 ..bh_types::Usage::default()

@@ -64,12 +64,16 @@ const CLI_EFFORTS: [Effort; 5] = [
 ];
 
 pub struct ClaudeCliProvider {
+    idle: bh_provider::SessionSlot<State>,
     program: PathBuf,
 }
 
 impl ClaudeCliProvider {
     pub fn new(program: PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            idle: bh_provider::SessionSlot::default(),
+        }
     }
 }
 
@@ -183,7 +187,7 @@ fn failure(text: &str) -> ProviderError {
 struct State {
     events: mpsc::Receiver<CliEvent>,
     session: Arc<Session>,
-    _system_file: TempFile,
+    system_file: TempFile,
     requested: String,
     pending: VecDeque<Result<ProviderEvent, ProviderError>>,
     started: Vec<u32>,
@@ -341,7 +345,7 @@ impl Provider for ClaudeCliProvider {
             parallel_tool_calls: false,
             vision_input: true,
             cache: CacheCapabilities {
-                mode: CacheMode::ExplicitBreakpoints,
+                mode: CacheMode::ProviderManaged,
                 max_breakpoints: 0,
                 min_prefix_tokens: 0,
                 ttls: Vec::new(),
@@ -357,38 +361,54 @@ impl Provider for ClaudeCliProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let content = multimodal_transcript(&request.messages);
-            let prompt = content
-                .is_none()
-                .then(|| plain_transcript(&request.messages));
+            let chain = request.cache.chain.filter(|_| request.cache.enabled);
+            let previous = self
+                .idle
+                .take(chain)
+                .filter(|state| !state.events.is_closed() && !state.cancel.is_cancelled());
+            let messages = if previous.is_some() {
+                request
+                    .messages
+                    .last_chunk::<1>()
+                    .map_or(&[][..], |m| m.as_slice())
+            } else {
+                &request.messages
+            };
+            let content = multimodal_transcript(messages);
+            let prompt = content.is_none().then(|| plain_transcript(messages));
             if prompt.as_ref().is_some_and(String::is_empty) {
                 return Err(ProviderError::InvalidRequest {
                     reason: "there is no message to send".to_owned(),
                 });
             }
-            let system_file =
-                TempFile::create(&plain_system(&request.system)).map_err(|error| {
-                    ProviderError::Transport {
-                        message: format!("the system prompt could not be written: {error}"),
-                    }
-                })?;
-            let config = SessionConfig {
-                program: self.program.clone(),
-                cwd: std::env::temp_dir(),
-                model: Some(request.model.clone()),
-                effort: cli_effort(request.reasoning.effort),
-                permission_mode: None,
-                resume: None,
-                mcp_config: None,
-                setting_sources: Some(String::new()),
-                tools: Some(String::new()),
-                system_prompt_file: Some(system_file.path().to_path_buf()),
-                persist: false,
+            let (session, events, system_file) = if let Some(state) = previous {
+                (state.session, state.events, state.system_file)
+            } else {
+                let system_file =
+                    TempFile::create(&plain_system(&request.system)).map_err(|error| {
+                        ProviderError::Transport {
+                            message: format!("the system prompt could not be written: {error}"),
+                        }
+                    })?;
+                let config = SessionConfig {
+                    program: self.program.clone(),
+                    cwd: std::env::temp_dir(),
+                    model: Some(request.model.clone()),
+                    effort: cli_effort(request.reasoning.effort),
+                    permission_mode: None,
+                    resume: None,
+                    mcp_config: None,
+                    setting_sources: Some(String::new()),
+                    tools: Some(String::new()),
+                    system_prompt_file: Some(system_file.path().to_path_buf()),
+                    persist: false,
+                };
+                let (session, events) =
+                    Session::start(&config).map_err(|error| ProviderError::Transport {
+                        message: error.to_string(),
+                    })?;
+                (session, events, system_file)
             };
-            let (session, events) =
-                Session::start(&config).map_err(|error| ProviderError::Transport {
-                    message: error.to_string(),
-                })?;
             let sent = if let Some(blocks) = content {
                 session.send_user_blocks(blocks).await
             } else {
@@ -402,15 +422,28 @@ impl Provider for ClaudeCliProvider {
             let state = State {
                 events,
                 session,
-                _system_file: system_file,
+                system_file,
                 requested: request.model.clone(),
                 pending: VecDeque::new(),
                 started: Vec::new(),
                 finished: false,
                 cancel,
             };
-            let events = stream::unfold(state, |mut state| async move {
-                state.next().await.map(|item| (item, state))
+            let idle = self.idle.clone();
+            let events = stream::unfold(Some(state), move |state| {
+                let idle = idle.clone();
+                async move {
+                    let mut state = state?;
+                    let item = state.next().await?;
+                    if matches!(item, Ok(ProviderEvent::MessageStop { .. }))
+                        && !state.cancel.is_cancelled()
+                    {
+                        idle.save(chain, state);
+                        Some((item, None))
+                    } else {
+                        Some((item, Some(state)))
+                    }
+                }
             });
             Ok(events.boxed())
         })

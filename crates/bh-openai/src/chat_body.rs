@@ -86,9 +86,7 @@ pub(crate) fn encode(
         body.insert("tool_choice".to_owned(), json!("auto"));
     }
     apply_reasoning(&mut body, reasoning, request.reasoning.effort);
-    if let Some(key) = &request.cache.key {
-        body.insert("prompt_cache_key".to_owned(), json!(key));
-    }
+    body::apply_cache(&mut body, request, kind, origin, false);
     body::to_bytes(&Value::Object(body))
 }
 

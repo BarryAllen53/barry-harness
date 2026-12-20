@@ -60,7 +60,7 @@ pub struct ContextMeter {
 }
 
 pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
-    let RequestUsage { usage, context } = request?;
+    let RequestUsage { usage, context, .. } = request?;
     let usage: Usage = usage?;
     let total_input = usage.total_input();
     let window = context
@@ -137,6 +137,7 @@ mod tests {
 
     fn request(total: u64, window: Option<u32>) -> RequestUsage {
         RequestUsage {
+            cache: None,
             usage: Some(Usage {
                 input_tokens: total,
                 ..Usage::default()
@@ -184,6 +185,7 @@ mod tests {
         assert!(measure(None).is_none());
         assert!(
             measure(Some(RequestUsage {
+                cache: None,
                 usage: None,
                 context: Some(bh_types::ipc::ContextLimit {
                     tokens: Some(1_000),
@@ -205,6 +207,7 @@ mod tests {
             reasoning_tokens: 0,
         };
         let meter = measure(Some(RequestUsage {
+            cache: None,
             usage: Some(usage),
             context: Some(bh_types::ipc::ContextLimit {
                 tokens: Some(1_000),

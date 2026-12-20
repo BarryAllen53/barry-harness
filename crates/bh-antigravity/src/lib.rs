@@ -64,6 +64,7 @@ impl Default for AntigravityConfig {
 }
 
 pub struct AntigravityProvider {
+    idle: bh_provider::SessionSlot<String>,
     client: HubClient,
     catalog: Catalog,
     timeouts: Timeouts,
@@ -109,6 +110,7 @@ impl AntigravityProvider {
                         "antigravity hub found"
                     );
                     return Ok(Self {
+                        idle: bh_provider::SessionSlot::default(),
                         client,
                         catalog,
                         timeouts: config.timeouts,
@@ -184,13 +186,28 @@ impl AntigravityProvider {
                     request.model
                 ),
             })?;
-        let text = prompt_text(&request);
+        let chain = request.cache.chain.filter(|_| request.cache.enabled);
+        let previous = self.idle.take(chain);
+        let text = if previous.is_some() {
+            bh_provider::plain_transcript(
+                request
+                    .messages
+                    .last_chunk::<1>()
+                    .map_or(&[][..], |m| m.as_slice()),
+            )
+        } else {
+            prompt_text(&request)
+        };
         if text.trim().is_empty() {
             return Err(ProviderError::InvalidRequest {
                 reason: "the conversation has no text to send".to_owned(),
             });
         }
-        let cascade_id = unless_cancelled(&cancel, self.start_cascade()).await?;
+        let cascade_id = if let Some(id) = previous {
+            id
+        } else {
+            unless_cancelled(&cancel, self.start_cascade()).await?
+        };
         let guard = self.watch(&cascade_id, &cancel);
         let response = unless_cancelled(
             &cancel,
@@ -229,15 +246,18 @@ impl AntigravityProvider {
             model: request.model,
             usage: Usage::default(),
         }));
-        Ok(stream::provider_events(Pump {
-            updates: Some(updates),
-            turn,
-            pending,
-            cancel,
-            deadline: deadline_after(self.timeouts.first_event),
-            idle: self.timeouts.idle,
-            guard,
-        }))
+        Ok(self.idle.track(
+            chain,
+            stream::provider_events(Pump {
+                updates: Some(updates),
+                turn,
+                pending,
+                cancel,
+                deadline: deadline_after(self.timeouts.first_event),
+                idle: self.timeouts.idle,
+                guard,
+            }),
+        ))
     }
 }
 

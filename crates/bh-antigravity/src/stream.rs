@@ -207,6 +207,7 @@ pub(crate) enum Progress {
 #[derive(Debug, Default)]
 pub(crate) struct Turn {
     baseline: Option<u32>,
+    previous_usage: HashSet<u32>,
     running: bool,
     steps: BTreeMap<u32, StepText>,
     reasoning: Reasoning,
@@ -229,6 +230,11 @@ impl Turn {
         let trajectory = update.main_trajectory_update.as_ref();
         let steps = trajectory.and_then(|trajectory| trajectory.steps_update.as_ref());
         let Some(baseline) = self.baseline else {
+            if let Some(metadata) =
+                trajectory.and_then(|state| state.generator_metadatas_update.as_ref())
+            {
+                self.previous_usage.extend(metadata.indices.iter().copied());
+            }
             self.baseline = Some(steps.and_then(|steps| steps.total_length).unwrap_or(0));
             return Progress::Continue;
         };
@@ -322,6 +328,9 @@ impl Turn {
     }
     fn record_usage(&mut self, metadata: &GeneratorMetadatasUpdate) {
         for (index, generator) in metadata.indices.iter().zip(&metadata.generator_metadatas) {
+            if self.previous_usage.contains(index) {
+                continue;
+            }
             let Some(usage) = generator
                 .chat_model
                 .as_ref()

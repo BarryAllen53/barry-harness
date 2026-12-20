@@ -26,12 +26,16 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const REFUSAL: &str = "Tools are handled by the app, not by Codex.";
 
 pub struct CodexCliProvider {
+    idle: bh_provider::SessionSlot<State>,
     program: std::path::PathBuf,
 }
 
 impl CodexCliProvider {
     pub fn new(program: std::path::PathBuf) -> Self {
-        Self { program }
+        Self {
+            program,
+            idle: bh_provider::SessionSlot::default(),
+        }
     }
 }
 
@@ -206,6 +210,17 @@ impl State {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        if params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != self.thread_id)
+            || params
+                .get("turnId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !self.turn_id.is_empty() && id != self.turn_id)
+        {
+            return;
+        }
         match method {
             "item/agentMessage/delta" => {
                 let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
@@ -254,7 +269,12 @@ impl State {
                 }
             }
             "turn/completed" => {
-                if let Some(turn) = params.get("turn") {
+                if let Some(turn) = params.get("turn")
+                    && turn
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| self.turn_id.is_empty() || id == self.turn_id)
+                {
                     self.finish(turn);
                 }
             }
@@ -336,6 +356,16 @@ async fn open_turn(
             message: "Codex did not return a thread.".to_owned(),
         })?
         .to_owned();
+    start_turn(server, events, thread_id, request, prompt).await
+}
+
+async fn start_turn(
+    server: Arc<AppServer>,
+    events: mpsc::Receiver<Incoming>,
+    thread_id: String,
+    request: &ProviderRequest,
+    prompt: &str,
+) -> Result<State, ProviderError> {
     let mut params = json!({
         "threadId": thread_id,
         "input": [{ "type": "text", "text": prompt, "text_elements": [] }]
@@ -404,16 +434,53 @@ impl Provider for CodexCliProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let prompt = plain_transcript(&request.messages);
+            let chain = request.cache.chain.filter(|_| request.cache.enabled);
+            let previous = self
+                .idle
+                .take(chain)
+                .filter(|state| !state.events.is_closed() && !state.cancel.is_cancelled());
+            let messages = if previous.is_some() {
+                request
+                    .messages
+                    .last_chunk::<1>()
+                    .map_or(&[][..], |m| m.as_slice())
+            } else {
+                &request.messages
+            };
+            let prompt = plain_transcript(messages);
             if prompt.is_empty() {
                 return Err(ProviderError::InvalidRequest {
                     reason: "there is no message to send".to_owned(),
                 });
             }
-            let mut state = open_turn(&self.program, &request, &prompt).await?;
+            let mut state = if let Some(state) = previous {
+                start_turn(
+                    state.server,
+                    state.events,
+                    state.thread_id,
+                    &request,
+                    &prompt,
+                )
+                .await?
+            } else {
+                open_turn(&self.program, &request, &prompt).await?
+            };
             state.cancel = cancel;
-            let events = stream::unfold(state, |mut state| async move {
-                state.next().await.map(|item| (item, state))
+            let idle = self.idle.clone();
+            let events = stream::unfold(Some(state), move |state| {
+                let idle = idle.clone();
+                async move {
+                    let mut state = state?;
+                    let item = state.next().await?;
+                    if matches!(item, Ok(ProviderEvent::MessageStop { .. }))
+                        && !state.cancel.is_cancelled()
+                    {
+                        idle.save(chain, state);
+                        Some((item, None))
+                    } else {
+                        Some((item, Some(state)))
+                    }
+                }
             });
             Ok(events.boxed())
         })

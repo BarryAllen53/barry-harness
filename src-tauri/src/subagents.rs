@@ -206,6 +206,7 @@ mod tests {
             context: &child,
         };
         sink.send(StreamFrame::Usage(RequestUsage {
+            cache: None,
             usage: None,
             context: Some(bh_types::ipc::ContextLimit {
                 tokens: Some(5000),

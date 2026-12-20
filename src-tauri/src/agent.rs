@@ -280,6 +280,9 @@ pub async fn run(
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
     let mut retry_text = false;
+    let mut prefix = PromptPrefix::default();
+    let report = std::sync::Mutex::new(bh_types::ipc::CacheReport::default());
+    let mut warmed = false;
     let mut retried_empty = false;
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope()).map(
@@ -375,11 +378,29 @@ pub async fn run(
             );
         }
         refresh_cache_plan(&mut iteration, &provider.capabilities(&request.model).cache);
+        let reason = prefix.prepare(&mut iteration, provider.kind());
+        let metered = CacheMeter {
+            inner: sink,
+            report: &report,
+            reason,
+        };
+        let mut warming = if !warmed && iteration.cache.warm_prefix {
+            provider.warm_prefix(&iteration)
+        } else {
+            None
+        };
         log_request_sizes(&iteration);
-        let sent_bytes = crate::context_compaction::payload_bytes(
-            &iteration.messages,
-            request_overhead_bytes(&iteration),
-        );
+        let overhead = request_overhead_bytes(&iteration);
+        let sent_bytes = if iteration.cache.enabled {
+            Some(
+                prefix
+                    .history_bytes
+                    .saturating_add(1)
+                    .saturating_add(overhead),
+            )
+        } else {
+            crate::context_compaction::payload_bytes(&iteration.messages, overhead)
+        };
         if let Some(payload_bytes) = sent_bytes {
             let capabilities = provider.capabilities(&iteration.model);
             let window = agent
@@ -402,7 +423,7 @@ pub async fn run(
             iteration,
             agent.cancel.clone(),
             agent.correlation,
-            sink,
+            &metered,
             async || renew().await,
         )
         .await;
@@ -448,6 +469,7 @@ pub async fn run(
                     &model,
                 );
             }
+            prefix = PromptPrefix::default();
             reported_input = None;
             let next_text_tools = configure_fallback_tools(
                 &mut request,
@@ -462,6 +484,7 @@ pub async fn run(
             request.model = model;
             request.reasoning.effort = request.reasoning.effort.clamp_to(&next.efforts);
             request.max_output_tokens = next.output_limit;
+            drop(warming);
             standby = Some(next);
             continue;
         }
@@ -501,6 +524,9 @@ pub async fn run(
                 stop_reason: StopReason::ToolUse
             }
         ) || uses.is_empty();
+        if !finished && outcome.malformed.is_empty() {
+            prefix.remember(&assistant, agent.text_tools);
+        }
         let saved = record(agent, &assistant);
         messages.push(assistant);
         if let Err(error) = saved {
@@ -532,13 +558,14 @@ pub async fn run(
                 close: outcome.close,
             };
         }
+        let refresh_at = tokio::time::Instant::now() + Duration::from_secs(270);
         let mut results = Vec::with_capacity(uses.len());
         let mut persisted = 0;
         let mut saved = Ok(());
         let mut close = None;
         let malformed = &outcome.malformed;
         'groups: for group in call_groups(&uses, malformed) {
-            let steps =
+            let batch =
                 futures_util::future::join_all(group.iter().map(|(index, call)| async move {
                     if let Some(run) = agent.run {
                         run.note_tool();
@@ -547,8 +574,33 @@ pub async fn run(
                         return CallOutcome::Result(result(call, MALFORMED_ARGUMENTS, true));
                     }
                     execute_call(agent, *index, call, sink).await
-                }))
-                .await;
+                }));
+            tokio::pin!(batch);
+            let steps = tokio::select! {
+                biased;
+                steps = &mut batch => steps,
+                () = tokio::time::sleep_until(refresh_at), if warming.is_some() && !agent.cancel.is_cancelled() => {
+                    if let Some(refresh) = warming.take() {
+                        warmed = true;
+                        tokio::select! {
+                            steps = &mut batch => steps,
+                            () = agent.cancel.cancelled() => batch.await,
+                            result = tokio::time::timeout(Duration::from_secs(20), refresh) => {
+                                if let Ok(Ok(usage)) = result {
+                                    report.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .refresh_input = usage.total_input();
+                                    tracing::info!(read = usage.cache_read_tokens, "prompt cache refreshed");
+                                } else {
+                                    tracing::warn!("prompt cache refresh did not complete");
+                                }
+                                batch.await
+                            }
+                        }
+                    } else {
+                        batch.await
+                    }
+                }
+            };
             for ((_, call), step) in group.iter().zip(steps) {
                 match step {
                     CallOutcome::Result(block) => results.push(block),
@@ -773,7 +825,13 @@ pub(crate) async fn summarize(
     });
     summary_request.tools.clear();
     summary_request.cache = bh_provider::CachePlan {
-        key: request.cache.key.clone(),
+        key: request
+            .cache
+            .key
+            .as_ref()
+            .map(|key| bh_provider::cache_key(&format!("{key}:summary"))),
+        enabled: request.cache.enabled,
+        long_ttl: request.cache.long_ttl,
         ..bh_provider::CachePlan::default()
     };
     summary_request.max_output_tokens =
@@ -826,6 +884,122 @@ fn request_overhead_bytes(request: &ProviderRequest) -> usize {
         .saturating_add(serde_json::to_string(&request.tools).map_or(0, |value| value.len()))
 }
 
+struct CacheMeter<'a, S> {
+    inner: &'a S,
+    report: &'a std::sync::Mutex<bh_types::ipc::CacheReport>,
+    reason: &'static str,
+}
+
+impl<S: FrameSink> FrameSink for CacheMeter<'_, S> {
+    fn send(&self, mut frame: StreamFrame) -> Result<(), String> {
+        if let StreamFrame::Usage(request) = &mut frame {
+            let mut report = self
+                .report
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.reason.clone_into(&mut report.prefix);
+            if let Some(tokens) = request.usage {
+                report.requests = report.requests.saturating_add(1);
+                report.reused = report.reused.saturating_add(tokens.cache_read_tokens);
+                report.total = report.total.saturating_add(tokens.total_input());
+                report.writes = report
+                    .writes
+                    .saturating_add(tokens.cache_write_5m_tokens)
+                    .saturating_add(tokens.cache_write_1h_tokens);
+            }
+            request.cache = Some(report.clone());
+        }
+        self.inner.send(frame)
+    }
+}
+
+#[derive(Default)]
+struct PromptPrefix {
+    chain: Option<u64>,
+    model: String,
+    kind: Option<ProviderKind>,
+    tools: [u8; 32],
+    system: [u8; 32],
+    history: [u8; 32],
+    history_bytes: usize,
+    reply: Option<[u8; 32]>,
+    length: usize,
+}
+
+fn message_digest(messages: &[Message]) -> [u8; 32] {
+    bh_tools::content_digest(&serde_json::to_string(messages).expect("messages serialize"))
+}
+
+impl PromptPrefix {
+    fn remember(&mut self, assistant: &Message, text_tools: bool) {
+        let mut projected = vec![assistant.clone()];
+        prepare_tool_history(&mut projected, text_tools, false);
+        self.reply = Some(message_digest(&projected));
+    }
+
+    fn prepare(&mut self, request: &mut ProviderRequest, kind: ProviderKind) -> &'static str {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        request.cache.chain = None;
+        if !request.cache.enabled {
+            *self = Self::default();
+            return "Application cache disabled";
+        }
+        let tools = bh_tools::content_digest(
+            &serde_json::to_string(&request.tools).expect("tools serialize"),
+        );
+        let system = bh_tools::content_digest(
+            &serde_json::to_string(&request.system).expect("system serializes"),
+        );
+        let messages = &request.messages;
+        let mut serialized = serde_json::to_string(messages).expect("messages serialize");
+        serialized.pop();
+        let reason = if self.chain.is_none() {
+            "First request"
+        } else if self.kind != Some(kind) || self.model != request.model {
+            "Model changed"
+        } else if self.tools != tools {
+            "Tool definitions changed"
+        } else if self.system != system {
+            "Instructions changed"
+        } else if messages.len() != self.length + 2
+            || messages.last().is_none_or(|m| m.role != Role::User)
+        {
+            "History length changed"
+        } else if self.reply != Some(message_digest(&messages[self.length..=self.length])) {
+            "Prior reply changed"
+        } else if serialized
+            .get(..self.history_bytes)
+            .is_none_or(|prior| bh_tools::content_digest(prior) != self.history)
+            || (self.length > 0 && serialized.as_bytes().get(self.history_bytes) != Some(&b','))
+        {
+            "Earlier messages changed"
+        } else {
+            "Prefix unchanged"
+        };
+        if reason != "Prefix unchanged" {
+            self.chain = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+        }
+        tracing::debug!(
+            ?kind,
+            reason,
+            previous_messages = self.length,
+            current_messages = messages.len(),
+            "prompt prefix comparison"
+        );
+        self.reply = None;
+        self.kind = Some(kind);
+        self.model.clone_from(&request.model);
+        self.system = system;
+        self.tools = tools;
+        self.history_bytes = serialized.len();
+        self.history = bh_tools::content_digest(&serialized);
+        self.length = messages.len();
+        request.cache.chain = self.chain;
+        reason
+    }
+}
+
 pub(crate) fn provider_cache(
     settings: &bh_config::CacheSettings,
     kind: bh_types::ProviderKind,
@@ -838,6 +1012,14 @@ pub(crate) fn provider_cache(
     bh_provider::CachePlan {
         enabled,
         long_ttl: settings.long_ttl,
+        extended_retention: enabled
+            && settings.extended_retention
+            && kind == bh_types::ProviderKind::OpenAi,
+        warm_prefix: enabled && settings.warm_prefix && kind == bh_types::ProviderKind::Anthropic,
+        stored_continuation: enabled
+            && settings.stored_continuation
+            && kind == bh_types::ProviderKind::OpenAi,
+        chain: None,
         key: (enabled && mode == bh_provider::CacheMode::AutomaticPrefixWithKey)
             .then(|| bh_provider::cache_key(&format!("{scope}\0{kind:?}\0{model}"))),
         breakpoints: Vec::new(),
@@ -857,13 +1039,14 @@ fn refresh_cache_plan(
         && capabilities.mode == bh_provider::CacheMode::ExplicitBreakpoints
         && capabilities.max_breakpoints > 0
     {
-        request.cache = bh_anthropic::plan_cache_with(
+        request.cache.breakpoints = bh_anthropic::plan_cache_with(
             &request.tools,
             &request.system,
             &request.messages,
             capabilities,
             request.cache.long_ttl,
-        );
+        )
+        .breakpoints;
     }
 }
 
@@ -4050,6 +4233,40 @@ mod tests {
             },
             cache: bh_provider::CachePlan::default(),
         }
+    }
+
+    #[test]
+    fn continuation_requires_an_exact_prefix_and_a_completed_reply() {
+        let mut prefix = super::PromptPrefix::default();
+        let mut input = request();
+        input.cache.enabled = true;
+        let user = bh_types::Message {
+            role: bh_types::Role::User,
+            blocks: vec![],
+            origin: None,
+        };
+        let reply = bh_types::Message {
+            role: bh_types::Role::Assistant,
+            ..user.clone()
+        };
+        input.messages.push(user.clone());
+        let kind = ProviderKind::OpenAi;
+        assert_eq!(prefix.prepare(&mut input, kind), "First request");
+        let first = input.cache.chain;
+        prefix.remember(&reply, false);
+        input.messages.extend([reply.clone(), user.clone()]);
+        assert_eq!(prefix.prepare(&mut input, kind), "Prefix unchanged");
+        assert_eq!(first, input.cache.chain);
+        prefix.remember(&reply, false);
+        input.messages.extend([reply, user]);
+        input.messages[0].role = bh_types::Role::Assistant;
+        assert_eq!(prefix.prepare(&mut input, kind), "Earlier messages changed");
+        assert_ne!(first, input.cache.chain);
+        input.model.push('2');
+        assert_eq!(prefix.prepare(&mut input, kind), "Model changed");
+        input.cache.enabled = false;
+        prefix.prepare(&mut input, kind);
+        assert_eq!(input.cache.chain, None);
     }
 
     #[test]

@@ -10,9 +10,34 @@ pub(crate) fn encode(
     kind: ProviderKind,
     endpoint: Option<&str>,
 ) -> Result<Vec<u8>, ProviderError> {
+    continued(request, kind, endpoint, None)
+}
+
+pub(crate) fn continued(
+    request: &ProviderRequest,
+    kind: ProviderKind,
+    endpoint: Option<&str>,
+    previous: Option<&str>,
+) -> Result<Vec<u8>, ProviderError> {
+    let store = kind == ProviderKind::OpenAi
+        && request.cache.enabled
+        && request.cache.stored_continuation
+        && request.cache.chain.is_some();
+    let previous = previous.filter(|_| {
+        store
+            && request
+                .messages
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+    });
     let origin = replay_origin(endpoint, &request.model);
     let mut input = Vec::new();
-    for message in &request.messages {
+    let offset = if previous.is_some() {
+        request.messages.len() - 1
+    } else {
+        0
+    };
+    for message in &request.messages[offset..] {
         match message.role {
             Role::User => push_user(&mut input, message),
             Role::Assistant => {
@@ -29,7 +54,7 @@ pub(crate) fn encode(
         .join("\n\n");
     let mut body = json!({
         "model": request.model,
-        "store": false,
+        "store": store,
         "stream": true,
         "input": input,
         "max_output_tokens": request.max_output_tokens,
@@ -57,10 +82,92 @@ pub(crate) fn encode(
         body["reasoning"] = json!({ "effort": effort });
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
-    if let Some(key) = &request.cache.key {
-        body["prompt_cache_key"] = Value::String(key.clone());
+    if let Some(id) = previous {
+        body["previous_response_id"] = json!(id);
     }
+    apply_cache(
+        body.as_object_mut().expect("request object"),
+        request,
+        kind,
+        endpoint,
+        true,
+    );
     to_bytes(&body)
+}
+
+pub(crate) fn apply_cache(
+    body: &mut serde_json::Map<String, Value>,
+    request: &ProviderRequest,
+    kind: ProviderKind,
+    endpoint: Option<&str>,
+    responses: bool,
+) {
+    if !request.cache.enabled {
+        return;
+    }
+    let Some(key) = &request.cache.key else {
+        return;
+    };
+    body.insert("prompt_cache_key".to_owned(), json!(key));
+    if kind == ProviderKind::Compatible {
+        let gateway = endpoint
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .is_some_and(|url| url.host_str() == Some("openrouter.ai"));
+        let model = request.model.trim_start_matches('~');
+        if gateway && model.starts_with("anthropic/") {
+            body.insert("cache_control".to_owned(), json!({"type":"ephemeral"}));
+        } else if gateway
+            && (model.starts_with("qwen/") || model.starts_with("alibaba/qwen"))
+            && let Some(first) = body
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+                .and_then(|messages| messages.first_mut())
+            && first["role"] == "system"
+            && let Some(text) = first["content"].as_str()
+        {
+            first["content"] =
+                json!([{"type":"text","text":text,"cache_control":{"type":"ephemeral"}}]);
+        }
+        return;
+    }
+    if !request.cache.extended_retention || kind != ProviderKind::OpenAi {
+        return;
+    }
+    let model = request.model.as_str();
+    let base = model
+        .get(..model.len().saturating_sub(11))
+        .filter(|prefix| {
+            let suffix = &model[prefix.len()..];
+            suffix.len() == 11
+                && suffix.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 0 | 5 | 8) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+        })
+        .unwrap_or(model);
+    match base {
+        "gpt-5.6" | "gpt-5.6-pro" if responses => {
+            body.insert("prompt_cache_options".to_owned(), json!({"ttl":"12h"}));
+        }
+        "gpt-5.5"
+        | "gpt-5.5-pro"
+        | "gpt-5.4"
+        | "gpt-5.2"
+        | "gpt-5.1-codex-max"
+        | "gpt-5.1"
+        | "gpt-5.1-codex"
+        | "gpt-5.1-codex-mini"
+        | "gpt-5.1-chat-latest"
+        | "gpt-5"
+        | "gpt-5-codex"
+        | "gpt-4.1" => {
+            body.insert("prompt_cache_retention".to_owned(), json!("24h"));
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn replay_origin(endpoint: Option<&str>, model: &str) -> Option<String> {

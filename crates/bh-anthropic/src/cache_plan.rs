@@ -100,6 +100,7 @@ pub fn plan_cache_with(
         key: None,
         enabled: true,
         long_ttl,
+        ..CachePlan::default()
     }
 }
 

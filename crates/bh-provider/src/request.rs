@@ -24,7 +24,12 @@ pub enum ReasoningDisplay {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CachePlan {
+    pub extended_retention: bool,
+    pub warm_prefix: bool,
+    pub stored_continuation: bool,
+    pub chain: Option<u64>,
     pub breakpoints: Vec<Breakpoint>,
     pub key: Option<String>,
     pub enabled: bool,
@@ -38,6 +43,10 @@ impl Default for CachePlan {
             key: None,
             enabled: true,
             long_ttl: true,
+            extended_retention: false,
+            warm_prefix: false,
+            stored_continuation: false,
+            chain: None,
         }
     }
 }

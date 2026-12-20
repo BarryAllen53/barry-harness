@@ -720,7 +720,7 @@ pub fn SettingsView(
                             <span>"Reuse the unchanged prompt prefix"</span>
                         </label>
                         <p class="settings-note">
-                            "Anthropic gets cache breakpoints on the tools, system prompt and conversation tail. OpenAI gets a stable routing key. Gemini caches matching prefixes automatically. Cached input costs less and answers start sooner."
+                            "Keep tools and instructions stable and reuse matching conversation history when supported. Providers may still cache automatically when this setting is off."
                         </p>
                         <label class="field field-inline">
                             <input
@@ -737,6 +737,45 @@ pub fn SettingsView(
                         <p class="settings-note">
                             "Anthropic only. Tools and project instructions survive pauses longer than five minutes. Turn it off to pay the cheaper five minute write when you work in short bursts."
                         </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.extended_retention
+                                prop:disabled=move || !draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.extended_retention = value);
+                                }
+                            />
+                            <span>"Request extended API cache retention"</span>
+                        </label>
+                        <p class="settings-note">"On supported OpenAI models, request up to 24 hours of retention. This can store cache data on disk. On newer supported models, the 12-hour option costs more to write."</p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.warm_prefix
+                                prop:disabled=move || !draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.warm_prefix = value);
+                                }
+                            />
+                            <span>"Refresh short-lived prefixes during long tool calls"</span>
+                        </label>
+                        <p class="settings-note">"On the Anthropic API, allow one extra zero-output request after four and a half minutes of tool activity per turn. Cache reads and writes may incur charges."</p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().cache.stored_continuation
+                                prop:disabled=move || !draft.get().cache.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.cache.stored_continuation = value);
+                                }
+                            />
+                            <span>"Continue from stored API responses"</span>
+                        </label>
+                        <p class="settings-note">"Allow the OpenAI Responses API to store responses and reuse them for follow-up tool results. Leave this off to keep response storage disabled."</p>
                         <label class="field field-inline">
                             <input
                                 type="checkbox"

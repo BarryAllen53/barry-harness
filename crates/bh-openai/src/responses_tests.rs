@@ -857,3 +857,47 @@ fn responses_error_tool_results_are_marked_in_their_output() {
     let body = encoded(&request(vec![message(Role::User, vec![failed])]));
     assert_eq!(body["input"][0]["output"], "Error: no such file");
 }
+
+#[test]
+fn response_storage_and_retention_are_independent_and_scoped() {
+    let user = |text: &str| {
+        message(
+            Role::User,
+            vec![ContentBlock::Text(TextBlock {
+                text: text.to_owned(),
+            })],
+        )
+    };
+    let mut input = request(vec![user("old"), user("new")]);
+    input.cache.enabled = true;
+    input.cache.chain = Some(1);
+    input.cache.key = Some("scope".to_owned());
+    let encode = |req: &bh_provider::ProviderRequest, kind| {
+        serde_json::from_slice::<Value>(
+            &crate::body::continued(req, kind, None, Some("prior")).unwrap(),
+        )
+        .unwrap()
+    };
+    let native = ProviderKind::OpenAi;
+    assert_eq!(encode(&input, native)["store"], false);
+    input.cache.stored_continuation = true;
+    input.model = "gpt-5.4-2026-03-05".to_owned();
+    let delta = encode(&input, native);
+    assert_eq!(delta["previous_response_id"], "prior");
+    assert_eq!(delta["input"].as_array().unwrap().len(), 1);
+    assert!(delta["input"].to_string().contains("new"));
+    assert!(delta.get("prompt_cache_retention").is_none());
+    input.cache.extended_retention = true;
+    assert_eq!(encode(&input, native)["prompt_cache_retention"], "24h");
+    input.model = "gpt-5.6".to_owned();
+    assert_eq!(encode(&input, native)["prompt_cache_options"]["ttl"], "12h");
+    let other = encode(&input, ProviderKind::Compatible);
+    assert_eq!(other["store"], false);
+    assert_eq!(other["input"].as_array().unwrap().len(), 2);
+    assert!(other.get("previous_response_id").is_none());
+    assert!(other.get("prompt_cache_options").is_none());
+    input.cache.enabled = false;
+    let disabled = encode(&input, native);
+    assert_eq!(disabled["store"], false);
+    assert!(disabled.get("prompt_cache_key").is_none());
+}

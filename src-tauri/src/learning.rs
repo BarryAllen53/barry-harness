@@ -509,6 +509,7 @@ mod tests {
             ..Usage::default()
         };
         let reported = RequestUsage {
+            cache: None,
             usage: Some(usage),
             context: None,
         };

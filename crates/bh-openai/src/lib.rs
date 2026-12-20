@@ -201,6 +201,7 @@ impl std::fmt::Debug for Credential {
 }
 
 pub struct OpenAiProvider {
+    responses: bh_provider::SessionSlot<String>,
     http: reqwest::Client,
     endpoint: Url,
     protocol: OpenAiProtocol,
@@ -252,6 +253,7 @@ impl OpenAiProvider {
             .build()
             .map_err(transport)?;
         Ok(Self {
+            responses: bh_provider::SessionSlot::default(),
             http,
             endpoint,
             protocol: config.protocol,
@@ -405,6 +407,23 @@ impl Provider for OpenAiProvider {
             OpenAiProtocol::Responses => capabilities_for(model),
             OpenAiProtocol::Chat => chat_capabilities(model, &self.reasoning),
         };
+        let mut modelled = modelled;
+        if self.kind == ProviderKind::Compatible
+            && matches!(
+                self.endpoint.host_str(),
+                Some(
+                    "api.deepseek.com"
+                        | "api.groq.com"
+                        | "api.together.xyz"
+                        | "api.together.ai"
+                        | "localhost"
+                        | "127.0.0.1"
+                        | "[::1]"
+                )
+            )
+        {
+            modelled.cache.mode = CacheMode::ProviderManaged;
+        }
         let modelled = if self.kind == ProviderKind::Compatible {
             ProviderCapabilities {
                 tools: true,
@@ -429,11 +448,39 @@ impl Provider for OpenAiProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
-            let body = self.encode(&request)?;
-            let (response, first_event) = bh_provider::retry(&self.retry, &cancel, || {
+            let chain = request.cache.chain.filter(|_| {
+                self.kind == ProviderKind::OpenAi
+                    && self.protocol == OpenAiProtocol::Responses
+                    && request.cache.enabled
+                    && request.cache.stored_continuation
+            });
+            let previous = self.responses.take(chain);
+            let body = if let Some(id) = previous.as_deref() {
+                body::continued(&request, self.kind, self.origin.as_deref(), Some(id))?
+            } else {
+                self.encode(&request)?
+            };
+            let first = bh_provider::retry(&self.retry, &cancel, || {
                 self.attempt(body.clone(), self.timeouts.first_event)
             })
-            .await?;
+            .await;
+            let (response, first_event) = match first {
+                Err(ProviderError::Http {
+                    status: 400 | 404,
+                    body_excerpt,
+                    ..
+                }) if previous.is_some()
+                    && (body_excerpt.contains("previous_response")
+                        || body_excerpt.contains("previous response")) =>
+                {
+                    let full = self.encode(&request)?;
+                    bh_provider::retry(&self.retry, &cancel, || {
+                        self.attempt(full.clone(), self.timeouts.first_event)
+                    })
+                    .await?
+                }
+                other => other?,
+            };
             let chunks = response
                 .bytes_stream()
                 .map(|chunk| chunk.map_err(transport));
@@ -465,9 +512,12 @@ impl Provider for OpenAiProvider {
                 ),
             };
             let redactor = self.redactor();
-            Ok(events
-                .map(move |item| item.map_err(|error| redactor.stream_error(error)))
-                .boxed())
+            Ok(self.responses.track(
+                chain,
+                events
+                    .map(move |item| item.map_err(|error| redactor.stream_error(error)))
+                    .boxed(),
+            ))
         })
     }
 }

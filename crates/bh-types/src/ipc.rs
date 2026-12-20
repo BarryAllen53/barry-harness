@@ -21,14 +21,28 @@ pub struct ContextLimit {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheReport {
+    pub prefix: String,
+    pub reused: u64,
+    pub total: u64,
+    pub writes: u64,
+    pub refresh_input: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "ReceivedRequestUsage")]
 pub struct RequestUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheReport>,
     pub usage: Option<Usage>,
     pub context: Option<ContextLimit>,
 }
 
 #[derive(Deserialize)]
 struct ReceivedRequestUsage {
+    #[serde(default)]
+    cache: Option<CacheReport>,
     #[serde(default)]
     usage: Option<Usage>,
     #[serde(default)]
@@ -45,6 +59,7 @@ impl From<ReceivedRequestUsage> for RequestUsage {
         });
         Self {
             usage: received.usage,
+            cache: received.cache,
             context: received.context.or(legacy),
         }
     }
@@ -298,6 +313,7 @@ mod tests {
     #[test]
     fn a_usage_frame_names_the_limit_and_where_it_came_from() {
         let frame = StreamFrame::Usage(RequestUsage {
+            cache: None,
             usage: None,
             context: Some(ContextLimit {
                 tokens: Some(1_000_000),

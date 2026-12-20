@@ -1058,3 +1058,34 @@ fn reasoning_that_never_gets_an_answer_still_closes_once_at_the_end() {
         ["start:0", "reasoning:0", "done:0", "stop"]
     );
 }
+
+#[test]
+fn gateway_markers_follow_the_model_and_endpoint() {
+    let mut input = request(vec![message(Role::User, vec![text("hello")])]);
+    input.cache.key = Some("scope".to_owned());
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.kind = ProviderKind::Compatible;
+    config.base_url = "https://openrouter.ai/api/v1".to_owned();
+    config.origin = Some("https://openrouter.ai".to_owned());
+    let gateway = OpenAiProvider::new(&config).unwrap();
+    let payload = |req: &ProviderRequest| {
+        serde_json::from_slice::<Value>(&gateway.encode(req).unwrap()).unwrap()
+    };
+    input.model = "anthropic/model".to_owned();
+    assert_eq!(payload(&input)["cache_control"]["type"], "ephemeral");
+    let other: Value = serde_json::from_slice(&provider().encode(&input).unwrap()).unwrap();
+    assert!(other.get("cache_control").is_none());
+    input.model = "qwen/model".to_owned();
+    input.system.segments = vec![bh_types::SystemSegment {
+        text: "project rules".to_owned(),
+        stability: bh_types::Stability::Static,
+    }];
+    let system = payload(&input);
+    assert_eq!(
+        system["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    input.cache.key = None;
+    assert_eq!(payload(&input)["messages"][0]["content"], "project rules");
+}
