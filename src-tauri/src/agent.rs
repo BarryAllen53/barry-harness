@@ -389,7 +389,6 @@ pub async fn run(
         } else {
             None
         };
-        log_request_sizes(&iteration);
         let overhead = request_overhead_bytes(&iteration);
         let sent_bytes = if iteration.cache.enabled {
             Some(
@@ -402,6 +401,7 @@ pub async fn run(
             crate::context_compaction::payload_bytes(&iteration.messages, overhead)
         };
         if let Some(payload_bytes) = sent_bytes {
+            tracing::trace!(payload_bytes, overhead, "request size");
             let capabilities = provider.capabilities(&iteration.model);
             let window = agent
                 .run
@@ -979,14 +979,14 @@ impl PromptPrefix {
         };
         if reason != "Prefix unchanged" {
             self.chain = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+            tracing::debug!(
+                ?kind,
+                reason,
+                previous_messages = self.length,
+                current_messages = messages.len(),
+                "prompt prefix comparison"
+            );
         }
-        tracing::debug!(
-            ?kind,
-            reason,
-            previous_messages = self.length,
-            current_messages = messages.len(),
-            "prompt prefix comparison"
-        );
         self.reply = None;
         self.kind = Some(kind);
         self.model.clone_from(&request.model);
@@ -1231,12 +1231,7 @@ async fn execute_call(
         }
         ToolDecision::Allow => run_tool(agent, call, root, sink).await,
     };
-    tracing::info!(
-        tool = %call.name,
-        ok = !outcome.is_error,
-        elapsed_ms = started.elapsed().as_millis(),
-        "tool finished"
-    );
+    log_tool(call, outcome.is_error, &outcome.content, started.elapsed());
     let mut preview = preview;
     if preview.note.is_none() && !outcome.content.trim().is_empty() {
         preview.note = Some(excerpt(&outcome.content, 1200));
@@ -1571,7 +1566,6 @@ async fn run_tool_unhooked(
         &call.name,
         call.arguments.as_str(),
     );
-    let started = std::time::Instant::now();
     if call.name == "task_background" {
         return start_background(agent, call, root);
     }
@@ -1624,13 +1618,16 @@ async fn run_tool_unhooked(
         }
         tasks.exit(id, if outcome.is_error { Some(1) } else { Some(0) });
     }
-    log_tool(call, &outcome, started.elapsed());
     outcome
 }
 
-fn log_tool(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome, took: Duration) {
+fn log_tool(call: &ToolUseBlock, failed: bool, content: &str, took: Duration) {
     let details = crate::logging::tool_details();
-    if !details && !outcome.is_error {
+    if failed {
+        if !tracing::enabled!(tracing::Level::WARN) {
+            return;
+        }
+    } else if !details || !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }
     let arguments = if details {
@@ -1639,7 +1636,7 @@ fn log_tool(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome, took: Duration
         String::from("hidden by the log settings")
     };
     let duration_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
-    if outcome.is_error {
+    if failed {
         tracing::warn!(
             tool = %call.name,
             call_id = call.call_id.as_str(),
@@ -1647,7 +1644,7 @@ fn log_tool(call: &ToolUseBlock, outcome: &bh_tools::ToolOutcome, took: Duration
             arguments = %arguments,
             "a tool failed: {}",
             if details {
-                crate::logging::first_lines(&outcome.content, 1, 400)
+                crate::logging::first_lines(content, 1, 400)
             } else {
                 String::from("details disabled")
             }
@@ -2120,36 +2117,6 @@ fn slim_tools(tools: &mut [bh_types::ToolSpec]) {
             tool.input_schema = slim;
         }
     }
-}
-
-fn log_request_sizes(request: &ProviderRequest) {
-    let tool_results: usize = request
-        .messages
-        .iter()
-        .flat_map(|message| message.blocks.iter())
-        .map(|block| match block {
-            ContentBlock::ToolResult(result) => result
-                .content
-                .iter()
-                .map(|part| match part {
-                    bh_types::ToolResultPart::Text { text } => text.len(),
-                    _ => 0,
-                })
-                .sum(),
-            _ => 0,
-        })
-        .sum();
-    tracing::debug!(
-        system_bytes = json_len(&request.system),
-        tool_schema_bytes = json_len(&request.tools),
-        message_bytes = json_len(&request.messages),
-        tool_result_bytes = tool_results,
-        "request size by category"
-    );
-}
-
-fn json_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
-    serde_json::to_string(value).map_or(0, |text| text.len())
 }
 
 pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
@@ -2693,13 +2660,8 @@ async fn extension_call(
     } else {
         run_extension(agent, extensions, kind, call, &args).await
     };
-    tracing::info!(
-        tool = %call.name,
-        ok = !is_error,
-        elapsed_ms = started.elapsed().as_millis(),
-        "extension tool finished"
-    );
     let text = joined_text(&parts);
+    log_tool(call, is_error, &text, started.elapsed());
     let mut preview = preview;
     if preview.note.is_none() && !text.trim().is_empty() {
         preview.note = Some(excerpt(&text, 1200));

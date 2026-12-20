@@ -8,6 +8,9 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
+- Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
+
 - Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
 - Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
 - Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.

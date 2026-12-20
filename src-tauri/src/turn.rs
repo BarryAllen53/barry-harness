@@ -186,22 +186,11 @@ pub async fn drive(
     let started = std::time::Instant::now();
     let mut collector = BlockCollector::default();
     let model = request.model.clone();
+    let mut timings = RequestTimings::default();
     let outcome = match open(provider, request, &cancel, correlation_id, renew).await {
         Ok(events) => {
-            tracing::info!(
-                correlation_id,
-                elapsed_ms = started.elapsed().as_millis(),
-                "provider stream opened"
-            );
-            pump(
-                events,
-                &cancel,
-                &mut collector,
-                sink,
-                correlation_id,
-                started,
-            )
-            .await
+            timings.open = Some(started.elapsed().as_millis());
+            pump(events, &cancel, &mut collector, sink, &mut timings, started).await
         }
         Err(error) => Err(error),
     };
@@ -209,17 +198,9 @@ pub async fn drive(
         Ok(stop_reason) => CloseReason::Completed { stop_reason },
         Err(_) if cancel.is_cancelled() => CloseReason::Cancelled,
         Err(ProviderError::Cancelled) => CloseReason::Cancelled,
-        Err(error) => {
-            crate::logging::failure(
-                "the model request failed",
-                error.code(),
-                &error.to_string(),
-                correlation_id,
-            );
-            CloseReason::Failed {
-                error: errors::from_provider(&error, correlation_id),
-            }
-        }
+        Err(error) => CloseReason::Failed {
+            error: errors::from_provider(&error, correlation_id),
+        },
     };
     let context_window = provider
         .capabilities(&model)
@@ -229,14 +210,17 @@ pub async fn drive(
     let malformed = std::mem::take(&mut collector.malformed);
     let raw_stop = collector.raw_stop.take();
     let blocks = collector.into_blocks(provider.kind());
-    tracing::info!(
+    tracing::debug!(
         correlation_id,
+        open_ms = ?timings.open,
+        first_chunk_ms = ?timings.first_chunk,
+        first_ui_ms = ?timings.first_ui,
         elapsed_ms = started.elapsed().as_millis(),
         stop_reason = ?close_stop_reason(&close),
         raw_stop = raw_stop.as_deref().unwrap_or(""),
         block_count = blocks.len(),
         usage_received = usage.is_some(),
-        "turn stream done"
+        "model request finished"
     );
     if usage.is_some() || context_window.is_some() {
         let frame = StreamFrame::Usage(RequestUsage {
@@ -259,16 +243,21 @@ pub async fn drive(
     }
 }
 
+#[derive(Default)]
+struct RequestTimings {
+    open: Option<u128>,
+    first_chunk: Option<u128>,
+    first_ui: Option<u128>,
+}
+
 async fn pump(
     mut events: ProviderStream,
     cancel: &CancellationToken,
     collector: &mut BlockCollector,
     sink: &impl FrameSink,
-    correlation_id: &str,
+    timings: &mut RequestTimings,
     started: std::time::Instant,
 ) -> Result<StopReason, ProviderError> {
-    let mut first_chunk = None;
-    let mut first_activity = true;
     let mut coalescer = Coalescer::default();
     let mut stop_reason = None;
     let result = loop {
@@ -288,23 +277,13 @@ async fn pump(
                     if collector.malformed_call(&call_id) => {}
                 Some(Err(error)) => break Err(error),
                 Some(Ok(event)) => {
-                    if first_chunk.is_none() {
-                        first_chunk = Some(started.elapsed());
-                        tracing::info!(
-                            correlation_id,
-                            elapsed_ms = started.elapsed().as_millis(),
-                            "first chunk"
-                        );
-                    }
+                    timings.first_chunk.get_or_insert_with(|| started.elapsed().as_millis());
                     if let ProviderEvent::MessageStop { stop_reason: reason, .. } = &event {
                         stop_reason = Some(*reason);
                     }
                     collector.observe(&event);
                     if let Some(ui_event) = to_ui_event(event) {
-                        if first_activity {
-                            first_activity = false;
-                            tracing::info!(correlation_id, elapsed_ms = started.elapsed().as_millis(), "first UI activity");
-                        }
+                        timings.first_ui.get_or_insert_with(|| started.elapsed().as_millis());
                         if let Some(frame) = coalescer.push(ui_event, Instant::now())
                             && let Err(error) = deliver(sink, frame, cancel)
                         {

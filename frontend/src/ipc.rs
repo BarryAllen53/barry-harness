@@ -786,10 +786,10 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "detailed".to_owned(),
+            level: "normal".to_owned(),
             max_file_mb: 5,
-            files_kept: 5,
-            tool_details: true,
+            files_kept: 3,
+            tool_details: false,
             frontend: true,
         }
     }

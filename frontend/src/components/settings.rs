@@ -135,8 +135,8 @@ fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 10]) -> impl IntoView {
 const LOG_LEVELS: [(&str, &str); 5] = [
     ("errors", "Only errors"),
     ("warnings", "Errors and warnings"),
-    ("normal", "Normal"),
-    ("detailed", "Detailed (recommended)"),
+    ("normal", "Normal (recommended)"),
+    ("detailed", "Detailed"),
     ("everything", "Everything (very large)"),
 ];
 
@@ -248,8 +248,12 @@ pub fn SettingsView(
     let log_note = RwSignal::new(None::<String>);
     let refresh_logs = move || {
         spawn_local(async move {
-            if let Ok(list) = ipc::logs_recent(40).await {
-                log_entries.set(list);
+            match ipc::logs_recent(40).await {
+                Ok(list) => log_entries.set(list),
+                Err(error) => log_note.set(Some(format!(
+                    "Could not read recent problems. {}",
+                    error.message
+                ))),
             }
             if let Ok(info) = ipc::logs_info().await {
                 log_info.set(Some(info));
@@ -2136,7 +2140,7 @@ pub fn SettingsView(
                                 "warnings" => "Problems Barry worked around, plus errors.",
                                 "normal" => "Start-up, every message turn and how it ended, plus problems.",
                                 "everything" => "Adds very fine-grained traces from Barry and the libraries it uses. Files grow fast; use it only while reproducing a problem.",
-                                _ => "Everything in Normal, plus every tool call, what it touched and how long it took, and the decisions Barry makes inside a turn. Best for finding out why something failed.",
+                                _ => "Adds request timings, prompt changes and diagnostics for troubleshooting.",
                             }}
                         </p>
                         <label class="field field-inline">
@@ -2151,7 +2155,7 @@ pub fn SettingsView(
                             <span>"Record tool calls and what they touched"</span>
                         </label>
                         <p class="settings-note">
-                            "Records file paths and a short error summary. Commands, searches, addresses and file contents are summarized by length. Turn this off to log only failed calls without their details."
+                            "Includes file paths and short error summaries. Successful calls require Detailed or Everything. Commands and file contents are summarized by length."
                         </p>
                         <label class="field field-inline">
                             <input

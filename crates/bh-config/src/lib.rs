@@ -184,10 +184,10 @@ pub struct LogSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            level: "detailed".to_owned(),
+            level: "normal".to_owned(),
             max_file_mb: 5,
-            files_kept: 5,
-            tool_details: true,
+            files_kept: 3,
+            tool_details: false,
             frontend: true,
         }
     }
@@ -196,8 +196,8 @@ impl Default for LogSettings {
 impl LogSettings {
     fn sanitized(mut self) -> Self {
         if !LOG_LEVELS.contains(&self.level.as_str()) {
-            tracing::warn!("the log level is unknown, using detailed");
-            "detailed".clone_into(&mut self.level);
+            tracing::warn!("the log level is unknown, using normal");
+            "normal".clone_into(&mut self.level);
         }
         self.max_file_mb = self.max_file_mb.clamp(1, 100);
         self.files_kept = self.files_kept.clamp(1, 20);
@@ -715,7 +715,7 @@ mod tests {
             ..Settings::default()
         }
         .sanitized();
-        assert_eq!(settings.logs.level, "detailed");
+        assert_eq!(settings.logs.level, "normal");
         assert_eq!(settings.logs.max_file_mb, 1);
         assert_eq!(settings.logs.files_kept, 20);
         let kept = Settings::default().sanitized();

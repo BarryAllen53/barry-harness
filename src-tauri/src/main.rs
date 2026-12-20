@@ -72,7 +72,7 @@ fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
 
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
-    logging::init();
+    let logging = logging::init();
     let webview_guard = tauri::plugin::Builder::<tauri::Wry>::new("webview-guard")
         .on_navigation(|webview, url| {
             let dev_url = tauri::is_dev()
@@ -229,9 +229,17 @@ fn main() -> ExitCode {
             updater::update_check,
             updater::update_install
         ])
-        .run(tauri::generate_context!());
+        .build(tauri::generate_context!());
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(app) => {
+            let mut guard = Some(logging);
+            app.run(move |_, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    drop(guard.take());
+                }
+            });
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             tracing::error!(%error, "Barry stopped with an error");
             ExitCode::FAILURE
