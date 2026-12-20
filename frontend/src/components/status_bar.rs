@@ -18,44 +18,7 @@ pub fn StatusBar(
     on_compact: Callback<()>,
 ) -> impl IntoView {
     let details = RwSignal::new(true);
-    let live = RwSignal::new(None::<ipc::ProviderLive>);
-    let provider =
-        Memo::new(move |_| settings.with(|current| current.as_ref().map(|s| s.provider.clone())));
-    let tick = RwSignal::new(0_u64);
-    let generation = StoredValue::new(0_u64);
-    Effect::new(move |_| {
-        if provider.get().as_deref() == Some("codex") {
-            codex_revision.track();
-            if let Ok(timer) = set_interval_with_handle(
-                move || tick.update(|value| *value = value.wrapping_add(1)),
-                std::time::Duration::from_secs(60),
-            ) {
-                on_cleanup(move || timer.clear());
-            }
-        }
-        live.set(None);
-        tick.update(|value| *value = value.wrapping_add(1));
-    });
-    Effect::new(move |_| {
-        usage.track();
-        tick.track();
-        let ticket = generation.get_value().wrapping_add(1);
-        generation.set_value(ticket);
-        let current = provider.get_untracked();
-        if !matches!(current.as_deref(), Some("claude_code" | "codex")) {
-            return;
-        }
-        leptos::task::spawn_local(async move {
-            let result = if current.as_deref() == Some("codex") {
-                ipc::codex_live().await
-            } else {
-                ipc::claude_live().await
-            };
-            if generation.try_get_value() == Some(ticket) {
-                live.set(result.ok());
-            }
-        });
-    });
+    let live = track_provider_usage(codex_revision, usage, settings);
     let meter = Memo::new(move |_| measure(usage.get()));
     let pressure = move |name: &str| {
         meter
@@ -140,6 +103,52 @@ pub fn StatusBar(
             </div>
         </div>
     }
+}
+
+fn track_provider_usage(
+    codex_revision: RwSignal<u64>,
+    usage: RwSignal<Option<RequestUsage>>,
+    settings: RwSignal<Option<Settings>>,
+) -> RwSignal<Option<ipc::ProviderLive>> {
+    let live = RwSignal::new(None::<ipc::ProviderLive>);
+    let provider =
+        Memo::new(move |_| settings.with(|current| current.as_ref().map(|s| s.provider.clone())));
+    let tick = RwSignal::new(0_u64);
+    let generation = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        if provider.get().as_deref() == Some("codex") {
+            codex_revision.track();
+            if let Ok(timer) = set_interval_with_handle(
+                move || tick.update(|value| *value = value.wrapping_add(1)),
+                std::time::Duration::from_secs(60),
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+        live.set(None);
+        tick.update(|value| *value = value.wrapping_add(1));
+    });
+    Effect::new(move |_| {
+        usage.track();
+        tick.track();
+        let ticket = generation.get_value().wrapping_add(1);
+        generation.set_value(ticket);
+        let current = provider.get_untracked();
+        if !matches!(current.as_deref(), Some("claude_code" | "codex")) {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let result = if current.as_deref() == Some("codex") {
+                ipc::codex_live().await
+            } else {
+                ipc::claude_live().await
+            };
+            if generation.try_get_value() == Some(ticket) {
+                live.set(result.ok());
+            }
+        });
+    });
+    live
 }
 
 #[allow(clippy::too_many_lines)]
