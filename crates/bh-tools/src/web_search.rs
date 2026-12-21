@@ -98,11 +98,13 @@ pub async fn run(args: &Value) -> Result<String, ToolError> {
             }
             if !filters.is_empty() {
                 filtered.push(' ');
-                filtered.push_str(&if key == "domains" && filters.len() > 1 {
-                    format!("({})", filters.join(" OR "))
+                if key == "domains" && filters.len() > 1 {
+                    filtered.push('(');
+                    filtered.push_str(&filters.join(" OR "));
+                    filtered.push(')');
                 } else {
-                    filters.join(" ")
-                });
+                    filtered.push_str(&filters.join(" "));
+                }
             }
         }
     }
@@ -610,6 +612,46 @@ fn decode_entities(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+pub async fn many(args: &Value) -> Result<String, ToolError> {
+    let queries = args["queries"]
+        .as_array()
+        .filter(|q| {
+            (1..=4).contains(&q.len())
+                && q.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 2000)
+                })
+        })
+        .ok_or_else(|| {
+            ToolError::new(
+                bh_types::ErrorCode::ToolInvalidInput,
+                "provide 1 to 4 nonempty search queries",
+            )
+        })?;
+    let results = futures_util::future::join_all(queries.iter().map(|query| async move {
+        let input = serde_json::json!({"query":query,"max_results":args["max_results"]});
+        run(&input).await
+    }))
+    .await;
+    let failed = results.iter().all(Result::is_err);
+    let output = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, result)| {
+            format!(
+                "Search {}: {}",
+                i + 1,
+                result.unwrap_or_else(|e| format!("Error: {}", e.message))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if failed {
+        return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, output));
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
@@ -759,44 +801,4 @@ mod tests {
         assert!(text.contains("(Bing)"), "{text}");
         assert!(text.contains("1. "), "{text}");
     }
-}
-
-pub async fn many(args: &Value) -> Result<String, ToolError> {
-    let queries = args["queries"]
-        .as_array()
-        .filter(|q| {
-            (1..=4).contains(&q.len())
-                && q.iter().all(|v| {
-                    v.as_str()
-                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 2000)
-                })
-        })
-        .ok_or_else(|| {
-            ToolError::new(
-                bh_types::ErrorCode::ToolInvalidInput,
-                "provide 1 to 4 nonempty search queries",
-            )
-        })?;
-    let results = futures_util::future::join_all(queries.iter().map(|query| async move {
-        let input = serde_json::json!({"query":query,"max_results":args["max_results"]});
-        run(&input).await
-    }))
-    .await;
-    let failed = results.iter().all(Result::is_err);
-    let output = results
-        .into_iter()
-        .enumerate()
-        .map(|(i, result)| {
-            format!(
-                "Search {}: {}",
-                i + 1,
-                result.unwrap_or_else(|e| format!("Error: {}", e.message))
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if failed {
-        return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, output));
-    }
-    Ok(output)
 }

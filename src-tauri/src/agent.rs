@@ -1634,6 +1634,7 @@ fn session_tool(agent: &Agent<'_>, call: &ToolUseBlock) -> Result<String, &'stat
     Ok("Cancellation requested.".to_owned())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run_tool_unhooked(
     agent: &Agent<'_>,
     call: &ToolUseBlock,
@@ -3117,7 +3118,7 @@ async fn task_call(
                     args["timeout_ms"]
                         .as_u64()
                         .unwrap_or(30000)
-                        .clamp(100, 600000),
+                        .clamp(100, 600_000),
                 );
                 let response = tokio::select! {
                     ()=agent.cancel.cancelled()=>return CallOutcome::Stopped,

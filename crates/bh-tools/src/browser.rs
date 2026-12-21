@@ -236,7 +236,7 @@ async fn inspect_page(page: &Page, action: &str, args: &Value) -> Result<String,
         _ => Err(failed("unknown inspection action")),
     }
 }
-
+#[allow(clippy::too_many_lines)]
 async fn attach(args: &Value) -> Result<String, ToolError> {
     let port = args
         .get("port")
@@ -357,7 +357,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                 match page.find_element(selector.as_str()).await {
                     Ok(element) => break element,
                     Err(_) if action == "wait_for" && Instant::now() < deadline => {
-                        tokio::time::sleep(Duration::from_millis(150)).await
+                        tokio::time::sleep(Duration::from_millis(150)).await;
                     }
                     Err(e) => return Err(failed(format!("cannot find {selector}: {e}"))),
                 }
@@ -638,6 +638,53 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::new(bh_types::ErrorCode::ToolFailed, message)
 }
 
+async fn ensure_page<'a>(
+    guard: &'a mut Option<Session>,
+    args: &Value,
+) -> Result<&'a mut Session, ToolError> {
+    let url = string(args, "url")?;
+    check_url(&url)?;
+    if guard
+        .as_ref()
+        .is_some_and(|session| session.handler.is_finished())
+    {
+        *guard = None;
+    }
+    if guard.is_none() {
+        *guard = Some(launch().await?);
+    }
+    let held = guard
+        .as_mut()
+        .expect("the browser session was just ensured");
+    if held.url != url {
+        held.page
+            .goto(url.clone())
+            .await
+            .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
+        held.url.clone_from(&url);
+        wait_ready(&held.page, &url).await?;
+    }
+    Ok(held)
+}
+
+pub async fn screenshot(scope: &str, args: &Value) -> Result<crate::ToolMedia, ToolError> {
+    let slot = slot(scope)?;
+    let mut guard = slot.lock().await;
+    let held = ensure_page(&mut guard, args).await?;
+    let bytes = held
+        .page
+        .screenshot(chromiumoxide::page::ScreenshotParams::default())
+        .await
+        .map_err(|e| failed(format!("capture failed: {e}")))?;
+    drop(guard);
+    let (media_type, data) =
+        tokio::task::spawn_blocking(move || crate::image_fit::normalize(&bytes))
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .map_err(failed)?;
+    Ok(crate::ToolMedia { media_type, data })
+}
+
 #[cfg(test)]
 mod tests {
     use super::check_url;
@@ -745,51 +792,4 @@ mod tests {
         }
         panic!("browser profiles were not removed");
     }
-}
-
-async fn ensure_page<'a>(
-    guard: &'a mut Option<Session>,
-    args: &Value,
-) -> Result<&'a mut Session, ToolError> {
-    let url = string(args, "url")?;
-    check_url(&url)?;
-    if guard
-        .as_ref()
-        .is_some_and(|session| session.handler.is_finished())
-    {
-        *guard = None;
-    }
-    if guard.is_none() {
-        *guard = Some(launch().await?);
-    }
-    let held = guard
-        .as_mut()
-        .expect("the browser session was just ensured");
-    if held.url != url {
-        held.page
-            .goto(url.clone())
-            .await
-            .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
-        held.url.clone_from(&url);
-        wait_ready(&held.page, &url).await?;
-    }
-    Ok(held)
-}
-
-pub async fn screenshot(scope: &str, args: &Value) -> Result<crate::ToolMedia, ToolError> {
-    let slot = slot(scope)?;
-    let mut guard = slot.lock().await;
-    let held = ensure_page(&mut guard, args).await?;
-    let bytes = held
-        .page
-        .screenshot(chromiumoxide::page::ScreenshotParams::default())
-        .await
-        .map_err(|e| failed(format!("capture failed: {e}")))?;
-    drop(guard);
-    let (media_type, data) =
-        tokio::task::spawn_blocking(move || crate::image_fit::normalize(&bytes))
-            .await
-            .map_err(|e| failed(e.to_string()))?
-            .map_err(failed)?;
-    Ok(crate::ToolMedia { media_type, data })
 }

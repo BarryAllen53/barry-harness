@@ -24,6 +24,7 @@ struct Server {
     language: &'static str,
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn run(
     name: &str,
     root: &Path,
@@ -793,6 +794,7 @@ fn symbol_range(root: &Path, path: &Path, symbol: &str) -> Result<Value, ToolErr
     found.ok_or_else(|| invalid("symbol not found"))
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn edit(
     context: &crate::ToolContext<'_>,
     args: &Value,
@@ -873,10 +875,10 @@ pub fn edit(
                         .collect::<Vec<_>>();
                     let start = byte_position(&original, &lines, &range["start"])?;
                     let end = byte_position(&original, &lines, &range["end"])?;
-                    moved = original
+                    original
                         .get(start..end)
                         .ok_or_else(|| invalid("invalid symbol range"))?
-                        .to_owned();
+                        .clone_into(&mut moved);
                     String::new()
                 }
                 _ => return Err(invalid("invalid symbol action")),

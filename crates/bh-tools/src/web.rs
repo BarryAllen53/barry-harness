@@ -1,4 +1,4 @@
-use std::{net::IpAddr, time::Duration};
+use std::{fmt::Write as _, net::IpAddr, time::Duration};
 
 use serde_json::Value;
 
@@ -198,10 +198,11 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
     }
     if text.chars().count() > limit {
         text = text.chars().take(limit).collect::<String>();
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n\n[continue with offset {}]",
             offset.saturating_add(limit)
-        ));
+        );
     }
     if truncated {
         text.push_str("\n[the page body was larger than 2 MB and was cut off]");

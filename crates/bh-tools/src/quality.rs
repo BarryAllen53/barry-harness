@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -525,7 +526,7 @@ pub async fn game(
         .to_ascii_lowercase();
     let debug = crate::flag_arg(args, "debug");
     let script = path.to_string_lossy().into_owned();
-    let argv = match (name, ext.as_str()) {
+    let command = match (name, ext.as_str()) {
         ("game_launch", "exe") => vec![script],
         ("game_launch" | "bgt_compile", "bgt") => {
             let installed = std::env::var_os("ProgramFiles(x86)")
@@ -542,9 +543,9 @@ pub async fn game(
             vec![program, arg]
         }
         ("nvgt_compile" | "nvgt_run" | "game_launch", "nvgt") => {
-            let mut argv = vec!["nvgt".into(), "-w".into(), "1".into()];
+            let mut command = vec!["nvgt".into(), "-w".into(), "1".into()];
             if name == "nvgt_compile" {
-                argv.push(if debug { "-C".into() } else { "-c".into() });
+                command.push(if debug { "-C".into() } else { "-c".into() });
                 let platform = args["platform"].as_str().unwrap_or("auto");
                 if !matches!(
                     platform,
@@ -552,7 +553,7 @@ pub async fn game(
                 ) {
                     return Err(input_error("unknown target platform"));
                 }
-                argv.push(format!("-p{platform}"));
+                command.push(format!("-p{platform}"));
                 if let Some(assets) = args.get("assets") {
                     for item in assets
                         .as_array()
@@ -564,12 +565,12 @@ pub async fn game(
                             item.as_str()
                                 .ok_or_else(|| input_error("invalid asset path"))?,
                         )?;
-                        argv.extend(["-a".to_owned(), asset.to_string_lossy().into_owned()]);
+                        command.extend(["-a".to_owned(), asset.to_string_lossy().into_owned()]);
                     }
                 }
             }
-            argv.push(script);
-            argv
+            command.push(script);
+            command
         }
         _ => {
             return Err(input_error(
@@ -577,7 +578,7 @@ pub async fn game(
             ));
         }
     };
-    execute(context, &argv, path.parent()).await
+    execute(context, &command, path.parent()).await
 }
 
 pub async fn api_search(args: &Value) -> Result<String, ToolError> {
@@ -599,7 +600,9 @@ pub async fn api_search(args: &Value) -> Result<String, ToolError> {
         })? {
             let item = item.map_err(|e| input_error(e.to_string()))?;
             let name = item.file_name().to_string_lossy().to_lowercase();
-            if name.ends_with(".htm")
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("htm"))
                 && words.iter().all(|w| name.contains(w))
                 && item.file_type().is_ok_and(|t| t.is_file())
             {
@@ -657,16 +660,16 @@ pub async fn tests_tool(
     let root = context.root;
     let kind = ecosystem(root);
     if matches!(name, "test_discover" | "test_coverage") {
-        let argv = match (name, kind) {
+        let command = match (name, kind) {
             ("test_discover", Ecosystem::Rust) => cmd(&["cargo", "test", "--", "--list"]),
             ("test_discover", Ecosystem::Python) => {
                 cmd(&["python", "-m", "pytest", "--collect-only", "-q"])
             }
             ("test_discover", Ecosystem::Go) => cmd(&["go", "test", "-list", ".", "./..."]),
             ("test_discover", Ecosystem::Gradle) => {
-                let mut argv = gradle(root, "test");
-                argv.push("--test-dry-run".into());
-                argv
+                let mut command = gradle(root, "test");
+                command.push("--test-dry-run".into());
+                command
             }
             ("test_coverage", Ecosystem::Rust) => cmd(&["cargo", "llvm-cov", "--summary-only"]),
             ("test_coverage", Ecosystem::Python) => cmd(&[
@@ -679,7 +682,7 @@ pub async fn tests_tool(
             ("test_coverage", Ecosystem::Go) => cmd(&["go", "test", "-cover", "./..."]),
             _ => return Err(input_error("unsupported project test runner")),
         };
-        return execute(context, &argv, None).await;
+        return execute(context, &command, None).await;
     }
     let mut plan = plan(Kind::Test, root)?;
     if let Some(filter) = crate::optional_string(args, "filter")? {
@@ -736,7 +739,7 @@ pub async fn tests_tool(
     }
     let mut sorted = timings.clone();
     sorted.sort_unstable();
-    let median = (sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]) / 2;
+    let median = u128::midpoint(sorted[(sorted.len() - 1) / 2], sorted[sorted.len() / 2]);
     let delta = crate::number_arg(args, "baseline_ms")?
         .map(|baseline| i128::try_from(median).unwrap_or(i128::MAX) - i128::from(baseline));
     let summary = serde_json::json!({"runs":outcomes,"inconsistent":outcomes.windows(2).any(|pair|pair[0]!=pair[1]),"durations_ms":timings,"median_ms":median,"delta_ms":delta});
@@ -773,9 +776,10 @@ pub async fn process_info(
         let interval = crate::number_arg(args, "interval_ms")?
             .unwrap_or(1000)
             .clamp(200, 6000);
-        script.push_str(&format!(
+        let _ = write!(
+            script,
             "$target=Get-Process -Id {pid}; $count={count}; $interval={interval}; "
-        ));
+        );
         script.push_str(r"
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $lastTime=0
@@ -807,19 +811,20 @@ $rows=for($n=0;$n -lt $count;$n++){
             &base64::engine::general_purpose::STANDARD,
             filter.as_bytes(),
         );
-        script.push_str(&format!(
+        let _ = write!(
+            script,
             "$filter=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')); "
-        ));
+        );
         script.push_str(r"$rows=Get-CimInstance Win32_Process -Property Name,ProcessId,ParentProcessId,WorkingSetSize | Where-Object {$_.Name.IndexOf($filter,[StringComparison]::OrdinalIgnoreCase) -ge 0} | Sort-Object WorkingSetSize -Descending | Select-Object -First 150 Name,ProcessId,ParentProcessId,WorkingSetSize; ConvertTo-Json -InputObject @($rows) -Compress");
     }
-    let argv = vec![
+    let command = vec![
         executable.to_string_lossy().into_owned(),
         "-NoProfile".into(),
         "-NonInteractive".into(),
         "-Command".into(),
         script,
     ];
-    let output = execute(context, &argv, None).await?;
+    let output = execute(context, &command, None).await?;
     let body = output
         .rsplit_once(": exit 0\n")
         .map(|(_, data)| data)

@@ -83,6 +83,7 @@ impl Reference {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn generate(session: &str, root: &Path, args: &Value) -> Result<String, String> {
     let prompt = args
         .get("prompt")

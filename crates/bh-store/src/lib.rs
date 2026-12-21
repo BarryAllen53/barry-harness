@@ -1687,10 +1687,9 @@ mod tests {
                 .len(),
             2
         );
-        assert!(
-            store
-                .project_history("one", Some("two"), None, 0)
-                .is_empty()
+        assert_eq!(
+            store.project_history("one", Some("two"), None, 0),
+            Vec::new()
         );
         store.delete("three").unwrap();
         assert_eq!(store.project_history("one", None, Some("text"), 0).len(), 1);

@@ -211,9 +211,8 @@ pub fn capture(session: &str, root: &Path, index: usize, paths: &[String]) {
                 }
                 Some(name)
             }
-            Ok(_) => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => continue,
+            Ok(_) | Err(_) => continue,
         };
         manifest.files.push(Entry { path: key, saved });
         changed = true;

@@ -25,6 +25,7 @@ fn check(cancel: &tokio_util::sync::CancellationToken) -> Result<(), ToolError> 
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 fn scan(
     root: &std::path::Path,
     cancel: &tokio_util::sync::CancellationToken,
@@ -291,6 +292,7 @@ async fn embed(
         .collect()
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn semantic(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     static CACHE: std::sync::LazyLock<std::sync::Mutex<VectorCache>> =
         std::sync::LazyLock::new(Default::default);

@@ -257,6 +257,7 @@ pub(crate) fn which(program: &str) -> bool {
     false
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn is_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -1515,17 +1516,14 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         }
         "memory_search" => extras::memory_search(context, &args),
         "web_search_many" => web_search::many(&args).await,
-        "nvgt_compile" => quality::game(name, context, &args).await,
-        "nvgt_run" => quality::game(name, context, &args).await,
-        "bgt_compile" => quality::game(name, context, &args).await,
-        "game_launch" => quality::game(name, context, &args).await,
+        "nvgt_compile" | "nvgt_run" | "bgt_compile" | "game_launch" => {
+            quality::game(name, context, &args).await
+        }
         "nvgt_api_search" => quality::api_search(&args).await,
         "semantic_search" => repo_map::semantic(context, &args).await,
-        "test_discover" => quality::tests_tool(name, context, &args).await,
-        "test_run" => quality::tests_tool(name, context, &args).await,
-        "test_coverage" => quality::tests_tool(name, context, &args).await,
-        "test_flaky" => quality::tests_tool(name, context, &args).await,
-        "benchmark_run" => quality::tests_tool(name, context, &args).await,
+        "test_discover" | "test_run" | "test_coverage" | "test_flaky" | "benchmark_run" => {
+            quality::tests_tool(name, context, &args).await
+        }
         "web_compare" => web::compare(&args).await,
         "process_list" => quality::process_info(context, &args, false).await,
         "process_stats" => quality::process_info(context, &args, true).await,
@@ -3006,8 +3004,8 @@ mod tests {
                 .is_error
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "abc");
-        let patch=super::execute("apply_patch",r#"{"patch":"*** Begin Patch\n*** Add File: new.txt\n+ok\n*** End Patch","dry_run":true}"#,&ctx).await;
-        assert!(!patch.is_error, "{}", patch.content);
+        let dry_run=super::execute("apply_patch",r#"{"patch":"*** Begin Patch\n*** Add File: new.txt\n+ok\n*** End Patch","dry_run":true}"#,&ctx).await;
+        assert!(!dry_run.is_error, "{}", dry_run.content);
         assert!(!dir.path().join("new.txt").exists());
     }
 

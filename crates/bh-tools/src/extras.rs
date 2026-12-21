@@ -665,6 +665,36 @@ fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(bh_types::ErrorCode::ToolInvalidInput, message)
 }
 
+pub fn memory_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?.trim().to_lowercase();
+    if query.is_empty() {
+        return Err(invalid("query cannot be blank"));
+    }
+    let mut output = String::new();
+    for (scope, path) in [
+        ("project", memory_file(context.root)?),
+        ("user", user_memory_file()),
+    ] {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(invalid(format!("cannot read {scope} memory: {e}"))),
+        };
+        for (index, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains(&query))
+            .take(50)
+        {
+            let _ = writeln!(output, "{scope}:{}: {line}", index + 1);
+        }
+    }
+    if output.is_empty() {
+        output.push_str("No matching memory entries.");
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -800,34 +830,4 @@ mod tests {
         );
         assert!(super::matching_tools(&catalog, "  ").is_empty());
     }
-}
-
-pub fn memory_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
-    let query = string_arg(args, "query")?.trim().to_lowercase();
-    if query.is_empty() {
-        return Err(invalid("query cannot be blank"));
-    }
-    let mut output = String::new();
-    for (scope, path) in [
-        ("project", memory_file(context.root)?),
-        ("user", user_memory_file()),
-    ] {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(invalid(format!("cannot read {scope} memory: {e}"))),
-        };
-        for (index, line) in text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| line.to_lowercase().contains(&query))
-            .take(50)
-        {
-            let _ = writeln!(output, "{scope}:{}: {line}", index + 1);
-        }
-    }
-    if output.is_empty() {
-        output.push_str("No matching memory entries.");
-    }
-    Ok(output)
 }

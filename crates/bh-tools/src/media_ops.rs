@@ -58,11 +58,12 @@ fn seconds(args: &Value, key: &str) -> Result<String, ToolError> {
     Ok(value.to_string())
 }
 
+#[allow(clippy::too_many_lines)]
 pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let audio = name.starts_with("audio_");
     let source = input(context, args, "path", audio)?;
     let mut program = "ffmpeg";
-    let mut argv = vec![
+    let mut command = vec![
         "-hide_banner",
         "-nostdin",
         "-nostats",
@@ -79,8 +80,8 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
     } else {
         "png_pipe,jpeg_pipe,webp_pipe"
     };
-    let add_input = |argv: &mut Vec<String>, path: String| {
-        argv.extend(
+    let add_input = |command: &mut Vec<String>, path: String| {
+        command.extend(
             [
                 "-protocol_whitelist",
                 "file",
@@ -92,17 +93,17 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
             ]
             .map(str::to_owned),
         );
-        argv.push(path);
+        command.push(path);
     };
-    add_input(&mut argv, source.clone());
+    add_input(&mut command, source.clone());
     let mut destination = None;
     match name {
         "audio_metadata" => {
             program = "ffprobe";
-            argv=["-v","error","-protocol_whitelist","file","-format_whitelist",allowed,"-select_streams","a","-show_entries","stream=codec_name,sample_rate,channels,channel_layout,duration,bit_rate:format=duration,size","-of","json",&source].map(str::to_owned).to_vec();
+            command=["-v","error","-protocol_whitelist","file","-format_whitelist",allowed,"-select_streams","a","-show_entries","stream=codec_name,sample_rate,channels,channel_layout,duration,bit_rate:format=duration,size","-of","json",&source].map(str::to_owned).to_vec();
         }
         "audio_analyze" | "audio_spatial_test" => {
-            argv.extend(
+            command.extend(
                 [
                     "-map",
                     "0:a:0",
@@ -116,13 +117,13 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
             );
         }
         "audio_compare" | "image_compare" => {
-            add_input(&mut argv, input(context, args, "other", audio)?);
+            add_input(&mut command, input(context, args, "other", audio)?);
             let filter = if audio {
                 "[0:a:0][1:a:0]amix=inputs=2:duration=longest:weights='1 -1':normalize=0,astats=metadata=0:reset=0"
             } else {
                 "[0:v:0][1:v:0]ssim"
             };
-            argv.extend(["-filter_complex", filter, "-f", "null", "-"].map(str::to_owned));
+            command.extend(["-filter_complex", filter, "-f", "null", "-"].map(str::to_owned));
         }
         _ => {
             let path = resolve(context.root, &string_arg(args, "output")?)?;
@@ -139,7 +140,7 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
                 .suffix(&format!(".{}", extension(&path)))
                 .tempfile_in(parent)
                 .map_err(|e| invalid(format!("cannot stage output: {e}")))?;
-            argv.extend(
+            command.extend(
                 [
                     "-map",
                     if audio { "0:a:0" } else { "0:v:0" },
@@ -149,17 +150,17 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
                 .map(str::to_owned),
             );
             if !audio {
-                argv.extend(["-frames:v", "1"].map(str::to_owned));
+                command.extend(["-frames:v", "1"].map(str::to_owned));
             }
             match name {
-                "audio_trim" => argv.extend([
+                "audio_trim" => command.extend([
                     "-ss".to_owned(),
                     seconds(args, "start")?,
                     "-t".to_owned(),
                     seconds(args, "duration")?,
                 ]),
                 "audio_normalize" => {
-                    argv.extend(["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"].map(str::to_owned))
+                    command.extend(["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"].map(str::to_owned));
                 }
                 "image_crop" | "image_resize" => {
                     let w = dimension(args, "width")?;
@@ -174,16 +175,16 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
                     } else {
                         format!("scale={w}:{h}:flags=lanczos")
                     };
-                    argv.extend(["-vf".to_owned(), filter]);
+                    command.extend(["-vf".to_owned(), filter]);
                 }
                 "image_convert" | "audio_convert" => {}
                 _ => return Err(invalid("unsupported media operation")),
             }
-            argv.extend(["-y".to_owned(), temp.path().to_string_lossy().into_owned()]);
+            command.extend(["-y".to_owned(), temp.path().to_string_lossy().into_owned()]);
             destination = Some((temp, path));
         }
     }
-    let captured = exec::run(context, program, &argv, &[], Duration::from_secs(120))
+    let captured = exec::run(context, program, &command, &[], Duration::from_secs(120))
         .await
         .map_err(|error| match error {
             exec::Failure::Stopped => {
@@ -230,7 +231,7 @@ pub async fn listen(
 ) -> Result<String, ToolError> {
     let path = input(context, args, "path", true)?;
     let mut transcript = None;
-    let (program, argv) = if transcribe {
+    let (program, command) = if transcribe {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .ok_or_else(|| invalid("home directory unavailable"))?;
@@ -285,7 +286,7 @@ pub async fn listen(
     let result = exec::run(
         context,
         program,
-        &argv,
+        &command,
         &[("PYTHONUTF8", "1")],
         Duration::from_secs(600),
     )
@@ -334,6 +335,7 @@ pub async fn record(context: &ToolContext<'_>, args: &Value) -> Result<String, T
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_lines)]
 fn capture(
     output: &Path,
     seconds: u64,
