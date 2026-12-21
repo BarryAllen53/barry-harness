@@ -1,3 +1,4 @@
+mod code_mode;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
@@ -271,6 +272,20 @@ pub async fn run(
     slim_tools(&mut catalog);
     if !agent.text_tools {
         request.tools.clone_from(&catalog);
+        if catalog.len() > 80 && catalog.iter().any(|tool| tool.name == "tool_search") {
+            request.tools.retain(|tool| {
+                ![
+                    "git_",
+                    "gh_",
+                    "lsp_",
+                    "browser_",
+                    "computer_",
+                    bh_ext::mcp::TOOL_PREFIX,
+                ]
+                .iter()
+                .any(|prefix| tool.name.starts_with(prefix))
+            });
+        }
     }
     let _scope = ScopeGuard(
         agent.conversation_scope().to_owned(),
@@ -564,6 +579,7 @@ pub async fn run(
         let mut saved = Ok(());
         let mut close = None;
         let malformed = &outcome.malformed;
+        let available = catalog.as_slice();
         'groups: for group in call_groups(&uses, malformed) {
             let batch =
                 futures_util::future::join_all(group.iter().map(|(index, call)| async move {
@@ -573,7 +589,7 @@ pub async fn run(
                     if malformed.contains(&call.call_id) {
                         return CallOutcome::Result(result(call, MALFORMED_ARGUMENTS, true));
                     }
-                    execute_call(agent, *index, call, sink).await
+                    execute_call(agent, *index, call, sink, available).await
                 }));
             tokio::pin!(batch);
             let steps = tokio::select! {
@@ -602,6 +618,24 @@ pub async fn run(
                 }
             };
             for ((_, call), step) in group.iter().zip(steps) {
+                if call.name == "tool_search"
+                    && !agent.text_tools
+                    && !malformed.contains(&call.call_id)
+                    && request.tools.iter().any(|tool| tool.name == "tool_search")
+                    && let Ok(args) =
+                        serde_json::from_str::<serde_json::Value>(call.arguments.as_str())
+                    && let Some(query) = args["query"].as_str()
+                {
+                    for tool in bh_tools::matching_tools(available, query) {
+                        if !request
+                            .tools
+                            .iter()
+                            .any(|existing| existing.name == tool.name)
+                        {
+                            request.tools.push(tool.clone());
+                        }
+                    }
+                }
                 match step {
                     CallOutcome::Result(block) => results.push(block),
                     CallOutcome::Stopped => {
@@ -1087,6 +1121,7 @@ async fn execute_call(
     index: u32,
     call: &ToolUseBlock,
     sink: &impl FrameSink,
+    catalog: &[ToolSpec],
 ) -> CallOutcome {
     if agent.run.is_some_and(|run| {
         run.role
@@ -1115,7 +1150,9 @@ async fn execute_call(
     if call.name == "send_message" {
         return crate::messaging::execute(agent, call);
     }
-    if call.name == "task_output"
+    if call.name == "task_list"
+        || call.name == "task_monitor"
+        || call.name == "task_output"
         || call.name == "task_stop"
         || call.name == "task_wait"
         || call.name == "task_input"
@@ -1130,6 +1167,13 @@ async fn execute_call(
     }
     if let Some(kind) = extension_kind(agent, &call.name).await {
         return extension_call(agent, kind, index, call, sink).await;
+    }
+    if call.name == "tool_search" && catalog.iter().any(|tool| tool.name == "tool_search") {
+        let args = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+        return CallOutcome::Result(match bh_tools::tool_search(&args, catalog) {
+            Ok(text) => result(call, &text, false),
+            Err(error) => result(call, &error.message, true),
+        });
     }
     if call.name == "get_context_remaining" {
         let limit = agent
@@ -1227,9 +1271,9 @@ async fn execute_call(
         },
         ToolDecision::AllowSession => {
             agent.approvals.allow(agent.allowance_scope(), &call.name);
-            run_tool(agent, call, root, sink).await
+            run_tool(agent, call, root, sink, catalog).await
         }
-        ToolDecision::Allow => run_tool(agent, call, root, sink).await,
+        ToolDecision::Allow => run_tool(agent, call, root, sink, catalog).await,
     };
     log_tool(call, outcome.is_error, &outcome.content, started.elapsed());
     let mut preview = preview;
@@ -1491,10 +1535,11 @@ async fn run_tool(
     call: &ToolUseBlock,
     root: &Path,
     sink: &impl FrameSink,
+    catalog: &[ToolSpec],
 ) -> bh_tools::ToolOutcome {
     let hooks = crate::hooks::Hooks::load(agent.project);
     if hooks.is_empty() {
-        return run_tool_unhooked(agent, call, root, sink).await;
+        return run_tool_unhooked(agent, call, root, sink, catalog).await;
     }
     let input: serde_json::Value =
         serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
@@ -1518,7 +1563,7 @@ async fn run_tool(
             media: Vec::new(),
         };
     }
-    let mut outcome = run_tool_unhooked(agent, call, root, sink).await;
+    let mut outcome = run_tool_unhooked(agent, call, root, sink, catalog).await;
     let after = hooks
         .run(
             crate::hooks::POST_TOOL,
@@ -1543,11 +1588,58 @@ async fn run_tool(
     outcome
 }
 
+fn session_tool(agent: &Agent<'_>, call: &ToolUseBlock) -> Result<String, &'static str> {
+    let args: serde_json::Value =
+        serde_json::from_str(call.arguments.as_str()).map_err(|_| "invalid arguments")?;
+    let required = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("missing required text argument")
+    };
+    if call.name.starts_with("conversation_") {
+        let store = agent.store.ok_or("session storage unavailable")?;
+        let (session, query, offset) = if call.name == "conversation_read" {
+            (
+                Some(required("session")?),
+                None,
+                usize::try_from(args["offset"].as_u64().unwrap_or(0))
+                    .map_err(|_| "invalid offset")?,
+            )
+        } else {
+            (None, Some(required("query")?), 0)
+        };
+        let results = store
+            .store
+            .project_history(&store.session, session, query, offset);
+        return Ok(serde_json::json!({"columns":["session","title","index","role","excerpt"],"rows":results}).to_string());
+    }
+    let run = agent.run.ok_or("no active run")?;
+    if run.role.is_some() {
+        return Err("only the parent can manage children");
+    }
+    let delegates = run.delegates.as_ref().ok_or("delegation unavailable")?;
+    if call.name == "agent_result" {
+        return delegates
+            .report(required("run_id")?)
+            .ok_or("no report for that run");
+    }
+    let bus = run.bus.as_ref().ok_or("agent messaging unavailable")?;
+    if call.name == "agent_list" {
+        return Ok(serde_json::json!({"active":bus.child_runs(agent.session),"retained":delegates.finished_ids()}).to_string());
+    }
+    if !bus.cancel_child(agent.session, required("run_id")?) {
+        return Err("no active child with that ID");
+    }
+    Ok("Cancellation requested.".to_owned())
+}
+
 async fn run_tool_unhooked(
     agent: &Agent<'_>,
     call: &ToolUseBlock,
     root: &Path,
     sink: &impl FrameSink,
+    catalog: &[ToolSpec],
 ) -> bh_tools::ToolOutcome {
     if !bh_tools::is_read_only(&call.name)
         && let Some(hook) = agent.approvals.hook()
@@ -1560,12 +1652,57 @@ async fn run_tool_unhooked(
             media: Vec::new(),
         };
     }
-    crate::checkpoints::before_tool(
-        agent.session,
-        agent.project,
-        &call.name,
-        call.arguments.as_str(),
-    );
+    if matches!(
+        call.name.as_str(),
+        "agent_list"
+            | "agent_result"
+            | "agent_cancel"
+            | "conversation_search"
+            | "conversation_read"
+    ) {
+        let response = session_tool(agent, call);
+        return bh_tools::ToolOutcome {
+            is_error: response.is_err(),
+            content: response.unwrap_or_else(str::to_owned),
+            media: Vec::new(),
+        };
+    }
+    if call.name.starts_with("checkpoint_") {
+        let response =
+            crate::checkpoints::tool(agent.session, root, &call.name, call.arguments.as_str());
+        return bh_tools::ToolOutcome {
+            is_error: response.is_err(),
+            content: response.unwrap_or_else(|e| e),
+            media: Vec::new(),
+        };
+    }
+    if call.name == "code_mode" {
+        return code_mode::run(agent, call, sink, catalog).await;
+    }
+    if let Some(name) = agent.run.and_then(|run| run.worktree.as_deref()) {
+        if let Some(project) = root.ancestors().nth(3) {
+            for path in crate::checkpoints::tool_paths(&call.name, call.arguments.as_str()) {
+                if let Ok(target) = bh_tools::resolve_project_path(root, &path)
+                    && let Ok(relative) = target.strip_prefix(root)
+                {
+                    let args = serde_json::json!({"path":format!(".barry/worktrees/{name}/{}",relative.display())});
+                    crate::checkpoints::before_tool(
+                        agent.session,
+                        Some(project),
+                        "write_file",
+                        &args.to_string(),
+                    );
+                }
+            }
+        }
+    } else {
+        crate::checkpoints::before_tool(
+            agent.session,
+            agent.project,
+            &call.name,
+            call.arguments.as_str(),
+        );
+    }
     if call.name == "task_background" {
         return start_background(agent, call, root);
     }
@@ -1598,7 +1735,7 @@ async fn run_tool_unhooked(
         task: task_id.as_deref(),
     };
     let context = bh_tools::ToolContext {
-        session: agent.session,
+        session: agent.conversation_scope(),
         scope: agent.conversation_scope(),
         root,
         shell: agent.shell,
@@ -1671,6 +1808,13 @@ pub(crate) async fn decide(
     }
     let must_ask = match rule_verdict(&agent.approvals.rules(), call) {
         Some(RuleVerdict::Deny) => return Some(ToolDecision::Deny),
+        _ if matches!(
+            call.name.as_str(),
+            "audio_record_system" | "computer_speech_viewer"
+        ) =>
+        {
+            true
+        }
         Some(RuleVerdict::Allow) => return Some(ToolDecision::Allow),
         Some(RuleVerdict::Ask) => true,
         None => false,
@@ -2826,8 +2970,8 @@ fn permissions_spec() -> ToolSpec {
 fn image_spec() -> ToolSpec {
     spec(
         "generate_image",
-        "Generate a new picture from a text prompt with the configured OpenAI or Gemini image model and save it inside the project. The user sees an approval card first because generation costs money. Give a detailed prompt; set path to choose the file, otherwise the image goes to .barry/images. This creates a new image; it does not edit an existing one.",
-        r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Detailed description of the picture."},"size":{"type":"string","description":"Image size such as 1024x1024, 1536x1024 or 1024x1536. Defaults to 1024x1024."},"model":{"type":"string","description":"Image model. Defaults to gpt-image-1 on OpenAI and gemini-2.5-flash-image on Gemini."},"path":{"type":"string","description":"Output path relative to the project root. Defaults to .barry/images/image-<time>.png."}},"required":["prompt"],"additionalProperties":false}"#,
+        "Generate a new picture from a text prompt with the configured OpenAI or Gemini image model and save it inside the project. The user sees an approval card first because generation costs money. Give a detailed prompt; set path to choose the file, otherwise the image goes to .barry/images. To edit, supply project images as references. The files will be sent to the selected provider. Use a new output path.",
+        r#"{"type":"object","properties":{"images":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},"mask":{"type":"string","description":"Optional PNG edit mask for compatible models."},"transparent":{"type":"boolean"},"prompt":{"type":"string","description":"Detailed description of the picture."},"size":{"type":"string","description":"Image size such as 1024x1024, 1536x1024 or 1024x1536. Defaults to 1024x1024."},"model":{"type":"string","description":"Image model. Defaults to gpt-image-1 on OpenAI and gemini-2.5-flash-image on Gemini."},"path":{"type":"string","description":"Output path relative to the project root. Defaults to .barry/images/image-<time>.png."}},"required":["prompt"],"additionalProperties":false}"#,
     )
 }
 
@@ -2962,6 +3106,29 @@ async fn task_call(
             return CallOutcome::Result(result_of(call, &outcome));
         }
         let outcome = match agent.tasks.as_deref() {
+            Some(tasks) if call.name == "task_list" => bh_tools::ToolOutcome {
+                content: serde_json::to_string(&tasks.list(agent.session))
+                    .expect("task views serialize"),
+                is_error: false,
+                media: Vec::new(),
+            },
+            Some(tasks) if call.name == "task_monitor" => {
+                let timeout = Duration::from_millis(
+                    args["timeout_ms"]
+                        .as_u64()
+                        .unwrap_or(30000)
+                        .clamp(100, 600000),
+                );
+                let response = tokio::select! {
+                    ()=agent.cancel.cancelled()=>return CallOutcome::Stopped,
+                    result=tasks.monitor(agent.session,task,args["pattern"].as_str().unwrap_or_default(),timeout)=>result
+                };
+                bh_tools::ToolOutcome {
+                    is_error: response.is_err(),
+                    content: response.unwrap_or_else(|e| e),
+                    media: Vec::new(),
+                }
+            }
             Some(tasks) if !task.is_empty() => {
                 if call.name == "task_output" || call.name == "task_wait" {
                     if full {
@@ -3395,7 +3562,14 @@ async fn image_call(
         .trim()
         .to_owned();
     let preview = ToolPreview {
-        title: "Generate an image".to_owned(),
+        title: if args.get("images").is_some() || args.get("mask").is_some() {
+            format!(
+                "Send references {} and mask {} to the image provider for editing",
+                args["images"], args["mask"]
+            )
+        } else {
+            "Generate an image".to_owned()
+        },
         note: (!prompt.is_empty()).then(|| excerpt(&prompt, 600)),
         ..ToolPreview::default()
     };
@@ -6555,5 +6729,145 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.messages.len(), original.messages.len());
         crate::context_compaction::forget_summary(agent.session);
+    }
+    #[tokio::test]
+    async fn code_mode_combines_real_reads_and_enforces_nested_permissions() {
+        let root = scratch();
+        std::fs::write(root.join("data.txt"), "local content").unwrap();
+        let approvals = Approvals::default();
+        let mut agent = Agent {
+            session: "code-mode",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "code-mode",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let catalog = bh_tools::builtins();
+        let call = |code: &str| bh_types::ToolUseBlock {
+            call_id: bh_types::ToolCallId::new("code"),
+            name: "code_mode".into(),
+            arguments: bh_types::JsonText::new(serde_json::json!({"code":code}).to_string())
+                .unwrap(),
+            provider_item_id: None,
+        };
+        let read = call(
+            "const data=tools.parallel([{name:'read_file',args:{path:'data.txt'}},{name:'file_hash',args:{path:'data.txt'}}]);return [data.length,data[0].includes('local content')]",
+        );
+        let result = super::code_mode::run(&agent, &read, &Silent, &catalog).await;
+        assert_eq!(result.content, "[2,true]");
+        agent.permission = PermissionMode::Deny;
+        let write = call("return tools.write_file({path:'blocked.txt',content:'no'})");
+        let denied = super::code_mode::run(&agent, &write, &Silent, &catalog).await;
+        assert!(denied.is_error, "{}", denied.content);
+        assert!(!root.join("blocked.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "sends two small test requests to the configured provider"]
+    async fn configured_model_completes_a_real_tool_round_trip() {
+        let settings: bh_config::Settings =
+            serde_json::from_slice(&std::fs::read(bh_config::settings_path()).unwrap()).unwrap();
+        let spec = crate::providers::spec_for(&settings, &settings.provider)
+            .expect("configured provider unavailable");
+        let credential = bh_auth::CredentialStore::new()
+            .get_compat(&spec.credential_key)
+            .expect("credential lookup failed");
+        let bh_compat::KeyState::Usable(key) = bh_compat::key_for(&spec, credential.as_ref())
+        else {
+            panic!("no matching credential");
+        };
+        let provider = bh_compat::build(&spec, Some(&key), Some("tool-round-trip"), false)
+            .expect("provider unavailable");
+        let dir = tempfile::tempdir().unwrap();
+        let token = format!("local-{}", std::process::id());
+        std::fs::write(dir.path().join("input.txt"), &token).unwrap();
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "live-test",
+            project: Some(dir.path()),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "live-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        let mut input = request();
+        input.model = settings.model;
+        input.tools = bh_tools::builtins()
+            .into_iter()
+            .filter(|t| matches!(t.name.as_str(), "code_mode" | "read_file"))
+            .collect();
+        input.messages.push(bh_types::Message{role:bh_types::Role::User,blocks:vec![bh_types::ContentBlock::Text(bh_types::TextBlock{text:"Use code_mode once with this exact JavaScript function body: return tools.read_file({path:'input.txt'}); Then reply with only the token in the file.".into()})],origin:None});
+        let first = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            crate::turn::drive(
+                provider.as_ref(),
+                input.clone(),
+                agent.cancel.clone(),
+                "live-test",
+                &Silent,
+                async || None,
+            ),
+        )
+        .await
+        .expect("provider timed out");
+        let call = first
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                bh_types::ContentBlock::ToolUse(call) if call.name == "code_mode" => Some(call),
+                _ => None,
+            })
+            .expect("model did not request code_mode");
+        let outcome = super::code_mode::run(&agent, call, &Silent, &input.tools).await;
+        assert!(
+            !outcome.is_error && outcome.content.contains(&token),
+            "nested file read failed"
+        );
+        let result = super::result_of(call, &outcome);
+        input.messages.push(bh_types::Message {
+            role: bh_types::Role::Assistant,
+            blocks: first.blocks,
+            origin: None,
+        });
+        input.messages.push(bh_types::Message {
+            role: bh_types::Role::User,
+            blocks: vec![result],
+            origin: None,
+        });
+        let second = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            crate::turn::drive(
+                provider.as_ref(),
+                input,
+                agent.cancel.clone(),
+                "live-test",
+                &Silent,
+                async || None,
+            ),
+        )
+        .await
+        .expect("provider timed out");
+        assert!(
+            second
+                .blocks
+                .iter()
+                .any(|b| matches!(b,bh_types::ContentBlock::Text(t) if t.text.contains(&token))),
+            "model did not return the token"
+        );
     }
 }

@@ -471,6 +471,43 @@ impl Registry {
         true
     }
 
+    pub async fn monitor(
+        &self,
+        session: &str,
+        id: &str,
+        pattern: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        if pattern.trim().is_empty() || pattern.len() > 1024 {
+            return Err("pattern must contain 1 to 1024 bytes of text".to_owned());
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let revision = {
+                let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+                let (_, task) = tasks
+                    .get(id)
+                    .filter(|(owner, _)| owner == session)
+                    .ok_or_else(|| "no such task in this session".to_owned())?;
+                if let Some(index) = task.output.rfind(pattern) {
+                    let before = tail(&task.output[..index], 300);
+                    let after = task.output[index..].chars().take(1500).collect::<String>();
+                    return Ok(format!("Matched in task {id}:\n{before}{after}"));
+                }
+                if task.finished() {
+                    return Ok(format!(
+                        "Task {id} ended without a match in retained output."
+                    ));
+                }
+                task.revision
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !self.changed_since(session, id, revision, remaining).await {
+                return Ok(format!("No match before timeout for task {id}."));
+            }
+        }
+    }
+
     pub fn wait_revision(&self, session: &str, id: &str) -> Option<u64> {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks
@@ -1152,5 +1189,31 @@ mod tests {
                 .changed_since("s-1", &id, seen, Duration::from_secs(5))
                 .await
         );
+    }
+    #[tokio::test]
+    async fn monitors_match_across_writes_without_consuming_output() {
+        let registry = Registry::default();
+        let (id, _) = registry.begin("one", "watch");
+        registry.output(&id, "ser");
+        let (result, ()) = tokio::join!(
+            registry.monitor(
+                "one",
+                &id,
+                "server ready",
+                std::time::Duration::from_secs(2)
+            ),
+            async {
+                tokio::task::yield_now().await;
+                registry.output(&id, "ver ready");
+            }
+        );
+        assert!(result.unwrap().contains("server ready"));
+        assert!(
+            registry
+                .monitor("two", &id, "server", std::time::Duration::ZERO)
+                .await
+                .is_err()
+        );
+        assert!(registry.wait_revision("one", &id).is_none());
     }
 }

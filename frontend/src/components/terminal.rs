@@ -18,10 +18,25 @@ pub struct Terminal {
     commands: Vec<Command>,
     selected: usize,
     open: bool,
+    manual_only: bool,
     revision: u64,
 }
 
 impl Terminal {
+    pub fn reset(&mut self) {
+        *self = Self {
+            manual_only: self.manual_only,
+            ..Self::default()
+        };
+    }
+
+    pub fn set_manual_only(&mut self, enabled: bool) {
+        if enabled && !self.manual_only {
+            self.open = false;
+        }
+        self.manual_only = enabled;
+    }
+
     pub fn receive(signal: RwSignal<Self>, frame: &StreamFrame) {
         if let StreamFrame::Batch { events } = frame {
             for event in events {
@@ -59,7 +74,9 @@ impl Terminal {
                     self.commands.remove(index);
                 }
                 self.selected = self.commands.len();
-                self.open = true;
+                if !self.manual_only {
+                    self.open = true;
+                }
                 self.revision = self.revision.wrapping_add(1);
                 self.commands.push(Command {
                     id: call_id.clone(),
@@ -232,6 +249,42 @@ pub fn PowerShellPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_panel_keeps_output_and_respects_manual_visibility_across_commands() {
+        let mut terminal = Terminal::default();
+        let start = UiEvent::PowerShellStarted {
+            call_id: "run".into(),
+            command: "Get-Date".into(),
+        };
+        terminal.apply(&start, false);
+        terminal.set_manual_only(true);
+        assert!(!terminal.open);
+        terminal.apply(&start, true);
+        terminal.apply(
+            &UiEvent::ToolOutput {
+                call_id: "run".into(),
+                stream: ToolStream::Stdout,
+                text: "result".into(),
+            },
+            true,
+        );
+        assert!(!terminal.open);
+        assert!(terminal.text().contains("result"));
+        terminal.open = true;
+        terminal.set_manual_only(true);
+        terminal.apply(&start, false);
+        assert!(terminal.open);
+        terminal.open = false;
+        terminal.apply(&start, false);
+        assert!(!terminal.open);
+        terminal.reset();
+        terminal.apply(&start, false);
+        assert!(!terminal.open);
+        terminal.set_manual_only(false);
+        terminal.apply(&start, false);
+        assert!(terminal.open);
+    }
 
     #[test]
     fn commands_open_the_panel_and_background_output_survives_turn_end() {

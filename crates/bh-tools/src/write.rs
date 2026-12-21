@@ -123,7 +123,7 @@ fn original_len(text: &str, normalized_len: usize) -> usize {
     consumed
 }
 
-fn match_line_endings(text: &str, value: &str) -> String {
+pub(crate) fn match_line_endings(text: &str, value: &str) -> String {
     if text.contains("\r\n") {
         value.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
@@ -287,7 +287,14 @@ fn store_edit(context: &ToolContext<'_>, path: &Path, edited: &str) -> Result<()
 pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     reject_unknown_args(
         args,
-        &["path", "old_string", "new_string", "replace_all"],
+        &[
+            "path",
+            "old_string",
+            "new_string",
+            "replace_all",
+            "expected_sha256",
+            "dry_run",
+        ],
         "edit_file",
     )?;
     let path = resolve(context.root, &string_arg(args, "path")?)?;
@@ -299,12 +306,23 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;
     let (edited, count) = replacement.apply(&original, &name)?;
+    verify_hash(args, &original)?;
+    if dry_run(args)? {
+        crate::syntax::check(&path, &edited)?;
+        return Ok(format!(
+            "Validated {count} replacement(s) in {name}. No files changed."
+        ));
+    }
     store_edit(context, &path, &edited)?;
     Ok(format!("edited {name}, {count} replacement(s)"))
 }
 
 pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
-    reject_unknown_args(args, &["path", "edits"], "multi_edit")?;
+    reject_unknown_args(
+        args,
+        &["path", "edits", "expected_sha256", "dry_run"],
+        "multi_edit",
+    )?;
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     let lock = crate::file_lock(&path);
     let _lock = lock
@@ -314,6 +332,13 @@ pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, Too
     let name = relative(context.root, &path);
     let original = read_for_edit(context, &path, &name)?;
     let (edited, count) = apply_replacements(&original, &replacements, &name)?;
+    verify_hash(args, &original)?;
+    if dry_run(args)? {
+        crate::syntax::check(&path, &edited)?;
+        return Ok(format!(
+            "Validated {count} replacement(s) in {name}. No files changed."
+        ));
+    }
     store_edit(context, &path, &edited)?;
     Ok(format!(
         "edited {name}, {} edit(s), {count} replacement(s)",
@@ -331,4 +356,29 @@ fn ensure_parent(path: &Path) -> Result<(), ToolError> {
             format!("the folder cannot be created: {error}"),
         )
     })
+}
+
+pub(crate) fn dry_run(args: &Value) -> Result<bool, ToolError> {
+    match args.get("dry_run") {
+        None => Ok(false),
+        Some(value) => crate::lenient_bool(value).ok_or_else(|| {
+            ToolError::new(ErrorCode::ToolInvalidInput, "dry_run must be a boolean")
+        }),
+    }
+}
+fn verify_hash(args: &Value, original: &str) -> Result<(), ToolError> {
+    if let Some(hash) = crate::optional_string(args, "expected_sha256")? {
+        use std::fmt::Write as _;
+        let mut actual = String::with_capacity(64);
+        for byte in crate::content_digest(original) {
+            let _ = write!(actual, "{byte:02x}");
+        }
+        if !hash.eq_ignore_ascii_case(&actual) {
+            return Err(ToolError::new(
+                ErrorCode::ToolFailed,
+                "SHA-256 mismatch; read the file again",
+            ));
+        }
+    }
+    Ok(())
 }

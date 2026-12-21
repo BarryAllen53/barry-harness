@@ -24,6 +24,31 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "deps_update" => update(root),
         "apply_patch" => patch(&args),
         "plan_ready" => plan(&args),
+        "computer_speech_viewer" => ToolPreview {
+            title: "Read recent screen reader speech".into(),
+            note: Some(format!(
+                "Read up to 4000 characters from {}. This may include information from other applications.",
+                args["window"]
+            )),
+            ..ToolPreview::default()
+        },
+        "computer_tab_order" => ToolPreview {
+            title: format!("Move keyboard focus in {}", args["window"]),
+            ..ToolPreview::default()
+        },
+        "audio_record_system" => ToolPreview {
+            title: format!("Record all system audio for {} seconds", args["seconds"]),
+            path: args["output"].as_str().map(str::to_owned),
+            note: Some(
+                "Includes sound from other applications. The microphone is not used.".to_owned(),
+            ),
+            ..ToolPreview::default()
+        },
+        "code_mode" => ToolPreview {
+            title: "Run isolated JavaScript".into(),
+            command: args["code"].as_str().map(str::to_owned),
+            ..ToolPreview::default()
+        },
         "screenshot" => screenshot(&args),
         git if git.starts_with("git_") => git_preview(git, &args),
         gh if gh.starts_with("gh_") => gh_preview(gh, &args),
@@ -201,6 +226,22 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
         "git_branches" => "branch --all -vv".to_owned(),
         "git_tags" => "for-each-ref refs/tags".to_owned(),
         "git_worktrees" => "worktree list".to_owned(),
+        "git_worktree_create" => format!(
+            "worktree add -b barry/{0} .barry/worktrees/{0} HEAD",
+            args["name"].as_str().unwrap_or_default()
+        ),
+        "git_worktree_diff" => format!(
+            "-C .barry/worktrees/{} diff against current HEAD",
+            args["name"].as_str().unwrap_or_default()
+        ),
+        "git_worktree_remove" => format!(
+            "worktree remove -- .barry/worktrees/{}",
+            args["name"].as_str().unwrap_or_default()
+        ),
+        "git_worktree_merge" => format!(
+            "merge --ff-only refs/heads/barry/{}",
+            args["name"].as_str().unwrap_or_default()
+        ),
         "git_stash_list" => "stash list".to_owned(),
         "git_show" => "show --stat".to_owned(),
         "git_diff_stat" => "diff --stat".to_owned(),
@@ -443,7 +484,7 @@ enum Op<'a> {
     Insert(&'a str),
 }
 
-fn unified(path: &str, old: &str, new: &str) -> String {
+pub(crate) fn unified(path: &str, old: &str, new: &str) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
     if old_lines.len() > MAX_DIFF_LINES || new_lines.len() > MAX_DIFF_LINES {

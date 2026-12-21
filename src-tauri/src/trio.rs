@@ -79,7 +79,12 @@ pub fn record_turn(settings: &Settings, project: Option<&Path>, messages: &[bh_t
                     let Some(&(called_at, call)) = calls.get(result.call_id.as_str()) else {
                         continue;
                     };
-                    if call.name == "run_shell" && test_command(call) {
+                    if (call.name == "run_shell" && test_command(call))
+                        || matches!(
+                            call.name.as_str(),
+                            "test_run" | "test_flaky" | "test_coverage"
+                        )
+                    {
                         let output = result
                             .content
                             .iter()

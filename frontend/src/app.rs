@@ -424,7 +424,7 @@ impl Chat {
         self.loading.set(true);
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
-        self.terminal.set(Terminal::default());
+        self.terminal.update(Terminal::reset);
         self.generating.set(false);
         self.usage.set(None);
         self.throughput.set(None);
@@ -745,6 +745,8 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         if let Some(current) = settings.get() {
             chat.notifications.set_value(current.notifications);
+            chat.terminal
+                .update(|state| state.set_manual_only(current.keep_powershell_collapsed));
         }
     });
     catalog.reload();

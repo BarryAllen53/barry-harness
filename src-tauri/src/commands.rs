@@ -533,11 +533,6 @@ async fn turn_tools(
         extra,
     );
     let tools = if text_tools { tool_list } else { tools };
-    bh_tools::configure_tools(
-        tools
-            .iter()
-            .map(|tool| (tool.name.clone(), tool.description.clone())),
-    );
     (tools, text_tools, system)
 }
 

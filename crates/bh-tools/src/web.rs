@@ -114,7 +114,42 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
         bytes.extend_from_slice(&chunk);
     }
     let body = String::from_utf8_lossy(&bytes);
-    let text = if is_html(&content_type, &body) {
+    let format = args["format"].as_str().unwrap_or("text");
+    let text = if format == "pdf" {
+        if truncated || !bytes.starts_with(b"%PDF-") {
+            return Err(invalid("expected a complete PDF of at most 2 MiB"));
+        }
+        let page = number_arg(args, "page")?;
+        let data = bytes.clone();
+        let pages =
+            tokio::task::spawn_blocking(move || pdf_extract::extract_text_from_mem_by_pages(&data))
+                .await
+                .map_err(|e| invalid(e.to_string()))?
+                .map_err(|e| invalid(e.to_string()))?;
+        let text = if let Some(n) = page {
+            let index = n
+                .checked_sub(1)
+                .and_then(|i| usize::try_from(i).ok())
+                .ok_or_else(|| invalid("invalid PDF page"))?;
+            pages
+                .get(index)
+                .ok_or_else(|| invalid("page out of range"))?
+                .clone()
+        } else {
+            pages.join("\n")
+        };
+        if text.trim().is_empty() {
+            return Err(invalid("no extractable PDF text"));
+        }
+        text
+    } else if format == "links" {
+        if !is_html(&content_type, &body) {
+            return Err(invalid("links require an HTML response"));
+        }
+        links(&url, &body)?
+    } else if format != "text" {
+        return Err(invalid("unsupported web format"));
+    } else if is_html(&content_type, &body) {
         html_to_text(&body)
     } else if is_textual(&content_type) {
         body.into_owned()
@@ -135,9 +170,38 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
                 .clamp(1_000, MAX_CHARS)
         });
     let mut text = squash(&text);
+    if let Some(pattern) = crate::optional_string(args, "find")? {
+        let needle = pattern.trim().to_lowercase();
+        if needle.is_empty() {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::ToolInvalidInput,
+                "find must contain text",
+            ));
+        }
+        let matches: Vec<_> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains(&needle))
+            .take(100)
+            .map(|(index, line)| format!("{}: {}", index + 1, line))
+            .collect();
+        text = if matches.is_empty() {
+            "No matching lines in the fetched text.".to_owned()
+        } else {
+            matches.join("\n")
+        };
+    }
+    let offset =
+        usize::try_from(number_arg(args, "offset")?.unwrap_or_default()).unwrap_or(usize::MAX);
+    if offset > 0 {
+        text = text.chars().skip(offset).collect();
+    }
     if text.chars().count() > limit {
         text = text.chars().take(limit).collect::<String>();
-        text.push_str("\n\n[the page was longer than this; only the beginning is shown]");
+        text.push_str(&format!(
+            "\n\n[continue with offset {}]",
+            offset.saturating_add(limit)
+        ));
     }
     if truncated {
         text.push_str("\n[the page body was larger than 2 MB and was cut off]");
@@ -253,7 +317,7 @@ fn is_textual(content_type: &str) -> bool {
         || kind.contains("x-yaml")
 }
 
-fn html_to_text(html: &str) -> String {
+pub(crate) fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let lower = html.to_ascii_lowercase();
     let mut index = 0;
@@ -374,6 +438,70 @@ fn squash(text: &str) -> String {
     out.trim().to_owned()
 }
 
+fn invalid(message: impl Into<String>) -> ToolError {
+    ToolError::new(bh_types::ErrorCode::ToolInvalidInput, message)
+}
+
+fn links(base: &reqwest::Url, html: &str) -> Result<String, ToolError> {
+    let href =
+        regex::Regex::new(r#"(?is)<a\s+[^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))"#)
+            .map_err(|e| invalid(e.to_string()))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut output = Vec::new();
+    for hit in href.captures_iter(html).take(5000) {
+        let Some(raw) = hit.iter().skip(1).flatten().next() else {
+            continue;
+        };
+        if let Ok(mut link) = base.join(&decode_entities(raw.as_str()))
+            && matches!(link.scheme(), "http" | "https")
+            && link.username().is_empty()
+            && link.password().is_none()
+        {
+            link.set_fragment(None);
+            if seen.insert(link.clone()) {
+                output.push(link.to_string());
+            }
+        }
+        if output.len() >= 300 {
+            break;
+        }
+    }
+    Ok(output.join("\n"))
+}
+
+pub async fn compare(args: &Value) -> Result<String, ToolError> {
+    let urls = args["urls"]
+        .as_array()
+        .filter(|urls| (2..=4).contains(&urls.len()) && urls.iter().all(Value::is_string))
+        .ok_or_else(|| invalid("provide two to four URLs"))?;
+    let results = futures_util::future::join_all(urls.iter().map(|url| async move {
+        let mut input = serde_json::json!({"url":url,"max_chars":4500});
+        if let Some(find) = args.get("find") {
+            input["find"] = find.clone();
+        }
+        run(&input).await
+    }))
+    .await;
+    let failed = results.iter().all(|r| r.is_error);
+    let output = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            format!(
+                "Source {}{}: {}",
+                i + 1,
+                if r.is_error { " failed" } else { "" },
+                r.content
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if failed {
+        return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, output));
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode_entities, html_to_text, public_host, squash};
@@ -409,6 +537,15 @@ mod tests {
         assert_eq!(
             decode_entities("a &lt; b &#65; &#x42; &amp;"),
             "a < b A B &"
+        );
+    }
+    #[test]
+    fn link_extraction_resolves_paths_and_drops_unsafe_schemes() {
+        let base = reqwest::Url::parse("https://example.org/path/").unwrap();
+        let html = r#"<a href="next#part">Next</a><a href='next'>again</a><a href="javascript:void(0)">ignored</a><a href="/x?a=b&amp;c=d">x</a>"#;
+        assert_eq!(
+            super::links(&base, html).unwrap(),
+            "https://example.org/path/next\nhttps://example.org/x?a=b&c=d"
         );
     }
 }

@@ -19,6 +19,54 @@ const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_CONFIG_VALUE_0", "false"),
 ];
 
+pub fn linked_checkout(root: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+    if name.is_empty()
+        || name.len() > 64
+        || name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid checkout name.".into());
+    }
+    let raw = format!(".barry/worktrees/{name}");
+    let base = resolve(root, ".").map_err(|e| e.message)?;
+    let target = resolve(root, &raw).map_err(|e| e.message)?;
+    if target != base.join(raw) {
+        return Err("Redirected checkout paths are not supported.".into());
+    }
+    let pointer = std::fs::read_to_string(target.join(".git"))
+        .map_err(|_| "Create this checkout with git_worktree_create first.")?;
+    let metadata = pointer
+        .trim()
+        .strip_prefix("gitdir: ")
+        .ok_or("Invalid checkout metadata.")?;
+    let metadata = target
+        .join(metadata)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let managed = base
+        .join(".git/worktrees")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if metadata.parent() != Some(managed.as_path()) {
+        return Err("The linked checkout belongs to a different repository.".into());
+    }
+    let back = std::fs::read_to_string(metadata.join("gitdir")).map_err(|e| e.to_string())?;
+    if metadata
+        .join(back.trim())
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        != target
+            .join(".git")
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+    {
+        return Err("The linked checkout does not match its repository.".into());
+    }
+    Ok(target)
+}
+
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
@@ -44,7 +92,23 @@ pub async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<
     if name == "git_checkout" && !flag_arg(args, "create") {
         verify_checkout(context, args).await?;
     }
-    let built = argv(name, context, args)?;
+    let mut input = args.clone();
+    if name == "git_worktree_diff" {
+        let head = execute(
+            context,
+            &["rev-parse".into(), "--verify".into(), "HEAD".into()],
+        )
+        .await?;
+        let id = head.lines().nth(1).unwrap_or_default().trim();
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
+            return Err(ToolError::new(
+                ErrorCode::ToolFailed,
+                "could not resolve the current commit",
+            ));
+        }
+        input["base_commit"] = Value::String(id.into());
+    }
+    let built = argv(name, context, &input)?;
     execute(context, &built).await
 }
 
@@ -92,6 +156,71 @@ async fn verify_checkout(context: &ToolContext<'_>, input: &Value) -> Result<(),
 fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<String>, ToolError> {
     let mut built: Vec<String> = Vec::new();
     match name {
+        "git_worktree_create"
+        | "git_worktree_diff"
+        | "git_worktree_merge"
+        | "git_worktree_remove" => {
+            let label = string_arg(input, "name")?;
+            if label.is_empty()
+                || label.len() > 64
+                || label.starts_with('-')
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "use a short worktree name with letters, digits, underscores and hyphens",
+                ));
+            }
+            let raw = format!(".barry/worktrees/{label}");
+            let target = resolve(context.root, &raw)?;
+            if target != resolve(context.root, ".")?.join(&raw)
+                || std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink())
+            {
+                return Err(ToolError::new(
+                    ErrorCode::PolicyDenied,
+                    "worktrees cannot use redirected paths",
+                ));
+            }
+            let branch = format!("barry/{label}");
+            let path = target.to_string_lossy().into_owned();
+            built = match name {
+                "git_worktree_create" => vec![
+                    "worktree".into(),
+                    "add".into(),
+                    "-b".into(),
+                    branch,
+                    path,
+                    "HEAD".into(),
+                ],
+                "git_worktree_remove" => {
+                    vec!["worktree".into(), "remove".into(), "--".into(), path]
+                }
+                "git_worktree_merge" => vec![
+                    "merge".into(),
+                    "--ff-only".into(),
+                    format!("refs/heads/{branch}"),
+                ],
+                _ => {
+                    if !target.join(".git").is_file() {
+                        return Err(ToolError::new(
+                            ErrorCode::ToolInvalidInput,
+                            "linked checkout not found",
+                        ));
+                    }
+                    vec![
+                        "-C".into(),
+                        path,
+                        "diff".into(),
+                        "--no-ext-diff".into(),
+                        "--no-textconv".into(),
+                        string_arg(input, "base_commit")?,
+                        "--".into(),
+                    ]
+                }
+            };
+        }
         "git_init" => {
             built = vec!["init".to_owned()];
         }
@@ -517,5 +646,59 @@ mod tests {
             .unwrap_err();
         assert!(error.message.contains("not a git repository"), "{error:?}");
         std::fs::remove_dir_all(root).ok();
+    }
+    #[tokio::test]
+    async fn linked_checkouts_keep_dirty_files_and_fast_forward_cleanly() {
+        if !crate::which("git") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ctx = context(root);
+        let git = |cwd: &Path, argv: &[&str]| {
+            let result = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(argv)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        };
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "old").unwrap();
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "-qm", "initial"]);
+        let args = json!({"name":"test"});
+        assert!(
+            run("git_worktree_create", &ctx, &json!({"name":"../outside"}))
+                .await
+                .is_err()
+        );
+        run("git_worktree_create", &ctx, &args).await.unwrap();
+        let checkout = root.join(".barry/worktrees/test");
+        assert_eq!(
+            super::linked_checkout(root, "test").unwrap(),
+            crate::guard::plain(&checkout.canonicalize().unwrap())
+        );
+        std::fs::write(checkout.join("a.txt"), "new").unwrap();
+        assert!(run("git_worktree_remove", &ctx, &args).await.is_err());
+        assert!(
+            run("git_worktree_diff", &ctx, &args)
+                .await
+                .unwrap()
+                .contains("+new")
+        );
+        git(&checkout, &["commit", "-qam", "update"]);
+        run("git_worktree_merge", &ctx, &args).await.unwrap();
+        run("git_worktree_remove", &ctx, &args).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "new");
+        assert!(!checkout.exists());
     }
 }

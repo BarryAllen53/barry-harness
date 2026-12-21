@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::guard::ToolError;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_RESULTS: u8 = 10;
+const MAX_RESULTS: u8 = 20;
 const COOLDOWN: Duration = Duration::from_secs(600);
 const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                      (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -68,6 +68,45 @@ pub async fn run(args: &Value) -> Result<String, ToolError> {
             "query is too long",
         ));
     }
+    let mut filtered = query.to_owned();
+    for (key, prefix) in [("domains", "site:"), ("exclude_domains", "-site:")] {
+        if let Some(value) = args.get(key) {
+            let domains = value
+                .as_array()
+                .filter(|items| items.len() <= 10)
+                .ok_or_else(|| {
+                    ToolError::new(
+                        bh_types::ErrorCode::ToolInvalidInput,
+                        "provide at most ten domains",
+                    )
+                })?;
+            let mut filters = Vec::new();
+            for domain in domains {
+                let domain = domain
+                    .as_str()
+                    .filter(|d| {
+                        d.len() <= 253
+                            && d.split('.').all(|part| {
+                                !part.is_empty()
+                                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                            })
+                    })
+                    .ok_or_else(|| {
+                        ToolError::new(bh_types::ErrorCode::ToolInvalidInput, "invalid domain")
+                    })?;
+                filters.push(format!("{prefix}{domain}"));
+            }
+            if !filters.is_empty() {
+                filtered.push(' ');
+                filtered.push_str(&if key == "domains" && filters.len() > 1 {
+                    format!("({})", filters.join(" OR "))
+                } else {
+                    filters.join(" ")
+                });
+            }
+        }
+    }
+    let query = filtered.as_str();
     let wanted = args
         .get("max_results")
         .and_then(crate::lenient_u64)
@@ -720,4 +759,44 @@ mod tests {
         assert!(text.contains("(Bing)"), "{text}");
         assert!(text.contains("1. "), "{text}");
     }
+}
+
+pub async fn many(args: &Value) -> Result<String, ToolError> {
+    let queries = args["queries"]
+        .as_array()
+        .filter(|q| {
+            (1..=4).contains(&q.len())
+                && q.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 2000)
+                })
+        })
+        .ok_or_else(|| {
+            ToolError::new(
+                bh_types::ErrorCode::ToolInvalidInput,
+                "provide 1 to 4 nonempty search queries",
+            )
+        })?;
+    let results = futures_util::future::join_all(queries.iter().map(|query| async move {
+        let input = serde_json::json!({"query":query,"max_results":args["max_results"]});
+        run(&input).await
+    }))
+    .await;
+    let failed = results.iter().all(Result::is_err);
+    let output = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, result)| {
+            format!(
+                "Search {}: {}",
+                i + 1,
+                result.unwrap_or_else(|e| format!("Error: {}", e.message))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if failed {
+        return Err(ToolError::new(bh_types::ErrorCode::ToolFailed, output));
+    }
+    Ok(output)
 }

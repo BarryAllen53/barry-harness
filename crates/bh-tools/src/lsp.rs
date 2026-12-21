@@ -56,7 +56,56 @@ pub fn run(
         ));
     }
     let mut client = Client::start(root, server)?;
-    let result = match name {
+    let result = (|| match name {
+        "lsp_status" => {
+            Ok(json!({"server":server.program,"capabilities":client.capabilities}).to_string())
+        }
+        "lsp_workspace_symbols" => client
+            .request(
+                "workspace/symbol",
+                json!({"query":crate::string_arg(args,"query")?}),
+            )
+            .map(|v| v.to_string()),
+        "lsp_signature_help" | "lsp_diagnostics" | "lsp_format" | "lsp_rename"
+        | "lsp_code_actions" | "lsp_call_hierarchy" | "lsp_type_hierarchy" => {
+            let position = json!({"line":line-1,"character":column-1});
+            let (method, extra) = match name {
+                "lsp_signature_help" => ("textDocument/signatureHelp", json!({})),
+                "lsp_diagnostics" => ("textDocument/diagnostic", json!({})),
+                "lsp_format" => (
+                    "textDocument/formatting",
+                    json!({"options":{"tabSize":4,"insertSpaces":true}}),
+                ),
+                "lsp_rename" => (
+                    "textDocument/rename",
+                    json!({"newName":crate::string_arg(args,"new_name")?}),
+                ),
+                "lsp_code_actions" => (
+                    "textDocument/codeAction",
+                    json!({"range":{"start":position,"end":position},"context":{"diagnostics":[]}}),
+                ),
+                "lsp_call_hierarchy" => ("textDocument/prepareCallHierarchy", json!({})),
+                _ => ("textDocument/prepareTypeHierarchy", json!({})),
+            };
+            let response = client.document_request(method, &path, line, column, extra)?;
+            if name.ends_with("_hierarchy") {
+                let follow = match (name, args["direction"].as_str()) {
+                    ("lsp_call_hierarchy", Some("incoming")) => "callHierarchy/incomingCalls",
+                    ("lsp_call_hierarchy", Some("outgoing")) => "callHierarchy/outgoingCalls",
+                    ("lsp_type_hierarchy", Some("supertypes")) => "typeHierarchy/supertypes",
+                    ("lsp_type_hierarchy", Some("subtypes")) => "typeHierarchy/subtypes",
+                    _ => return Err(invalid("invalid hierarchy direction")),
+                };
+                let mut results = Vec::new();
+                for item in response.as_array().into_iter().flatten().take(4) {
+                    let related = client.request(follow, json!({"item":item}))?;
+                    results.push(json!({"item":item,"related":related}));
+                }
+                Ok(Value::Array(results).to_string())
+            } else {
+                Ok(response.to_string())
+            }
+        }
         "lsp_document_symbols" => client
             .document_request("textDocument/documentSymbol", &path, 1, 1, json!({}))
             .map(|result| outline(&result)),
@@ -81,7 +130,7 @@ pub fn run(
         _ => Err(invalid(format!(
             "there is no language server tool named {name}"
         ))),
-    };
+    })();
     client.stop();
     result
 }
@@ -93,6 +142,7 @@ struct Client {
     next_id: u64,
     root: PathBuf,
     opened: bool,
+    capabilities: Value,
 }
 
 impl Client {
@@ -130,9 +180,10 @@ impl Client {
             next_id: 1,
             root: root.to_path_buf(),
             opened: false,
+            capabilities: Value::Null,
         };
         let root_uri = file_uri(root);
-        let _ = client.request(
+        let initialized = client.request(
             "initialize",
             json!({
                 "processId": std::process::id(),
@@ -152,6 +203,7 @@ impl Client {
                 }
             }),
         )?;
+        client.capabilities = initialized["capabilities"].clone();
         client.notify("initialized", json!({}))?;
         Ok(client)
     }
@@ -259,7 +311,13 @@ impl Client {
             "textDocument": { "uri": uri },
             "position": { "line": line.saturating_sub(1), "character": column.saturating_sub(1) },
         });
-        if method == "textDocument/documentSymbol" {
+        if matches!(
+            method,
+            "textDocument/documentSymbol"
+                | "textDocument/formatting"
+                | "textDocument/diagnostic"
+                | "textDocument/codeAction"
+        ) {
             params = json!({"textDocument":{"uri":uri}});
         }
         if let (Some(target), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
@@ -272,9 +330,12 @@ impl Client {
 
     #[allow(clippy::needless_pass_by_value)]
     fn request(&mut self, method: &str, params: Value) -> Result<Value, ToolError> {
-        let id = self.next_id;
+        let mut id = self.next_id;
         self.next_id += 1;
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let mut retries = 0;
+        let request =
+            |id| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.send(request(id))?;
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if Instant::now() >= deadline {
@@ -299,6 +360,27 @@ impl Client {
                     }
                     if value.get("id").and_then(Value::as_u64) == Some(id) {
                         if let Some(error) = value.get("error") {
+                            if error["code"].as_i64() == Some(-32801)
+                                && matches!(
+                                    method,
+                                    "textDocument/definition"
+                                        | "textDocument/references"
+                                        | "textDocument/hover"
+                                        | "textDocument/documentSymbol"
+                                        | "workspace/symbol"
+                                )
+                                && retries < 4
+                            {
+                                let delay = Duration::from_millis(100 << retries);
+                                if deadline.saturating_duration_since(Instant::now()) > delay {
+                                    std::thread::sleep(delay);
+                                    retries += 1;
+                                    id = self.next_id;
+                                    self.next_id += 1;
+                                    self.send(request(id))?;
+                                    continue;
+                                }
+                            }
                             return Err(failed(format!(
                                 "the language server rejected {method}: {error}"
                             )));
@@ -621,6 +703,207 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::new(bh_types::ErrorCode::ToolFailed, message)
 }
 
+fn byte_position(text: &str, lines: &[usize], position: &Value) -> Result<usize, ToolError> {
+    let line = position["line"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| invalid("invalid line"))?;
+    let column = position["character"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| invalid("invalid character"))?;
+    let start = *lines
+        .get(line)
+        .ok_or_else(|| invalid("line outside file"))?;
+    let end = lines.get(line + 1).copied().unwrap_or(text.len());
+    let content = text[start..end].trim_end_matches(['\n', '\r']);
+    let mut units = 0;
+    for (offset, ch) in content.char_indices() {
+        if units == column {
+            return Ok(start + offset);
+        }
+        units += ch.len_utf16();
+        if units > column {
+            break;
+        }
+    }
+    if units == column {
+        return Ok(start + content.len());
+    }
+    Err(invalid("column outside line or inside a surrogate pair"))
+}
+
+fn apply_edits(text: &str, edits: &[Value]) -> Result<String, ToolError> {
+    if edits.is_empty() || edits.len() > 10000 {
+        return Err(invalid("expected 1 to 10000 text edits"));
+    }
+    let lines = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect::<Vec<_>>();
+    let mut ranges = Vec::new();
+    for item in edits {
+        let start = byte_position(text, &lines, &item["range"]["start"])?;
+        let end = byte_position(text, &lines, &item["range"]["end"])?;
+        let replacement = item["newText"]
+            .as_str()
+            .ok_or_else(|| invalid("missing newText"))?;
+        ranges.push((start, end, replacement));
+    }
+    ranges.sort_by_key(|&(start, end, _)| (start, end));
+    let mut result = String::with_capacity(text.len());
+    let mut offset = 0;
+    for (start, end, value) in ranges {
+        if start < offset || end < start {
+            return Err(invalid("overlapping or reversed text edits"));
+        }
+        result.push_str(&text[offset..start]);
+        result.push_str(&crate::write::match_line_endings(text, value));
+        offset = end;
+    }
+    result.push_str(&text[offset..]);
+    Ok(result)
+}
+
+fn symbol_range(root: &Path, path: &Path, symbol: &str) -> Result<Value, ToolError> {
+    let server = server_for(path).ok_or_else(|| invalid("unsupported source language"))?;
+    let mut client = Client::start(root, server)?;
+    let response = client.document_request("textDocument/documentSymbol", path, 1, 1, json!({}));
+    client.stop();
+    let response = response?;
+    let mut stack = vec![&response];
+    let mut found = None;
+    while let Some(value) = stack.pop() {
+        if let Some(items) = value.as_array() {
+            stack.extend(items);
+            continue;
+        }
+        if value["name"] == symbol {
+            let range = value
+                .get("range")
+                .or_else(|| value.pointer("/location/range"))
+                .ok_or_else(|| invalid("symbol has no range"))?;
+            if found.replace(range.clone()).is_some() {
+                return Err(invalid("ambiguous symbol; use explicit LSP ranges"));
+            }
+        }
+        if let Some(children) = value.get("children") {
+            stack.push(children);
+        }
+    }
+    found.ok_or_else(|| invalid("symbol not found"))
+}
+
+pub fn edit(
+    context: &crate::ToolContext<'_>,
+    args: &Value,
+    symbol: bool,
+) -> Result<String, ToolError> {
+    let files = if symbol {
+        vec![args]
+    } else {
+        args["files"]
+            .as_array()
+            .filter(|items| (1..=100).contains(&items.len()))
+            .ok_or_else(|| invalid("expected 1 to 100 files"))?
+            .iter()
+            .collect()
+    };
+    let mut paths = Vec::new();
+    for file in &files {
+        paths.push(resolve(context.root, &crate::string_arg(file, "path")?)?);
+    }
+    let action = args["action"].as_str().unwrap_or_default();
+    if symbol && action == "move" {
+        paths.push(resolve(
+            context.root,
+            &crate::string_arg(args, "destination")?,
+        )?);
+    }
+    let mut locks = Vec::new();
+    for path in &paths {
+        crate::ignore_file::refuse(context.root, path)?;
+        locks.push(crate::file_lock(path));
+    }
+    locks.sort_unstable_by_key(|lock| std::ptr::from_ref(*lock));
+    locks.dedup_by_key(|lock| std::ptr::from_ref(*lock));
+    let _guards: Vec<_> = locks
+        .into_iter()
+        .map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        .collect();
+    let mut overlay = std::collections::BTreeMap::new();
+    let mut moved = String::new();
+    let mut summary = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        if context.cancel.is_cancelled() {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::Cancelled,
+                "editing cancelled",
+            ));
+        }
+        let name = crate::relative(context.root, path);
+        let original = crate::write::read_for_edit(context, path, &name)?;
+        let edited = if !symbol {
+            apply_edits(
+                &original,
+                files[i]["edits"]
+                    .as_array()
+                    .ok_or_else(|| invalid("missing edits"))?,
+            )?
+        } else if i == 1 {
+            format!(
+                "{}{}",
+                original,
+                crate::write::match_line_endings(&original, &format!("\n{moved}\n"))
+            )
+        } else {
+            let mut range = symbol_range(context.root, path, &crate::string_arg(args, "symbol")?)?;
+            let value = match action {
+                "before" => {
+                    range["end"] = range["start"].clone();
+                    crate::string_arg(args, "text")?
+                }
+                "after" => {
+                    range["start"] = range["end"].clone();
+                    crate::string_arg(args, "text")?
+                }
+                "replace" => crate::string_arg(args, "text")?,
+                "move" => {
+                    let lines = std::iter::once(0)
+                        .chain(original.match_indices('\n').map(|(i, _)| i + 1))
+                        .collect::<Vec<_>>();
+                    let start = byte_position(&original, &lines, &range["start"])?;
+                    let end = byte_position(&original, &lines, &range["end"])?;
+                    moved = original
+                        .get(start..end)
+                        .ok_or_else(|| invalid("invalid symbol range"))?
+                        .to_owned();
+                    String::new()
+                }
+                _ => return Err(invalid("invalid symbol action")),
+            };
+            apply_edits(&original, &[json!({"range":range,"newText":value})])?
+        };
+        crate::syntax::check(path, &edited)?;
+        if summary.len() < 20000 {
+            summary.push_str(&crate::preview::unified(&name, &original, &edited));
+        }
+        if overlay.insert(path.clone(), Some(edited)).is_some() {
+            return Err(invalid("duplicate edit target"));
+        }
+    }
+    if crate::write::dry_run(args)? {
+        return Ok(format!("Preview only. No files changed.\n{summary}"));
+    }
+    if context.cancel.is_cancelled() {
+        return Err(ToolError::new(
+            bh_types::ErrorCode::Cancelled,
+            "editing cancelled",
+        ));
+    }
+    crate::patch::commit(context, &overlay)?;
+    Ok(format!("Updated {} files.\n{summary}", overlay.len()))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -684,5 +967,15 @@ mod tests {
         .unwrap();
         assert!(output.contains("src/main.rs:1"), "{output}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn lsp_edits_preserve_unicode_and_refuse_overlap() {
+        let edit = |start, end| serde_json::json!({"range":{"start":{"line":0,"character":start},"end":{"line":0,"character":end}},"newText":"ok"});
+        assert_eq!(
+            super::apply_edits("a🚀z\r\n", &[edit(1, 3)]).unwrap(),
+            "aokz\r\n"
+        );
+        assert!(super::apply_edits("a🚀z", &[edit(1, 2)]).is_err());
+        assert!(super::apply_edits("abc", &[edit(0, 2), edit(1, 3)]).is_err());
     }
 }

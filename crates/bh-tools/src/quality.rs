@@ -499,6 +499,335 @@ fn truncate(text: &str) -> String {
     format!("{head}\n[{omitted} characters omitted from the middle of the output]\n{tail}")
 }
 
+fn input_error(message: impl Into<String>) -> ToolError {
+    ToolError::new(ErrorCode::ToolInvalidInput, message)
+}
+
+fn game_path(context: &ToolContext<'_>, raw: &str) -> Result<PathBuf, ToolError> {
+    let path = crate::guard::resolve(context.root, raw)?;
+    crate::ignore_file::refuse(context.root, &path)?;
+    if !path.is_file() {
+        return Err(input_error("expected an existing project file"));
+    }
+    Ok(path)
+}
+
+pub async fn game(
+    name: &str,
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<String, ToolError> {
+    let path = game_path(context, &string_arg(args, "path")?)?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let debug = crate::flag_arg(args, "debug");
+    let script = path.to_string_lossy().into_owned();
+    let argv = match (name, ext.as_str()) {
+        ("game_launch", "exe") => vec![script],
+        ("game_launch" | "bgt_compile", "bgt") => {
+            let installed = std::env::var_os("ProgramFiles(x86)")
+                .map(PathBuf::from)
+                .map(|p| p.join("BGT/bgt.exe"))
+                .filter(|p| p.is_file());
+            let program =
+                installed.map_or_else(|| "bgt".to_owned(), |p| p.to_string_lossy().into_owned());
+            let arg = if name == "game_launch" {
+                script
+            } else {
+                format!("{}{script}", if debug { "-c" } else { "-C" })
+            };
+            vec![program, arg]
+        }
+        ("nvgt_compile" | "nvgt_run" | "game_launch", "nvgt") => {
+            let mut argv = vec!["nvgt".into(), "-w".into(), "1".into()];
+            if name == "nvgt_compile" {
+                argv.push(if debug { "-C".into() } else { "-c".into() });
+                let platform = args["platform"].as_str().unwrap_or("auto");
+                if !matches!(
+                    platform,
+                    "auto" | "windows" | "linux" | "mac" | "android" | "ios"
+                ) {
+                    return Err(input_error("unknown target platform"));
+                }
+                argv.push(format!("-p{platform}"));
+                if let Some(assets) = args.get("assets") {
+                    for item in assets
+                        .as_array()
+                        .filter(|items| items.len() <= 64)
+                        .ok_or_else(|| input_error("provide up to 64 asset paths"))?
+                    {
+                        let asset = game_path(
+                            context,
+                            item.as_str()
+                                .ok_or_else(|| input_error("invalid asset path"))?,
+                        )?;
+                        argv.extend(["-a".to_owned(), asset.to_string_lossy().into_owned()]);
+                    }
+                }
+            }
+            argv.push(script);
+            argv
+        }
+        _ => {
+            return Err(input_error(
+                "the project file extension does not match this game tool",
+            ));
+        }
+    };
+    execute(context, &argv, path.parent()).await
+}
+
+pub async fn api_search(args: &Value) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?.to_lowercase();
+    if query.trim().is_empty() || query.len() > 256 {
+        return Err(input_error("provide a short API query"));
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = std::env::var_os("NVGT_DOCS").map_or_else(
+            || PathBuf::from("C:/nvgt/nvgt_chm_extracted"),
+            PathBuf::from,
+        );
+        let words = query.split_whitespace().collect::<Vec<_>>();
+        let mut hits = Vec::new();
+        for item in std::fs::read_dir(&root).map_err(|e| {
+            input_error(format!(
+                "set NVGT_DOCS to the extracted HTML help directory: {e}"
+            ))
+        })? {
+            let item = item.map_err(|e| input_error(e.to_string()))?;
+            let name = item.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".htm")
+                && words.iter().all(|w| name.contains(w))
+                && item.file_type().is_ok_and(|t| t.is_file())
+            {
+                hits.push((name.len(), item.path()));
+            }
+        }
+        hits.sort();
+        let mut output = Vec::new();
+        for (_, path) in hits.into_iter().take(8) {
+            if !path.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
+                continue;
+            }
+            let html = std::fs::read_to_string(&path).map_err(|e| input_error(e.to_string()))?;
+            let content = crate::web::html_to_text(&html);
+            output.push(format!(
+                "{}\n{}",
+                path.display(),
+                content.trim().chars().take(1500).collect::<String>()
+            ));
+        }
+        if output.is_empty() {
+            return Ok("No matching NVGT help pages.".to_owned());
+        }
+        Ok(output.join("\n\n"))
+    })
+    .await
+    .map_err(|e| input_error(e.to_string()))?
+}
+
+fn failure_names(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("test ")
+                .and_then(|s| s.strip_suffix(" ... FAILED"))
+                .or_else(|| {
+                    line.strip_prefix("FAILED ")
+                        .and_then(|s| s.split_whitespace().next())
+                })
+                .or_else(|| {
+                    line.strip_prefix("--- FAIL: ")
+                        .and_then(|s| s.split_whitespace().next())
+                })
+                .map(|name| name.chars().take(300).collect())
+        })
+        .take(128)
+        .collect()
+}
+
+pub async fn tests_tool(
+    name: &str,
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<String, ToolError> {
+    let root = context.root;
+    let kind = ecosystem(root);
+    if matches!(name, "test_discover" | "test_coverage") {
+        let argv = match (name, kind) {
+            ("test_discover", Ecosystem::Rust) => cmd(&["cargo", "test", "--", "--list"]),
+            ("test_discover", Ecosystem::Python) => {
+                cmd(&["python", "-m", "pytest", "--collect-only", "-q"])
+            }
+            ("test_discover", Ecosystem::Go) => cmd(&["go", "test", "-list", ".", "./..."]),
+            ("test_discover", Ecosystem::Gradle) => {
+                let mut argv = gradle(root, "test");
+                argv.push("--test-dry-run".into());
+                argv
+            }
+            ("test_coverage", Ecosystem::Rust) => cmd(&["cargo", "llvm-cov", "--summary-only"]),
+            ("test_coverage", Ecosystem::Python) => cmd(&[
+                "python",
+                "-m",
+                "pytest",
+                "--cov=.",
+                "--cov-report=term-missing",
+            ]),
+            ("test_coverage", Ecosystem::Go) => cmd(&["go", "test", "-cover", "./..."]),
+            _ => return Err(input_error("unsupported project test runner")),
+        };
+        return execute(context, &argv, None).await;
+    }
+    let mut plan = plan(Kind::Test, root)?;
+    if let Some(filter) = crate::optional_string(args, "filter")? {
+        if filter.is_empty()
+            || filter.starts_with('-')
+            || filter.len() > 300
+            || configured(root, Kind::Test)?.is_some()
+        {
+            return Err(input_error("invalid filter or custom test command"));
+        }
+        plan.argv = match kind {
+            Ecosystem::Rust => vec!["cargo".into(), "test".into(), filter],
+            Ecosystem::Python => vec![
+                "python".into(),
+                "-m".into(),
+                "pytest".into(),
+                "-k".into(),
+                filter,
+            ],
+            _ => return Err(input_error("test filters require Rust or Python")),
+        };
+    }
+    let runs = if name == "test_run" {
+        1
+    } else {
+        crate::number_arg(args, "runs")?.unwrap_or(3).clamp(2, 5)
+    };
+    let mut timings = Vec::new();
+    let mut outcomes = Vec::new();
+    let mut last = String::new();
+    let mut first_failure = None;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        let before = std::time::Instant::now();
+        let result = execute(context, &plan.argv, plan.cwd.as_deref()).await;
+        timings.push(before.elapsed().as_millis());
+        let passed = result.is_ok();
+        last = match result {
+            Ok(text) => text,
+            Err(e) if e.code == ErrorCode::ToolFailed && e.message.contains("exit ") => {
+                first_failure.get_or_insert_with(|| e.message.clone());
+                e.message
+            }
+            Err(e) => return Err(e),
+        };
+        outcomes
+            .push(serde_json::json!({"passed":passed,"detected_failures":failure_names(&last)}));
+        if start.elapsed() >= TIMEOUT && outcomes.len() < usize::try_from(runs).unwrap_or(5) {
+            return Err(ToolError::new(
+                ErrorCode::ToolTimeout,
+                "test repetition deadline exceeded",
+            ));
+        }
+    }
+    let mut sorted = timings.clone();
+    sorted.sort_unstable();
+    let median = (sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]) / 2;
+    let delta = crate::number_arg(args, "baseline_ms")?
+        .map(|baseline| i128::try_from(median).unwrap_or(i128::MAX) - i128::from(baseline));
+    let summary = serde_json::json!({"runs":outcomes,"inconsistent":outcomes.windows(2).any(|pair|pair[0]!=pair[1]),"durations_ms":timings,"median_ms":median,"delta_ms":delta});
+    if let Some(failure) = first_failure {
+        return Err(ToolError::new(
+            ErrorCode::ToolFailed,
+            format!("{summary}\n{failure}"),
+        ));
+    }
+    Ok(format!("{summary}\n{last}"))
+}
+
+pub async fn process_info(
+    context: &ToolContext<'_>,
+    args: &Value,
+    profile: bool,
+) -> Result<String, ToolError> {
+    if !cfg!(windows) {
+        return Err(input_error("process measurements require Windows"));
+    }
+    let system =
+        std::env::var_os("SystemRoot").ok_or_else(|| input_error("SystemRoot is not available"))?;
+    let executable = PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut script = String::from(
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ",
+    );
+    if profile {
+        let pid = crate::number_arg(args, "pid")?
+            .filter(|n| *n > 0 && u32::try_from(*n).is_ok())
+            .ok_or_else(|| input_error("provide a valid process ID"))?;
+        let count = crate::number_arg(args, "samples")?
+            .unwrap_or(3)
+            .clamp(1, 100);
+        let interval = crate::number_arg(args, "interval_ms")?
+            .unwrap_or(1000)
+            .clamp(200, 6000);
+        script.push_str(&format!(
+            "$target=Get-Process -Id {pid}; $count={count}; $interval={interval}; "
+        ));
+        script.push_str(r"
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$lastTime=0
+$lastCpu=$target.TotalProcessorTime.TotalMilliseconds
+$rows=for($n=0;$n -lt $count;$n++){
+    Start-Sleep -Milliseconds $interval
+    $target.Refresh()
+    if($target.HasExited){break}
+    $now=$clock.Elapsed.TotalMilliseconds
+    $cpu=$target.TotalProcessorTime.TotalMilliseconds
+    [pscustomobject]@{
+        elapsed_ms=[math]::Round($now)
+        cpu_percent=[math]::Round(100*($cpu-$lastCpu)/($now-$lastTime),2)
+        working_bytes=$target.WorkingSet64
+        private_bytes=$target.PrivateMemorySize64
+        threads=$target.Threads.Count
+        handles=$target.HandleCount
+    }
+    $lastTime=$now
+    $lastCpu=$cpu
+}
+[pscustomobject]@{pid=$target.Id;exited=$target.HasExited;samples=@($rows)} | ConvertTo-Json -Compress -Depth 4");
+    } else {
+        let filter = crate::optional_string(args, "filter")?.unwrap_or_default();
+        if filter.len() > 128 || filter.contains('\0') {
+            return Err(input_error("invalid process filter"));
+        }
+        let encoded = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            filter.as_bytes(),
+        );
+        script.push_str(&format!(
+            "$filter=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}')); "
+        ));
+        script.push_str(r"$rows=Get-CimInstance Win32_Process -Property Name,ProcessId,ParentProcessId,WorkingSetSize | Where-Object {$_.Name.IndexOf($filter,[StringComparison]::OrdinalIgnoreCase) -ge 0} | Sort-Object WorkingSetSize -Descending | Select-Object -First 150 Name,ProcessId,ParentProcessId,WorkingSetSize; ConvertTo-Json -InputObject @($rows) -Compress");
+    }
+    let argv = vec![
+        executable.to_string_lossy().into_owned(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        script,
+    ];
+    let output = execute(context, &argv, None).await?;
+    let body = output
+        .rsplit_once(": exit 0\n")
+        .map(|(_, data)| data)
+        .ok_or_else(|| input_error("process metrics unavailable"))?;
+    serde_json::from_str::<Value>(body).map_err(|_| input_error("invalid process metrics"))?;
+    Ok(body.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -649,5 +978,15 @@ mod tests {
         assert_eq!(argv(Kind::Outdated, &root).unwrap(), ["npm", "outdated"]);
         assert_eq!(update_argv(&root).unwrap(), ["npm", "update"]);
         std::fs::remove_dir_all(root).ok();
+    }
+    #[test]
+    fn failures_are_detected_across_supported_test_formats() {
+        let names = super::failure_names(
+            "test a::b ... FAILED\nFAILED tests/x.py::test_x - reason\n--- FAIL: TestG (0.00s)\ntest other ... ok",
+        );
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["TestG", "a::b", "tests/x.py::test_x"]
+        );
     }
 }

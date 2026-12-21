@@ -46,6 +46,43 @@ pub fn register(session: &str, api: Option<Api>) {
     }
 }
 
+struct Reference {
+    media_type: &'static str,
+    data: Vec<u8>,
+}
+
+fn reference(root: &Path, name: &str) -> Result<Reference, String> {
+    use std::io::Read as _;
+    let path = bh_tools::resolve_project_path(root, name).map_err(|e| e.message)?;
+    bh_tools::ignore_file::refuse(root, &path).map_err(|e| e.message)?;
+    if !path.is_file() {
+        return Err("Reference must be a project image file.".into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > 8 * 1024 * 1024 {
+        return Err("Reference exceeds 8 MiB.".into());
+    }
+    let media_type = bh_tools::image_fit::sniff(&data)
+        .filter(|kind| matches!(*kind, "image/png" | "image/jpeg" | "image/webp"))
+        .ok_or("Use PNG, JPEG or WebP references.")?;
+    Ok(Reference { media_type, data })
+}
+
+impl Reference {
+    fn part(self) -> Result<reqwest::multipart::Part, String> {
+        let extension = self.media_type.trim_start_matches("image/");
+        reqwest::multipart::Part::bytes(self.data)
+            .file_name(format!("input.{extension}"))
+            .mime_str(self.media_type)
+            .map_err(|e| e.to_string())
+    }
+}
+
 pub async fn generate(session: &str, root: &Path, args: &Value) -> Result<String, String> {
     let prompt = args
         .get("prompt")
@@ -70,10 +107,70 @@ pub async fn generate(session: &str, root: &Path, args: &Value) -> Result<String
         .ok_or(
             "image generation needs an OpenAI or Gemini API key. Sign in or add a key in Settings, then try again.",
         )?;
+    if let Some(raw) = args.get("path") {
+        let target =
+            bh_tools::resolve_project_path(root, raw.as_str().ok_or("Invalid output path")?)
+                .map_err(|e| e.message)?;
+        if target.exists() {
+            return Err("Choose a new output file.".into());
+        }
+    }
+    let mut references = Vec::new();
+    if let Some(images) = args.get("images") {
+        for name in images
+            .as_array()
+            .filter(|items| (1..=4).contains(&items.len()))
+            .ok_or("Provide one to four image paths.")?
+        {
+            references.push(reference(
+                root,
+                name.as_str().ok_or("Invalid reference path")?,
+            )?);
+        }
+    }
+    let mask = args
+        .get("mask")
+        .map(|value| reference(root, value.as_str().ok_or("Invalid mask path")?))
+        .transpose()?;
+    if mask
+        .as_ref()
+        .is_some_and(|m| m.media_type != "image/png" || references.is_empty())
+    {
+        return Err("A PNG mask requires a reference image.".into());
+    }
+    let transparent = args["transparent"].as_bool().unwrap_or(false);
     let (bytes, extension) = match api.kind {
-        Kind::OpenAi => openai(&api, model.unwrap_or("gpt-image-1"), prompt, size).await?,
-        Kind::Gemini => gemini(&api, model.unwrap_or("gemini-2.5-flash-image"), prompt).await?,
+        Kind::OpenAi => {
+            openai(
+                &api,
+                model.unwrap_or("gpt-image-1"),
+                prompt,
+                size,
+                references,
+                mask,
+                transparent,
+            )
+            .await?
+        }
+        Kind::Gemini => {
+            if mask.is_some() || transparent {
+                return Err(
+                    "The selected image provider does not support masks or explicit transparency."
+                        .into(),
+                );
+            }
+            gemini(
+                &api,
+                model.unwrap_or("gemini-2.5-flash-image"),
+                prompt,
+                references,
+            )
+            .await?
+        }
     };
+    if bh_tools::image_fit::sniff(&bytes).is_none() {
+        return Err("Provider returned unrecognized image data.".into());
+    }
     let relative = args
         .get("path")
         .and_then(Value::as_str)
@@ -83,24 +180,22 @@ pub async fn generate(session: &str, root: &Path, args: &Value) -> Result<String
             || {
                 let seconds = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .map_or(0, |duration| duration.as_secs());
+                    .map_or(0, |duration| duration.as_nanos());
                 format!(".barry/images/image-{seconds}.{extension}")
             },
             str::to_owned,
         );
-    let mut target = root.join(&relative);
-    if !target.starts_with(root) {
-        return Err("the image path must stay inside the project".to_owned());
-    }
-    if let Some(directory) = target.parent() {
-        std::fs::create_dir_all(directory)
-            .map_err(|error| format!("{} cannot be created: {error}", directory.display()))?;
-    }
+    let mut target = bh_tools::resolve_project_path(root, &relative).map_err(|e| e.message)?;
     if target.extension().is_none() {
         target.set_extension(&extension);
     }
-    std::fs::write(&target, bytes)
-        .map_err(|error| format!("{} cannot be written: {error}", target.display()))?;
+    let parent = target.parent().ok_or("Invalid output directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut staged, &bytes).map_err(|e| e.to_string())?;
+    staged
+        .persist_noclobber(&target)
+        .map_err(|e| format!("Unable to save image: {e}"))?;
     Ok(format!(
         "saved the generated image to {}",
         target
@@ -117,11 +212,45 @@ async fn openai(
     model: &str,
     prompt: &str,
     size: &str,
+    references: Vec<Reference>,
+    mask: Option<Reference>,
+    transparent: bool,
 ) -> Result<(Vec<u8>, String), String> {
-    let endpoint = format!("{}/images/generations", api.base_url.trim_end_matches('/'));
-    let mut request = reqwest::Client::new()
-        .post(&endpoint)
-        .json(&json!({ "model": model, "prompt": prompt, "size": size, "n": 1 }));
+    let base = api.base_url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut request = if references.is_empty() {
+        let mut body = json!({"model":model,"prompt":prompt,"size":size,"n":1});
+        if transparent {
+            body["background"] = "transparent".into();
+        }
+        client
+            .post(format!("{base}/images/generations"))
+            .json(&body)
+    } else {
+        let mut form = reqwest::multipart::Form::new()
+            .text("model", model.to_owned())
+            .text("prompt", prompt.to_owned())
+            .text("size", size.to_owned());
+        let field = if references.len() == 1 {
+            "image"
+        } else {
+            "image[]"
+        };
+        for image in references {
+            form = form.part(field, image.part()?);
+        }
+        if let Some(mask) = mask {
+            form = form.part("mask", mask.part()?);
+        }
+        if transparent {
+            form = form.text("background", "transparent");
+        }
+        client.post(format!("{base}/images/edits")).multipart(form)
+    };
     if let Some(key) = &api.key {
         request = request.bearer_auth(key);
     }
@@ -178,13 +307,22 @@ async fn openai(
     Err("the image provider returned no image data".to_owned())
 }
 
-async fn gemini(api: &Api, model: &str, prompt: &str) -> Result<(Vec<u8>, String), String> {
+async fn gemini(
+    api: &Api,
+    model: &str,
+    prompt: &str,
+    references: Vec<Reference>,
+) -> Result<(Vec<u8>, String), String> {
     let endpoint = format!(
         "{}/models/{model}:generateContent",
         api.base_url.trim_end_matches('/')
     );
+    let mut parts = vec![json!({"text":prompt})];
+    for image in references {
+        parts.push(json!({"inlineData":{"mimeType":image.media_type,"data":base64::engine::general_purpose::STANDARD.encode(image.data)}}));
+    }
     let mut request = reqwest::Client::new().post(endpoint).json(&json!({
-        "contents": [{ "parts": [{ "text": prompt }] }],
+        "contents": [{ "parts": parts }],
         "generationConfig": { "responseModalities": ["IMAGE"] }
     }));
     request = match &api.key {

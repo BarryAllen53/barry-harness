@@ -1,7 +1,5 @@
 use std::{
     fmt::Write as _,
-    io::Write as _,
-    sync::{Mutex, OnceLock, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,7 +16,7 @@ const MAX_TREE_ENTRIES: usize = 500;
 const MAX_TREE_DEPTH: usize = 6;
 const MAX_MEMORY_BYTES: usize = 32 * 1024;
 const MAX_SEARCH_FILES: usize = 4_000;
-const SKIPPED: [&str; 16] = [
+pub(crate) const SKIPPED: [&str; 16] = [
     ".git",
     "node_modules",
     "target",
@@ -36,17 +34,6 @@ const SKIPPED: [&str; 16] = [
     ".idea",
     ".vs",
 ];
-
-type Catalog = Vec<(String, String)>;
-
-fn catalog() -> &'static Mutex<Catalog> {
-    static CATALOG: OnceLock<Mutex<Catalog>> = OnceLock::new();
-    CATALOG.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-pub fn configure_tools(tools: impl IntoIterator<Item = (String, String)>) {
-    *catalog().lock().unwrap_or_else(PoisonError::into_inner) = tools.into_iter().collect();
-}
 
 pub fn current_time() -> String {
     let seconds = SystemTime::now()
@@ -209,8 +196,8 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         return Err(invalid("project memory is limited to 32000 characters"));
     }
     let mode = args.get("mode").and_then(Value::as_str).unwrap_or("append");
-    if mode != "append" && mode != "replace" {
-        return Err(invalid("mode must be append or replace"));
+    if !matches!(mode, "append" | "replace" | "update" | "delete") {
+        return Err(invalid("mode must be append or replace, update or delete"));
     }
     let scope = args
         .get("scope")
@@ -230,25 +217,37 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
             invalid(format!("project memory folder cannot be created: {error}"))
         })?;
     }
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    if mode == "append" && existing.chars().count() + text.chars().count() > 64_000 {
-        return Err(invalid(
-            "project memory is full; use replace to consolidate or shorten the notes",
-        ));
+    let lock = crate::file_lock(&path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(value) => value,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(invalid(format!("cannot read memory: {e}"))),
+    };
+    let next = match mode {
+        "append" if !existing.trim().is_empty() && !text.starts_with('\n') => {
+            format!("{existing}\n\n{text}")
+        }
+        "append" => existing + &text,
+        "update" | "delete" => {
+            let old = if mode == "delete" {
+                text.clone()
+            } else {
+                string_arg(args, "old_text")?
+            };
+            if old.trim().is_empty() || existing.matches(&old).count() != 1 {
+                return Err(invalid("memory text must match exactly once"));
+            }
+            existing.replacen(&old, if mode == "delete" { "" } else { &text }, 1)
+        }
+        _ => text,
+    };
+    if next.chars().count() > 64_000 {
+        return Err(invalid("project memory is full; shorten the notes"));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(mode == "append")
-        .truncate(mode != "append")
-        .open(&path)
-        .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
-    if mode == "append" && !existing.trim().is_empty() && !text.starts_with('\n') {
-        write!(file, "\n\n")
-            .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
-    }
-    file.write_all(text.as_bytes())
-        .map_err(|error| invalid(format!("project memory cannot be written: {error}")))?;
+    crate::write::atomic_write(&path, &next)?;
     Ok(format!("saved memory to {shown}"))
 }
 
@@ -339,32 +338,61 @@ pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String
         .join("\n---\n"))
 }
 
-pub fn tool_search(args: &Value) -> Result<String, ToolError> {
-    let query = string_arg(args, "query")?.to_lowercase();
-    let terms: Vec<&str> = query
-        .split_whitespace()
-        .filter(|term| !term.is_empty())
-        .collect();
-    let catalog = catalog().lock().unwrap_or_else(PoisonError::into_inner);
-    let mut found: Vec<String> = catalog
+pub fn matching_tools<'a>(
+    catalog: &'a [bh_types::ToolSpec],
+    query: &str,
+) -> Vec<&'a bh_types::ToolSpec> {
+    let query = query.trim().to_lowercase();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<_> = catalog
         .iter()
-        .filter(|(name, description)| {
-            let haystack = format!("{name} {description}").to_lowercase();
-            terms.iter().all(|term| haystack.contains(term))
+        .filter_map(|tool| {
+            let name = tool.name.to_lowercase();
+            let description = tool.description.to_lowercase();
+            if !terms
+                .iter()
+                .all(|term| name.contains(term) || description.contains(term))
+            {
+                return None;
+            }
+            Some((
+                (
+                    name != query,
+                    !name.starts_with(&query),
+                    terms.iter().filter(|term| !name.contains(**term)).count(),
+                    &tool.name,
+                ),
+                tool,
+            ))
         })
-        .map(|(name, description)| {
+        .collect();
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.into_iter().take(15).map(|(_, tool)| tool).collect()
+}
+
+pub fn tool_search(args: &Value, catalog: &[bh_types::ToolSpec]) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?;
+    if query.trim().is_empty() {
+        return Err(invalid("query cannot be blank"));
+    }
+    let found = matching_tools(catalog, &query);
+    if found.is_empty() {
+        return Ok(format!("no tool matches {query}"));
+    }
+    Ok(found
+        .iter()
+        .map(|tool| {
             format!(
-                "{name}: {}",
-                description.chars().take(240).collect::<String>()
+                "{}: {}",
+                tool.name,
+                tool.description.chars().take(240).collect::<String>()
             )
         })
-        .collect();
-    found.sort();
-    if found.is_empty() {
-        Ok(format!("no tool matches {query}"))
-    } else {
-        Ok(found.join("\n"))
-    }
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 const MAX_TRACKER_ITEMS: usize = 100;
@@ -757,11 +785,49 @@ mod tests {
 
     #[test]
     fn tool_search_finds_a_configured_tool() {
-        super::configure_tools([
-            ("read_file".to_owned(), "Read a file".to_owned()),
-            ("web_search".to_owned(), "Search the web".to_owned()),
-        ]);
-        let found = tool_search(&serde_json::json!({ "query": "web" })).unwrap();
-        assert!(found.contains("web_search"), "{found}");
+        let mut catalog = crate::builtins();
+        let args = serde_json::json!({"query":"web_search"});
+        assert!(
+            tool_search(&args, &catalog)
+                .unwrap()
+                .starts_with("web_search:")
+        );
+        catalog.retain(|tool| tool.name != "web_search");
+        assert!(
+            !tool_search(&args, &catalog)
+                .unwrap()
+                .starts_with("web_search:")
+        );
+        assert!(super::matching_tools(&catalog, "  ").is_empty());
     }
+}
+
+pub fn memory_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let query = string_arg(args, "query")?.trim().to_lowercase();
+    if query.is_empty() {
+        return Err(invalid("query cannot be blank"));
+    }
+    let mut output = String::new();
+    for (scope, path) in [
+        ("project", memory_file(context.root)?),
+        ("user", user_memory_file()),
+    ] {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(invalid(format!("cannot read {scope} memory: {e}"))),
+        };
+        for (index, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains(&query))
+            .take(50)
+        {
+            let _ = writeln!(output, "{scope}:{}: {line}", index + 1);
+        }
+    }
+    if output.is_empty() {
+        output.push_str("No matching memory entries.");
+    }
+    Ok(output)
 }

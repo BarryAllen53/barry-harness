@@ -672,6 +672,8 @@ pub struct Settings {
     pub effort: String,
     pub system_prompt: String,
     pub font_scale: f32,
+    #[serde(default)]
+    pub keep_powershell_collapsed: bool,
     pub theme: String,
     pub permission_mode: String,
     #[serde(default)]
@@ -1043,6 +1045,7 @@ impl Default for Settings {
             effort: "high".to_owned(),
             system_prompt: String::new(),
             font_scale: 1.0,
+            keep_powershell_collapsed: false,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
             trio: TrioSettings::default(),

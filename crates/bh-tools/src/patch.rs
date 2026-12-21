@@ -125,6 +125,12 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             crate::syntax::check(path, body)?;
         }
     }
+    if crate::write::dry_run(args)? {
+        return Ok(format!(
+            "Validated patch. No files changed. {}",
+            touched.join("; ")
+        ));
+    }
     commit(context, &overlay)?;
     Ok(format!("{}.", touched.join("; ")))
 }
@@ -138,7 +144,7 @@ fn install(path: &Path, file: Option<tempfile::NamedTempFile>) -> std::io::Resul
     Ok(())
 }
 
-fn commit(
+pub(crate) fn commit(
     context: &ToolContext<'_>,
     overlay: &BTreeMap<PathBuf, Option<String>>,
 ) -> Result<(), ToolError> {

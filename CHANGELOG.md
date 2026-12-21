@@ -4,6 +4,42 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+See [Tool workflows and new commands](docs/tool-workflows.md) for setup instructions and required inputs.
+
+### Added
+
+- Keep the PowerShell panel collapsed until you open it manually with the new appearance setting. Command output and the Changes tab continue to update in the background.
+- Rank source declarations with local embeddings and keyword overlap. Set BARRY_EMBED_MODEL to a model served by the local embedding endpoint.
+- Apply reviewed language server edits across files and edit, insert or move declarations by symbol. Preview changes with dry_run.
+- Save and inspect checkpoints and restore one text file using the digest from the preview.
+- Bind a child agent to a linked checkout, reuse it on continuation and set a time limit.
+- Discover, filter and repeat project tests, compare elapsed times, detect changing outcomes and request coverage from supported runners.
+- List Windows processes and measure CPU, working set, private memory, threads and handles.
+- Capture browser viewports, compare web sources, extract links and PDF pages, and restrict search queries by domain.
+- Edit images with reference files and optional PNG masks on supported providers. Generated files use new paths.
+- Play local audio, transcribe recordings locally and record Windows playback to WAV with explicit approval.
+- Trace keyboard focus, inspect live regions and read visible speech viewer text with approval.
+- Inspect browser accessibility trees and heap usage, set mobile or desktop viewport dimensions and clear overrides.
+- Run synchronous JavaScript in Code Mode with a 32 MiB runtime limit, a two-minute deadline and up to 32 permission-checked tool calls. Batch up to eight independent reads at once.
+- Map source declarations, likely entry points, dependencies and transitive impact from project symbols. The map respects project exclusions and reports partial scans.
+- Query workspace symbols, parameter signatures, diagnostics, code actions, call and type hierarchies and language server capabilities. Preview rename and formatting edits.
+- Create linked Git worktrees, compare tracked changes, fast-forward completed branches and remove clean checkouts while preserving their branches.
+- List and monitor background tasks without consuming their output. List active child agents, retrieve their reports and request cancellation.
+- Search saved conversations within the current project and read message excerpts. Search memory and update or remove unique passages.
+- Search several web queries together, filter fetched text and continue reading at a character offset.
+- Address attached browser tabs by ID, open, focus, reload or close them, navigate history, inspect visible controls and resource timings, and wait for, hover over, scroll to or send keys to a selected element.
+- Inspect keyboard focus and locate unnamed focusable Windows controls.
+- Analyze audio levels and silence, compare recordings, normalize, trim and convert audio, and resize, crop, compare and convert still images using FFmpeg. Media exports require a new destination.
+- Compile NVGT and BGT scripts, run games, bundle NVGT assets and search locally extracted NVGT help.
+
+### Changed
+
+- Retry transient language server content changes on navigation queries within the original deadline.
+- Scope tool discovery to the current run. Large native tool catalogs load selected families on demand.
+- Validate patches and text edits without writing files. Optionally require the original SHA-256 digest for individual and multi-edit operations.
+- Reject ambiguous attached tab selection and require an explicit tab ID before closing a tab.
+- Save memory changes atomically and enforce the Windows control scan limit across sibling elements.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

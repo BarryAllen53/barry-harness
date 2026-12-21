@@ -742,6 +742,77 @@ impl Store {
             .is_some_and(|entry| entry.messages.iter().any(|message| message.role == "user"))
     }
 
+    pub fn project_history(
+        &self,
+        current: &str,
+        session: Option<&str>,
+        query: Option<&str>,
+        offset: usize,
+    ) -> Vec<(String, String, usize, String, String)> {
+        let data = self.lock();
+        let Some(project) = data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == current && entry.deleted_at.is_none() && !entry.detached)
+            .and_then(|entry| entry.project.as_deref())
+            .filter(|p| !p.trim().is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut entries: Vec<_> = data
+            .sessions
+            .iter()
+            .filter(|entry| {
+                entry.deleted_at.is_none()
+                    && !entry.detached
+                    && entry.project.as_deref() == Some(project)
+                    && session.is_none_or(|id| entry.id == id)
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
+        let mut hits = Vec::new();
+        let needle = query.map(str::to_lowercase);
+        for entry in entries.into_iter().take(100) {
+            let messages = entry.messages.iter().enumerate().skip(offset);
+            let ordered: Box<dyn Iterator<Item = _> + '_> = if needle.is_some() {
+                Box::new(messages.rev().take(500))
+            } else {
+                Box::new(messages)
+            };
+            for (index, message) in ordered {
+                if !matches!(message.role.as_str(), "user" | "assistant") || message.text.is_empty()
+                {
+                    continue;
+                }
+                let start = if let Some(needle) = &needle {
+                    let lower = message.text.to_lowercase();
+                    let Some(pos) = lower.find(needle) else {
+                        continue;
+                    };
+                    lower[..pos].chars().count().saturating_sub(120)
+                } else {
+                    0
+                };
+                hits.push((
+                    entry.id.clone(),
+                    entry.title.clone(),
+                    index,
+                    message.role.clone(),
+                    message
+                        .text
+                        .chars()
+                        .skip(start)
+                        .take(if needle.is_some() { 600 } else { 1800 })
+                        .collect(),
+                ));
+                if hits.len() >= if needle.is_some() { 20 } else { 10 } {
+                    return hits;
+                }
+            }
+        }
+        hits
+    }
+
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -1599,5 +1670,31 @@ mod tests {
         );
         drop(store);
         discard(&path);
+    }
+    #[test]
+    fn history_stays_inside_the_active_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        for (id, project) in [("one", "a"), ("two", "b"), ("three", "a")] {
+            store.create_session(id, id, Some(project)).unwrap();
+            store
+                .append_message(id, id, "user", "Searchable text", None)
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .project_history("one", None, Some("SEARCHABLE"), 0)
+                .len(),
+            2
+        );
+        assert!(
+            store
+                .project_history("one", Some("two"), None, 0)
+                .is_empty()
+        );
+        store.delete("three").unwrap();
+        assert_eq!(store.project_history("one", None, Some("text"), 0).len(), 1);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }

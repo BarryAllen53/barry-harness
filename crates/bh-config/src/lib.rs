@@ -46,6 +46,8 @@ pub struct Settings {
     pub effort: String,
     pub system_prompt: String,
     pub font_scale: f32,
+    #[serde(default)]
+    pub keep_powershell_collapsed: bool,
     pub theme: String,
     pub permission_mode: String,
     #[serde(default)]
@@ -334,6 +336,7 @@ impl Default for Settings {
             effort: "high".to_owned(),
             system_prompt: String::new(),
             font_scale: 1.0,
+            keep_powershell_collapsed: false,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
             trio: TrioSettings::default(),
@@ -991,6 +994,23 @@ mod tests {
     }
 
     const OLD_SETTINGS: &str = r#"{"version":1,"provider":"anthropic","model":"m","effort":"high","system_prompt":"","font_scale":1.0,"theme":"system","permission_mode":"ask"}"#;
+
+    #[test]
+    fn the_power_shell_panel_preference_survives_settings_upgrades_and_restarts() {
+        let directory = scratch("panel-preference");
+        let path = directory.join("settings.json");
+        std::fs::write(&path, OLD_SETTINGS).unwrap();
+        let mut config = Config::open_at(path.clone());
+        assert!(!config.settings().keep_powershell_collapsed);
+        for enabled in [true, false] {
+            let mut settings = config.settings().clone();
+            settings.keep_powershell_collapsed = enabled;
+            config.replace(settings).unwrap();
+            config = Config::open_at(path.clone());
+            assert_eq!(config.settings().keep_powershell_collapsed, enabled);
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn a_settings_file_without_a_trio_key_gains_the_defaults() {
