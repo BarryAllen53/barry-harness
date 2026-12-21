@@ -2,7 +2,7 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-21
 
 See [Tool workflows and new commands](docs/tool-workflows.md) for setup instructions and required inputs.
 
@@ -31,6 +31,10 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 - Inspect keyboard focus and locate unnamed focusable Windows controls.
 - Analyze audio levels and silence, compare recordings, normalize, trim and convert audio, and resize, crop, compare and convert still images using FFmpeg. Media exports require a new destination.
 - Compile NVGT and BGT scripts, run games, bundle NVGT assets and search locally extracted NVGT help.
+- Installed skills, plugins and Browse MCP are visible by default. The extension view refreshes their status automatically.
+- ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.
+- Switch ChatGPT workspaces through browser sign-in from account settings. This updates the shared Codex session.
+- The ChatGPT picker includes hidden chat models reported by Codex, labeled as hidden. Availability depends on your workspace.
 
 ### Changed
 
@@ -39,24 +43,6 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 - Validate patches and text edits without writing files. Optionally require the original SHA-256 digest for individual and multi-edit operations.
 - Reject ambiguous attached tab selection and require an explicit tab ID before closing a tab.
 - Save memory changes atomically and enforce the Windows control scan limit across sibling elements.
-
-## [0.8.0] - 2026-12-20
-
-### Added
-
-- Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
-- Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
-
-- Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
-- Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
-- Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.
-- Optionally refresh a five-minute cache once during a long tool operation. Refreshes can incur additional input charges and are disabled by default.
-
-- A PowerShell panel opens below the conversation when the agent runs a PowerShell command. Follow live output, review recent commands, copy results, and collapse or expand the panel without interrupting work.
-- Installed skills, plugins and Browse MCP are visible by default. The extension view refreshes their status automatically.
-- ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.
-- Switch ChatGPT workspaces through browser sign-in from account settings. This updates the shared Codex session.
-- The ChatGPT picker includes hidden chat models reported by Codex, labeled as hidden. Availability depends on your workspace.
 
 ### Fixed
 
@@ -81,6 +67,19 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 - GitHub links encode special characters in branch names.
 - Catalog diagnostics omit raw request errors. Dependency checks now test updates against the latest main branch.
 - Fixed ChatGPT getting stuck on “Checking Codex” when the installed Codex CLI no longer recognizes a feature flag. Failed checks now show the error and a “Check again” button.
+
+## [0.8.0] - 2026-12-20
+
+### Added
+
+- Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
+- Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
+
+- Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
+- Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
+- Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.
+- Optionally refresh a five-minute cache once during a long tool operation. Refreshes can incur additional input charges and are disabled by default.
+
 
 ## [0.7.0] - 2026-12-11
 
@@ -457,6 +456,7 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[0.9.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0
