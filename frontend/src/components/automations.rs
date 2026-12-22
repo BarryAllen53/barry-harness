@@ -395,11 +395,11 @@ mod tests {
         let mut rows = Vec::new();
         let create = serde_json::json!({"prompt":"Check build","minutes":2,"recurring":true});
         change(&mut rows, Some("a"), "automation_create", &create, 5).unwrap();
-        assert_eq!(next(&rows, Some("a"), 120005), Some(0));
+        assert_eq!(next(&rows, Some("a"), 120_005), Some(0));
         let args = serde_json::json!({"id":schedule_id(0,&rows[0]),"paused":true});
         assert!(change(&mut rows, Some("b"), "automation_delete", &args, 20).is_err());
         change(&mut rows, Some("a"), "automation_update", &args, 20).unwrap();
-        assert_eq!(next(&rows, Some("a"), 200000), None);
+        assert_eq!(next(&rows, Some("a"), 200_000), None);
         assert!(change(&mut rows, Some("a"), "automation_delete", &args, 20).is_err());
         let args = serde_json::json!({"id":schedule_id(0,&rows[0])});
         assert!(
@@ -414,7 +414,7 @@ mod tests {
         );
         assert_eq!(rows[0].minutes, 2);
         change(&mut rows, Some("a"), "automation_delete", &args, 20).unwrap();
-        assert!(rows.is_empty());
+        assert_eq!(rows, Vec::<Schedule>::new());
     }
     #[test]
     fn due_jobs_are_scoped_and_missed_intervals_coalesce() {
