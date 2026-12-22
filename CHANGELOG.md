@@ -6,6 +6,9 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
+- Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
+- Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
 - Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
 - Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
 - Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
