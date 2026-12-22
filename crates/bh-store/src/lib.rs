@@ -860,6 +860,37 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn trash_entry(&self, id: &str) -> Option<(String, i64)> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.deleted_at.map(|stamp| (entry.title.clone(), stamp)))
+    }
+    pub fn purge(&self, session: &str, deleted_at: i64) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let index = data
+            .sessions
+            .iter()
+            .position(|entry| entry.id == session && entry.deleted_at == Some(deleted_at))
+            .ok_or_else(|| {
+                StoreError::Query(
+                    "This conversation is no longer in the trash. Refresh and try again.".into(),
+                )
+            })?;
+        let previous = data.clone();
+        data.sessions.remove(index);
+        self.commit(&mut data, previous)?;
+        let backup = beside(&self.path, ".bak");
+        std::fs::copy(&self.path, &backup).map_err(|error| {
+            StoreError::Query(format!(
+                "The conversation was deleted, but the backup could not be refreshed: {error}"
+            ))
+        })?;
+        Ok(())
+    }
+
     pub fn restore(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
@@ -1586,6 +1617,41 @@ mod tests {
         discard(&path);
     }
 
+    #[test]
+    fn purge_only_removes_the_selected_trash_entry_and_scrubs_recovery() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("keep", "Keep", None).unwrap();
+        store.create_session("remove", "Remove", None).unwrap();
+        store
+            .append_message("remove", "Remove", "user", "private payload", None)
+            .unwrap();
+        assert!(store.purge("keep", 1).is_err());
+        store.delete("remove").unwrap();
+        let stamp = store.trash_entry("remove").unwrap().1;
+        assert!(store.purge("remove", stamp - 1).is_err());
+        store.restore("remove").unwrap();
+        assert!(store.purge("remove", stamp).is_err());
+        store.delete("remove").unwrap();
+        let stamp = store.trash_entry("remove").unwrap().1;
+        store.purge("remove", stamp).unwrap();
+        assert!(store.purge("remove", stamp).is_err());
+        drop(store);
+        let backup = beside(&path, ".bak");
+        for file in [&path, &backup] {
+            assert!(
+                !std::fs::read_to_string(file)
+                    .unwrap()
+                    .contains("private payload")
+            );
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.restore("remove").is_err());
+        assert!(store.view("keep").unwrap().is_some());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(backup).unwrap();
+    }
     #[test]
     fn a_deleted_session_leaves_the_list_and_can_be_restored() {
         let path = scratch();

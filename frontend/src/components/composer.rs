@@ -13,6 +13,40 @@ use crate::{
     logic::queue::QueuedMessage,
 };
 
+fn matching_commands(
+    text: &str,
+    commands: &[crate::ipc::SlashCommand],
+) -> Vec<crate::ipc::SlashCommand> {
+    let Some(query) = text
+        .strip_prefix('/')
+        .filter(|s| !s.contains(char::is_whitespace) && !s.contains('/'))
+    else {
+        return Vec::new();
+    };
+    let query = query.to_lowercase();
+    let mut matches = commands
+        .iter()
+        .filter(|cmd| cmd.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|cmd| {
+        let name = cmd.name.to_lowercase();
+        (name != query, !name.starts_with(&query))
+    });
+    matches
+}
+
+#[test]
+fn command_menu_filters_only_the_leading_command_token() {
+    let commands = crate::ipc::builtin_commands();
+    assert_eq!(matching_commands("/", &commands).len(), 8);
+    assert_eq!(matching_commands("/REVIEW", &commands)[0].name, "review");
+    assert_eq!(matching_commands("/port", &commands)[0].name, "export");
+    for text in ["hello /", "/review src", "//", "/a/b", "/unknown"] {
+        assert_eq!(matching_commands(text, &commands), Vec::new());
+    }
+}
+
 #[component]
 #[allow(clippy::too_many_lines)]
 pub fn Composer(
@@ -31,22 +65,21 @@ pub fn Composer(
     commands: RwSignal<Vec<crate::ipc::SlashCommand>>,
 ) -> impl IntoView {
     let file_input = NodeRef::<Input>::new();
+    let dismissed = RwSignal::new(false);
+    let selected = RwSignal::new(0usize);
     let suggestions = Memo::new(move |_| {
-        let text = draft.get();
-        let Some(word) = text.strip_prefix('/') else {
-            return Vec::new();
-        };
-        if word.contains(char::is_whitespace) {
+        if dismissed.get() {
             return Vec::new();
         }
-        let word = word.to_lowercase();
-        commands.with(|list| {
-            list.iter()
-                .filter(|command| command.name.to_lowercase().starts_with(&word))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+        draft.with(|text| commands.with(|list| matching_commands(text, list)))
     });
+    let choose = move |name: &str| {
+        draft.set(format!("/{name} "));
+        selected.set(0);
+        if let Some(field) = input.get_untracked() {
+            let _ = field.focus();
+        }
+    };
     let steer_queued = on_steer_queued;
     let notice = RwSignal::new(None::<String>);
     let is_empty = move || draft.with(|text| text.trim().is_empty());
@@ -57,7 +90,29 @@ pub fn Composer(
         if draft.with_untracked(|text| text.trim().is_empty()) {
             return;
         }
-        let text = draft.get_untracked();
+        let mut text = draft.get_untracked();
+        if text.trim() == "/" {
+            dismissed.set(false);
+            return;
+        }
+        if let Some(name) = text.strip_prefix('/') {
+            let token = name.split_whitespace().next().unwrap_or_default();
+            if let Some(command) = commands.with_untracked(|list| {
+                list.iter()
+                    .find(|entry| entry.name.eq_ignore_ascii_case(token))
+                    .cloned()
+            }) {
+                if command.action
+                    && (generating.get_untracked()
+                        || !files.with_untracked(Vec::is_empty)
+                        || name.trim() != token)
+                {
+                    notice.set(Some("Use this command on its own, without attachments, after the response finishes.".into()));
+                    return;
+                }
+                text.replace_range(1..=token.len(), &command.name);
+            }
+        }
         let attachments = files.get_untracked();
         let accepted = if generating.get_untracked() {
             on_queue.run((text, attachments))
@@ -71,16 +126,61 @@ pub fn Composer(
         }
     };
     let on_keydown = move |event: ev::KeyboardEvent| {
-        if event.key() == "Tab"
-            && !event.shift_key()
-            && !event.is_composing()
-            && let Some(first) = suggestions.with_untracked(|list| list.first().cloned())
+        if event.is_composing()
+            || event.shift_key()
+            || event.alt_key()
+            || event.ctrl_key()
+            || event.meta_key()
         {
-            event.prevent_default();
-            draft.set(format!("/{} ", first.name));
             return;
         }
-        if event.key() == "Enter" && !event.shift_key() && !event.is_composing() {
+        let count = suggestions.with_untracked(Vec::len);
+        let key = event.key();
+        if count > 0 {
+            let current = selected.get_untracked().min(count - 1);
+            match key.as_str() {
+                "ArrowDown" | "ArrowUp" => {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    let next = if key == "ArrowDown" {
+                        (current + 1) % count
+                    } else {
+                        (current + count - 1) % count
+                    };
+                    selected.set(next);
+                    if let Some(option) =
+                        document().get_element_by_id(&format!("slash-option-{next}"))
+                    {
+                        option.scroll_into_view_with_bool(false);
+                    }
+                    return;
+                }
+                "Escape" => {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    dismissed.set(true);
+                    return;
+                }
+                "Tab" | "Enter" => {
+                    event.prevent_default();
+                    let command = suggestions.with_untracked(|list| list[current].clone());
+                    if key == "Enter"
+                        && (command.action
+                            || draft.with_untracked(|value| {
+                                value[1..].eq_ignore_ascii_case(&command.name)
+                            }))
+                    {
+                        draft.set(format!("/{}", command.name));
+                        submit();
+                    } else {
+                        choose(&command.name);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == "Enter" {
             event.prevent_default();
             submit();
         }
@@ -196,27 +296,29 @@ pub fn Composer(
                 </ul>
             </Show>
             <Show when=move || !suggestions.with(Vec::is_empty)>
-                <ul class="slash-menu" aria-label="Commands">
-                    <For each=move || suggestions.get() key=|command| command.name.clone() let:command>
-                        {
-                            let name = command.name.clone();
-                            let shown = command.name.clone();
-                            view! {
-                                <li>
-                                    <button
-                                        type="button"
-                                        class="slash-item"
-                                        on:click=move |_| draft.set(format!("/{name} "))
-                                    >
-                                        <span class="slash-name">{format!("/{shown}")}</span>
-                                        <span class="slash-description">{command.description.clone()}</span>
-                                        <span class="slash-source">{command.source.clone()}</span>
+                <div class="slash-menu">
+                    <div class="slash-heading">"Commands"</div>
+                    <ul id="slash-options" role="listbox" aria-label="Commands">
+                        <For each=move || suggestions.get().into_iter().enumerate() key=|(index,command)|(*index,command.name.clone(),command.description.clone(),command.source.clone()) let:row>
+                            {let (index,command)=row;let name=command.name.clone();view!{
+                                <li role="presentation">
+                                    <button type="button" role="option" tabindex="-1"
+                                        id=format!("slash-option-{index}") class="slash-item"
+                                        aria-selected=move || selected.get()==index
+                                        on:mousedown=move |event|event.prevent_default()
+                                        on:click=move |_|{
+                                            if command.action{draft.set(format!("/{name}"));submit();}else{choose(&name);}
+                                        }>
+                                        <span class="slash-name">{format!("/{}",command.name)}</span>
+                                        <span class="slash-description">{command.description}</span>
+                                        <span class="slash-source">{command.source}</span>
                                     </button>
                                 </li>
-                            }
-                        }
-                    </For>
-                </ul>
+                            }}
+                        </For>
+                    </ul>
+                    <div class="slash-help">"↑ ↓ Navigate · Enter select · Tab complete · Esc dismiss"</div>
+                </div>
             </Show>
             <div class="composer-row">
                 <textarea
@@ -225,9 +327,12 @@ pub fn Composer(
                     rows="1"
                     autofocus
                     aria-describedby="composer-hint"
+                    aria-autocomplete="list"
+                    aria-controls=move || (!suggestions.with(Vec::is_empty)).then_some("slash-options")
+                    aria-activedescendant=move || (!suggestions.with(Vec::is_empty)).then(||format!("slash-option-{}",selected.get()))
                     node_ref=input
                     prop:value=move || draft.get()
-                    on:input=move |event| draft.set(event_target_value(&event))
+                    on:input=move |event| {dismissed.set(false);selected.set(0);draft.set(event_target_value(&event));}
                     on:keydown=on_keydown
                     on:paste=move |event: ev::ClipboardEvent| {
                         if let Some(data) = event.clipboard_data() {
@@ -337,7 +442,7 @@ pub fn Composer(
                         if generating.get() {
                             "Enter to steer this message into the current response. Shift+Enter for a new line."
                         } else {
-                            "Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
+                            "Type / for commands. Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
                         }
                     }}
                 </p>

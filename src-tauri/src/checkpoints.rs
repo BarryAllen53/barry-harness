@@ -376,8 +376,10 @@ pub fn prune() {
     }
 }
 
-#[cfg(test)]
 pub fn forget_session(session: &str) {
+    if session.is_empty() || safe(session) != session {
+        return;
+    }
     current()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

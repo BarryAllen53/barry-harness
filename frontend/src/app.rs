@@ -46,12 +46,10 @@ use crate::{
 };
 
 fn slash_action(text: &str) -> Option<&'static str> {
-    match text.trim() {
-        "/rewind" => Some("rewind"),
-        "/fork" => Some("fork"),
-        "/export" => Some("export"),
-        _ => None,
-    }
+    let name = text.trim().strip_prefix('/')?;
+    bh_types::ipc::SLASH_ACTIONS
+        .iter()
+        .find_map(|&(action, _)| name.eq_ignore_ascii_case(action).then_some(action))
 }
 
 const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and carry on with the work you were doing before you started it. If that work is now complete, say what landed in a short summary. Do not wait or poll for the task again.";
@@ -776,16 +774,23 @@ pub fn App() -> impl IntoView {
     let slash_typed = Memo::new(move |_| {
         draft.with(|text| text.starts_with('/') && !text.contains(char::is_whitespace))
     });
+    let command_request = StoredValue::new(0u64);
     Effect::new(move |_| {
         let id = active.get();
+        session_project.track();
+        let token = command_request.get_value().wrapping_add(1);
+        command_request.set_value(token);
         if !slash_typed.get() {
             return;
         }
+        commands.set(ipc::builtin_commands());
         let Some(session) = id else {
             return;
         };
         spawn_local(async move {
-            if let Ok(list) = ipc::slash_list(&session).await {
+            if let Ok(list) = ipc::slash_list(&session).await
+                && command_request.try_get_value() == Some(token)
+            {
                 commands.set(list);
             }
         });
@@ -1183,6 +1188,9 @@ pub fn App() -> impl IntoView {
         }
         let announcements = chat.announcements;
         match action {
+            "new" => new_chat(),
+            "settings" => open_settings(),
+            "compact" => compact.run(()),
             "rewind" => rewind_open.set(true),
             "fork" => spawn_local(async move {
                 match ipc::session_fork(&session).await {

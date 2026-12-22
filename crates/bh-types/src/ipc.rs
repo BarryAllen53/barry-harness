@@ -297,6 +297,26 @@ pub enum CloseReason {
     Failed { error: ErrorEnvelope },
 }
 
+pub const SLASH_ACTIONS: [(&str, &str); 6] = [
+    (
+        "rewind",
+        "Go back to an earlier message and undo its file changes",
+    ),
+    ("new", "Start a new conversation"),
+    ("compact", "Summarize the conversation to free up context"),
+    ("settings", "Open settings"),
+    ("fork", "Continue from here in a new conversation"),
+    ("export", "Save this conversation as a Markdown file"),
+];
+
+pub const SLASH_PROMPTS: [(&str, &str); 2] = [
+    ("review", "Review uncommitted changes, a commit or a branch"),
+    (
+        "init",
+        "Create or update the AGENTS.md instructions for this project",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::{ContextLimit, LimitSource, RequestUsage, StreamFrame, ToolDecision, ToolPreview};

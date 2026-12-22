@@ -397,6 +397,10 @@ pub async fn session_deleted_list() -> Result<Vec<SessionSummary>, ErrorEnvelope
     invoke_value("session_deleted_list", &()).await
 }
 
+pub async fn session_purge(id: &str) -> Result<bool, ErrorEnvelope> {
+    invoke_value("session_purge", &serde_json::json!({"id":id})).await
+}
+
 pub async fn session_restore(id: &str) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     invoke_value("session_restore", &serde_json::json!({ "id": id })).await
 }
@@ -498,6 +502,24 @@ pub struct RewindPoint {
 pub struct RewindOutcome {
     pub prompt: String,
     pub restored: usize,
+}
+
+pub fn builtin_commands() -> Vec<SlashCommand> {
+    bh_types::ipc::SLASH_PROMPTS
+        .into_iter()
+        .map(|item| (item, false))
+        .chain(
+            bh_types::ipc::SLASH_ACTIONS
+                .into_iter()
+                .map(|item| (item, true)),
+        )
+        .map(|((name, description), action)| SlashCommand {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            source: "built-in".into(),
+            action,
+        })
+        .collect()
 }
 
 pub async fn slash_list(session: &str) -> Result<Vec<SlashCommand>, ErrorEnvelope> {

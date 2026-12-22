@@ -15,23 +15,7 @@ pub struct SlashCommand {
     pub action: bool,
 }
 
-const ACTIONS: [(&str, &str); 3] = [
-    (
-        "rewind",
-        "Go back to an earlier message and undo its file changes",
-    ),
-    ("fork", "Continue from here in a new conversation"),
-    ("export", "Save this conversation as a Markdown file"),
-];
-
-const BUILT_IN: [(&str, &str); 2] = [
-    ("review", "Review uncommitted changes, a commit or a branch"),
-    (
-        "init",
-        "Create or update the AGENTS.md instructions for this project",
-    ),
-];
-
+use bh_types::ipc::{SLASH_ACTIONS, SLASH_PROMPTS};
 fn global_directory() -> PathBuf {
     let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
     base.join("BarryHarness").join("commands")
@@ -150,7 +134,9 @@ fn custom(project: Option<&Path>) -> Vec<(SlashCommand, String)> {
     collect(&global_directory(), "global", &mut all);
     let mut unique: Vec<(SlashCommand, String)> = Vec::new();
     for entry in all {
-        if unique.iter().all(|known| known.0.name != entry.0.name) {
+        if !SLASH_ACTIONS.iter().any(|(name, _)| *name == entry.0.name)
+            && unique.iter().all(|known| known.0.name != entry.0.name)
+        {
             unique.push(entry);
         }
     }
@@ -172,7 +158,7 @@ pub fn list(project: Option<&Path>) -> Vec<SlashCommand> {
         .into_iter()
         .map(|(command, _)| command)
         .collect();
-    for (name, description) in BUILT_IN {
+    for (name, description) in SLASH_PROMPTS {
         if commands.iter().all(|known| known.name != name) {
             commands.push(SlashCommand {
                 name: name.to_owned(),
@@ -182,7 +168,7 @@ pub fn list(project: Option<&Path>) -> Vec<SlashCommand> {
             });
         }
     }
-    for (name, description) in ACTIONS {
+    for (name, description) in SLASH_ACTIONS {
         commands.push(SlashCommand {
             name: name.to_owned(),
             description: description.to_owned(),
