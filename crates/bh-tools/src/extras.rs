@@ -425,7 +425,12 @@ pub fn tracker_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
         return Ok("the tracker is empty".to_owned());
     }
     let mut out = String::new();
+    validate_graph(items)?;
     for item in items {
+        let missing = unmet(items, item);
+        if !missing.is_empty() {
+            let _ = writeln!(out, "Waiting for {}", missing.join(", "));
+        }
         let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
         let status = item
             .get("status")
@@ -495,6 +500,7 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             "title": title.chars().take(300).collect::<String>(),
             "status": status,
             "notes": notes,
+            "requires":item.get("requires").cloned().unwrap_or_else(||serde_json::json!([])),
         }));
     }
     let path = tracker_path(context)?;
@@ -502,6 +508,7 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
     let _guard = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    validate_graph(&normalized)?;
     write_tracker(context, &path, &normalized)?;
     let mut summary = format!("saved {} tracked tasks", normalized.len());
     for task in normalized {
@@ -510,21 +517,130 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
     Ok(summary)
 }
 
-pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
-    let id = string_arg(args, "id")?;
+fn dependencies(item: &Value) -> impl Iterator<Item = &str> {
+    item["requires"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+fn unmet<'a>(items: &[Value], item: &'a Value) -> Vec<&'a str> {
+    dependencies(item)
+        .filter(|id| {
+            !items
+                .iter()
+                .any(|t| t["id"] == *id && t["status"] == "done")
+        })
+        .collect()
+}
+
+fn validate_graph(items: &[Value]) -> Result<(), ToolError> {
+    use std::collections::{HashMap, HashSet};
+    if items.len() > MAX_TRACKER_ITEMS {
+        return Err(invalid("too many tracked tasks"));
+    }
+    let mut tasks = HashMap::new();
+    for task in items {
+        let id = string_arg(task, "id")?;
+        if tasks.insert(id, task).is_some() {
+            return Err(invalid("duplicate task ID"));
+        }
+        if let Some(deps) = task.get("requires") {
+            let list = deps
+                .as_array()
+                .ok_or_else(|| invalid("requires must be an array"))?;
+            if list.len() > items.len()
+                || dependencies(task).collect::<HashSet<_>>().len() != list.len()
+            {
+                return Err(invalid("invalid or duplicate prerequisites"));
+            }
+        }
+    }
+    let mut resolved = HashSet::new();
+    while resolved.len() < items.len() {
+        let before = resolved.len();
+        for (id, task) in &tasks {
+            if dependencies(task).all(|key| resolved.contains(key)) {
+                resolved.insert(id.as_str());
+            }
+        }
+        if before == resolved.len() {
+            return Err(invalid("unknown prerequisite or dependency cycle"));
+        }
+    }
+    for task in items {
+        if matches!(task["status"].as_str(), Some("in_progress" | "done"))
+            && !unmet(items, task).is_empty()
+        {
+            return Err(invalid(
+                "finish prerequisites before starting or completing a task",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn render_graph(items: &[Value]) -> String {
+    let mut out = String::from("Task <- prerequisites\n");
+    for item in items {
+        let state = if unmet(items, item).is_empty() {
+            item["status"].as_str().unwrap_or("unknown")
+        } else {
+            "blocked"
+        };
+        let _ = writeln!(
+            out,
+            "[{state}] {} <- {} ({})",
+            item["id"],
+            dependencies(item).collect::<Vec<_>>().join(", "),
+            item["title"]
+        );
+    }
+    out
+}
+
+pub fn tracker_action(
+    context: &ToolContext<'_>,
+    name: &str,
+    args: &Value,
+) -> Result<String, ToolError> {
     let path = tracker_path(context)?;
     let lock = crate::file_lock(&path);
     let _guard = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| invalid("no tracked tasks yet; call tracker_write first"))?;
-    let mut value: Value = serde_json::from_str(&text)
-        .map_err(|error| invalid(format!("the tracker file is not valid JSON: {error}")))?;
+
+    let mut value: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|e| invalid(format!("invalid tracker: {e}")))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "tracker_create" => {
+            serde_json::json!({"items":[]})
+        }
+        Err(e) => return Err(invalid(format!("cannot read tracker: {e}"))),
+    };
     let items = value
         .get_mut("items")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| invalid("no tracked tasks yet; call tracker_write first"))?;
+        .ok_or_else(|| invalid("invalid tracker items"))?;
+    validate_graph(items)?;
+    if name == "tracker_visualize" {
+        return Ok(render_graph(items));
+    }
+    if name == "tracker_create" {
+        let title = string_arg(args, "title")?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(invalid("empty title"));
+        }
+        let id = slug(args["id"].as_str().unwrap_or(title));
+        items.push(serde_json::json!({"id":id,"title":title.chars().take(300).collect::<String>(),"notes":args["notes"].as_str().unwrap_or_default().chars().take(2000).collect::<String>(),"status":"pending","requires":[]}));
+        validate_graph(items)?;
+        write_tracker(context, &path, items)?;
+        return Ok(format!("created tracked task {id}"));
+    }
+    let id = string_arg(args, "id")?;
     let index = if let Some(index) = items.iter().position(|item| item["id"] == id) {
         index
     } else {
@@ -544,23 +660,50 @@ pub fn tracker_update(context: &ToolContext<'_>, args: &Value) -> Result<String,
         }
         index
     };
-    let item = &mut items[index];
-    let id = item["id"].as_str().unwrap_or_default().to_owned();
-    if let Some(status) = args.get("status").and_then(Value::as_str) {
-        let status = tracker_status(Some(status))?;
-        item["status"] = Value::String(status.to_owned());
-    }
-    if let Some(title) = args.get("title").and_then(Value::as_str) {
-        if title.trim().is_empty() {
-            return Err(invalid("title must not be empty"));
+
+    match name {
+        "tracker_get" => {
+            return Ok(
+                serde_json::json!({"task":items[index],"waiting_for":unmet(items,&items[index])})
+                    .to_string(),
+            );
         }
-        item["title"] = Value::String(title.chars().take(300).collect());
+        "tracker_delete" => {
+            items.remove(index);
+        }
+        "tracker_add_dependency" => {
+            let key = string_arg(args, "requires")?;
+            let mut deps = dependencies(&items[index])
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if args["remove"] == true {
+                deps.retain(|d| d != &key);
+            } else if !deps.iter().any(|d| d == &key) {
+                deps.push(key);
+            }
+            items[index]["requires"] = serde_json::json!(deps);
+        }
+        "tracker_update" => {
+            let item = &mut items[index];
+
+            if let Some(status) = args.get("status").and_then(Value::as_str) {
+                let status = tracker_status(Some(status))?;
+                item["status"] = Value::String(status.to_owned());
+            }
+            if let Some(title) = args.get("title").and_then(Value::as_str) {
+                if title.trim().is_empty() {
+                    return Err(invalid("title must not be empty"));
+                }
+                item["title"] = Value::String(title.chars().take(300).collect());
+            }
+            if let Some(notes) = args.get("notes").and_then(Value::as_str) {
+                item["notes"] = Value::String(notes.chars().take(2_000).collect());
+            }
+        }
+        _ => return Err(invalid("unknown tracker operation")),
     }
-    if let Some(notes) = args.get("notes").and_then(Value::as_str) {
-        item["notes"] = Value::String(notes.chars().take(2_000).collect());
-    }
-    let items = value["items"].as_array().cloned().unwrap_or_default();
-    write_tracker(context, &path, &items)?;
+    validate_graph(items)?;
+    write_tracker(context, &path, items)?;
     Ok(format!("updated tracked task {id}"))
 }
 
@@ -618,12 +761,7 @@ fn write_tracker(
     }
     let body = serde_json::to_string_pretty(&serde_json::json!({ "items": items }))
         .map_err(|error| invalid(format!("the tracker cannot be encoded: {error}")))?;
-    std::fs::write(path, body).map_err(|error| {
-        invalid(format!(
-            "{} cannot be written: {error}",
-            relative(context.root, path)
-        ))
-    })
+    crate::write::atomic_write(path, &body)
 }
 
 pub fn user_memory_file() -> std::path::PathBuf {
@@ -744,6 +882,32 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_appends_keep_every_task_and_failed_writes_keep_the_graph() {
+        let root = scratch("concurrent-graph");
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let root = &root;
+                scope.spawn(move || {
+                    super::tracker_action(
+                        &context(root),
+                        "tracker_create",
+                        &json!({"title":format!("Task {i}")}),
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        let path = root.join(".barry/tracker.json");
+        let before = std::fs::read(&path).unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        assert_eq!(data["items"].as_array().unwrap().len(), 16);
+        let invalid = json!({"items":[{"title":"A","requires":["b"]},{"title":"B","requires":["c"]},{"title":"C","requires":["a"]}]});
+        assert!(tracker_write(&context(&root), &invalid).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn long_tracker_ids_are_reported_and_resolved_without_prefix_guessing() {
         let root = scratch("long-tracker");
         let context = context(&root);
@@ -757,8 +921,9 @@ mod tests {
         )
         .unwrap();
         assert!(saved.contains(&format!("{base}-2")));
-        super::tracker_update(
+        super::tracker_action(
             &context,
+            "tracker_update",
             &json!({"id":format!("{base}-second"),"status":"done"}),
         )
         .unwrap();
@@ -768,8 +933,9 @@ mod tests {
                 .contains(&format!("[done] {base}-2:"))
         );
         assert!(
-            super::tracker_update(
+            super::tracker_action(
                 &context,
+                "tracker_update",
                 &json!({"id":format!("{base}-other"),"status":"done"})
             )
             .is_err()

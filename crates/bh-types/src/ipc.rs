@@ -176,6 +176,13 @@ pub enum Attachment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
+    DesktopRequest {
+        session: String,
+        project: Option<String>,
+        request_id: String,
+        operation: String,
+        arguments: String,
+    },
     Compacting {
         active: bool,
     },

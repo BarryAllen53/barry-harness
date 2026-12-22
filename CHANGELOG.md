@@ -2,6 +2,20 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
+## [1.0.0] - 2026-12-22
+
+### Added
+
+- Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
+- Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
+- Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
+- Create, list, update, pause and delete schedules from a conversation. One-time and recurring prompts share the Automations panel and run while the conversation is open and idle.
+- Monitor secure public WebSocket feeds as background tasks, inspect unread messages and retrieve earlier conversation text by page.
+- Review extension suggestions without installing anything. Request desktop notifications, search installed plugins and skills, inspect connections, wait for a server, read recent MCP events and search the public server directory.
+- Report review findings with file locations and severity. Comment on pull requests, resolve review threads, rerun jobs and dispatch remote workflows.
+- Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
+- Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
+
 ## [0.9.0] - 2026-12-21
 
 See [Tool workflows and new commands](docs/tool-workflows.md) for setup instructions and required inputs.
@@ -456,6 +470,7 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[1.0.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v1.0.0
 [0.9.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.7.0

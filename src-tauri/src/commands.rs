@@ -429,6 +429,8 @@ async fn turn_tools(
         if project.is_some() && settings.trio.enabled && settings.trio.agents.enabled {
             tools.push(crate::subagents::spec());
             tools.push(crate::subagents::continue_spec());
+        } else {
+            tools.retain(|t| !matches!(t.name.as_str(), "workflow_run" | "list_agent_models"));
         }
         if project.is_some() && settings.trio.enabled && settings.trio.learning_enabled {
             tools.push(crate::learning::spec());
@@ -766,6 +768,12 @@ async fn start_turn(
             };
             let mut run_context =
                 crate::run_context::RunContext::root(guard.correlation_id().to_owned());
+            run_context
+                .servers
+                .clone_from(&delegation_settings.mcp_servers);
+            run_context
+                .projects
+                .clone_from(&delegation_settings.projects);
             run_context.set_context_limit(context_limit);
             run_context.compact_tokens = delegation_settings.compact_tokens;
             run_context.tool_access =

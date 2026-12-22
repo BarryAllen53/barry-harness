@@ -29,6 +29,7 @@ type PendingInner = HashMap<u64, oneshot::Sender<Result<Value, ExtError>>>;
 type Pending = Arc<Mutex<PendingInner>>;
 
 pub struct Stdio {
+    pub(super) events: Arc<super::Events>,
     child: Child,
     stdin: Arc<AsyncMutex<ChildStdin>>,
     pending: Pending,
@@ -74,6 +75,8 @@ impl Stdio {
 
         let reader_stdin = Arc::clone(&stdin);
         let reader_pending = Arc::clone(&pending);
+        let events = Arc::new(super::Events::default());
+        let reader_events = Arc::clone(&events);
         let reader_alive = Arc::clone(&alive);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -85,6 +88,7 @@ impl Stdio {
                         }
                         match serde_json::from_str::<Value>(&line) {
                             Ok(message) => {
+                                reader_events.capture(&message);
                                 handle(&message, &reader_pending, &reader_stdin).await;
                             }
                             Err(error) => {
@@ -123,10 +127,7 @@ impl Stdio {
                     tail.push_str(&line);
                     tail.push('\n');
                     if tail.len() > MAX_STDERR_TAIL {
-                        let mut start = tail.len() - MAX_STDERR_TAIL;
-                        while !tail.is_char_boundary(start) {
-                            start += 1;
-                        }
+                        let start = tail.ceil_char_boundary(tail.len() - MAX_STDERR_TAIL);
                         tail.drain(..start);
                     }
                 }
@@ -134,6 +135,7 @@ impl Stdio {
         }
 
         Ok(Self {
+            events,
             child,
             stdin,
             pending,

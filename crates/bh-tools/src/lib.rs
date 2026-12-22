@@ -100,6 +100,33 @@ pub use elevation::set_enabled;
 pub use extras::{matching_tools, memory_file, tool_search, user_memory_file};
 pub use git::linked_checkout;
 pub use guard::resolve as resolve_project_path;
+
+pub async fn public_socket_addresses(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
+    let https = url
+        .strip_prefix("wss://")
+        .ok_or("Use a secure WebSocket URL.")?;
+    let parsed = reqwest::Url::parse(&format!("https://{https}")).map_err(|e| e.to_string())?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || url.contains('\\')
+    {
+        return Err("Invalid socket URL.".into());
+    }
+    web::vet(&parsed)
+        .await
+        .map(|(_, addresses)| addresses)
+        .map_err(|e| e.message)
+}
+
+pub fn delivery_path(root: &Path, raw: &str) -> Result<std::path::PathBuf, String> {
+    let path = guard::resolve(root, raw).map_err(|e| e.message)?;
+    ignore_file::refuse(root, &path).map_err(|e| e.message)?;
+    if !path.is_file() {
+        return Err("Select a regular project file.".into());
+    }
+    Ok(path)
+}
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 pub use shell_session::shutdown as shutdown_shells;
@@ -338,6 +365,11 @@ pub fn is_builtin(name: &str) -> bool {
             | "codebase_search"
             | "memory_read"
             | "memory_write"
+            | "tracker_create"
+            | "tracker_get"
+            | "tracker_add_dependency"
+            | "tracker_delete"
+            | "tracker_visualize"
             | "tracker_read"
             | "tracker_write"
             | "tracker_update"
@@ -407,7 +439,15 @@ pub fn is_builtin(name: &str) -> bool {
             | "gh_repo_view"
             | "gh_pr_checks"
             | "gh_pr_merge"
+            | "gh_schedule_get"
+            | "gh_schedule_save"
+            | "gh_schedule_delete"
+            | "gh_workflow_run"
+            | "gh_workflow_list"
             | "gh_pr_review"
+            | "gh_pr_comment"
+            | "gh_run_rerun"
+            | "gh_thread_resolve"
             | "gh_run_view"
             | "gh_release_list"
             | "gh_release_create"
@@ -461,6 +501,8 @@ pub fn is_read_only(name: &str) -> bool {
             | "tree"
             | "codebase_search"
             | "memory_read"
+            | "tracker_get"
+            | "tracker_visualize"
             | "tracker_read"
             | "current_time"
             | "tool_search"
@@ -846,6 +888,31 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{"text":{"type":"string","description":"The memory text, up to 32000 characters."},"mode":{"type":"string","enum":["append","replace","update","delete"],"description":"Append, replace all, update a unique exact match, or delete the unique text supplied in text."},"old_text":{"type":"string","description":"Required for update."},"scope":{"type":"string","enum":["project","user"],"description":"project saves for this project only. user saves for every project, for facts about the user such as their role, language or working style. Defaults to project."}},"required":["text"],"additionalProperties":false}"#,
         ),
         (
+            "tracker_create",
+            "Append a task without replacing existing tasks.",
+            r#"{"type":"object","properties":{"title":{"type":"string"},"id":{"type":"string"},"notes":{"type":"string"}},"additionalProperties":false,"required":["title"]}"#,
+        ),
+        (
+            "tracker_get",
+            "Get one task and its unmet prerequisites.",
+            r#"{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false,"required":["id"]}"#,
+        ),
+        (
+            "tracker_add_dependency",
+            "Require another task to finish first. Set remove to unlink.",
+            r#"{"type":"object","properties":{"id":{"type":"string"},"requires":{"type":"string"},"remove":{"type":"boolean"}},"additionalProperties":false,"required":["id","requires"]}"#,
+        ),
+        (
+            "tracker_delete",
+            "Delete a task with no dependents.",
+            r#"{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false,"required":["id"]}"#,
+        ),
+        (
+            "tracker_visualize",
+            "Show the dependency graph and readiness of each task.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
             "tracker_read",
             "Read the durable task tracker saved in .barry/tracker.json. Use it at the start of a long task to recover the current tasks, their status and notes, including after a restart.",
             r#"{"type":"object","properties":{},"additionalProperties":false}"#,
@@ -853,7 +920,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "tracker_write",
             "Replace the durable task tracker with a list of tasks. Each task has a short title, a status (pending, in_progress, done or blocked) and optional notes. Ids are generated from the title when omitted. Use tracker_update to change one task instead of rewriting the whole list.",
-            r#"{"type":"object","properties":{"items":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"id":{"type":"string","description":"Stable task id. Generated from the title when omitted."},"title":{"type":"string","description":"Short task title."},"status":{"type":"string","enum":["pending","in_progress","done","blocked"],"description":"Task state. Defaults to pending."},"notes":{"type":"string","description":"Optional details, up to 2000 characters."}},"required":["title"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"items":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"id":{"type":"string","description":"Stable task id. Generated from the title when omitted."},"requires":{"type":"array","items":{"type":"string"}},"title":{"type":"string","description":"Short task title."},"status":{"type":"string","enum":["pending","in_progress","done","blocked"],"description":"Task state. Defaults to pending."},"notes":{"type":"string","description":"Optional details, up to 2000 characters."}},"required":["title"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}"#,
         ),
         (
             "tracker_update",
@@ -1215,6 +1282,47 @@ pub fn builtins() -> Vec<ToolSpec> {
             "Merge a pull request. Method defaults to squash; delete_branch removes the branch afterwards.",
             r#"{"type":"object","properties":{"number":{"type":"integer","description":"Pull request number."},"method":{"type":"string","enum":["squash","merge","rebase"],"description":"Merge method. Defaults to squash."},"delete_branch":{"type":"boolean","description":"Delete the branch after merging."}},"required":["number"],"additionalProperties":false}"#,
         ),
+
+        (
+            "gh_pr_comment",
+            "Post a comment on a pull request.",
+            r#"{"type":"object","properties":{"number":{"type":"integer","minimum":1},"body":{"type":"string","minLength":1}},"required":["number","body"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_run_rerun",
+            "Restart a workflow run, optionally only failed jobs.",
+            r#"{"type":"object","properties":{"id":{"type":"integer","minimum":1},"failed_only":{"type":"boolean"}},"required":["id"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_thread_resolve",
+            "Resolve a review thread by its node ID.",
+            r#"{"type":"object","properties":{"thread_id":{"type":"string"}},"required":["thread_id"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_schedule_get",
+            "Read a remote schedule and its current revision by short name. Use gh_workflow_list to discover schedules.",
+            r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_schedule_save",
+            "Commit a remote UTC schedule to the default branch to dispatch an existing workflow. Omit sha to create. Updates require the current schedule file SHA.",
+            r#"{"type":"object","properties":{"name":{"type":"string"},"workflow_id":{"type":"integer","minimum":1},"cron":{"type":"string"},"sha":{"type":"string"}},"required":["name","workflow_id","cron"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_schedule_delete",
+            "Commit removal of a remote schedule on the default branch. Requires the current schedule file SHA.",
+            r#"{"type":"object","properties":{"name":{"type":"string"},"sha":{"type":"string"}},"required":["name","sha"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_workflow_run",
+            "Dispatch an existing remote workflow by numeric ID. The workflow must support manual dispatch.",
+            r#"{"type":"object","properties":{"id":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}"#,
+        ),
+        (
+            "gh_workflow_list",
+            "List remote workflows including disabled workflows.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
         (
             "gh_pr_review",
             "Approve, comment on or request changes on a pull request. Give a body for comment and request-changes reviews.",
@@ -1422,7 +1530,12 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "memory_write" => extras::memory_write(context, &args),
         "tracker_read" => extras::tracker_read(context),
         "tracker_write" => extras::tracker_write(context, &args),
-        "tracker_update" => extras::tracker_update(context, &args),
+        "tracker_create"
+        | "tracker_get"
+        | "tracker_add_dependency"
+        | "tracker_delete"
+        | "tracker_visualize"
+        | "tracker_update" => extras::tracker_action(context, name, &args),
         "tool_search" => extras::tool_search(&args, &builtins()),
         "edit_symbol" | "lsp_apply_edits" => {
             let args = args.clone();
@@ -2007,7 +2120,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 158);
+        assert_eq!(tools.len(), 171);
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 
@@ -2589,6 +2702,85 @@ mod tests {
         clean(&root);
     }
 
+    #[tokio::test]
+    async fn socket_endpoints_and_delivery_paths_are_confined() {
+        for url in [
+            "http://example.org",
+            "ws://localhost",
+            "wss://localhost",
+            "wss://127.0.0.1:443",
+            "wss://[::1]",
+            "wss://10.0.0.2",
+            "wss://user:pass@example.org",
+            "wss://example.org/#fragment",
+        ] {
+            assert!(super::public_socket_addresses(url).await.is_err(), "{url}");
+        }
+        let root = scratch();
+        std::fs::write(root.join("report.html"), "document").unwrap();
+        std::fs::write(root.join(".barryignore"), "private.txt\n").unwrap();
+        std::fs::write(root.join("private.txt"), "private").unwrap();
+        assert!(super::delivery_path(&root, "report.html").is_ok());
+        for path in ["private.txt", "../report.html", ".", "missing.txt"] {
+            assert!(super::delivery_path(&root, path).is_err(), "{path}");
+        }
+        clean(&root);
+    }
+    #[tokio::test]
+    async fn tracker_graph_rejects_invalid_transitions_and_survives_reopening() {
+        let root = scratch();
+        for (name, input, ok) in [
+            ("tracker_create", r#"{"title":"Build"}"#, true),
+            ("tracker_create", r#"{"title":"Build"}"#, false),
+            ("tracker_create", r#"{"title":"Test"}"#, true),
+            (
+                "tracker_add_dependency",
+                r#"{"id":"test","requires":"build"}"#,
+                true,
+            ),
+            (
+                "tracker_add_dependency",
+                r#"{"id":"build","requires":"test"}"#,
+                false,
+            ),
+            (
+                "tracker_add_dependency",
+                r#"{"id":"test","requires":"unknown"}"#,
+                false,
+            ),
+            ("tracker_update", r#"{"id":"test","status":"done"}"#, false),
+            ("tracker_delete", r#"{"id":"build"}"#, false),
+            ("tracker_get", r#"{"id":"test"}"#, true),
+            ("tracker_visualize", "{}", true),
+            ("tracker_update", r#"{"id":"build","status":"done"}"#, true),
+            (
+                "tracker_update",
+                r#"{"id":"test","status":"in_progress"}"#,
+                true,
+            ),
+            (
+                "tracker_update",
+                r#"{"id":"build","status":"pending"}"#,
+                false,
+            ),
+            (
+                "tracker_add_dependency",
+                r#"{"id":"test","requires":"build","remove":true}"#,
+                true,
+            ),
+            ("tracker_delete", r#"{"id":"build"}"#, true),
+        ] {
+            let output = execute(name, input, &context(&root)).await;
+            assert_eq!(!output.is_error, ok, "{name}: {}", output.content);
+            if name == "tracker_visualize" {
+                assert!(output.content.contains("[blocked]") && output.content.contains("build"));
+            }
+            if name == "tracker_get" {
+                assert!(output.content.contains(r#""waiting_for":["build"]"#));
+            }
+        }
+        clean(&root);
+    }
     #[tokio::test]
     async fn the_tracker_holds_tasks_across_calls() {
         let root = scratch();

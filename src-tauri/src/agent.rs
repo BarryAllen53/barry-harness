@@ -1,4 +1,5 @@
 mod code_mode;
+mod operations;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
@@ -315,6 +316,9 @@ pub async fn run(
     let (primary, primary_renew) = (provider, renew);
     let mut standby: Option<crate::subagents::ResolvedChild> = None;
     let mut tried_fallbacks = 0;
+    let mut checkout: Option<std::path::PathBuf> = None;
+    let mut context_start = 0;
+    let mut original_request = None;
     loop {
         let provider: &dyn Provider = standby
             .as_ref()
@@ -323,10 +327,14 @@ pub async fn run(
         if let Some(run) = agent.run {
             run.note_iteration();
         }
-        let agent = &route;
+        let mut active = route.clone();
+        active.project = checkout.as_deref().or(route.project);
+        let agent = &active;
         let vision = provider.capabilities(&request.model).vision_input;
         let mut iteration = request.clone();
-        iteration.messages.extend(messages.iter().cloned());
+        iteration
+            .messages
+            .extend(messages[context_start..].iter().cloned());
         if retry_text {
             let text = "No tools ran. Resend the intended calls using complete tool run blocks, each with a name, a JSON arguments object and a closing fence.";
             iteration.messages.push(Message {
@@ -580,11 +588,27 @@ pub async fn run(
         let mut close = None;
         let malformed = &outcome.malformed;
         let available = catalog.as_slice();
+        let single = uses.len() == 1;
+        let route_project = route.project;
         'groups: for group in call_groups(&uses, malformed) {
             let batch =
                 futures_util::future::join_all(group.iter().map(|(index, call)| async move {
                     if let Some(run) = agent.run {
                         run.note_tool();
+                    }
+                    if operations::boundary(&call.name) && !single {
+                        return CallOutcome::Result(result(
+                            call,
+                            "Call this operation alone.",
+                            true,
+                        ));
+                    }
+                    if call.name == "worktree_enter" && agent.project != route_project {
+                        return CallOutcome::Result(result(
+                            call,
+                            "Exit the current checkout first.",
+                            true,
+                        ));
                     }
                     if malformed.contains(&call.call_id) {
                         return CallOutcome::Result(result(call, MALFORMED_ARGUMENTS, true));
@@ -665,6 +689,17 @@ pub async fn run(
         if saved.is_ok() && !agent.text_tools {
             saved = record_results(agent, &mut persisted, &results);
         }
+        let transition = if single
+            && matches!(results.first(),Some(ContentBlock::ToolResult(r)) if !r.is_error)
+            && operations::boundary(&uses[0].1.name)
+        {
+            let call = &uses[0].1;
+            serde_json::from_str::<serde_json::Value>(call.arguments.as_str())
+                .ok()
+                .map(|v| (call.name.as_str(), v))
+        } else {
+            None
+        };
         fit_tool_images(&mut results, true);
         let results = if agent.text_tools {
             let mut blocks = text_tool_results(&results);
@@ -692,6 +727,86 @@ pub async fn run(
         }
         if let Some(close) = close {
             return AgentRun { messages, close };
+        }
+        if let Some((name, args)) = transition {
+            match name {
+                "new_context" => {
+                    context_start = messages.len();
+                    let initial_prompt = original_request.get_or_insert_with(|| {
+                        crate::context_reduction::latest_turn_start(
+                            &request.messages,
+                            agent.text_tools,
+                        )
+                        .map_or_else(
+                            || Message {
+                                role: Role::User,
+                                origin: None,
+                                blocks: Vec::new(),
+                            },
+                            |index| request.messages[index].clone(),
+                        )
+                    });
+                    let mut handoff = initial_prompt.clone();
+                    handoff.blocks.push(ContentBlock::Text(TextBlock{
+                        text:format!("The following is an assistant summary of prior work. Preserve the user's instructions and verify details against the project before continuing.\n{}",args["summary"].as_str().unwrap_or_default())
+                    }));
+                    request.messages = vec![handoff];
+                    trimmed_through = 0;
+                    prefix = PromptPrefix::default();
+                    reported_input = None;
+                    compacted = None;
+                    crate::context_compaction::forget_summary(agent.conversation_scope());
+                }
+                "worktree_enter" | "worktree_exit" => {
+                    bh_tools::reset_session(agent.conversation_scope());
+                    checkout = if name == "worktree_exit" {
+                        None
+                    } else {
+                        match bh_tools::linked_checkout(
+                            route.project.unwrap_or(Path::new("")),
+                            args["name"].as_str().unwrap_or_default().trim(),
+                        ) {
+                            Ok(path) => Some(path),
+                            Err(error) => return stopped(agent, messages, &error),
+                        }
+                    };
+                }
+                "session_move" => {
+                    bh_tools::reset_session(agent.conversation_scope());
+                    return AgentRun {
+                        messages,
+                        close: CloseReason::Completed {
+                            stop_reason: StopReason::EndTurn,
+                        },
+                    };
+                }
+                "submit_and_exit" => {
+                    let text = args["answer"].as_str().unwrap_or_default().to_owned();
+                    let reply = Message {
+                        role: Role::Assistant,
+                        origin: None,
+                        blocks: vec![ContentBlock::Text(TextBlock { text: text.clone() })],
+                    };
+                    if record(agent, &reply).is_err() {
+                        return stopped(agent, messages, "Unable to save the final answer.");
+                    }
+                    messages.push(reply);
+                    emit(
+                        sink,
+                        UiEvent::BlockDone {
+                            index: uses[0].0.saturating_add(1),
+                            block: CompletedBlock::Text { text },
+                        },
+                    );
+                    return AgentRun {
+                        messages,
+                        close: CloseReason::Completed {
+                            stop_reason: StopReason::EndTurn,
+                        },
+                    };
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -1143,6 +1258,9 @@ async fn execute_call(
             return CallOutcome::Stopped;
         }
         return CallOutcome::Result(result(call, message, true));
+    }
+    if operations::known(&call.name) {
+        return operations::execute(agent, index, call, sink, catalog).await;
     }
     if matches!(call.name.as_str(), "delegate" | "delegate_continue") {
         return crate::subagents::execute(agent, index, call, sink).await;
@@ -1811,7 +1929,17 @@ pub(crate) async fn decide(
         Some(RuleVerdict::Deny) => return Some(ToolDecision::Deny),
         _ if matches!(
             call.name.as_str(),
-            "audio_record_system" | "computer_speech_viewer"
+            "audio_record_system"
+                | "computer_speech_viewer"
+                | "gh_schedule_save"
+                | "gh_schedule_delete"
+                | "share_onboarding_guide"
+                | "websocket_monitor"
+                | "artifact_publish"
+                | "session_move"
+                | "automation_create"
+                | "automation_update"
+                | "automation_delete"
         ) =>
         {
             true
@@ -1825,6 +1953,14 @@ pub(crate) async fn decide(
             || matches!(
                 call.name.as_str(),
                 "list_mcp_resources"
+                    | "skill_search"
+                    | "plugin_search"
+                    | "mcp_wait"
+                    | "connector_list"
+                    | "list_agent_models"
+                    | "report_findings"
+                    | "automation_list"
+                    | "submit_and_exit"
                     | "read_mcp_resource"
                     | "memory_write"
                     | "tracker_write"
@@ -2932,6 +3068,7 @@ pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
         return Vec::new();
     }
     let mut tools = bh_tools::builtins();
+    tools.extend(operations::specs());
     tools.push(crate::messaging::spec());
     tools.push(mode_spec());
     tools.push(permissions_spec());
@@ -6730,6 +6867,57 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.messages.len(), original.messages.len());
         crate::context_compaction::forget_summary(agent.session);
+    }
+    #[tokio::test]
+    async fn fresh_context_and_final_submission_follow_the_turn_lifecycle() {
+        let root = scratch();
+        std::fs::write(root.join("data.txt"), "local content").unwrap();
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "transition-test",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "transition-test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(|index| {
+                let event = match index {
+                    0 => tool_event(0, "new_context", r#"{"summary":"Continue review."}"#),
+                    1 => tool_event(1, "submit_and_exit", r#"{"answer":"Review complete."}"#),
+                    _ => panic!("Unexpected extra request"),
+                };
+                vec![Ok(event), Ok(stop(bh_types::StopReason::ToolUse))]
+            }),
+        };
+        let mut input = request();
+        input.tools = super::tools_for(true);
+        let result = super::run(&provider, input, &agent, &Silent, &renew()).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            result.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn
+            }
+        ));
+        assert!(
+            matches!(result.messages.last().unwrap().blocks.last(),Some(bh_types::ContentBlock::Text(t)) if t.text=="Review complete.")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("data.txt")).unwrap(),
+            "local content"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn code_mode_combines_real_reads_and_enforces_nested_permissions() {

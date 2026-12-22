@@ -483,6 +483,13 @@ impl Manager {
         Ok(contents)
     }
 
+    pub async fn recent_events(&self, server: &str, limit: usize) -> Option<Vec<Value>> {
+        let client = Arc::clone(&self.inner.lock().await.running.get(server)?.client);
+        Some(match &client.kind {
+            Kind::Stdio(s) => s.events.recent(limit),
+            Kind::Http(h) => h.events.recent(limit),
+        })
+    }
     pub async fn status(&self, specs: &[McpServerSpec]) -> Vec<ServerStatus> {
         let inner = self.inner.lock().await;
         specs

@@ -106,6 +106,7 @@ struct Chat {
     wake_blocked: StoredValue<bool>,
     pending: StoredValue<Option<(String, String, String)>>,
     session: StoredValue<Option<String>>,
+    project: RwSignal<Option<String>>,
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
     owner: StoredValue<Owner, LocalStorage>,
@@ -320,6 +321,70 @@ impl Chat {
             for (frame, received_ms) in frames {
                 Terminal::receive(self.terminal, frame);
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
+                    for event in events {
+                        if let bh_types::ipc::UiEvent::ToolResult {
+                            name,
+                            ok: true,
+                            preview,
+                            ..
+                        } = event
+                            && name == "session_move"
+                            && let Some(project) = &preview.path
+                        {
+                            self.project.set(Some(project.clone()));
+                        }
+                        if let bh_types::ipc::UiEvent::DesktopRequest {
+                            session,
+                            project,
+                            request_id,
+                            operation,
+                            arguments,
+                        } = event
+                            && self.session.get_value().as_ref() == Some(session)
+                        {
+                            let session = session.clone();
+                            let request_id = request_id.clone();
+                            let settings = self.notifications.get_value();
+                            let operation = operation.clone();
+                            let arguments = arguments.clone();
+                            let project = project.clone();
+                            spawn_local(async move {
+                                let result = if operation == "notify_user" {
+                                    let args: serde_json::Value =
+                                        serde_json::from_str(&arguments).unwrap_or_default();
+                                    match args["body"]
+                                        .as_str()
+                                        .filter(|v| !v.trim().is_empty() && v.len() <= 2000)
+                                    {
+                                        Some(body) if settings.enabled => {
+                                            ipc::notify("Barry Harness", body, settings.sound)
+                                                .await
+                                                .map(|()| "Notification requested.".to_owned())
+                                                .map_err(|e| e.message)
+                                        }
+                                        Some(_) => Err("Notifications are disabled.".into()),
+                                        None => Err("Invalid notification.".into()),
+                                    }
+                                } else {
+                                    crate::components::automations::operate(
+                                        &session,
+                                        project.as_deref(),
+                                        &operation,
+                                        &arguments,
+                                    )
+                                };
+                                let answer = match result {
+                                    Ok(text) => vec!["ok".into(), text],
+                                    Err(error) => vec!["error".into(), error],
+                                };
+                                if let Err(error) =
+                                    ipc::question_answer(&session, &request_id, vec![answer]).await
+                                {
+                                    web_sys::console::error_1(&error.message.into());
+                                }
+                            });
+                        }
+                    }
                     plan_ready |= events.iter().any(|event| {
                         matches!(
                             event,
@@ -526,7 +591,9 @@ pub fn App() -> impl IntoView {
     let route = RwSignal::new(router::parse(&router::current_path()));
     router::listen(route);
     let compacting = RwSignal::new(false);
+    let session_project = RwSignal::new(None::<String>);
     let chat = Chat {
+        project: session_project,
         terminal: RwSignal::new(Terminal::default()),
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
@@ -575,7 +642,7 @@ pub fn App() -> impl IntoView {
     let sessions = RwSignal::new(Vec::<ipc::SessionSummary>::new());
     let session_error = RwSignal::new(None::<String>);
     let active = RwSignal::new(None::<String>);
-    let session_project = RwSignal::new(None::<String>);
+
     let missing = RwSignal::new(None::<String>);
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
     let tasks = RwSignal::new(Vec::<ipc::TaskView>::new());

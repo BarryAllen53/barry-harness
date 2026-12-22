@@ -685,6 +685,34 @@ impl Store {
             .map(|entry| entry.title_source))
     }
 
+    pub fn session_metadata(&self, session: &str) -> Option<(Option<String>, Vec<AgentMessage>)> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .map(|entry| (entry.project.clone(), entry.inbox.clone()))
+    }
+
+    pub fn message_page(
+        &self,
+        session: &str,
+        index: usize,
+        offset: usize,
+    ) -> Option<(String, String, bool)> {
+        let data = self.lock();
+        let entry = data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())?;
+        let message = entry.messages.get(index)?;
+        if !matches!(message.role.as_str(), "user" | "assistant") || message.text.is_empty() {
+            return None;
+        }
+        let mut chars = message.text.chars().skip(offset);
+        let page = chars.by_ref().take(8000).collect();
+        Some((message.role.clone(), page, chars.next().is_some()))
+    }
+
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -1012,6 +1040,34 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
+    #[test]
+    fn context_pages_preserve_character_boundaries_and_session_scope() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("a", "First", Some("project")).unwrap();
+        store.create_session("b", "Second", None).unwrap();
+        let text = format!("{}end", "a\u{0301}".repeat(4000));
+        store
+            .append_message("a", "First", "user", &text, None)
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let (_, first, more) = store.message_page("a", 0, 0).unwrap();
+        assert!(more);
+        let (_, second, more) = store.message_page("a", 0, 8000).unwrap();
+        assert!(!more);
+        assert_eq!(first + &second, text);
+        assert!(store.message_page("b", 0, 0).is_none());
+        assert_eq!(
+            store.session_metadata("a").unwrap().0.as_deref(),
+            Some("project")
+        );
+        store.delete("a").unwrap();
+        assert!(store.session_metadata("a").is_none());
+        assert!(store.message_page("a", 0, 0).is_none());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn a_renamed_session_keeps_its_messages_and_changes_the_title() {
         let path = scratch();

@@ -22,6 +22,7 @@ const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const SESSION_HEADER: &str = "mcp-session-id";
 
 pub struct Http {
+    pub(super) events: super::Events,
     client: Client,
     url: Url,
     headers: Vec<(String, String)>,
@@ -45,6 +46,7 @@ impl Http {
             headers.push((header.name.clone(), crate::expand(&header.value)?));
         }
         Ok(Self {
+            events: super::Events::default(),
             client,
             url,
             headers,
@@ -62,6 +64,9 @@ impl Http {
             "params": params
         });
         let answers = self.send(&message).await?;
+        for message in &answers {
+            self.events.capture(message);
+        }
         pick(answers, id)
     }
 

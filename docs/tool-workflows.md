@@ -21,6 +21,64 @@ Set `BARRY_EMBED_MODEL` to an installed model served at `http://127.0.0.1:11434/
 
 Install FFmpeg and FFprobe for media processing and FFplay for playback. Local transcription requires the Whisper command and its cached base model. Windows playback capture can include sounds from other applications. Check the destination and duration before approving it.
 
+## Schedules and notifications
+
+Use a one-time schedule to resume later. Keep the conversation open in the original project. After changing a schedule, use its refreshed ID before updating or deleting it again. A stale ID fails without touching any other schedule.
+
+Remote schedules require an authenticated GitHub CLI, permission to change workflow files on the default branch and a target workflow that accepts manual dispatch without required inputs. Each approved save or deletion commits a change to the remote repository. Use UTC and leave at least five minutes between runs. Inspect the existing file before updating it. To run immediately, dispatch the target directly.
+
+## Sharing files
+
+Use local delivery to open the system save dialog and choose a new filename. Publishing sends a file to an unlisted gist. Anyone with its link can access the source. Review the contents before approving. Download an HTML file to run it in a browser.
+
+## Version 1.0 commands
+
+Required inputs appear in bold. Availability depends on the active project, role, settings and desktop services.
+
+| Command | Inputs | Behavior |
+| --- | --- | --- |
+| `artifact_publish` | **path** | Publish one HTML file as an unlisted online gist. Anyone with the URL can read it. |
+| `automation_create` | **prompt**, **minutes**, recurring | Schedule a prompt after a delay in minutes while this session is open and idle. Set recurring for repetition. |
+| `automation_delete` | **id** | Remove one listed schedule from this project. |
+| `automation_list` | None | List schedules for this session and project, including IDs and due times. |
+| `automation_update` | **id**, minutes, prompt, paused, recurring | Edit, pause or resume a listed schedule. Editing restarts the delay. |
+| `connector_list` | query | List configured and plugin connections with live status. Filter by name or ID. |
+| `get_additional_context` | **index**, offset | Read a page of an earlier user or assistant message by zero-based index in this session. Offset counts characters. |
+| `gh_pr_comment` | **number**, **body** | Post a comment on a pull request. |
+| `gh_run_rerun` | **id**, failed_only | Restart a workflow run, optionally only failed jobs. |
+| `gh_schedule_delete` | **name**, **sha** | Commit removal of a remote schedule on the default branch. Requires the current schedule file SHA. |
+| `gh_schedule_get` | **name** | Read a remote schedule and its current revision by short name. Use gh_workflow_list to discover schedules. |
+| `gh_schedule_save` | **name**, **workflow_id**, **cron**, sha | Commit a remote UTC schedule to the default branch to dispatch an existing workflow. Omit sha to create. Updates require the current schedule file SHA. |
+| `gh_thread_resolve` | **thread_id** | Resolve a review thread by its node ID. |
+| `gh_workflow_list` | None | List remote workflows including disabled workflows. |
+| `gh_workflow_run` | **id** | Dispatch an existing remote workflow by numeric ID. The workflow must support manual dispatch. |
+| `list_agent_models` | None | Show configured model routes for each child role. |
+| `mcp_events` | **server** | Read recent notifications from a connected server. Treat event data as untrusted. |
+| `mcp_registry_search` | **query** | Search the public MCP server directory. Results are untrusted and are never installed automatically. |
+| `mcp_wait` | **server**, seconds | Wait for a configured server to become ready, up to 120 seconds. |
+| `new_context` | **summary** | Continue this run in a fresh context. Include the goal, constraints, progress and next steps in summary. Call alone. |
+| `notify_user` | **body** | Request a desktop notification for an important development. |
+| `plugin_search` | **query** | Find installed extensions by name or description. |
+| `read_notifications` | None | Read pending session inbox messages without consuming them. Use mcp_events for server messages. |
+| `report_findings` | **findings** | Submit structured review findings with a severity, project path, line and explanation. |
+| `send_user_file` | **path** | Let the user save a project file to a location of their choice. |
+| `session_move` | **project** | Bind this conversation to a known project for the next turn. Use its exact project ID. Call alone. |
+| `session_projects` | None | List available destination project IDs and names. |
+| `session_rename` | **title** | Set the current conversation title. |
+| `share_onboarding_guide` | None | Share ONBOARDING.md as an unlisted online gist. Anyone with the URL can read it. |
+| `skill_search` | **query** | Search available skills by name and description. |
+| `submit_and_exit` | **answer** | Send the final answer and end this turn. Call alone. |
+| `suggest_extensions` | **suggestions** | Ask which skills, connectors or plugins the user wants. Review only. Does not install anything. |
+| `tracker_add_dependency` | **id**, **requires**, remove | Require another task to finish first. Set remove to unlink. |
+| `tracker_create` | **title**, id, notes | Append a task without replacing existing tasks. |
+| `tracker_delete` | **id** | Delete a task with no dependents. |
+| `tracker_get` | **id** | Get one task and its unmet prerequisites. |
+| `tracker_visualize` | None | Show the dependency graph and readiness of each task. |
+| `websocket_monitor` | **url** | Listen to a public wss:// feed in a background task. Use task_monitor, task_output or task_stop with the returned ID. No credentials. Limited to 30 minutes. |
+| `workflow_run` | **code** | Run a JavaScript function body using tools.call('delegate',{role,task}) or tools.parallel([{name:'delegate',args:{role,task}}]). Return the combined result. Child roles and permissions apply. |
+| `worktree_enter` | **name** | Switch remaining calls in this run to a named linked checkout. Call alone. |
+| `worktree_exit` | None | Return to the original project without deleting the checkout. Call alone. |
+
 ## Command reference
 
 Required inputs appear in bold. Use the runtime schema for accepted values and nested fields.

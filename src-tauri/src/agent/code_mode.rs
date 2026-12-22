@@ -59,6 +59,7 @@ fn prepare(
     catalog: &[ToolSpec],
     prefix: &str,
     count: &mut usize,
+    workflow: bool,
 ) -> Result<Vec<ToolUseBlock>, String> {
     let requests: Vec<Value> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     if requests.is_empty() || requests.len() > 8 || *count + requests.len() > 32 {
@@ -70,11 +71,12 @@ fn prepare(
         .map(|request| {
             let name = request["name"].as_str().ok_or("missing tool name")?;
             if !catalog.iter().any(|tool| tool.name == name)
+                || super::operations::known(name)
+                || (workflow && !matches!(name, "delegate" | "delegate_continue"))
+                || (!workflow && matches!(name, "delegate" | "delegate_continue"))
                 || matches!(
                     name,
                     "code_mode"
-                        | "delegate"
-                        | "delegate_continue"
                         | "request_permissions"
                         | "enter_plan_mode"
                         | "plan_ready"
@@ -117,12 +119,28 @@ async fn program(
     let (tx, mut rx) = mpsc::channel(1);
     let cancel = agent.cancel.child_token();
     let _guard = cancel.clone().drop_guard();
+    let timeout = if parent.name == "workflow_run" {
+        7200
+    } else {
+        120
+    };
     let worker = tokio::task::spawn_blocking(move || {
-        evaluate(&code, tx, cancel, Instant::now() + Duration::from_secs(120))
+        evaluate(
+            &code,
+            tx,
+            cancel,
+            Instant::now() + Duration::from_secs(timeout),
+        )
     });
     let mut count = 0;
     while let Some(batch) = rx.recv().await {
-        let calls = prepare(&batch.calls, catalog, parent.call_id.as_str(), &mut count)?;
+        let calls = prepare(
+            &batch.calls,
+            catalog,
+            parent.call_id.as_str(),
+            &mut count,
+            parent.name == "workflow_run",
+        )?;
         let values = futures_util::future::join_all(calls.iter().map(|call| async move {
             if let Some(run) = agent.run {
                 run.note_tool();
@@ -164,7 +182,7 @@ pub(super) async fn run(
 ) -> bh_tools::ToolOutcome {
     let result = tokio::select! {
         ()=agent.cancel.cancelled()=>Err("code mode cancelled".to_owned()),
-        result=tokio::time::timeout(Duration::from_secs(120),program(agent,parent,sink,catalog))=>result.unwrap_or_else(|_|Err("code mode timed out".to_owned()))
+        result=tokio::time::timeout(Duration::from_secs(if parent.name=="workflow_run"{7200}else{120}),program(agent,parent,sink,catalog))=>result.unwrap_or_else(|_|Err("code mode timed out".to_owned()))
     };
     bh_tools::ToolOutcome {
         is_error: result.is_err(),
@@ -198,17 +216,33 @@ mod tests {
         );
     }
     #[test]
+    fn workflow_batches_only_allow_delegation() {
+        let mut tools = bh_tools::builtins();
+        tools.push(crate::subagents::spec());
+        let mut count = 0;
+        let batch = r#"[{"name":"delegate"},{"name":"delegate"}]"#;
+        assert!(prepare(batch, &tools, "a", &mut count, false).is_err());
+        assert_eq!(
+            prepare(batch, &tools, "a", &mut count, true).unwrap().len(),
+            2
+        );
+        assert!(prepare(r#"[{"name":"run_shell"}]"#, &tools, "a", &mut count, true).is_err());
+        let mut count = 31;
+        assert!(prepare(batch, &tools, "a", &mut count, true).is_err());
+    }
+    #[test]
     fn nested_calls_require_catalog_membership_and_respect_batch_limits() {
         let tools = bh_tools::builtins();
         let mut count = 0;
-        assert!(prepare(r#"[{"name":"code_mode"}]"#, &tools, "p", &mut count).is_err());
-        assert!(prepare(r#"[{"name":"read_file"}]"#, &[], "p", &mut count).is_err());
+        assert!(prepare(r#"[{"name":"code_mode"}]"#, &tools, "p", &mut count, false).is_err());
+        assert!(prepare(r#"[{"name":"read_file"}]"#, &[], "p", &mut count, false).is_err());
         assert!(
             prepare(
                 r#"[{"name":"write_file"},{"name":"read_file"}]"#,
                 &tools,
                 "p",
-                &mut count
+                &mut count,
+                false
             )
             .is_err()
         );
@@ -217,7 +251,8 @@ mod tests {
                 r#"[{"name":"read_file"},{"name":"grep"}]"#,
                 &tools,
                 "p",
-                &mut count
+                &mut count,
+                false
             )
             .unwrap()
             .len(),

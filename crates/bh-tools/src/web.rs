@@ -226,7 +226,9 @@ fn content_type_if_any(content_type: &str) -> String {
     }
 }
 
-async fn vet(url: &reqwest::Url) -> Result<(String, Vec<std::net::SocketAddr>), ToolError> {
+pub(crate) async fn vet(
+    url: &reqwest::Url,
+) -> Result<(String, Vec<std::net::SocketAddr>), ToolError> {
     let denied = |host: &str| {
         ToolError::new(
             bh_types::ErrorCode::PolicyDenied,

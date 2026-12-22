@@ -16,6 +16,22 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         return plain(name);
     }
     match name {
+        "gh_schedule_save" | "gh_schedule_delete" => ToolPreview {
+            title: "Commit a schedule change to the remote default branch".into(),
+            note: Some(arguments.chars().take(4096).collect()),
+            ..ToolPreview::default()
+        },
+        "gh_pr_comment"
+        | "gh_run_rerun"
+        | "gh_thread_resolve"
+        | "gh_workflow_run"
+        | "tracker_delete"
+        | "tracker_add_dependency"
+        | "tracker_create" => ToolPreview {
+            title: name.replace('_', " "),
+            note: Some(arguments.chars().take(4096).collect()),
+            ..ToolPreview::default()
+        },
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
         "multi_edit" => multi_edit(&args, root),
