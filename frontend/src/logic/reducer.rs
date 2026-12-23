@@ -655,6 +655,7 @@ impl TurnView {
     #[allow(clippy::too_many_lines)]
     fn apply_event(&mut self, event: UiEvent, now_ms: Option<u64>) {
         match event {
+            UiEvent::DesktopRequest { .. } => {}
             UiEvent::Compacting { active } => {
                 self.activity = active.then(|| "Compacting context".to_owned());
             }

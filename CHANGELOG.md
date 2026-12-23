@@ -2,25 +2,64 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
-
-## [0.8.0] - 2026-12-20
+## [1.0.0] - 2026-12-22
 
 ### Added
 
-- Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
-- Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
+- Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
+- Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
+- Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
+- Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
+- Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
+- Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
+- Create, list, update, pause and delete schedules from a conversation. One-time and recurring prompts share the Automations panel and run while the conversation is open and idle.
+- Monitor secure public WebSocket feeds as background tasks, inspect unread messages and retrieve earlier conversation text by page.
+- Review extension suggestions without installing anything. Request desktop notifications, search installed plugins and skills, inspect connections, wait for a server, read recent MCP events and search the public server directory.
+- Report review findings with file locations and severity. Comment on pull requests, resolve review threads, rerun jobs and dispatch remote workflows.
+- Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
+- Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
 
-- Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
-- Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
-- Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.
-- Optionally refresh a five-minute cache once during a long tool operation. Refreshes can incur additional input charges and are disabled by default.
+## [0.9.0] - 2026-12-21
 
-- A PowerShell panel opens below the conversation when the agent runs a PowerShell command. Follow live output, review recent commands, copy results, and collapse or expand the panel without interrupting work.
+See [Tool workflows and new commands](docs/tool-workflows.md) for setup instructions and required inputs.
+
+### Added
+
+- Keep the PowerShell panel collapsed until you open it manually with the new appearance setting. Command output and the Changes tab continue to update in the background.
+- Rank source declarations with local embeddings and keyword overlap. Set BARRY_EMBED_MODEL to a model served by the local embedding endpoint.
+- Apply reviewed language server edits across files and edit, insert or move declarations by symbol. Preview changes with dry_run.
+- Save and inspect checkpoints and restore one text file using the digest from the preview.
+- Bind a child agent to a linked checkout, reuse it on continuation and set a time limit.
+- Discover, filter and repeat project tests, compare elapsed times, detect changing outcomes and request coverage from supported runners.
+- List Windows processes and measure CPU, working set, private memory, threads and handles.
+- Capture browser viewports, compare web sources, extract links and PDF pages, and restrict search queries by domain.
+- Edit images with reference files and optional PNG masks on supported providers. Generated files use new paths.
+- Play local audio, transcribe recordings locally and record Windows playback to WAV with explicit approval.
+- Trace keyboard focus, inspect live regions and read visible speech viewer text with approval.
+- Inspect browser accessibility trees and heap usage, set mobile or desktop viewport dimensions and clear overrides.
+- Run synchronous JavaScript in Code Mode with a 32 MiB runtime limit, a two-minute deadline and up to 32 permission-checked tool calls. Batch up to eight independent reads at once.
+- Map source declarations, likely entry points, dependencies and transitive impact from project symbols. The map respects project exclusions and reports partial scans.
+- Query workspace symbols, parameter signatures, diagnostics, code actions, call and type hierarchies and language server capabilities. Preview rename and formatting edits.
+- Create linked Git worktrees, compare tracked changes, fast-forward completed branches and remove clean checkouts while preserving their branches.
+- List and monitor background tasks without consuming their output. List active child agents, retrieve their reports and request cancellation.
+- Search saved conversations within the current project and read message excerpts. Search memory and update or remove unique passages.
+- Search several web queries together, filter fetched text and continue reading at a character offset.
+- Address attached browser tabs by ID, open, focus, reload or close them, navigate history, inspect visible controls and resource timings, and wait for, hover over, scroll to or send keys to a selected element.
+- Inspect keyboard focus and locate unnamed focusable Windows controls.
+- Analyze audio levels and silence, compare recordings, normalize, trim and convert audio, and resize, crop, compare and convert still images using FFmpeg. Media exports require a new destination.
+- Compile NVGT and BGT scripts, run games, bundle NVGT assets and search locally extracted NVGT help.
 - Installed skills, plugins and Browse MCP are visible by default. The extension view refreshes their status automatically.
 - ChatGPT now shows five-hour and weekly Codex usage and reset times in context details when available.
 - Switch ChatGPT workspaces through browser sign-in from account settings. This updates the shared Codex session.
 - The ChatGPT picker includes hidden chat models reported by Codex, labeled as hidden. Availability depends on your workspace.
+
+### Changed
+
+- Retry transient language server content changes on navigation queries within the original deadline.
+- Scope tool discovery to the current run. Large native tool catalogs load selected families on demand.
+- Validate patches and text edits without writing files. Optionally require the original SHA-256 digest for individual and multi-edit operations.
+- Reject ambiguous attached tab selection and require an explicit tab ID before closing a tab.
+- Save memory changes atomically and enforce the Windows control scan limit across sibling elements.
 
 ### Fixed
 
@@ -45,6 +84,19 @@ The main changes in each version are listed below. For the latest download, visi
 - GitHub links encode special characters in branch names.
 - Catalog diagnostics omit raw request errors. Dependency checks now test updates against the latest main branch.
 - Fixed ChatGPT getting stuck on “Checking Codex” when the installed Codex CLI no longer recognizes a feature flag. Failed checks now show the error and a “Check again” button.
+
+## [0.8.0] - 2026-12-20
+
+### Added
+
+- Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
+- Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
+
+- Show how many input tokens were reused or written during an agent run and explain when changes to instructions, tools, models, or history interrupt prompt reuse.
+- Reuse completed local sessions and send only new input when the previous conversation matches. Hosted response storage is a separate opt-in setting.
+- Apply cache settings by provider, protocol, and model across the built-in presets. Supported models can opt into longer retention of up to 12 or 24 hours.
+- Optionally refresh a five-minute cache once during a long tool operation. Refreshes can incur additional input charges and are disabled by default.
+
 
 ## [0.7.0] - 2026-12-11
 
@@ -421,6 +473,8 @@ The first release of Barry Harness for Windows.
 - Choose a model, adjust appearance, and keep conversations on your computer.
 - Use the included command-line client with the Anthropic API.
 
+[1.0.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v1.0.0
+[0.9.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/BarryAllen53/barry-harness/releases/tag/v0.6.0

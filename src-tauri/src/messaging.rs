@@ -63,6 +63,37 @@ impl AgentBus {
         *self.notifier.lock().unwrap_or_else(PoisonError::into_inner) = Some(notifier);
     }
 
+    pub fn child_runs(&self, session: &str) -> Vec<String> {
+        let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids: Vec<_> = runs
+            .iter()
+            .filter(|(_, endpoint)| {
+                endpoint.session == session && !endpoint.root && !endpoint.cancel.is_cancelled()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn cancel_child(&self, session: &str, id: &str) -> bool {
+        let token = self
+            .runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .filter(|endpoint| {
+                endpoint.session == session && !endpoint.root && !endpoint.cancel.is_cancelled()
+            })
+            .map(|endpoint| endpoint.cancel.clone());
+        if let Some(token) = token {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn open(&self, session: &str, run: &str, cancel: CancellationToken) -> RunGuard<'_> {
         self.open_with(session, run, cancel, false)
     }
@@ -651,5 +682,19 @@ mod tests {
             bus.send(&message("s-1", "task-1", "run:turn-1"), "run:turn-1")
                 .is_err()
         );
+    }
+    #[test]
+    fn cancellation_is_limited_to_children_in_the_same_session() {
+        let bus = AgentBus::default();
+        let token = CancellationToken::new();
+        let _root = bus.open_root("one", "root", token.clone());
+        let child = token.child_token();
+        let _child = bus.open("one", "worker", child.clone());
+        assert_eq!(bus.child_runs("one"), ["worker"]);
+        assert!(!bus.cancel_child("two", "worker"));
+        assert!(!bus.cancel_child("one", "root"));
+        assert!(bus.cancel_child("one", "worker"));
+        assert!(child.is_cancelled());
+        assert!(!token.is_cancelled());
     }
 }

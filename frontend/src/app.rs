@@ -46,12 +46,10 @@ use crate::{
 };
 
 fn slash_action(text: &str) -> Option<&'static str> {
-    match text.trim() {
-        "/rewind" => Some("rewind"),
-        "/fork" => Some("fork"),
-        "/export" => Some("export"),
-        _ => None,
-    }
+    let name = text.trim().strip_prefix('/')?;
+    bh_types::ipc::SLASH_ACTIONS
+        .iter()
+        .find_map(|&(action, _)| name.eq_ignore_ascii_case(action).then_some(action))
 }
 
 const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and carry on with the work you were doing before you started it. If that work is now complete, say what landed in a short summary. Do not wait or poll for the task again.";
@@ -106,6 +104,7 @@ struct Chat {
     wake_blocked: StoredValue<bool>,
     pending: StoredValue<Option<(String, String, String)>>,
     session: StoredValue<Option<String>>,
+    project: RwSignal<Option<String>>,
     spoken: StoredValue<Spoken>,
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
     owner: StoredValue<Owner, LocalStorage>,
@@ -320,6 +319,70 @@ impl Chat {
             for (frame, received_ms) in frames {
                 Terminal::receive(self.terminal, frame);
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
+                    for event in events {
+                        if let bh_types::ipc::UiEvent::ToolResult {
+                            name,
+                            ok: true,
+                            preview,
+                            ..
+                        } = event
+                            && name == "session_move"
+                            && let Some(project) = &preview.path
+                        {
+                            self.project.set(Some(project.clone()));
+                        }
+                        if let bh_types::ipc::UiEvent::DesktopRequest {
+                            session,
+                            project,
+                            request_id,
+                            operation,
+                            arguments,
+                        } = event
+                            && self.session.get_value().as_ref() == Some(session)
+                        {
+                            let session = session.clone();
+                            let request_id = request_id.clone();
+                            let settings = self.notifications.get_value();
+                            let operation = operation.clone();
+                            let arguments = arguments.clone();
+                            let project = project.clone();
+                            spawn_local(async move {
+                                let result = if operation == "notify_user" {
+                                    let args: serde_json::Value =
+                                        serde_json::from_str(&arguments).unwrap_or_default();
+                                    match args["body"]
+                                        .as_str()
+                                        .filter(|v| !v.trim().is_empty() && v.len() <= 2000)
+                                    {
+                                        Some(body) if settings.enabled => {
+                                            ipc::notify("Barry Harness", body, settings.sound)
+                                                .await
+                                                .map(|()| "Notification requested.".to_owned())
+                                                .map_err(|e| e.message)
+                                        }
+                                        Some(_) => Err("Notifications are disabled.".into()),
+                                        None => Err("Invalid notification.".into()),
+                                    }
+                                } else {
+                                    crate::components::automations::operate(
+                                        &session,
+                                        project.as_deref(),
+                                        &operation,
+                                        &arguments,
+                                    )
+                                };
+                                let answer = match result {
+                                    Ok(text) => vec!["ok".into(), text],
+                                    Err(error) => vec!["error".into(), error],
+                                };
+                                if let Err(error) =
+                                    ipc::question_answer(&session, &request_id, vec![answer]).await
+                                {
+                                    web_sys::console::error_1(&error.message.into());
+                                }
+                            });
+                        }
+                    }
                     plan_ready |= events.iter().any(|event| {
                         matches!(
                             event,
@@ -424,7 +487,7 @@ impl Chat {
         self.loading.set(true);
         self.turn.update_value(|turn| *turn += 1);
         self.entries.set(Vec::new());
-        self.terminal.set(Terminal::default());
+        self.terminal.update(Terminal::reset);
         self.generating.set(false);
         self.usage.set(None);
         self.throughput.set(None);
@@ -526,7 +589,9 @@ pub fn App() -> impl IntoView {
     let route = RwSignal::new(router::parse(&router::current_path()));
     router::listen(route);
     let compacting = RwSignal::new(false);
+    let session_project = RwSignal::new(None::<String>);
     let chat = Chat {
+        project: session_project,
         terminal: RwSignal::new(Terminal::default()),
         entries: RwSignal::new(Vec::new()),
         generating: RwSignal::new(false),
@@ -575,7 +640,7 @@ pub fn App() -> impl IntoView {
     let sessions = RwSignal::new(Vec::<ipc::SessionSummary>::new());
     let session_error = RwSignal::new(None::<String>);
     let active = RwSignal::new(None::<String>);
-    let session_project = RwSignal::new(None::<String>);
+
     let missing = RwSignal::new(None::<String>);
     let todos = RwSignal::new(Vec::<ipc::TodoItem>::new());
     let tasks = RwSignal::new(Vec::<ipc::TaskView>::new());
@@ -709,16 +774,23 @@ pub fn App() -> impl IntoView {
     let slash_typed = Memo::new(move |_| {
         draft.with(|text| text.starts_with('/') && !text.contains(char::is_whitespace))
     });
+    let command_request = StoredValue::new(0u64);
     Effect::new(move |_| {
         let id = active.get();
+        session_project.track();
+        let token = command_request.get_value().wrapping_add(1);
+        command_request.set_value(token);
         if !slash_typed.get() {
             return;
         }
+        commands.set(ipc::builtin_commands());
         let Some(session) = id else {
             return;
         };
         spawn_local(async move {
-            if let Ok(list) = ipc::slash_list(&session).await {
+            if let Ok(list) = ipc::slash_list(&session).await
+                && command_request.try_get_value() == Some(token)
+            {
                 commands.set(list);
             }
         });
@@ -745,6 +817,8 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         if let Some(current) = settings.get() {
             chat.notifications.set_value(current.notifications);
+            chat.terminal
+                .update(|state| state.set_manual_only(current.keep_powershell_collapsed));
         }
     });
     catalog.reload();
@@ -1114,6 +1188,9 @@ pub fn App() -> impl IntoView {
         }
         let announcements = chat.announcements;
         match action {
+            "new" => new_chat(),
+            "settings" => open_settings(),
+            "compact" => compact.run(()),
             "rewind" => rewind_open.set(true),
             "fork" => spawn_local(async move {
                 match ipc::session_fork(&session).await {

@@ -18,10 +18,13 @@ pub struct Fallback {
 }
 
 pub struct RunContext {
+    pub servers: Vec<bh_types::McpServerSpec>,
+    pub projects: Vec<bh_config::ProjectEntry>,
     pub id: String,
     pub parent_id: Option<String>,
     pub parent_call_id: Option<String>,
     pub role: Option<AgentRole>,
+    pub worktree: Option<String>,
     pub clock: ActiveClock,
     pub delegates: Option<Arc<crate::subagents::Runtime>>,
     pub learning: Option<Arc<crate::learning::Recorder>>,
@@ -39,9 +42,12 @@ impl RunContext {
     pub fn root(id: String) -> Self {
         Self {
             id,
+            servers: Vec::new(),
+            projects: Vec::new(),
             parent_id: None,
             parent_call_id: None,
             role: None,
+            worktree: None,
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,
@@ -130,10 +136,13 @@ pub struct StartClaim<'a> {
 impl StartClaim<'_> {
     pub fn child(self, id: String, parent_call_id: String) -> RunContext {
         RunContext {
+            projects: Vec::new(),
+            servers: Vec::new(),
             id,
             parent_id: Some(self.parent.id.clone()),
             parent_call_id: Some(parent_call_id),
             role: Some(self.role),
+            worktree: None,
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,

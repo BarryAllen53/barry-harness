@@ -24,6 +24,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build.workspace = true
 
 [dependencies]
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rquickjs = "0.15.0"
 base64.workspace = true
 bh-anthropic.workspace = true
 bh-antigravity.workspace = true
@@ -43,14 +45,15 @@ bh-tools.workspace = true
 bh-types.workspace = true
 futures-util.workspace = true
 open = "5.3.2"
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart"] }
+tempfile = "3.27"
 rfd = "0.18.0"
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-notification.workspace = true
 tauri-plugin-updater.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

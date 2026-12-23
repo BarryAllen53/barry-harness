@@ -11,6 +11,8 @@ pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
         "gh_status"
+            | "gh_workflow_list"
+            | "gh_schedule_get"
             | "gh_pr_list"
             | "gh_pr_view"
             | "gh_pr_checks"
@@ -40,6 +42,48 @@ pub async fn run(
 #[allow(clippy::too_many_lines)]
 fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
     let built = match name {
+        "gh_schedule_get" | "gh_schedule_save" | "gh_schedule_delete" => {
+            schedule_args(name, input)?
+        }
+        "gh_workflow_run" => vec!["workflow".into(), "run".into(), number(input, "id")?],
+        "gh_workflow_list" => vec!["workflow".into(), "list".into(), "--all".into()],
+        "gh_run_rerun" => {
+            let mut args = vec!["run".into(), "rerun".into(), number(input, "id")?];
+            if input["failed_only"] == true {
+                args.push("--failed".into());
+            }
+            args
+        }
+        "gh_pr_comment" => {
+            let text = body(input)?;
+            if text.trim().is_empty() {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "a comment is required",
+                ));
+            }
+            vec![
+                "pr".into(),
+                "comment".into(),
+                number(input, "number")?,
+                format!("--body={text}"),
+            ]
+        }
+        "gh_thread_resolve" => {
+            let id = string_arg(input, "thread_id")?;
+            if !id.starts_with("PRRT_")
+                || id.len() > 160
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "invalid review thread node ID",
+                ));
+            }
+            vec!["api".into(),"graphql".into(),"-f".into(),"query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}".into(),"-f".into(),format!("id={id}")]
+        }
         "gh_status" => vec!["auth".to_owned(), "status".to_owned()],
         "gh_pr_list" => vec![
             "pr".to_owned(),
@@ -185,6 +229,147 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
     Ok(built)
 }
 
+fn schedule_args(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
+    use base64::Engine as _;
+    let invalid = |message: &str| ToolError::new(ErrorCode::ToolInvalidInput, message);
+    let label = string_arg(input, "name")?;
+    if label.is_empty()
+        || label.len() > 48
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(invalid(
+            "Use a schedule name of 1 to 48 lowercase letters, digits or hyphens.",
+        ));
+    }
+    let path =
+        format!("repos/{{owner}}/{{repo}}/contents/.github/workflows/barry-schedule-{label}.yml");
+    let mut args = vec!["api".into(), path];
+    if name == "gh_schedule_get" {
+        args.extend([
+            "--jq".into(),
+            "{sha, path, content: (.content | @base64d)}".into(),
+        ]);
+        return Ok(args);
+    }
+    let delete = name == "gh_schedule_delete";
+    let sha = optional_string(input, "sha")?;
+    if let Some(value) = &sha {
+        if !matches!(value.len(), 40 | 64) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Use the file SHA from gh_schedule_get."));
+        }
+    } else if delete {
+        return Err(invalid(
+            "Deleting a schedule requires the current file SHA.",
+        ));
+    }
+    let action = if delete { "Remove" } else { "Configure" };
+    args.extend([
+        "--method".into(),
+        if delete {
+            "DELETE".into()
+        } else {
+            "PUT".into()
+        },
+        "-f".into(),
+        format!("message={action} schedule {label}"),
+    ]);
+    if let Some(value) = sha {
+        args.extend(["-f".into(), format!("sha={value}")]);
+    }
+    if !delete {
+        let workflow = input["workflow_id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| invalid("Use a positive numeric workflow ID."))?;
+        let cron = string_arg(input, "cron")?;
+        if !valid_schedule(&cron) {
+            return Err(invalid(
+                "Use five UTC cron fields with numbers, wildcards, ranges, lists or steps. The shortest interval is five minutes.",
+            ));
+        }
+        let yaml = format!(
+            r"name: Barry schedule {label}
+on:
+  schedule:
+    - cron: '{cron}'
+permissions:
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch workflow
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+          GH_REPO: ${{{{ github.repository }}}}
+        run: gh workflow run {workflow}
+"
+        );
+        let content = base64::engine::general_purpose::STANDARD.encode(yaml);
+        args.extend(["-f".into(), format!("content={content}")]);
+    }
+    args.extend(["--jq".into(), ".commit.html_url".into()]);
+    Ok(args)
+}
+
+fn valid_schedule(cron: &str) -> bool {
+    let fields: Vec<_> = cron.split(' ').collect();
+    if fields.len() != 5 || cron.len() > 120 {
+        return false;
+    }
+    let mut minutes = [false; 60];
+    for (index, (field, (min, max))) in fields
+        .iter()
+        .zip([(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)])
+        .enumerate()
+    {
+        let number = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .filter(|n| s.bytes().all(|b| b.is_ascii_digit()) && (min..=max).contains(n))
+        };
+        for part in field.split(',') {
+            let (base, step) = if let Some((base, step)) = part.split_once('/') {
+                let Some(step) = step.parse::<usize>().ok().filter(|n| {
+                    *n > 0 && *n <= max + 1 && step.bytes().all(|b| b.is_ascii_digit())
+                }) else {
+                    return false;
+                };
+                (base, step)
+            } else {
+                (part, 1)
+            };
+            let (start, end) = if base == "*" {
+                (min, max)
+            } else if let Some((a, b)) = base.split_once('-') {
+                let (Some(a), Some(b)) = (number(a), number(b)) else {
+                    return false;
+                };
+                if a > b {
+                    return false;
+                }
+                (a, b)
+            } else if let Some(n) = number(base) {
+                if part.contains('/') {
+                    return false;
+                }
+                (n, n)
+            } else {
+                return false;
+            };
+            if index == 0 {
+                for minute in (start..=end).step_by(step) {
+                    minutes[minute] = true;
+                }
+            }
+        }
+    }
+    (0..60).all(|m| !minutes[m] || (1..5).all(|d| !minutes[(m + d) % 60]))
+}
+
 fn state(input: &Value, allowed: &[&str]) -> Result<String, ToolError> {
     let value = optional_string(input, "state")?.unwrap_or_else(|| "open".to_owned());
     if allowed.contains(&value.as_str()) {
@@ -307,6 +492,69 @@ mod tests {
 
     use super::{argv, is_read_only, limit, title};
 
+    #[test]
+    fn remote_schedule_validation_and_revision_guards() {
+        use serde_json::json;
+        for cron in ["0 9 * * 1-5", "*/5 * * * *", "15,45 6-18/2 * * 0"] {
+            assert!(super::valid_schedule(cron), "{cron}");
+        }
+        for cron in [
+            "* * * * *",
+            "*/0 * * * *",
+            "0,59 1 * * *",
+            "0 24 * * *",
+            "0 2 * * 7",
+            "0 2 * * *\njobs:",
+            "0 2 * * '",
+        ] {
+            assert!(!super::valid_schedule(cron), "{cron}");
+        }
+        let args = json!({"name":"nightly","workflow_id":47,"cron":"15 3 * * *"});
+        assert!(
+            argv("gh_schedule_save", &args)
+                .unwrap()
+                .contains(&"PUT".into())
+        );
+        assert!(argv("gh_schedule_delete", &args).is_err());
+        assert!(argv("gh_schedule_get", &json!({"name":"../other"})).is_err());
+        assert!(
+            argv(
+                "gh_schedule_delete",
+                &json!({"name":"nightly","sha":"a".repeat(40)})
+            )
+            .unwrap()
+            .contains(&"DELETE".into())
+        );
+    }
+    #[test]
+    fn review_writes_keep_parameters_separate() {
+        for name in ["gh_thread_resolve", "gh_run_rerun", "gh_pr_comment"] {
+            assert!(!is_read_only(name));
+        }
+        assert!(
+            argv(
+                "gh_thread_resolve",
+                &serde_json::json!({"thread_id":"PRRT_1\n-f"})
+            )
+            .is_err()
+        );
+        assert_eq!(
+            argv(
+                "gh_run_rerun",
+                &serde_json::json!({"id":42,"failed_only":true})
+            )
+            .unwrap(),
+            ["run", "rerun", "42", "--failed"]
+        );
+        assert_eq!(
+            argv(
+                "gh_pr_comment",
+                &serde_json::json!({"number":1,"body":"--help"})
+            )
+            .unwrap()[3],
+            "--body=--help"
+        );
+    }
     #[test]
     fn creating_and_merging_need_approval() {
         assert!(!is_read_only("gh_pr_create"));

@@ -104,30 +104,9 @@ pub async fn run(scope: &str, name: &str, args: &Value) -> Result<String, ToolEr
     if name == "browser_attach" {
         return attach(args).await;
     }
-    let url = string(args, "url")?;
-    check_url(&url)?;
     let slot = slot(scope)?;
     let mut guard = slot.lock().await;
-    if guard
-        .as_ref()
-        .is_some_and(|session| session.handler.is_finished())
-    {
-        *guard = None;
-    }
-    if guard.is_none() {
-        *guard = Some(launch().await?);
-    }
-    let held = guard
-        .as_mut()
-        .expect("the browser session was just ensured");
-    if held.url != url {
-        held.page
-            .goto(url.clone())
-            .await
-            .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
-        held.url.clone_from(&url);
-        wait_ready(&held.page, &url).await?;
-    }
+    let held = ensure_page(&mut guard, args).await?;
     let outcome = match name {
         "browser_open" | "browser_read" => Ok(page_text(&held.page).await),
         "browser_click" => {
@@ -189,6 +168,75 @@ pub async fn run(scope: &str, name: &str, args: &Value) -> Result<String, ToolEr
 }
 
 #[allow(clippy::too_many_lines)]
+async fn inspect_page(page: &Page, action: &str, args: &Value) -> Result<String, ToolError> {
+    use chromiumoxide::cdp::{
+        browser_protocol::{
+            accessibility::GetFullAxTreeParams,
+            emulation::{ClearDeviceMetricsOverrideParams, SetDeviceMetricsOverrideParams},
+        },
+        js_protocol::runtime::GetHeapUsageParams,
+    };
+    let protocol_error = |error| failed(format!("browser {action} failed: {error}"));
+    match action {
+        "viewport" => {
+            let dimension = |key: &str| {
+                args[key]
+                    .as_i64()
+                    .filter(|value| (1..=4096).contains(value))
+                    .ok_or_else(|| failed(format!("{key} must be an integer between 1 and 4096")))
+            };
+            let width = dimension("width")?;
+            let height = dimension("height")?;
+            let mobile = args
+                .get("mobile")
+                .map_or(Some(false), Value::as_bool)
+                .ok_or_else(|| failed("mobile must be a boolean"))?;
+            page.execute(SetDeviceMetricsOverrideParams::new(
+                width, height, 1.0, mobile,
+            ))
+            .await
+            .map_err(protocol_error)?;
+            Ok(format!(
+                "viewport set to {width} by {height}, mobile: {mobile}"
+            ))
+        }
+        "reset_viewport" => {
+            page.execute(ClearDeviceMetricsOverrideParams::default())
+                .await
+                .map_err(protocol_error)?;
+            Ok("viewport override cleared".into())
+        }
+        "heap" => {
+            let usage = page
+                .execute(GetHeapUsageParams::default())
+                .await
+                .map_err(protocol_error)?
+                .result;
+            Ok(serde_json::json!({"usedBytes":usage.used_size,"allocatedBytes":usage.total_size,"backingStorageBytes":usage.backing_storage_size}).to_string())
+        }
+        "accessibility" => {
+            let tree = page
+                .execute(GetFullAxTreeParams::builder().depth(12).build())
+                .await
+                .map_err(protocol_error)?
+                .result;
+            let mut output = String::from("Accessibility tree (depth limit 12)\n");
+            for node in tree.nodes.into_iter().filter(|node| !node.ignored) {
+                let entry =
+                    serde_json::to_value(node).map_err(|error| failed(error.to_string()))?;
+                let line = serde_json::json!({"id":entry["nodeId"],"parent":entry["parentId"],"role":entry["role"]["value"],"name":entry["name"]["value"]}).to_string();
+                if output.len() + line.len() > MAX_TEXT {
+                    output.push_str("[truncated]");
+                    break;
+                }
+                let _ = writeln!(output, "{line}");
+            }
+            Ok(output)
+        }
+        _ => Err(failed("unknown inspection action")),
+    }
+}
+#[allow(clippy::too_many_lines)]
 async fn attach(args: &Value) -> Result<String, ToolError> {
     let port = args
         .get("port")
@@ -221,40 +269,137 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
             "the attached browser pages could not be listed: {error}"
         ))
     })?;
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+    if action == "new_tab" {
+        let url = string(args, "url")?;
+        check_url(&url)?;
+        let page = browser
+            .new_page(url.as_str())
+            .await
+            .map_err(|e| failed(format!("cannot open tab: {e}")))?;
+        return Ok(format!(
+            "tab_id: {}\n{}",
+            page.target_id().as_ref(),
+            page_text(&page).await
+        ));
+    }
     if pages.is_empty() {
         return Ok("the attached browser has no open pages".to_owned());
     }
-    let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     if action == "list" {
         let mut out = String::new();
         for page in &pages {
             let title = page.get_title().await.ok().flatten().unwrap_or_default();
             let url = page.url().await.ok().flatten().unwrap_or_default();
-            let _ = writeln!(out, "{title}\n    {url}");
+            let _ = writeln!(out, "[{}] {title}\n    {url}", page.target_id().as_ref());
         }
         return Ok(out);
     }
-    let wanted = args
-        .get("match")
-        .and_then(Value::as_str)
+    let id = crate::optional_string(args, "tab_id")?;
+    let wanted = crate::optional_string(args, "match")?
         .unwrap_or_default()
         .to_lowercase();
+    if action == "close" && id.is_none() {
+        return Err(failed("close requires an explicit tab_id"));
+    }
     let mut selected = None;
-    for page in &pages {
-        let url = page.url().await.ok().flatten().unwrap_or_default();
-        let title = page.get_title().await.ok().flatten().unwrap_or_default();
-        if wanted.is_empty()
-            || url.to_lowercase().contains(&wanted)
-            || title.to_lowercase().contains(&wanted)
-        {
-            selected = Some(page.clone());
-            break;
+    for page in pages {
+        let matches = if let Some(id) = &id {
+            page.target_id().as_ref() == id.as_str()
+        } else {
+            wanted.is_empty()
+                || page
+                    .url()
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&wanted)
+                || page
+                    .get_title()
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&wanted)
+        };
+        if matches && selected.replace(page).is_some() {
+            return Err(failed("multiple tabs match; list tabs and provide tab_id"));
         }
     }
-    let Some(page) = selected else {
-        return Err(failed(format!("no attached page matches {wanted}")));
-    };
+    let page = selected.ok_or_else(|| failed("no matching tab; list tabs again"))?;
     match action {
+        "accessibility" | "heap" | "viewport" | "reset_viewport" => {
+            inspect_page(&page, action, args).await
+        }
+        "close" => {
+            page.close()
+                .await
+                .map_err(|e| failed(format!("cannot close tab: {e}")))?;
+            Ok("tab closed".to_owned())
+        }
+        "focus" | "reload" => {
+            if action == "focus" {
+                page.bring_to_front().await
+            } else {
+                page.reload().await
+            }
+            .map_err(|e| failed(format!("{action} failed: {e}")))?;
+            wait_ready(&page, action).await?;
+            Ok(page_text(&page).await)
+        }
+        "hover" | "scroll" | "press" | "wait_for" => {
+            let selector = string(args, "selector")?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let element = loop {
+                match page.find_element(selector.as_str()).await {
+                    Ok(element) => break element,
+                    Err(_) if action == "wait_for" && Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                    Err(e) => return Err(failed(format!("cannot find {selector}: {e}"))),
+                }
+            };
+            match action {
+                "hover" => element.hover().await.map(|_| ()),
+                "scroll" => element.scroll_into_view().await.map(|_| ()),
+                "press" => element
+                    .focus()
+                    .await
+                    .map_err(|e| failed(format!("cannot focus: {e}")))?
+                    .press_key(string(args, "key")?.as_str())
+                    .await
+                    .map(|_| ()),
+                _ => Ok(()),
+            }
+            .map_err(|e| failed(format!("{action} failed: {e}")))?;
+            Ok(page_text(&page).await)
+        }
+        "back" | "forward" | "performance" | "snapshot" | "network" => {
+            let script = match action {
+                "back" => "history.back()",
+                "forward" => "history.forward()",
+                "performance" => {
+                    "JSON.stringify({navigation:performance.getEntriesByType('navigation').map(n=>({dom:n.domContentLoadedEventEnd,load:n.loadEventEnd,ttfb:n.responseStart})),paint:performance.getEntriesByType('paint')})"
+                }
+                "network" => {
+                    "JSON.stringify(performance.getEntriesByType('resource').slice(-100).map(r=>({path:r.name.split(/[?#]/)[0].slice(0,200),ms:r.duration,bytes:r.transferSize,status:r.responseStatus})))"
+                }
+                _ => {
+                    "JSON.stringify(Array.from(document.querySelectorAll('button,a,input,select,textarea,[role],[tabindex]')).filter(e=>e.getClientRects().length).slice(0,200).map(e=>({tag:e.localName,role:e.getAttribute('role'),name:(e.getAttribute('aria-label')||e.labels?.[0]?.innerText||e.innerText||e.title||'').slice(0,120),disabled:!!e.disabled,focused:e===document.activeElement})))"
+                }
+            };
+            let result = page
+                .evaluate(script)
+                .await
+                .map_err(|e| failed(format!("{action} failed: {e}")))?;
+            if matches!(action, "back" | "forward") {
+                return Ok("history navigation requested; read the tab to verify".to_owned());
+            }
+            Ok(describe(result.value()))
+        }
         "read" => Ok(page_text(&page).await),
         "navigate" => {
             let url = string(args, "url")?;
@@ -312,9 +457,7 @@ async fn attach(args: &Value) -> Result<String, ToolError> {
                 .map_err(|error| failed(format!("the script failed: {error}")))?;
             Ok(describe(result.value()))
         }
-        other => Err(failed(format!(
-            "action must be list, read, navigate, click, fill or evaluate, not {other}"
-        ))),
+        other => Err(failed(format!("unknown browser action: {other}"))),
     }
 }
 
@@ -495,6 +638,53 @@ fn failed(message: impl Into<String>) -> ToolError {
     ToolError::new(bh_types::ErrorCode::ToolFailed, message)
 }
 
+async fn ensure_page<'a>(
+    guard: &'a mut Option<Session>,
+    args: &Value,
+) -> Result<&'a mut Session, ToolError> {
+    let url = string(args, "url")?;
+    check_url(&url)?;
+    if guard
+        .as_ref()
+        .is_some_and(|session| session.handler.is_finished())
+    {
+        *guard = None;
+    }
+    if guard.is_none() {
+        *guard = Some(launch().await?);
+    }
+    let held = guard
+        .as_mut()
+        .expect("the browser session was just ensured");
+    if held.url != url {
+        held.page
+            .goto(url.clone())
+            .await
+            .map_err(|error| failed(format!("{url} could not be opened: {error}")))?;
+        held.url.clone_from(&url);
+        wait_ready(&held.page, &url).await?;
+    }
+    Ok(held)
+}
+
+pub async fn screenshot(scope: &str, args: &Value) -> Result<crate::ToolMedia, ToolError> {
+    let slot = slot(scope)?;
+    let mut guard = slot.lock().await;
+    let held = ensure_page(&mut guard, args).await?;
+    let bytes = held
+        .page
+        .screenshot(chromiumoxide::page::ScreenshotParams::default())
+        .await
+        .map_err(|e| failed(format!("capture failed: {e}")))?;
+    drop(guard);
+    let (media_type, data) =
+        tokio::task::spawn_blocking(move || crate::image_fit::normalize(&bytes))
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .map_err(failed)?;
+    Ok(crate::ToolMedia { media_type, data })
+}
+
 #[cfg(test)]
 mod tests {
     use super::check_url;
@@ -561,6 +751,27 @@ mod tests {
         for name in ["browser-test", "browser-other"] {
             let slot = super::slot(name).unwrap();
             let guard = slot.lock().await;
+            let page = &guard.as_ref().unwrap().page;
+            let viewport = serde_json::json!({"width":375,"height":812,"mobile":true});
+            assert!(super::inspect_page(page, "viewport", &args).await.is_err());
+            super::inspect_page(page, "viewport", &viewport)
+                .await
+                .unwrap();
+            assert!(
+                super::inspect_page(page, "accessibility", &args)
+                    .await
+                    .unwrap()
+                    .contains("RootWebArea")
+            );
+            assert!(
+                super::inspect_page(page, "heap", &args)
+                    .await
+                    .unwrap()
+                    .contains("usedBytes")
+            );
+            super::inspect_page(page, "reset_viewport", &args)
+                .await
+                .unwrap();
             profiles.push(
                 guard
                     .as_ref()

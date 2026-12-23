@@ -25,7 +25,7 @@ const TEMPLATES: [(&str, &str); 5] = [
     ),
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 struct Schedule {
     prompt: String,
     minutes: u32,
@@ -83,6 +83,105 @@ pub fn forget(session: &str) {
 
 fn valid(prompt: &str, minutes: u32) -> bool {
     !prompt.trim().is_empty() && prompt.chars().count() <= 4000 && (1..=525_600).contains(&minutes)
+}
+
+pub(crate) fn operate(
+    session: &str,
+    project: Option<&str>,
+    operation: &str,
+    arguments: &str,
+) -> Result<String, String> {
+    let mut rows = read(session)?;
+    let args = serde_json::from_str(arguments).map_err(|_| "Invalid schedule arguments.")?;
+    let result = change(&mut rows, project, operation, &args, now())?;
+    if operation != "automation_list" {
+        save(session, &rows)?;
+    }
+    Ok(result)
+}
+
+fn schedule_id(index: usize, row: &Schedule) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    row.hash(&mut hash);
+    format!("{index}-{:016x}", hash.finish())
+}
+
+fn change(
+    rows: &mut Vec<Schedule>,
+    project: Option<&str>,
+    operation: &str,
+    args: &serde_json::Value,
+    at: u64,
+) -> Result<String, String> {
+    let visible = |row: &Schedule| row.project.as_deref() == project;
+    if operation == "automation_list" {
+        return Ok(serde_json::Value::Array(
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| visible(row))
+                .map(|(id, row)| serde_json::json!({"id":schedule_id(id,row),"schedule":row}))
+                .collect(),
+        )
+        .to_string());
+    }
+    let creating = operation == "automation_create";
+    let index = if creating {
+        if rows.len() >= 20 {
+            return Err("The schedule limit is 20.".into());
+        }
+        rows.len()
+    } else {
+        rows.iter()
+            .enumerate()
+            .position(|(i, row)| visible(row) && args["id"] == schedule_id(i, row))
+            .ok_or("Unknown schedule. Refresh the list.")?
+    };
+    if operation == "automation_delete" {
+        rows.remove(index);
+        return Ok("Schedule deleted.".into());
+    }
+    if !creating && operation != "automation_update" {
+        return Err("Unknown schedule operation.".into());
+    }
+    let mut row = rows.get(index).cloned().unwrap_or_else(|| Schedule {
+        prompt: String::new(),
+        minutes: 0,
+        recurring: false,
+        paused: false,
+        due: 0,
+        project: project.map(str::to_owned),
+        last_sent: None,
+    });
+    if let Some(v) = args.get("minutes") {
+        row.minutes = v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("Invalid delay.")?;
+    }
+    if let Some(v) = args.get("prompt") {
+        v.as_str()
+            .ok_or("Invalid prompt.")?
+            .trim()
+            .clone_into(&mut row.prompt);
+    }
+    if let Some(v) = args.get("recurring") {
+        row.recurring = v.as_bool().ok_or("Invalid recurrence.")?;
+    }
+    if let Some(v) = args.get("paused") {
+        row.paused = v.as_bool().ok_or("Invalid pause state.")?;
+    }
+    if !valid(&row.prompt, row.minutes) {
+        return Err("Use 1 to 525600 minutes and a prompt of 1 to 4000 characters.".into());
+    }
+    row.due = at.saturating_add(u64::from(row.minutes) * 60000);
+    let result = serde_json::json!({"id":schedule_id(index,&row),"schedule":row}).to_string();
+    if creating {
+        rows.push(row);
+    } else {
+        rows[index] = row;
+    }
+    Ok(result)
 }
 
 fn next(rows: &[Schedule], project: Option<&str>, at: u64) -> Option<usize> {
@@ -157,6 +256,17 @@ pub fn Automations(
         move || {
             if checking.get_untracked() || editing.get_untracked().is_some() || !ready.run(()) {
                 return;
+            }
+            match read(&id.get_value()) {
+                Ok(current) => {
+                    if current != rows.get_untracked() {
+                        rows.set(current);
+                    }
+                }
+                Err(error) => {
+                    note.set(error);
+                    return;
+                }
             }
             if rows
                 .with_untracked(|list| next(list, project.get_untracked().as_deref(), now()))
@@ -280,6 +390,32 @@ pub fn Automations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tools_share_schedules_and_reject_cross_project_changes() {
+        let mut rows = Vec::new();
+        let create = serde_json::json!({"prompt":"Check build","minutes":2,"recurring":true});
+        change(&mut rows, Some("a"), "automation_create", &create, 5).unwrap();
+        assert_eq!(next(&rows, Some("a"), 120_005), Some(0));
+        let args = serde_json::json!({"id":schedule_id(0,&rows[0]),"paused":true});
+        assert!(change(&mut rows, Some("b"), "automation_delete", &args, 20).is_err());
+        change(&mut rows, Some("a"), "automation_update", &args, 20).unwrap();
+        assert_eq!(next(&rows, Some("a"), 200_000), None);
+        assert!(change(&mut rows, Some("a"), "automation_delete", &args, 20).is_err());
+        let args = serde_json::json!({"id":schedule_id(0,&rows[0])});
+        assert!(
+            change(
+                &mut rows,
+                Some("a"),
+                "automation_update",
+                &serde_json::json!({"id":args["id"],"minutes":0}),
+                20
+            )
+            .is_err()
+        );
+        assert_eq!(rows[0].minutes, 2);
+        change(&mut rows, Some("a"), "automation_delete", &args, 20).unwrap();
+        assert_eq!(rows, Vec::<Schedule>::new());
+    }
     #[test]
     fn due_jobs_are_scoped_and_missed_intervals_coalesce() {
         let mut rows = vec![Schedule {

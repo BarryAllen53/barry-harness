@@ -76,10 +76,37 @@ pub fn begin(session: &str, index: usize) {
 
 pub fn tool_paths(name: &str, arguments: &str) -> Vec<String> {
     let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+    if args
+        .get("dry_run")
+        .is_some_and(|value| value == true || value == "true")
+    {
+        return Vec::new();
+    }
     match name {
+        "edit_symbol" => ["path", "destination"]
+            .iter()
+            .filter_map(|key| args[*key].as_str().map(str::to_owned))
+            .collect(),
+        "lsp_apply_edits" => args["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
+            .collect(),
         "write_file" | "edit_file" | "multi_edit" | "notebook_edit" => args
             .get("path")
             .and_then(Value::as_str)
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+        "image_convert"
+        | "image_crop"
+        | "image_resize"
+        | "audio_trim"
+        | "audio_convert"
+        | "audio_record_system"
+        | "audio_normalize" => args["output"]
+            .as_str()
             .map(str::to_owned)
             .into_iter()
             .collect(),
@@ -170,7 +197,12 @@ pub fn capture(session: &str, root: &Path, index: usize, paths: &[String]) {
         if manifest.files.iter().any(|entry| entry.path == key) {
             continue;
         }
-        let source = root.join(&relative);
+        let Ok(source) = bh_tools::resolve_project_path(root, &key) else {
+            continue;
+        };
+        if bh_tools::ignore_file::refuse(root, &source).is_err() {
+            continue;
+        }
         let saved = match std::fs::metadata(&source) {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {
                 let name = format!("f{}", manifest.files.len());
@@ -179,8 +211,8 @@ pub fn capture(session: &str, root: &Path, index: usize, paths: &[String]) {
                 }
                 Some(name)
             }
-            Ok(_) => continue,
-            Err(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(_) | Err(_) => continue,
         };
         manifest.files.push(Entry { path: key, saved });
         changed = true;
@@ -208,6 +240,81 @@ pub fn counts(session: &str) -> HashMap<usize, usize> {
         .collect()
 }
 
+fn snapshot_path(directory: &Path, name: &str) -> Option<PathBuf> {
+    name.strip_prefix('f')?
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n < MAX_FILES_PER_TURN)?;
+    let path = directory.join(name);
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    (metadata.is_file() && metadata.len() <= MAX_FILE_BYTES).then_some(path)
+}
+
+pub fn tool(session: &str, root: &Path, name: &str, arguments: &str) -> Result<String, String> {
+    if name == "checkpoint_list" {
+        return serde_json::to_string(&counts(session)).map_err(|e| e.to_string());
+    }
+    let args: Value = serde_json::from_str(arguments).map_err(|e| e.to_string())?;
+    let raw = args["path"].as_str().ok_or("missing path")?;
+    let path = relative_inside(root, raw)
+        .ok_or("invalid project path")?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let resolved = bh_tools::resolve_project_path(root, &path).map_err(|e| e.message)?;
+    bh_tools::ignore_file::refuse(root, &resolved).map_err(|e| e.message)?;
+    let active = || {
+        current()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)
+            .copied()
+            .ok_or("no active checkpoint")
+    };
+    let turn = if name == "checkpoint_create" {
+        let turn = active()?;
+        capture(session, root, turn, std::slice::from_ref(&path));
+        turn
+    } else {
+        args["turn"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or("missing turn")?
+    };
+    let directory = turn_dir(session, turn);
+    let entry = read_manifest(&directory)
+        .files
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .ok_or("file not captured in this checkpoint")?;
+    if name == "checkpoint_create" {
+        return Ok(format!("Checkpoint {turn} records {path}."));
+    }
+    let snapshot = entry
+        .saved
+        .as_deref()
+        .and_then(|file| snapshot_path(&directory, file))
+        .ok_or("no saved file at that turn")?;
+    let text = std::fs::read_to_string(snapshot).map_err(|e| e.to_string())?;
+    let expected = if name == "checkpoint_restore_file" {
+        let hash = args["expected_sha256"]
+            .as_str()
+            .ok_or("preview a restore first")?;
+        let index = active()?;
+        capture(session, root, index, std::slice::from_ref(&path));
+        if !read_manifest(&turn_dir(session, index))
+            .files
+            .iter()
+            .any(|e| e.path == path)
+        {
+            return Err("cannot back up the current version".into());
+        }
+        Some(hash)
+    } else {
+        None
+    };
+    bh_tools::checkpoint_text(root, &path, &text, expected)
+}
+
 pub fn restore(session: &str, root: &Path, from: usize) -> usize {
     let mut restored = 0;
     let mut touched: Vec<String> = Vec::new();
@@ -218,13 +325,21 @@ pub fn restore(session: &str, root: &Path, from: usize) -> usize {
     {
         let directory = turn_dir(session, index);
         for entry in read_manifest(&directory).files {
-            let target = root.join(&entry.path);
+            let Ok(target) = bh_tools::resolve_project_path(root, &entry.path) else {
+                continue;
+            };
+            if bh_tools::ignore_file::refuse(root, &target).is_err() {
+                continue;
+            }
             let outcome = match &entry.saved {
                 Some(name) => {
                     if let Some(parent) = target.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    std::fs::copy(directory.join(name), &target).map(|_| ())
+                    let Some(snapshot) = snapshot_path(&directory, name) else {
+                        continue;
+                    };
+                    std::fs::copy(snapshot, &target).map(|_| ())
                 }
                 None => match std::fs::remove_file(&target) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -261,8 +376,10 @@ pub fn prune() {
     }
 }
 
-#[cfg(test)]
 pub fn forget_session(session: &str) {
+    if session.is_empty() || safe(session) != session {
+        return;
+    }
     current()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -372,5 +489,38 @@ mod tests {
         forget_session(&session);
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(other).ok();
+    }
+    #[test]
+    fn selective_restore_checks_the_preview_digest() {
+        let root = scratch("selective");
+        let session = format!("selective-{}", std::process::id());
+        let path = root.join("a.txt");
+        std::fs::write(&path, "original").unwrap();
+        super::begin(&session, 2);
+        super::tool(&session, &root, "checkpoint_create", r#"{"path":"a.txt"}"#).unwrap();
+        std::fs::write(&path, "changed").unwrap();
+        super::begin(&session, 3);
+        let preview = super::tool(
+            &session,
+            &root,
+            "checkpoint_diff",
+            r#"{"turn":2,"path":"a.txt"}"#,
+        )
+        .unwrap();
+        let hash = preview
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("expected_sha256: ")
+            .unwrap();
+        let args = serde_json::json!({"path":"a.txt","turn":2,"expected_sha256":hash}).to_string();
+        std::fs::write(&path, "manual edit").unwrap();
+        assert!(super::tool(&session, &root, "checkpoint_restore_file", &args).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "manual edit");
+        std::fs::write(&path, "changed").unwrap();
+        super::tool(&session, &root, "checkpoint_restore_file", &args).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        super::forget_session(&session);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

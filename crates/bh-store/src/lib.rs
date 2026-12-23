@@ -685,6 +685,34 @@ impl Store {
             .map(|entry| entry.title_source))
     }
 
+    pub fn session_metadata(&self, session: &str) -> Option<(Option<String>, Vec<AgentMessage>)> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .map(|entry| (entry.project.clone(), entry.inbox.clone()))
+    }
+
+    pub fn message_page(
+        &self,
+        session: &str,
+        index: usize,
+        offset: usize,
+    ) -> Option<(String, String, bool)> {
+        let data = self.lock();
+        let entry = data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())?;
+        let message = entry.messages.get(index)?;
+        if !matches!(message.role.as_str(), "user" | "assistant") || message.text.is_empty() {
+            return None;
+        }
+        let mut chars = message.text.chars().skip(offset);
+        let page = chars.by_ref().take(8000).collect();
+        Some((message.role.clone(), page, chars.next().is_some()))
+    }
+
     pub fn view(&self, session: &str) -> Result<Option<SessionView>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -742,6 +770,77 @@ impl Store {
             .is_some_and(|entry| entry.messages.iter().any(|message| message.role == "user"))
     }
 
+    pub fn project_history(
+        &self,
+        current: &str,
+        session: Option<&str>,
+        query: Option<&str>,
+        offset: usize,
+    ) -> Vec<(String, String, usize, String, String)> {
+        let data = self.lock();
+        let Some(project) = data
+            .sessions
+            .iter()
+            .find(|entry| entry.id == current && entry.deleted_at.is_none() && !entry.detached)
+            .and_then(|entry| entry.project.as_deref())
+            .filter(|p| !p.trim().is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut entries: Vec<_> = data
+            .sessions
+            .iter()
+            .filter(|entry| {
+                entry.deleted_at.is_none()
+                    && !entry.detached
+                    && entry.project.as_deref() == Some(project)
+                    && session.is_none_or(|id| entry.id == id)
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
+        let mut hits = Vec::new();
+        let needle = query.map(str::to_lowercase);
+        for entry in entries.into_iter().take(100) {
+            let messages = entry.messages.iter().enumerate().skip(offset);
+            let ordered: Box<dyn Iterator<Item = _> + '_> = if needle.is_some() {
+                Box::new(messages.rev().take(500))
+            } else {
+                Box::new(messages)
+            };
+            for (index, message) in ordered {
+                if !matches!(message.role.as_str(), "user" | "assistant") || message.text.is_empty()
+                {
+                    continue;
+                }
+                let start = if let Some(needle) = &needle {
+                    let lower = message.text.to_lowercase();
+                    let Some(pos) = lower.find(needle) else {
+                        continue;
+                    };
+                    lower[..pos].chars().count().saturating_sub(120)
+                } else {
+                    0
+                };
+                hits.push((
+                    entry.id.clone(),
+                    entry.title.clone(),
+                    index,
+                    message.role.clone(),
+                    message
+                        .text
+                        .chars()
+                        .skip(start)
+                        .take(if needle.is_some() { 600 } else { 1800 })
+                        .collect(),
+                ));
+                if hits.len() >= if needle.is_some() { 20 } else { 10 } {
+                    return hits;
+                }
+            }
+        }
+        hits
+    }
+
     pub fn messages(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
         let data = self.lock();
         Ok(data
@@ -759,6 +858,37 @@ impl Store {
             entry.deleted_at = Some(now());
         }
         self.commit(&mut data, previous)
+    }
+
+    pub fn trash_entry(&self, id: &str) -> Option<(String, i64)> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.deleted_at.map(|stamp| (entry.title.clone(), stamp)))
+    }
+    pub fn purge(&self, session: &str, deleted_at: i64) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let index = data
+            .sessions
+            .iter()
+            .position(|entry| entry.id == session && entry.deleted_at == Some(deleted_at))
+            .ok_or_else(|| {
+                StoreError::Query(
+                    "This conversation is no longer in the trash. Refresh and try again.".into(),
+                )
+            })?;
+        let previous = data.clone();
+        data.sessions.remove(index);
+        self.commit(&mut data, previous)?;
+        let backup = beside(&self.path, ".bak");
+        std::fs::copy(&self.path, &backup).map_err(|error| {
+            StoreError::Query(format!(
+                "The conversation was deleted, but the backup could not be refreshed: {error}"
+            ))
+        })?;
+        Ok(())
     }
 
     pub fn restore(&self, session: &str) -> Result<(), StoreError> {
@@ -941,6 +1071,34 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
+    #[test]
+    fn context_pages_preserve_character_boundaries_and_session_scope() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("a", "First", Some("project")).unwrap();
+        store.create_session("b", "Second", None).unwrap();
+        let text = format!("{}end", "a\u{0301}".repeat(4000));
+        store
+            .append_message("a", "First", "user", &text, None)
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let (_, first, more) = store.message_page("a", 0, 0).unwrap();
+        assert!(more);
+        let (_, second, more) = store.message_page("a", 0, 8000).unwrap();
+        assert!(!more);
+        assert_eq!(first + &second, text);
+        assert!(store.message_page("b", 0, 0).is_none());
+        assert_eq!(
+            store.session_metadata("a").unwrap().0.as_deref(),
+            Some("project")
+        );
+        store.delete("a").unwrap();
+        assert!(store.session_metadata("a").is_none());
+        assert!(store.message_page("a", 0, 0).is_none());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn a_renamed_session_keeps_its_messages_and_changes_the_title() {
         let path = scratch();
@@ -1460,6 +1618,41 @@ mod tests {
     }
 
     #[test]
+    fn purge_only_removes_the_selected_trash_entry_and_scrubs_recovery() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("keep", "Keep", None).unwrap();
+        store.create_session("remove", "Remove", None).unwrap();
+        store
+            .append_message("remove", "Remove", "user", "private payload", None)
+            .unwrap();
+        assert!(store.purge("keep", 1).is_err());
+        store.delete("remove").unwrap();
+        let stamp = store.trash_entry("remove").unwrap().1;
+        assert!(store.purge("remove", stamp - 1).is_err());
+        store.restore("remove").unwrap();
+        assert!(store.purge("remove", stamp).is_err());
+        store.delete("remove").unwrap();
+        let stamp = store.trash_entry("remove").unwrap().1;
+        store.purge("remove", stamp).unwrap();
+        assert!(store.purge("remove", stamp).is_err());
+        drop(store);
+        let backup = beside(&path, ".bak");
+        for file in [&path, &backup] {
+            assert!(
+                !std::fs::read_to_string(file)
+                    .unwrap()
+                    .contains("private payload")
+            );
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.restore("remove").is_err());
+        assert!(store.view("keep").unwrap().is_some());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(backup).unwrap();
+    }
+    #[test]
     fn a_deleted_session_leaves_the_list_and_can_be_restored() {
         let path = scratch();
         let store = Store::open(&path).unwrap();
@@ -1599,5 +1792,30 @@ mod tests {
         );
         drop(store);
         discard(&path);
+    }
+    #[test]
+    fn history_stays_inside_the_active_project() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        for (id, project) in [("one", "a"), ("two", "b"), ("three", "a")] {
+            store.create_session(id, id, Some(project)).unwrap();
+            store
+                .append_message(id, id, "user", "Searchable text", None)
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .project_history("one", None, Some("SEARCHABLE"), 0)
+                .len(),
+            2
+        );
+        assert_eq!(
+            store.project_history("one", Some("two"), None, 0),
+            Vec::new()
+        );
+        store.delete("three").unwrap();
+        assert_eq!(store.project_history("one", None, Some("text"), 0).len(), 1);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }

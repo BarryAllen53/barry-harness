@@ -86,6 +86,7 @@ pub struct Runtime {
 pub struct StoredChild {
     pub role: AgentRole,
     pub history: Vec<Message>,
+    pub worktree: Option<String>,
 }
 
 impl Default for Runtime {
@@ -106,6 +107,8 @@ impl Default for Runtime {
 struct Arguments {
     role: String,
     task: String,
+    worktree: Option<String>,
+    timeout_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -115,12 +118,34 @@ struct ContinueArguments {
     task: String,
 }
 
+impl Runtime {
+    pub fn report(&self, id: &str) -> Option<String> {
+        self.children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .map(|child| report_of_messages(&child.history))
+    }
+
+    pub fn finished_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .children
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
         description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
-        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"],"description":"Role whose configured model and tool limits run the child."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
+        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"worktree":{"type":"string","description":"Bind the child to the named checkout created by git_worktree_create. Continuations reuse it."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":7200},"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"],"description":"Role whose configured model and tool limits run the child."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }
 
@@ -189,7 +214,7 @@ async fn perform(
         .project
         .filter(|path| path.is_dir())
         .ok_or("Open a readable project before starting an agent.")?;
-    let (role, task, seed) = if call.name == "delegate_continue" {
+    let (role, task, seed, worktree, timeout_seconds) = if call.name == "delegate_continue" {
         let arguments: ContinueArguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "delegate_continue needs a run_id and a task.")?;
         let stored = runtime
@@ -199,15 +224,35 @@ async fn perform(
             .get(&arguments.run_id)
             .cloned()
             .ok_or("That child run is no longer available; start a new child with delegate.")?;
-        (stored.role, arguments.task, Some(stored.history))
+        (
+            stored.role,
+            arguments.task,
+            Some(stored.history),
+            stored.worktree,
+            None,
+        )
     } else {
         let arguments: Arguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "The delegate tool needs a supported role and task.")?;
         let role = AgentRole::parse(&arguments.role).ok_or("This agent role is not supported.")?;
-        (role, arguments.task, None)
+        (
+            role,
+            arguments.task,
+            None,
+            arguments.worktree,
+            arguments.timeout_seconds,
+        )
     };
     if task.trim().is_empty() {
         return Err("The child task must not be empty.".to_owned());
+    }
+    let checkout = worktree
+        .as_deref()
+        .map(|name| bh_tools::linked_checkout(project, name))
+        .transpose()?;
+    let project = checkout.as_deref().unwrap_or(project);
+    if timeout_seconds.is_some_and(|seconds| !(1..=7200).contains(&seconds)) {
+        return Err("timeout_seconds must be between 1 and 7200".into());
     }
     let mut settings = runtime.settings.clone();
     if let Some(target) = settings
@@ -233,6 +278,9 @@ async fn perform(
             settings.provider,
             settings.model
         ),
+        path: worktree
+            .as_ref()
+            .map(|name| format!(".barry/worktrees/{name}")),
         ..ToolPreview::default()
     };
     sink.send(StreamFrame::Batch {
@@ -256,7 +304,8 @@ async fn perform(
         return Err("The delegation was cancelled.".to_owned());
     }
     let (id, stop) = tasks.begin(parent.session, &format!("Agent: {}", role.name()));
-    let child = start.child(id.clone(), call.call_id.as_str().to_owned());
+    let mut child = start.child(id.clone(), call.call_id.as_str().to_owned());
+    child.worktree = worktree;
     let _ = sink.send(StreamFrame::Batch {
         events: vec![UiEvent::SubagentStarted {
             run_id: child.id.clone(),
@@ -297,14 +346,29 @@ async fn perform(
     };
     tokio::pin!(operation);
     let mut stopped = false;
+    let deadline = async {
+        if let Some(seconds) = timeout_seconds {
+            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
     let outcome = tokio::select! {
         value = &mut operation => value,
+        ()=deadline=>{
+            cancel.cancel();
+            stopped=true;
+            let _=operation.await;
+            Err("Child agent reached its time limit.".to_owned())
+        }
         () = stop.cancelled() => {
             cancel.cancel();
             stopped = true;
             operation.await
         }
     };
+    bh_tools::forget_shells(&child.id).await;
+
     let (close, report): (CloseReason, String) = match outcome {
         Ok(run) => {
             let report = report_of(&run);
@@ -515,6 +579,7 @@ impl Runtime {
                     .insert(
                         context.id.clone(),
                         StoredChild {
+                            worktree: context.worktree.clone(),
                             role,
                             history: history.clone(),
                         },

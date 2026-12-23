@@ -1960,6 +1960,17 @@ pub fn SettingsView(
                                 }
                             />
                         </label>
+                        <label class="field field-inline">
+                            <input type="checkbox"
+                                prop:checked=move || draft.get().keep_powershell_collapsed
+                                on:change=move |event| {
+                                    let checked = event_target_checked(&event);
+                                    draft.update(|current| current.keep_powershell_collapsed = checked);
+                                }
+                            />
+                            <span>"Keep PowerShell panel collapsed by default"</span>
+                        </label>
+                        <p class="settings-note">"Open the panel manually with Show PowerShell. Command output and the Changes tab still update in the background."</p>
                         <label class="field">
                             <span>"Theme"</span>
                             <select

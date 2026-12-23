@@ -22,6 +22,9 @@ pub fn run(
         .map_err(|error| failed(format!("UI Automation could not start: {error}")))?;
     match name {
         "computer_windows" => windows(&automation),
+        "computer_tab_order" => tab_order(&automation, args, cancel),
+        "computer_speech_viewer" => speech_viewer(&automation, args),
+        "computer_accessibility" => accessibility(&automation, args, cancel),
         "computer_read" => read(&automation, args),
         "computer_click" => click(scope, &automation, args),
         "computer_type" => type_text(&automation, args),
@@ -57,6 +60,162 @@ fn windows(automation: &UIAutomation) -> Result<String, ToolError> {
     } else {
         Ok(out)
     }
+}
+
+fn tab_order(
+    automation: &UIAutomation,
+    args: &Value,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
+    crate::string_arg(args, "window")?;
+    let window = find_window(automation, args)?;
+    let key = if crate::flag_arg(args, "reverse") {
+        "{shift}{tab}"
+    } else {
+        "{tab}"
+    };
+    let steps = crate::number_arg(args, "steps")?.unwrap_or(10).clamp(1, 50);
+    let mut seen = Vec::new();
+    let mut trace = Vec::new();
+    let mut stop = "step limit";
+    for index in 0..=steps {
+        if cancel.is_cancelled() {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::Cancelled,
+                "keyboard test cancelled",
+            ));
+        }
+        let Ok(focused) = focused_control(automation, &window) else {
+            stop = "focus outside window";
+            break;
+        };
+        trace.push(serde_json::json!({"name":focused.get_name().ok(),"id":focused.get_automation_id().ok(),"type":focused.get_localized_control_type().ok()}));
+        if seen
+            .iter()
+            .any(|item| automation.compare_elements(item, &focused).unwrap_or(false))
+        {
+            stop = "focus cycle";
+            break;
+        }
+        if index == steps {
+            break;
+        }
+        focused.send_keys(key, 10).map_err(uia)?;
+        seen.push(focused);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    Ok(serde_json::json!({"trace":trace,"stop":stop}).to_string())
+}
+
+fn speech_viewer(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
+    let title = crate::string_arg(args, "window")?;
+    let window = find_window(automation, args)?;
+    if window.get_name().map_err(uia)? != title
+        || !title.to_ascii_lowercase().contains("nvda")
+        || window.is_offscreen().unwrap_or(true)
+    {
+        return Err(failed(
+            "Open the NVDA Speech Viewer and supply its exact visible window title.",
+        ));
+    }
+    let walker = automation.get_control_view_walker().map_err(uia)?;
+    let mut pending = vec![window];
+    let mut visited = 0;
+    while let Some(element) = pending.pop() {
+        visited += 1;
+        if !element.is_password().unwrap_or(true)
+            && !element.is_offscreen().unwrap_or(true)
+            && let Ok(pattern) = element.get_pattern::<uiautomation::patterns::UITextPattern>()
+            && let Ok(range) = pattern.get_document_range()
+            && let Ok(text) = range.get_text(-1)
+            && !text.trim().is_empty()
+        {
+            return Ok(text
+                .chars()
+                .rev()
+                .take(4000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect());
+        }
+        let mut child = walker.get_first_child(&element).ok();
+        while let Some(item) = child {
+            if visited + pending.len() >= 100 {
+                break;
+            }
+            child = walker.get_next_sibling(&item).ok();
+            pending.push(item);
+        }
+    }
+    Err(failed(
+        "The visible speech viewer exposed no readable text.",
+    ))
+}
+
+fn accessibility(
+    automation: &UIAutomation,
+    args: &Value,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
+    let action = crate::string_arg(args, "action")?;
+    let describe = |item: &UIElement| {
+        serde_json::json!({
+            "name":item.get_name().ok(),"id":item.get_automation_id().ok(),
+            "type":item.get_localized_control_type().ok(),"focused":item.has_keyboard_focus().ok(),
+            "enabled":item.is_enabled().ok(),"pid":item.get_process_id().ok()
+        })
+    };
+    if action == "focus" {
+        return Ok(describe(&automation.get_focused_element().map_err(uia)?).to_string());
+    }
+    if !matches!(action.as_str(), "unlabeled" | "focusable" | "live_regions") {
+        return Err(failed("unknown accessibility action"));
+    }
+    let walker = automation.get_control_view_walker().map_err(uia)?;
+    let mut pending = std::collections::VecDeque::from([(find_window(automation, args)?, 0)]);
+    let mut controls = Vec::new();
+    let mut visited = 0;
+    let mut truncated = false;
+    while let Some((element, level)) = pending.pop_front() {
+        if cancel.is_cancelled() {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::Cancelled,
+                "accessibility scan cancelled",
+            ));
+        }
+        visited += 1;
+        if action == "live_regions" {
+            if let Ok(setting) =
+                element.get_property_value(uiautomation::types::UIProperty::LiveSetting)
+                && let Ok(level) = setting.to_string().parse::<u32>()
+                && level > 0
+            {
+                let mut control = describe(&element);
+                control["live"] = Value::from(if level == 1 { "polite" } else { "assertive" });
+                controls.push(control);
+            }
+        } else if element.is_keyboard_focusable().unwrap_or(false)
+            && !element.is_offscreen().unwrap_or(false)
+            && (action == "focusable"
+                || element.get_name().is_ok_and(|name| name.trim().is_empty()))
+        {
+            controls.push(describe(&element));
+        }
+        if level >= depth(args) {
+            continue;
+        }
+        let mut child = walker.get_first_child(&element).ok();
+        while let Some(item) = child {
+            if visited + pending.len() >= MAX_NODES {
+                truncated = true;
+                break;
+            }
+            child = walker.get_next_sibling(&item).ok();
+            pending.push_back((item, level + 1));
+        }
+    }
+    Ok(serde_json::json!({"visited":visited,"depth":depth(args),"truncated":truncated,"controls":controls}).to_string())
 }
 
 fn read(automation: &UIAutomation, args: &Value) -> Result<String, ToolError> {
@@ -368,6 +527,9 @@ fn find(
     }
     let mut child = walker.get_first_child(element).ok();
     while let Some(current) = child {
+        if *nodes >= MAX_NODES {
+            break;
+        }
         *nodes += 1;
         let matches_name = name.is_none_or(|name| {
             current
@@ -403,6 +565,9 @@ fn collect(
     }
     let mut child = walker.get_first_child(element).ok();
     while let Some(current) = child {
+        if *nodes >= MAX_NODES {
+            break;
+        }
         *nodes += 1;
         let name = current.get_name().unwrap_or_default();
         let id = current.get_automation_id().unwrap_or_default();

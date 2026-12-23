@@ -166,6 +166,7 @@ fn DeletedSessions(
     route: RwSignal<Route>,
     session_error: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let busy = RwSignal::new(false);
     view! {
         <Show when=move || show_deleted.get()>
             <div class="session-trash">
@@ -174,12 +175,27 @@ fn DeletedSessions(
                 <Show when=move || !deleted.get().is_empty() fallback=|| view! { <p>"No deleted sessions."</p> }>
                     <ul>
                         <For each=move || deleted.get() key=|item| item.id.clone() let:item>
-                            {let id = item.id.clone(); view! {
+                            {let id = item.id.clone();let purge_id=id.clone(); view! {
                                 <li>
                                     <span>{item.title}</span>
                                     <button type="button" class="button" on:click=move |_| {
-                                        restore_session(id.clone(), refresh, deleted, route, session_error);
-                                    }>"Restore"</button>
+                                        if !busy.get_untracked(){restore_session(id.clone(), refresh, deleted, route, session_error);}
+                                    } disabled=move || busy.get()>"Restore"</button>
+                                    <button type="button" class="button trash-delete" disabled=move || busy.get() on:click=move |_|{
+                                        if busy.get_untracked(){return;}
+                                        busy.set(true);
+                                        let id=purge_id.clone();
+                                        spawn_local(async move{
+                                            let result=ipc::session_purge(&id).await;
+                                            if busy.try_get_untracked().is_none(){return;}
+                                            busy.set(false);
+                                            match result{
+                                                Ok(true)=>{deleted.update(|items|items.retain(|entry|entry.id!=id));session_error.set(None);},
+                                                Ok(false)=>{},
+                                                Err(error)=>{session_error.set(Some(error.message));}
+                                            }
+                                        });
+                                    }>"Delete"</button>
                                 </li>
                             }}
                         </For>

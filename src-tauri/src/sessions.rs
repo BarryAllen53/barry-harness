@@ -126,6 +126,40 @@ pub async fn session_deleted_list(
 }
 
 #[tauri::command]
+pub async fn session_purge(state: State<'_, AppState>, id: String) -> Result<bool, ErrorEnvelope> {
+    let store = open(&state)?;
+    let (title, stamp) = store
+        .trash_entry(&id)
+        .ok_or_else(|| invalid("Refresh the trash and try again."))?;
+    if state.session_running(&id) {
+        return Err(invalid(
+            "Stop the response before deleting this conversation.",
+        ));
+    }
+    let answer = rfd::AsyncMessageDialog::new()
+        .set_title("Delete permanently?")
+        .set_description(format!(
+            "Permanently delete \"{title}\" and all its messages?\n\nThis cannot be undone."
+        ))
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        .await;
+    if answer != rfd::MessageDialogResult::Yes {
+        return Ok(false);
+    }
+    if state.session_running(&id) {
+        return Err(invalid(
+            "Stop the response before deleting this conversation.",
+        ));
+    }
+    store.purge(&id, stamp).map_err(|e| store_error(&e))?;
+    crate::checkpoints::forget_session(&id);
+    state.messages().forget_session(&id);
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn session_restore(
     state: State<'_, AppState>,
     id: String,

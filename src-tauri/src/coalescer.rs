@@ -70,6 +70,7 @@ fn payload_len(event: &UiEvent) -> usize {
             task,
             ..
         } => provider.len() + model.len() + task.len(),
+        UiEvent::DesktopRequest { arguments, .. } => arguments.len(),
         UiEvent::Thinking | UiEvent::Compacting { .. } | UiEvent::ToolExit { .. } => 0,
         UiEvent::PowerShellStarted { command, .. } => command.len(),
         UiEvent::PreparingTool { name } => name.len(),

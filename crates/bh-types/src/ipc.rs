@@ -176,6 +176,13 @@ pub enum Attachment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
+    DesktopRequest {
+        session: String,
+        project: Option<String>,
+        request_id: String,
+        operation: String,
+        arguments: String,
+    },
     Compacting {
         active: bool,
     },
@@ -289,6 +296,26 @@ pub enum CloseReason {
     Cancelled,
     Failed { error: ErrorEnvelope },
 }
+
+pub const SLASH_ACTIONS: [(&str, &str); 6] = [
+    (
+        "rewind",
+        "Go back to an earlier message and undo its file changes",
+    ),
+    ("new", "Start a new conversation"),
+    ("compact", "Summarize the conversation to free up context"),
+    ("settings", "Open settings"),
+    ("fork", "Continue from here in a new conversation"),
+    ("export", "Save this conversation as a Markdown file"),
+];
+
+pub const SLASH_PROMPTS: [(&str, &str); 2] = [
+    ("review", "Review uncommitted changes, a commit or a branch"),
+    (
+        "init",
+        "Create or update the AGENTS.md instructions for this project",
+    ),
+];
 
 #[cfg(test)]
 mod tests {

@@ -1251,7 +1251,10 @@ textarea {
   padding: 0;
 }
 
+.session-trash li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.session-trash .trash-delete { color: var(--color-danger, #be4141); }
 .session-trash li {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2392,6 +2395,11 @@ p code {
   cursor: pointer;
 }
 
+.slash-menu ul { padding: 0; margin: 0; overflow-y: auto; list-style: none; }
+.slash-heading, .slash-help { padding: var(--space-1) var(--space-2); font-size: .8rem; }
+.slash-heading { font-weight: 600; }
+.slash-item[aria-selected="true"] { box-shadow: inset 3px 0 currentColor; }
+.slash-item[aria-selected="true"],
 .slash-item:hover,
 .slash-item:focus-visible {
   background: var(--color-hover);
