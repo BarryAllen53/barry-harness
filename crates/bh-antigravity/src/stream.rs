@@ -648,7 +648,6 @@ where
                 self.pending
                     .push_back(Err(error.unwrap_or(ProviderError::TruncatedStream)));
                 self.updates = None;
-                return;
             }
         }
     }

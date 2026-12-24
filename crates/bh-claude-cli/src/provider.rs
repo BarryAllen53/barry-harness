@@ -80,6 +80,12 @@ impl ClaudeCliProvider {
 struct TempFile(PathBuf);
 
 impl TempFile {
+    fn system_prompt(request: &ProviderRequest) -> Result<Self, ProviderError> {
+        Self::create(&plain_system(&request.system)).map_err(|error| ProviderError::Transport {
+            message: format!("the system prompt could not be written: {error}"),
+        })
+    }
+
     fn create(contents: &str) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!(
             "barry-claude-system-{}-{}.txt",
@@ -198,6 +204,14 @@ struct State {
 }
 
 impl State {
+    fn can_resume(&self, request: &ProviderRequest) -> bool {
+        self.requested == request.model
+            && self.max_output_tokens == request.max_output_tokens
+            && self.effort == request.reasoning.effort
+            && !self.events.is_closed()
+            && !self.cancel.is_cancelled()
+    }
+
     fn open(&mut self, index: u32, kind: BlockKind) {
         if !self.started.contains(&index) {
             self.started.push(index);
@@ -380,13 +394,10 @@ impl Provider for ClaudeCliProvider {
                 return Err(ProviderError::Cancelled);
             }
             let chain = request.cache.chain.filter(|_| request.cache.enabled);
-            let previous = self.idle.take(chain).filter(|state| {
-                state.requested == request.model
-                    && state.max_output_tokens == request.max_output_tokens
-                    && state.effort == request.reasoning.effort
-                    && !state.events.is_closed()
-                    && !state.cancel.is_cancelled()
-            });
+            let previous = self
+                .idle
+                .take(chain)
+                .filter(|state| state.can_resume(&request));
             let messages = if previous.is_some() {
                 request
                     .messages
@@ -405,12 +416,7 @@ impl Provider for ClaudeCliProvider {
             let (session, events, system_file) = if let Some(state) = previous {
                 (state.session, state.events, state.system_file)
             } else {
-                let system_file =
-                    TempFile::create(&plain_system(&request.system)).map_err(|error| {
-                        ProviderError::Transport {
-                            message: format!("the system prompt could not be written: {error}"),
-                        }
-                    })?;
+                let system_file = TempFile::system_prompt(&request)?;
                 let config = SessionConfig {
                     program: self.program.clone(),
                     cwd: std::env::temp_dir(),
@@ -440,13 +446,13 @@ impl Provider for ClaudeCliProvider {
                         .await
                 }
             };
-            let sent = tokio::select! {
+            let delivery = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(ProviderError::Cancelled),
                 result = tokio::time::timeout(std::time::Duration::from_secs(30), send) =>
                     result.map_err(|_| ProviderError::Timeout { phase: TimeoutPhase::FirstEvent })?,
             };
-            sent.map_err(|error| ProviderError::Transport {
+            delivery.map_err(|error| ProviderError::Transport {
                 message: error.to_string(),
             })?;
             let state = State {
