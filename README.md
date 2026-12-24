@@ -33,6 +33,10 @@ A subscription or API key may be required, and service charges may apply. An app
 
 Barry connects through [Freebuff2API](https://github.com/yuzu-octopus/freebuff2api), a third-party router that handles your Freebuff credentials and processes your conversations. Review its code and Freebuff's terms before connecting.
 
+On Windows x64 with Node.js and npm, select **Settings → Freebuff → Connect Freebuff**. Barry installs a private copy of Bun, the CLI and the router, then uses your existing session or starts sign-in. Complete any browser prompt. Barry generates and saves the router key and refreshes the model list. The router stops when Barry exits. Barry restarts the managed router on launch while Freebuff is enabled. Remove the saved key to stop it.
+
+To run your own router instead, follow these steps.
+
 1. Follow the router's setup guide and configure your Freebuff account in the router. Bind it to `127.0.0.1` on port `8787` and set a unique `ROUTER_KEY`.
 2. Start the router and keep it running while using Freebuff.
 3. Open **Settings → Freebuff** and save the router key. Alternatively, set `FREEBUFF_ROUTER_KEY` before starting Barry and enable Freebuff in Settings. Never enter your Freebuff account token in Barry.

@@ -108,6 +108,31 @@ fn ServiceMenu(
     let stored_name = StoredValue::new(name.clone());
     let freebuff = id == "freebuff";
     let key_label = if freebuff { "Router key" } else { "API key" };
+    let connecting = RwSignal::new(false);
+    let connect = move |_| {
+        if connecting.get_untracked() {
+            return;
+        }
+        connecting.set(true);
+        note.set(Some(
+            "Setting up Freebuff. Complete sign-in in your browser if prompted.".to_owned(),
+        ));
+        spawn_local(async move {
+            let result = ipc::freebuff_connect().await;
+            connecting.try_set(false);
+            match result {
+                Ok(list) => {
+                    providers.try_set(list);
+                    key_input.try_set(String::new());
+                    note.try_set(Some("Freebuff is running. Refreshing models...".to_owned()));
+                    catalog.retry(Some("freebuff".to_owned()));
+                }
+                Err(error) => {
+                    note.try_set(Some(error.message));
+                }
+            }
+        });
+    };
     let save = move || {
         let key = key_input.get_untracked();
         if key.trim().is_empty() {
@@ -177,8 +202,18 @@ fn ServiceMenu(
                 <legend>{name.clone()}</legend>
                 <div class="account">
                     {freebuff.then(|| view! {
-                        <details class="provider-setup" open=source().is_none()>
-                            <summary>"Set up Freebuff on Windows"</summary>
+                        <p class="account-status">
+                            "Connect with Node.js and npm on Windows x64. Barry installs Freebuff, Bun and the third-party Freebuff2API router locally. The router reads your Freebuff credentials and processes your chats. Barry starts the router on launch while enabled. Remove the key to stop it."
+                        </p>
+                        <div class="account-row">
+                            <button type="button" class="button button-primary"
+                                disabled=move || connecting.get() || ipc::in_browser_only()
+                                on:click=connect>
+                                {move || if connecting.get() { "Connecting..." } else { "Connect Freebuff" }}
+                            </button>
+                        </div>
+                        <details class="provider-setup">
+                            <summary>"Manual setup on Windows"</summary>
                             <p>
                                 "Freebuff2API is a third-party router. It can read your Freebuff sign-in credentials and processes your chats. Review the setup guide below before running it."
                             </p>
@@ -207,7 +242,7 @@ fn ServiceMenu(
                     <p class="account-status" role="status">
                         {move || {
                             let state = if freebuff && source().is_none() {
-                                "Not connected. Enter your router key below."
+                                "Select Connect Freebuff or enter a key for a router you run yourself."
                             } else {
                                 connection(source(), enabled())
                             };
@@ -239,7 +274,7 @@ fn ServiceMenu(
                             <button
                                 type="button"
                                 class="button button-primary"
-                                disabled=move || key_input.get().trim().is_empty()
+                                disabled=move || connecting.get() || key_input.get().trim().is_empty()
                                 on:click=move |_| save()
                             >
                                 "Save key"

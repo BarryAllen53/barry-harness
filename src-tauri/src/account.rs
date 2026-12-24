@@ -200,6 +200,9 @@ pub fn credential_delete(
         .delete_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
     state.catalog().invalidate(&spec.id);
+    if provider == "freebuff" {
+        crate::freebuff::stop();
+    }
     Ok(compatible_status(&spec, false))
 }
 

@@ -6,7 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
-- Follow the Windows setup guide in Settings → Freebuff to connect through Freebuff2API, browse available models and stream replies.
+- Select Connect Freebuff in Settings on Windows x64 to install and start Freebuff2API, save a router key and load models automatically. Barry restarts the managed router on launch while enabled. Requires Node.js and npm. Manual setup is also available.
 - Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
 - Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
 - Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.

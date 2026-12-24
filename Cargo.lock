@@ -457,6 +457,7 @@ dependencies = [
  "bh-types",
  "futures-util",
  "open",
+ "rand 0.10.5",
  "reqwest",
  "rfd",
  "rquickjs",
