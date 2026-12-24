@@ -5023,9 +5023,9 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "ra-ap-rustc_lexer"
-version = "0.191.0"
+version = "0.192.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f616097d83c55ab2377a5a759076f8c2e8150a54b880c45c90fed6e8d64d01a"
+checksum = "98612caff5c30b403cc8103f4e40bfb8fb065e23773742a0cf24a1cd02dca50d"
 dependencies = [
  "memchr",
  "ra-ap-rustc_unicode",
@@ -5033,9 +5033,9 @@ dependencies = [
 
 [[package]]
 name = "ra-ap-rustc_unicode"
-version = "0.191.0"
+version = "0.192.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cceb5bd06c84f50d6e3c85b2dc668e9d066a264113088ee59cd867c3f2f363fe"
+checksum = "067d9ccb39d0ba63a6fbd4c7316214a766b1ba29e33f19756280712987882578"
 dependencies = [
  "unicode-ident",
  "unicode-normalization",
