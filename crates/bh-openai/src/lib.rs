@@ -311,9 +311,6 @@ impl OpenAiProvider {
         let body = self
             .redactor()
             .exact(&String::from_utf8_lossy(&read_error_body(response).await));
-        if let Some(error) = freebuff_version_error(status.as_u16(), &body) {
-            return Err(error);
-        }
         Err(
             ProviderError::http(status.as_u16(), body.as_bytes(), request_id, retry_after)
                 .with_rate_limit(rate_limit),
@@ -345,19 +342,6 @@ impl OpenAiProvider {
             ),
         }
     }
-}
-
-fn freebuff_version_error(status: u16, body: &str) -> Option<ProviderError> {
-    if !matches!(status, 410 | 503)
-        || !body.contains("This version of Freebuff is out of date")
-        || (status == 503 && !body.contains("Chat failed: HTTP 410"))
-    {
-        return None;
-    }
-    Some(ProviderError::Reported {
-        code: bh_types::ErrorCode::ProviderProtocol,
-        message: "Freebuff rejected this router version (HTTP 410). Choose another provider or use the official Freebuff app until a compatible router is available.".to_owned(),
-    })
 }
 
 fn invalid(reason: String) -> ProviderError {

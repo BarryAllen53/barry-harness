@@ -106,41 +106,10 @@ fn ServiceMenu(
     let note = RwSignal::new(None::<String>);
     let stored_id = StoredValue::new(id.clone());
     let stored_name = StoredValue::new(name.clone());
-    let freebuff = id == "freebuff";
-    let key_label = if freebuff { "Router key" } else { "API key" };
-    let connecting = RwSignal::new(false);
-    let connect = move |_| {
-        if connecting.get_untracked() {
-            return;
-        }
-        connecting.set(true);
-        note.set(Some(
-            "Setting up Freebuff. Complete sign-in in your browser if prompted.".to_owned(),
-        ));
-        spawn_local(async move {
-            let result = ipc::freebuff_connect().await;
-            connecting.try_set(false);
-            match result {
-                Ok(list) => {
-                    providers.try_set(list);
-                    key_input.try_set(String::new());
-                    note.try_set(Some("Freebuff is running. Refreshing models...".to_owned()));
-                    catalog.retry(Some("freebuff".to_owned()));
-                }
-                Err(error) => {
-                    note.try_set(Some(error.message));
-                }
-            }
-        });
-    };
     let save = move || {
         let key = key_input.get_untracked();
         if key.trim().is_empty() {
-            note.set(Some(if freebuff {
-                "Paste your router key first.".to_owned()
-            } else {
-                "Paste an API key first.".to_owned()
-            }));
+            note.set(Some("Paste an API key first.".to_owned()));
             return;
         }
         let id = stored_id.get_value();
@@ -163,7 +132,7 @@ fn ServiceMenu(
         spawn_local(async move {
             match ipc::credential_delete(&id).await {
                 Ok(_) => {
-                    note.set(Some(format!("{key_label} removed.")));
+                    note.set(Some("API key removed.".to_owned()));
                     reload(providers, note);
                 }
                 Err(error) => note.set(Some(error.message)),
@@ -173,20 +142,12 @@ fn ServiceMenu(
     let toggle_id = id.clone();
     let delete_id = id.clone();
     let status_id = id.clone();
-    let placeholder = StoredValue::new(if freebuff {
-        "Paste your router key".to_owned()
-    } else {
-        format!("Paste your {name} API key")
-    });
+    let placeholder = StoredValue::new(format!("Paste your {name} API key"));
     let privacy = StoredValue::new(format!(
         "The key is stored on this computer and only sent to {host}."
     ));
     let website = StoredValue::new(provider.notes_url.clone());
-    let website_label = StoredValue::new(if freebuff {
-        "Open the Freebuff2API setup guide".to_owned()
-    } else {
-        format!("Open the {name} website to get a key")
-    });
+    let website_label = StoredValue::new(format!("Open the {name} website to get a key"));
     view! {
         <details class="provider-menu">
             <summary>
@@ -201,51 +162,9 @@ fn ServiceMenu(
             <fieldset class="settings-group">
                 <legend>{name.clone()}</legend>
                 <div class="account">
-                    {freebuff.then(|| view! {
-                        <p class="account-status">
-                            "Connect with Node.js and npm on Windows x64. Barry installs Freebuff, Bun and the third-party Freebuff2API router locally. The router reads your Freebuff credentials and processes your chats. Barry starts the router on launch while enabled. Remove the key to stop it."
-                        </p>
-                        <div class="account-row">
-                            <button type="button" class="button button-primary"
-                                disabled=move || connecting.get() || ipc::in_browser_only()
-                                on:click=connect>
-                                {move || if connecting.get() { "Connecting..." } else { "Connect Freebuff" }}
-                            </button>
-                        </div>
-                        <details class="provider-setup">
-                            <summary>"Manual setup on Windows"</summary>
-                            <p>
-                                "Freebuff2API is a third-party router. It can read your Freebuff sign-in credentials and processes your chats. Review the setup guide below before running it."
-                            </p>
-                            <ol>
-                                <li>
-                                    "Install Node.js and Bun. Open PowerShell and sign in through your browser."
-                                    <code>"npx.cmd --yes freebuff@0.2.39 login"</code>
-                                </li>
-                                <li>
-                                    "In the same window, generate a private router key. Copy the value it prints."
-                                    <code>"$env:ROUTER_KEY = [guid]::NewGuid().ToString(); $env:ROUTER_KEY"</code>
-                                </li>
-                                <li>
-                                    "Start the router and keep PowerShell open while chatting."
-                                    <code>"$env:HOME = $HOME; bunx.cmd freebuff2api@1.0.3"</code>
-                                </li>
-                                <li>
-                                    "Paste the key from step 2 into Router key below, select Save key, then choose a model. Never paste your Freebuff account token into Barry."
-                                </li>
-                            </ol>
-                            <p>
-                                "To restart in the same window, repeat step 3. In a new PowerShell window, repeat steps 2–4 and save the new key."
-                            </p>
-                        </details>
-                    })}
                     <p class="account-status" role="status">
                         {move || {
-                            let state = if freebuff && source().is_none() {
-                                "Select Connect Freebuff or enter a key for a router you run yourself."
-                            } else {
-                                connection(source(), enabled())
-                            };
+                            let state = connection(source(), enabled());
                             match catalog.state_of(&status_id).and_then(list_note) {
                                 Some(listing) => format!("{state} {listing}."),
                                 None => state.to_owned(),
@@ -255,7 +174,7 @@ fn ServiceMenu(
                     <Show when=move || source() != Some(ipc::KeySource::NotNeeded)>
                         <div class="account-row">
                             <label class="field">
-                                <span>{key_label}</span>
+                                <span>"API key"</span>
                                 <input
                                     type="password"
                                     autocomplete="off"
@@ -274,7 +193,7 @@ fn ServiceMenu(
                             <button
                                 type="button"
                                 class="button button-primary"
-                                disabled=move || connecting.get() || key_input.get().trim().is_empty()
+                                disabled=move || key_input.get().trim().is_empty()
                                 on:click=move |_| save()
                             >
                                 "Save key"

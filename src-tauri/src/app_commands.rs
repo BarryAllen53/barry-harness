@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 86] = [
+pub const APP_COMMANDS: [&str; 85] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -62,7 +62,6 @@ pub const APP_COMMANDS: [&str; 86] = [
     "providers_list",
     "custom_provider_save",
     "custom_provider_delete",
-    "freebuff_connect",
     "provider_enable",
     "project_pick",
     "project_rename",

@@ -1750,10 +1750,6 @@ pub async fn custom_provider_delete(id: &str) -> Result<Vec<ProviderInfo>, Error
     invoke_value("custom_provider_delete", &serde_json::json!({ "id": id })).await
 }
 
-pub async fn freebuff_connect() -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
-    invoke_value("freebuff_connect", &()).await
-}
-
 pub async fn provider_enable(id: &str, enabled: bool) -> Result<Vec<ProviderInfo>, ErrorEnvelope> {
     invoke_value(
         "provider_enable",

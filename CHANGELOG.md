@@ -6,7 +6,6 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
-- Select Connect Freebuff in Settings on Windows x64 to install and start Freebuff2API, save a router key and load models automatically. Barry restarts the managed router on launch while enabled. Requires Node.js and npm. Barry opens the Freebuff sign-in page in your browser and supports sessions saved in Windows Credential Manager. Manual setup is also available.
 - Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
 - Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
 - Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
@@ -22,7 +21,6 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
-- Show an immediate error when Freebuff rejects the router version instead of retrying while the chat displays Generating. Stop the managed router when Barry exits.
 - Stop stalled Claude sessions, cancel pending writes and apply the requested output limit when starting Claude Code.
 - Prevent duplicate or unreadable Antigravity updates from keeping a stalled response alive.
 - Limit ChatGPT and Antigravity reply text locally using an estimated token count when the service does not expose an output limit.

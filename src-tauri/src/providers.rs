@@ -571,7 +571,7 @@ pub fn auth_envelope(error: AuthError) -> ErrorEnvelope {
     }
 }
 
-pub(crate) fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
+fn settings_error(message: impl Into<String>) -> ErrorEnvelope {
     ErrorEnvelope {
         code: ErrorCode::InvalidRequest,
         message: message.into(),

@@ -20,7 +20,6 @@ mod context_compaction;
 mod context_reduction;
 mod errors;
 mod extensions;
-mod freebuff;
 mod graphify;
 mod guard;
 mod hooks;
@@ -131,7 +130,6 @@ fn main() -> ExitCode {
             logging::apply(&started_with.logs);
             logging::banner(&started_with);
             std::thread::spawn(checkpoints::prune);
-            freebuff::restore(app.handle().clone());
             maintenance::spawn(app.handle().clone());
             notifications::register_app_id();
             updater::spawn_startup_check(app.handle().clone());
@@ -209,7 +207,6 @@ fn main() -> ExitCode {
             providers::providers_list,
             providers::custom_provider_save,
             providers::custom_provider_delete,
-            freebuff::freebuff_connect,
             providers::provider_enable,
             catalog::project_rename,
             catalog::project_pick,
@@ -239,7 +236,6 @@ fn main() -> ExitCode {
             let mut guard = Some(logging);
             app.run(move |_, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
-                    freebuff::stop();
                     drop(guard.take());
                 }
             });

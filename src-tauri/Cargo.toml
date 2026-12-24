@@ -49,7 +49,6 @@ reqwest = { workspace = true, features = ["multipart"] }
 tempfile = "3.27"
 rfd = "0.18.0"
 serde.workspace = true
-rand.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-notification.workspace = true
