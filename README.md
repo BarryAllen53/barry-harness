@@ -29,6 +29,15 @@ Barry supports Claude, ChatGPT, Gemini and Antigravity, as well as services such
 
 A subscription or API key may be required, and service charges may apply. An app subscription and API access are not always interchangeable. For example, OpenCode and OpenCode Go have separate entries; free OpenCode models may only be available inside OpenCode.
 
+### Using Freebuff
+
+Barry connects through [Freebuff2API](https://github.com/yuzu-octopus/freebuff2api), a third-party router that handles your Freebuff credentials and processes your conversations. Review its code and Freebuff's terms before connecting.
+
+1. Follow the router's setup guide and configure your Freebuff account in the router. Bind it to `127.0.0.1` on port `8787` and set a unique `ROUTER_KEY`.
+2. Start the router and keep it running while using Freebuff.
+3. Open **Settings → Freebuff** and save the router key. Alternatively, set `FREEBUFF_ROUTER_KEY` before starting Barry and enable Freebuff in Settings. Never enter your Freebuff account token in Barry.
+4. Choose a model from the list. If the list fails to load, check that the router is running at `http://127.0.0.1:8787/v1` and that the keys match.
+
 ### Using Antigravity
 
 Start Antigravity and sign in there first. Then choose **Antigravity** as the provider in Barry and select one of the available models. Barry connects to Antigravity running on your computer; you don't need to enter a separate API key in Barry.

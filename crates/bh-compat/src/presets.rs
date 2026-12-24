@@ -114,6 +114,16 @@ pub fn ready() -> Vec<ProviderSpec> {
 fn gateways() -> Vec<ProviderSpec> {
     vec![
         notes(
+            env(
+                reasoning_delta(
+                    gateway("freebuff", "Freebuff", "http://127.0.0.1:8787/v1"),
+                    "reasoning_content",
+                ),
+                "FREEBUFF_ROUTER_KEY",
+            ),
+            "https://github.com/yuzu-octopus/freebuff2api",
+        ),
+        notes(
             catalog(
                 env(
                     reasoning_delta(
@@ -312,6 +322,17 @@ mod tests {
     use bh_types::{AuthStyle, ModelSource, ProviderGroup};
 
     use super::{find, ready};
+
+    #[test]
+    fn freebuff_uses_the_local_router_and_a_separate_key() {
+        let spec = find("freebuff").unwrap();
+        assert_eq!(spec.base_url, "http://127.0.0.1:8787/v1");
+        assert_eq!(spec.protocol, bh_types::Protocol::OpenAiChat);
+        assert_eq!(spec.auth, AuthStyle::Bearer);
+        assert_eq!(spec.env_var.as_deref(), Some("FREEBUFF_ROUTER_KEY"));
+        assert!(spec.models_url.is_none());
+        assert_eq!(spec.models, super::live());
+    }
 
     #[test]
     fn every_preset_is_a_valid_spec() {

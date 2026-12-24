@@ -870,6 +870,13 @@ fn providers() -> Vec<ProviderInfo> {
             false,
         ),
         (
+            "freebuff",
+            "Freebuff",
+            "http://127.0.0.1:8787/v1",
+            None,
+            false,
+        ),
+        (
             "refuseless",
             "Refuseless",
             "https://api.refuseless.com/v1",
@@ -894,10 +901,11 @@ fn providers() -> Vec<ProviderInfo> {
         enabled,
         key_source,
         kind: "preset".to_owned(),
-        notes_url: Some(format!(
-            "https://{}",
-            base_url.split('/').nth(2).unwrap_or_default()
-        )),
+        notes_url: Some(if id == "freebuff" {
+            "https://github.com/yuzu-octopus/freebuff2api".to_owned()
+        } else {
+            format!("https://{}", base_url.split('/').nth(2).unwrap_or_default())
+        }),
     });
     built_in.chain(presets).collect()
 }

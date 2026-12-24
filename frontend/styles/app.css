@@ -686,6 +686,34 @@ textarea {
   font-size: var(--text-sm);
 }
 
+.provider-setup {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.provider-setup > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.provider-setup ol {
+  padding-inline-start: 1.5em;
+  list-style: decimal;
+}
+
+.provider-setup p,
+.provider-setup li {
+  margin-block-start: var(--space-2);
+}
+
+.provider-setup code {
+  display: block;
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border-subtle);
+  user-select: all;
+}
+
 .account-row {
   display: flex;
   flex-wrap: wrap;
