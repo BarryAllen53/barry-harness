@@ -31,6 +31,8 @@ A subscription or API key may be required, and service charges may apply. An app
 
 ### Using Freebuff
 
+Freebuff currently rejects chat requests from Freebuff2API 1.0.3 with HTTP 410. The router can list models even when chat is unavailable. Use another provider or the official Freebuff client until a compatible router is available.
+
 Barry connects through [Freebuff2API](https://github.com/yuzu-octopus/freebuff2api), a third-party router that handles your Freebuff credentials and processes your conversations. Review its code and Freebuff's terms before connecting.
 
 On Windows x64 with Node.js and npm, select **Settings → Freebuff → Connect Freebuff**. Barry installs a private copy of Bun, the CLI and the router, then uses your existing session or starts sign-in. Complete any browser prompt. Barry generates and saves the router key and refreshes the model list. The router stops when Barry exits. Barry restarts the managed router on launch while Freebuff is enabled. Remove the saved key to stop it.

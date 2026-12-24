@@ -176,6 +176,7 @@ async fn start(dir: &Path, home: &Path, key: &str) -> Result<Child, ErrorEnvelop
         .map_err(|_| settings_error("Cannot initialize the router health check."))?;
     let mut child = command(&dir.join(BUN), dir)
         .args(["--no-env-file", "-e", include_str!("freebuff-router.js")])
+        .stdin(Stdio::piped())
         .env("HOME", home)
         .env("ROUTER_KEY", key)
         .spawn()

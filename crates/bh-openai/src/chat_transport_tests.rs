@@ -11,6 +11,19 @@ use crate::{
     stream::{Deadlines, provider_events},
 };
 
+#[test]
+fn freebuff_version_rejection_is_not_a_transient_outage() {
+    let message = "This version of Freebuff is out of date";
+    let wrapped = format!("Chat failed: HTTP 410 {message}");
+    for (status, body) in [(410, message), (503, wrapped.as_str())] {
+        let error = crate::freebuff_version_error(status, body).unwrap();
+        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("HTTP 410"));
+    }
+    assert!(crate::freebuff_version_error(503, "Service unavailable").is_none());
+    assert!(crate::freebuff_version_error(503, message).is_none());
+}
+
 fn events(
     chunks: Vec<Result<Vec<u8>, ProviderError>>,
     cancel: CancellationToken,

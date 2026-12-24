@@ -22,6 +22,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Show an immediate error when Freebuff rejects the router version instead of retrying while the chat displays Generating. Stop the managed router when Barry exits.
 - Stop stalled Claude sessions, cancel pending writes and apply the requested output limit when starting Claude Code.
 - Prevent duplicate or unreadable Antigravity updates from keeping a stalled response alive.
 - Limit ChatGPT and Antigravity reply text locally using an estimated token count when the service does not expose an output limit.
