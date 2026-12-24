@@ -399,11 +399,7 @@ const MAX_TRACKER_ITEMS: usize = 100;
 const TRACKER_STATUSES: [&str; 4] = ["pending", "in_progress", "done", "blocked"];
 
 pub fn tracker_read(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let path = tracker_path(context)?;
-    let lock = crate::file_lock(&path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (path, _guard) = lock_tracker(context)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -503,11 +499,7 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             "requires":item.get("requires").cloned().unwrap_or_else(||serde_json::json!([])),
         }));
     }
-    let path = tracker_path(context)?;
-    let lock = crate::file_lock(&path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (path, _guard) = lock_tracker(context)?;
     validate_graph(&normalized)?;
     write_tracker(context, &path, &normalized)?;
     let mut summary = format!("saved {} tracked tasks", normalized.len());
@@ -605,11 +597,7 @@ pub fn tracker_action(
     name: &str,
     args: &Value,
 ) -> Result<String, ToolError> {
-    let path = tracker_path(context)?;
-    let lock = crate::file_lock(&path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (path, _guard) = lock_tracker(context)?;
 
     let mut value: Value = match std::fs::read_to_string(&path) {
         Ok(text) => {
@@ -742,8 +730,24 @@ fn full_slug(value: &str) -> String {
     }
 }
 
-fn tracker_path(context: &ToolContext<'_>) -> Result<std::path::PathBuf, ToolError> {
-    resolve(context.root, ".barry/tracker.json")
+fn lock_tracker(
+    context: &ToolContext<'_>,
+) -> Result<(std::path::PathBuf, std::sync::MutexGuard<'static, ()>), ToolError> {
+    const TRACKER: &str = ".barry/tracker.json";
+    let expected = resolve(context.root, ".")?.join(TRACKER);
+    let acquire = |path: &std::path::Path| {
+        crate::file_lock(path)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let guard = acquire(&expected);
+    let path = resolve(context.root, TRACKER)?;
+    if path == expected {
+        return Ok((path, guard));
+    }
+    drop(guard);
+    let guard = acquire(&path);
+    Ok((path, guard))
 }
 
 fn write_tracker(
@@ -884,10 +888,13 @@ mod tests {
     #[test]
     fn concurrent_appends_keep_every_task_and_failed_writes_keep_the_graph() {
         let root = scratch("concurrent-graph");
+        let start = std::sync::Barrier::new(16);
         std::thread::scope(|scope| {
             for i in 0..16 {
                 let root = &root;
+                let start = &start;
                 scope.spawn(move || {
+                    start.wait();
                     super::tracker_action(
                         &context(root),
                         "tracker_create",
