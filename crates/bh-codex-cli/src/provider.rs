@@ -2,7 +2,7 @@ use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{
     BlockKind, CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError,
-    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, plain_system,
+    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, TimeoutPhase, plain_system,
     plain_transcript,
 };
 use bh_types::{ContentBlock, Effort, ErrorCode, ProviderKind, StopReason, TextBlock, Usage};
@@ -23,6 +23,7 @@ const CLI_EFFORTS: [Effort; 5] = [
     Effort::Max,
 ];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const REFUSAL: &str = "Tools are handled by the app, not by Codex.";
 
 pub struct CodexCliProvider {
@@ -99,6 +100,9 @@ pub(crate) fn failure(text: &str) -> ProviderError {
 
 fn transport(error: &CodexError) -> ProviderError {
     match error {
+        CodexError::TimedOut => ProviderError::Timeout {
+            phase: TimeoutPhase::FirstEvent,
+        },
         CodexError::Rejected(message) => failure(message),
         other => ProviderError::Transport {
             message: other.to_string(),
@@ -126,23 +130,23 @@ pub(crate) fn thread_config(mcp_servers: &[String]) -> Value {
     })
 }
 
-async fn configured_mcp_servers(server: &AppServer) -> Vec<String> {
-    server
-        .request(
-            "config/read",
-            json!({ "includeLayers": false }),
-            REQUEST_TIMEOUT,
-        )
-        .await
-        .ok()
-        .and_then(|response| {
-            response
-                .get("config")
-                .and_then(|config| config.get("mcp_servers"))
-                .and_then(Value::as_object)
-                .map(|servers| servers.keys().cloned().collect())
+fn mcp_names(response: &Value) -> Result<Vec<String>, ProviderError> {
+    response
+        .pointer("/config/mcp_servers")
+        .and_then(Value::as_object)
+        .map(|servers| servers.keys().cloned().collect())
+        .ok_or_else(|| ProviderError::Reported {
+            code: ErrorCode::ConfigInvalid,
+            message: "Could not verify the Codex MCP server list. The message was not sent."
+                .to_owned(),
         })
-        .unwrap_or_default()
+}
+
+fn summary_mode(display: ReasoningDisplay) -> &'static str {
+    match display {
+        ReasoningDisplay::Summarized => "concise",
+        ReasoningDisplay::Omitted => "none",
+    }
 }
 
 struct State {
@@ -154,6 +158,7 @@ struct State {
     started: Vec<u32>,
     usage: Usage,
     pending: VecDeque<Result<ProviderEvent, ProviderError>>,
+    display: ReasoningDisplay,
     finished: bool,
     cancel: CancellationToken,
 }
@@ -234,7 +239,7 @@ impl State {
                 self.pending
                     .push_back(Ok(ProviderEvent::TextDelta { index, text }));
             }
-            "item/reasoning/summaryTextDelta" => {
+            "item/reasoning/summaryTextDelta" if self.display == ReasoningDisplay::Summarized => {
                 let item = params.get("itemId").and_then(Value::as_str).unwrap_or("");
                 let index = self.index_of(item);
                 self.open(index, BlockKind::Reasoning);
@@ -283,6 +288,7 @@ impl State {
     }
 
     async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
+        let deadline = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
         loop {
             if let Some(item) = self.pending.pop_front() {
                 return Some(item);
@@ -304,6 +310,10 @@ impl State {
                         .await;
                     return Some(Err(ProviderError::Cancelled));
                 }
+                () = tokio::time::sleep_until(deadline) => {
+                    self.finished = true;
+                    return Some(Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }));
+                }
                 event = self.events.recv() => event,
             };
             match event {
@@ -312,7 +322,10 @@ impl State {
                     return Some(Err(ProviderError::TruncatedStream));
                 }
                 Some(Incoming::Request { id, .. }) => {
-                    let _ = self.server.refuse(&id, REFUSAL).await;
+                    if let Err(error) = self.server.refuse(&id, REFUSAL).await {
+                        self.finished = true;
+                        return Some(Err(transport(&error)));
+                    }
                 }
                 Some(Incoming::Notification { method, params }) => {
                     self.notification(&method, &params);
@@ -330,7 +343,15 @@ async fn open_turn(
     let (server, events) = AppServer::connect(program)
         .await
         .map_err(|error| transport(&error))?;
-    let mcp_servers = configured_mcp_servers(&server).await;
+    let config = server
+        .request(
+            "config/read",
+            json!({"includeLayers": false}),
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|error| transport(&error))?;
+    let mcp_servers = mcp_names(&config)?;
     let thread = server
         .request(
             "thread/start",
@@ -368,6 +389,7 @@ async fn start_turn(
 ) -> Result<State, ProviderError> {
     let mut params = json!({
         "threadId": thread_id,
+        "summary": summary_mode(request.reasoning.display),
         "input": [{ "type": "text", "text": prompt, "text_elements": [] }]
     });
     if let Some(effort) = cli_effort(request.reasoning.effort) {
@@ -392,6 +414,7 @@ async fn start_turn(
         started: Vec::new(),
         usage: Usage::default(),
         pending: VecDeque::new(),
+        display: request.reasoning.display,
         finished: false,
         cancel: CancellationToken::new(),
     };
@@ -453,17 +476,24 @@ impl Provider for CodexCliProvider {
                     reason: "there is no message to send".to_owned(),
                 });
             }
-            let mut state = if let Some(state) = previous {
-                start_turn(
-                    state.server,
-                    state.events,
-                    state.thread_id,
-                    &request,
-                    &prompt,
-                )
-                .await?
-            } else {
-                open_turn(&self.program, &request, &prompt).await?
+            let opening = async {
+                if let Some(state) = previous {
+                    start_turn(
+                        state.server,
+                        state.events,
+                        state.thread_id,
+                        &request,
+                        &prompt,
+                    )
+                    .await
+                } else {
+                    open_turn(&self.program, &request, &prompt).await
+                }
+            };
+            let mut state = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                result = opening => result?,
             };
             state.cancel = cancel;
             let idle = self.idle.clone();
@@ -482,7 +512,10 @@ impl Provider for CodexCliProvider {
                     }
                 }
             });
-            Ok(events.boxed())
+            Ok(bh_provider::limit_unmetered_output(
+                events.boxed(),
+                request.max_output_tokens,
+            ))
         })
     }
 }
@@ -495,6 +528,33 @@ mod tests {
 
     use super::{cli_effort, failure, thread_config, usage_of};
 
+    #[test]
+    fn only_an_explicit_server_map_allows_a_turn() {
+        for response in [
+            json!({}),
+            json!({"config": {}}),
+            json!({"config":{"mcp_servers":[]}}),
+        ] {
+            assert!(super::mcp_names(&response).is_err());
+        }
+        let response = json!({"config":{"mcp_servers":{}}});
+        assert!(super::mcp_names(&response).is_ok_and(|names| names.is_empty()));
+        let response = json!({"config":{"mcp_servers":{"local":{}}}});
+        assert!(super::mcp_names(&response).is_ok_and(|names| names == ["local"]));
+    }
+
+    #[test]
+    fn each_turn_overrides_the_previous_summary_mode() {
+        assert_eq!(
+            super::summary_mode(super::ReasoningDisplay::Omitted),
+            "none"
+        );
+        assert_eq!(
+            super::summary_mode(super::ReasoningDisplay::Summarized),
+            "concise"
+        );
+    }
+
     fn message(role: Role, text: &str) -> Message {
         Message {
             role,
@@ -505,26 +565,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    #[ignore = "needs Codex installed and signed in"]
-    async fn the_installed_command_streams_a_reply_through_the_provider() {
-        use bh_provider::{
-            CachePlan, Provider, ProviderEvent, ProviderRequest, ReasoningConfig, ReasoningDisplay,
-        };
+    fn request_for(model: String) -> bh_provider::ProviderRequest {
+        use bh_provider::{CachePlan, ReasoningConfig, ReasoningDisplay};
         use bh_types::{Stability, SystemPrompt, SystemSegment};
-        use futures_util::StreamExt;
-        use tokio_util::sync::CancellationToken;
 
-        let program = crate::locate().expect("codex is installed");
-        let model = crate::models(&program)
-            .await
-            .unwrap()
-            .into_iter()
-            .next()
-            .expect("a model is listed")
-            .id;
-        let provider = super::CodexCliProvider::new(program);
-        let request = ProviderRequest {
+        bh_provider::ProviderRequest {
             model,
             system: SystemPrompt {
                 segments: vec![SystemSegment {
@@ -540,7 +585,37 @@ mod tests {
                 display: ReasoningDisplay::Omitted,
             },
             cache: CachePlan::default(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_prevents_starting_the_command() {
+        use bh_provider::Provider;
+
+        let provider = super::CodexCliProvider::new(std::path::PathBuf::new());
+        let cancel = super::CancellationToken::new();
+        cancel.cancel();
+        let result = provider.stream(request_for("gpt-5".into()), cancel).await;
+        assert!(matches!(result, Err(ProviderError::Cancelled)));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs Codex installed and signed in"]
+    async fn the_installed_command_streams_a_reply_through_the_provider() {
+        use bh_provider::{Provider, ProviderEvent};
+        use futures_util::StreamExt;
+        use tokio_util::sync::CancellationToken;
+
+        let program = crate::locate().expect("codex is installed");
+        let model = crate::models(&program)
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("a model is listed")
+            .id;
+        let provider = super::CodexCliProvider::new(program);
+        let request = request_for(model);
         let mut events = provider
             .stream(request, CancellationToken::new())
             .await

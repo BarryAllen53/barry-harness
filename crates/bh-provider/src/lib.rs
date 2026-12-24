@@ -26,6 +26,97 @@ pub use sse::{SseDecoder, SseError, SseEvent};
 
 pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
 
+pub fn limit_unmetered_output(events: ProviderStream, tokens: u32) -> ProviderStream {
+    use bh_types::{ContentBlock, StopReason, Usage};
+    use futures_util::{StreamExt, stream};
+    use std::collections::BTreeMap;
+
+    let remaining = (tokens as usize).saturating_mul(3);
+    let streamed = BTreeMap::<u32, usize>::new();
+    let usage = Usage::default();
+    stream::unfold(
+        Some((Some(events), remaining, streamed, usage)),
+        |state| async move {
+            let (events, mut remaining, mut streamed, mut usage) = state?;
+            let Some(mut events) = events else {
+                return Some((
+                    Ok(ProviderEvent::MessageStop {
+                        stop_reason: StopReason::MaxTokens,
+                        raw_stop: Some("estimated_output_limit".to_owned()),
+                        usage,
+                    }),
+                    None,
+                ));
+            };
+            let mut event = events.next().await?;
+            let mut exceeded = false;
+            match &mut event {
+                Ok(ProviderEvent::TextDelta { index, text }) => {
+                    if text.len() > remaining {
+                        text.truncate(text.floor_char_boundary(remaining));
+                        exceeded = true;
+                    }
+                    remaining -= text.len();
+                    *streamed.entry(*index).or_default() += text.len();
+                }
+                Ok(ProviderEvent::BlockDone {
+                    index,
+                    block: ContentBlock::Text(block),
+                }) => {
+                    remaining =
+                        remaining.saturating_add(streamed.remove(index).unwrap_or_default());
+                    if block.text.len() > remaining {
+                        block
+                            .text
+                            .truncate(block.text.floor_char_boundary(remaining));
+                        exceeded = true;
+                    }
+                    remaining -= block.text.len();
+                }
+                Ok(ProviderEvent::UsageUpdate { usage: reported }) => usage = *reported,
+                _ => {}
+            }
+            Some((
+                event,
+                Some(((!exceeded).then_some(events), remaining, streamed, usage)),
+            ))
+        },
+    )
+    .boxed()
+}
+
+#[tokio::test]
+async fn unmetered_limits_preserve_unicode_and_count_completed_text_once() {
+    use bh_types::{ContentBlock, StopReason, TextBlock};
+    use futures_util::{StreamExt, stream};
+    let input = stream::iter([
+        Ok(ProviderEvent::TextDelta {
+            index: 0,
+            text: "abc".into(),
+        }),
+        Ok(ProviderEvent::BlockDone {
+            index: 0,
+            block: ContentBlock::Text(TextBlock { text: "abc".into() }),
+        }),
+        Ok(ProviderEvent::TextDelta {
+            index: 1,
+            text: "\u{e9}\u{1f389}".into(),
+        }),
+        Err(ProviderError::TruncatedStream),
+    ])
+    .boxed();
+    let output = limit_unmetered_output(input, 2).collect::<Vec<_>>().await;
+    assert_eq!(output.len(), 4);
+    assert!(matches!(&output[2], Ok(ProviderEvent::TextDelta {text,..}) if text == "\u{e9}"));
+    assert!(matches!(
+        &output[3],
+        Ok(ProviderEvent::MessageStop {
+            stop_reason: StopReason::MaxTokens,
+            ..
+        })
+    ));
+}
+
 pub struct SessionSlot<T>(std::sync::Arc<std::sync::Mutex<Option<(u64, T)>>>);
 
 impl<T> Default for SessionSlot<T> {

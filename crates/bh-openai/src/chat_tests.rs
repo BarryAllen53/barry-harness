@@ -523,6 +523,39 @@ fn chat_usage_reports_cache_writes_without_double_counting() {
 }
 
 #[test]
+fn structured_reasoning_is_replayed_only_for_the_same_model() {
+    let mut config = OpenAiConfig::api_key("test-key");
+    config.protocol = OpenAiProtocol::Chat;
+    config.reasoning_delta_fields = vec!["reasoning".into(), "reasoning_details".into()];
+    let provider = OpenAiProvider::new(&config).unwrap();
+    let mut decoder = ChatDecoder::new(
+        "model".into(),
+        config.reasoning_delta_fields,
+        ProviderKind::OpenAi,
+        provider.origin.clone(),
+    );
+    let details = json!([{"type":"reasoning.encrypted","data":"opaque","index":0},{"type":"reasoning.summary","summary":"Done","index":1}]);
+    let mut events = delta(
+        &mut decoder,
+        &json!({"reasoning_details":details,"reasoning":"Done","content":"Answer"}),
+    );
+    events.extend(finish_with(&mut decoder, "stop"));
+    let blocks = events
+        .into_iter()
+        .filter_map(|event| match event.unwrap() {
+            ProviderEvent::BlockDone { block, .. } => Some(block),
+            _ => None,
+        })
+        .collect();
+    let mut req = request(vec![message(Role::Assistant, blocks)]);
+    let encoded: Value = serde_json::from_slice(&provider.encode(&req).unwrap()).unwrap();
+    assert_eq!(encoded["messages"][0]["reasoning_details"], details);
+    req.model = "another".into();
+    let other: Value = serde_json::from_slice(&provider.encode(&req).unwrap()).unwrap();
+    assert!(other["messages"][0].get("reasoning_details").is_none());
+}
+
+#[test]
 fn reasoning_without_an_explicit_origin_is_bound_to_the_endpoint_and_model() {
     let mut config = OpenAiConfig::api_key("test-key");
     config.protocol = OpenAiProtocol::Chat;

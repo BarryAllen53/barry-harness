@@ -151,7 +151,6 @@ pub async fn list_models(
     .inspect_err(|_| {
         tracing::warn!(provider = %spec.id, "the model list answer could not be read");
     })?;
-    remember_apis(&spec.id, &parsed);
     if parsed.is_empty() {
         tracing::warn!(provider = %spec.id, "the model list was empty");
         return Err(no_models());
@@ -192,30 +191,6 @@ fn unreadable(message: &str) -> ProviderError {
     ProviderError::Protocol {
         message: message.to_owned(),
     }
-}
-
-static LEARNED: std::sync::Mutex<
-    Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
-> = std::sync::Mutex::new(None);
-
-fn remember_apis(provider: &str, models: &[ListedModel]) {
-    let Ok(mut learned) = LEARNED.lock() else {
-        return;
-    };
-    let slot = learned
-        .get_or_insert_with(std::collections::HashMap::new)
-        .entry(provider.to_owned())
-        .or_default();
-    for model in models {
-        if let Some(api) = &model.api {
-            slot.insert(model.id.clone(), api.clone());
-        }
-    }
-}
-
-pub fn api_for(provider: &str, model: &str) -> Option<String> {
-    let learned = LEARNED.lock().ok()?;
-    learned.as_ref()?.get(provider)?.get(model).cloned()
 }
 
 fn models_url(base_url: &str, path: &str) -> Option<Url> {

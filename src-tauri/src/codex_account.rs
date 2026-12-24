@@ -67,7 +67,11 @@ pub async fn codex_switch_workspace(
     {
         let mut pending = SWITCH.lock().await;
         if pending.as_ref().is_some_and(|sender| !sender.is_closed()) {
-            return Err(envelope("A workspace switch is already in progress.", None));
+            return Err(envelope(
+                ErrorCode::InvalidRequest,
+                "A workspace switch is already in progress.",
+                None,
+            ));
         }
         *pending = Some(cancel);
     }
@@ -77,20 +81,25 @@ pub async fn codex_switch_workspace(
         .map_err(|error| failed(&error))?;
     if canceled.try_recv().is_ok() {
         login.cancel().await;
-        return Err(envelope("Workspace switch canceled.", None));
+        return Err(envelope(
+            ErrorCode::Cancelled,
+            "Workspace switch canceled.",
+            None,
+        ));
     }
     if !login.url().starts_with("https://auth.openai.com/")
         || open::that_detached(login.url()).is_err()
     {
         login.cancel().await;
         return Err(envelope(
+            ErrorCode::Internal,
             "Could not open the ChatGPT workspace sign-in page.",
             None,
         ));
     }
     let outcome = tokio::select! {
         result = login.wait(SIGN_IN_WINDOW) => result.map_err(|error| failed(&error)),
-        _ = canceled => Err(envelope("Workspace switch canceled.", None)),
+        _ = canceled => Err(envelope(ErrorCode::Cancelled, "Workspace switch canceled.", None)),
     };
     if let Err(error) = outcome {
         login.cancel().await;
@@ -121,11 +130,14 @@ pub struct CodexSignIn {
     pub code: String,
 }
 
-fn envelope(message: &str, user_action: Option<UserAction>) -> ErrorEnvelope {
+fn envelope(code: ErrorCode, message: &str, user_action: Option<UserAction>) -> ErrorEnvelope {
     ErrorEnvelope {
-        code: ErrorCode::AuthMissing,
+        code,
         message: message.to_owned(),
-        retryable: false,
+        retryable: matches!(
+            code,
+            ErrorCode::Timeout | ErrorCode::NetworkUnreachable | ErrorCode::RateLimited
+        ),
         user_action,
         request_id: None,
         correlation_id: "codex".to_owned(),
@@ -134,6 +146,7 @@ fn envelope(message: &str, user_action: Option<UserAction>) -> ErrorEnvelope {
 
 fn not_installed() -> ErrorEnvelope {
     envelope(
+        ErrorCode::ConfigInvalid,
         "Codex is not installed on this computer. Install it first.",
         Some(UserAction::OpenSettings),
     )
@@ -141,7 +154,36 @@ fn not_installed() -> ErrorEnvelope {
 
 fn failed(error: &CodexError) -> ErrorEnvelope {
     tracing::warn!(%error, "the codex command failed");
-    envelope(&format!("Codex did not respond: {error}"), None)
+    let code = match error {
+        CodexError::NotInstalled => return not_installed(),
+        CodexError::TimedOut => ErrorCode::Timeout,
+        CodexError::Spawn(_) => ErrorCode::ConfigInvalid,
+        CodexError::Write(_) | CodexError::Closed => ErrorCode::TruncatedStream,
+        CodexError::Protocol(_) => ErrorCode::ProviderProtocol,
+        CodexError::Rejected(reason) => {
+            let reason = reason.to_ascii_lowercase();
+            if reason.contains("not logged in") || reason.contains("not signed in") {
+                ErrorCode::AuthMissing
+            } else if reason.contains("unauthorized") || reason.contains("authentication") {
+                ErrorCode::AuthInvalid
+            } else if reason.contains("rate limit") {
+                ErrorCode::RateLimited
+            } else if reason.contains("network") || reason.contains("connection refused") {
+                ErrorCode::NetworkUnreachable
+            } else {
+                ErrorCode::ProviderProtocol
+            }
+        }
+    };
+    let action = match code {
+        ErrorCode::AuthMissing | ErrorCode::AuthInvalid => Some(UserAction::OpenSettings),
+        _ => code.user_action(),
+    };
+    envelope(
+        code,
+        &format!("Codex account request failed: {error}"),
+        action,
+    )
 }
 
 async fn status_of(program: &std::path::Path) -> Result<CodexStatus, ErrorEnvelope> {
@@ -186,6 +228,7 @@ pub async fn codex_sign_in_wait(state: State<'_, AppState>) -> Result<CodexStatu
     let program = locate().ok_or_else(not_installed)?;
     let mut login = LOGIN.lock().await.take().ok_or_else(|| {
         envelope(
+            ErrorCode::InvalidRequest,
             "That sign-in attempt is no longer active. Start again.",
             None,
         )
@@ -213,8 +256,30 @@ pub fn codex_install() -> Result<(), ErrorEnvelope> {
     open::that_detached(INSTALL_PAGE).map_err(|error| {
         tracing::warn!(%error, "the install page could not be opened");
         envelope(
+            ErrorCode::Internal,
             &format!("Open {INSTALL_PAGE} in your browser to install Codex."),
             None,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_failures_preserve_their_cause() {
+        let timeout = failed(&CodexError::TimedOut);
+        assert_eq!(timeout.code, ErrorCode::Timeout);
+        assert!(timeout.retryable);
+        assert_eq!(failed(&CodexError::Closed).code, ErrorCode::TruncatedStream);
+        assert_eq!(
+            failed(&CodexError::Rejected("Not signed in".into())).code,
+            ErrorCode::AuthMissing
+        );
+        assert_eq!(
+            failed(&CodexError::Rejected("Network unavailable".into())).code,
+            ErrorCode::NetworkUnreachable
+        );
+    }
 }

@@ -9,7 +9,7 @@ use std::{
 
 use bh_provider::{
     BlockKind, CacheCapabilities, CacheMode, Provider, ProviderCapabilities, ProviderError,
-    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, plain_system,
+    ProviderEvent, ProviderRequest, ProviderStream, ReasoningDisplay, TimeoutPhase, plain_system,
     plain_transcript,
 };
 use bh_types::{ContentBlock, Effort, ErrorCode, ProviderKind, StopReason, TextBlock, Usage};
@@ -189,6 +189,8 @@ struct State {
     session: Arc<Session>,
     system_file: TempFile,
     requested: String,
+    max_output_tokens: u32,
+    effort: Effort,
     pending: VecDeque<Result<ProviderEvent, ProviderError>>,
     started: Vec<u32>,
     finished: bool,
@@ -286,6 +288,7 @@ impl State {
     }
 
     async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
         loop {
             if let Some(item) = self.pending.pop_front() {
                 return Some(item);
@@ -299,6 +302,10 @@ impl State {
                     self.finished = true;
                     return Some(Err(ProviderError::Cancelled));
                 }
+                () = tokio::time::sleep_until(deadline) => {
+                    self.finished = true;
+                    return Some(Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }));
+                }
                 event = self.events.recv() => event,
             };
             let Some(event) = event else {
@@ -309,15 +316,23 @@ impl State {
                 continue;
             }
             if let CliEventKind::Permission { request_id, .. } = &event.kind {
-                let _ = self
-                    .session
-                    .answer(
-                        request_id,
-                        PermissionAnswer::Deny {
-                            message: "Tools are handled by the app, not by Claude Code.".to_owned(),
-                        },
-                    )
-                    .await;
+                let answer = self.session.answer(
+                    request_id,
+                    PermissionAnswer::Deny {
+                        message: "Tools are handled by the app, not by Claude Code.".to_owned(),
+                    },
+                );
+                let result = tokio::select! {
+                    () = self.cancel.cancelled() => Err(ProviderError::Cancelled),
+                    result = tokio::time::timeout_at(deadline, answer) => match result {
+                        Err(_) => Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }),
+                        Ok(result) => result.map_err(|error| ProviderError::Transport { message: error.to_string() }),
+                    },
+                };
+                if let Err(error) = result {
+                    self.finished = true;
+                    return Some(Err(error));
+                }
                 continue;
             }
             self.translate(event.kind);
@@ -361,11 +376,17 @@ impl Provider for ClaudeCliProvider {
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<ProviderStream, ProviderError>> {
         Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
             let chain = request.cache.chain.filter(|_| request.cache.enabled);
-            let previous = self
-                .idle
-                .take(chain)
-                .filter(|state| !state.events.is_closed() && !state.cancel.is_cancelled());
+            let previous = self.idle.take(chain).filter(|state| {
+                state.requested == request.model
+                    && state.max_output_tokens == request.max_output_tokens
+                    && state.effort == request.reasoning.effort
+                    && !state.events.is_closed()
+                    && !state.cancel.is_cancelled()
+            });
             let messages = if previous.is_some() {
                 request
                     .messages
@@ -395,6 +416,7 @@ impl Provider for ClaudeCliProvider {
                     cwd: std::env::temp_dir(),
                     model: Some(request.model.clone()),
                     effort: cli_effort(request.reasoning.effort),
+                    max_output_tokens: request.max_output_tokens,
                     permission_mode: None,
                     resume: None,
                     mcp_config: None,
@@ -409,12 +431,20 @@ impl Provider for ClaudeCliProvider {
                     })?;
                 (session, events, system_file)
             };
-            let sent = if let Some(blocks) = content {
-                session.send_user_blocks(blocks).await
-            } else {
-                session
-                    .send_user(prompt.as_deref().unwrap_or_default())
-                    .await
+            let send = async {
+                if let Some(blocks) = content {
+                    session.send_user_blocks(blocks).await
+                } else {
+                    session
+                        .send_user(prompt.as_deref().unwrap_or_default())
+                        .await
+                }
+            };
+            let sent = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                result = tokio::time::timeout(std::time::Duration::from_secs(30), send) =>
+                    result.map_err(|_| ProviderError::Timeout { phase: TimeoutPhase::FirstEvent })?,
             };
             sent.map_err(|error| ProviderError::Transport {
                 message: error.to_string(),
@@ -424,6 +454,8 @@ impl Provider for ClaudeCliProvider {
                 session,
                 system_file,
                 requested: request.model.clone(),
+                max_output_tokens: request.max_output_tokens,
+                effort: request.reasoning.effort,
                 pending: VecDeque::new(),
                 started: Vec::new(),
                 finished: false,
@@ -484,6 +516,30 @@ mod tests {
         assert_eq!(blocks[2]["type"], "image");
         assert_eq!(blocks[5]["text"], "Answer");
         assert_eq!(blocks[8]["text"], "Next");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_does_not_start_claude() {
+        use bh_provider::{Provider, ProviderRequest};
+        let provider = super::ClaudeCliProvider::new(std::path::PathBuf::new());
+        let cancel = super::CancellationToken::new();
+        cancel.cancel();
+        let request = ProviderRequest {
+            model: "sonnet".into(),
+            messages: vec![message(Role::User, "Hello")],
+            system: bh_types::SystemPrompt::default(),
+            tools: vec![],
+            max_output_tokens: 512,
+            reasoning: bh_provider::ReasoningConfig {
+                effort: Effort::Low,
+                display: super::ReasoningDisplay::Omitted,
+            },
+            cache: bh_provider::CachePlan::default(),
+        };
+        assert!(matches!(
+            provider.stream(request, cancel).await,
+            Err(super::ProviderError::Cancelled)
+        ));
     }
 
     #[tokio::test]

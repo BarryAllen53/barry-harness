@@ -186,11 +186,29 @@ fn assistant(
                     .get("model")
                     .and_then(Value::as_str)
                     .map_or_else(|| message.origin.is_some(), |source| source == model);
-                if let (Some(field), Some(value)) = (
+                if bound
+                    && matching_model
+                    && reasoning_fields
+                        .iter()
+                        .any(|field| field == "reasoning_details")
+                    && let Some(details) = raw.get("reasoning_details").and_then(Value::as_array)
+                    && !details.is_empty()
+                    && details.iter().all(Value::is_object)
+                {
+                    let entries = encoded
+                        .as_object_mut()
+                        .expect("assistant message")
+                        .entry("reasoning_details")
+                        .or_insert_with(|| json!([]));
+                    if let Some(entries) = entries.as_array_mut() {
+                        entries.extend(details.iter().cloned());
+                    }
+                } else if let (Some(field), Some(value)) = (
                     raw.get("field").and_then(Value::as_str),
                     raw.get("text").and_then(Value::as_str),
                 ) && bound
                     && matching_model
+                    && field != "reasoning_details"
                     && reasoning_fields.iter().any(|allowed| allowed == field)
                     && !matches!(
                         field,

@@ -609,9 +609,8 @@ where
             let next = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => Err(ProviderError::Cancelled),
-                next = tokio::time::timeout_at(self.deadline, updates.next_frame()) => {
-                    next.unwrap_or(Err(ProviderError::Timeout { phase }))
-                }
+                () = tokio::time::sleep_until(self.deadline) => Err(ProviderError::Timeout { phase }),
+                next = updates.next_frame() => next,
             };
             match next {
                 Err(error) => {
@@ -630,10 +629,15 @@ where
     fn consume(&mut self, frame: &Frame) {
         match decode(frame) {
             Decoded::Update(update) => {
+                let was_running = self.turn.running;
+                let before = self.pending.len();
                 if self.turn.apply(&update, &mut self.pending) == Progress::Finished {
                     self.guard.complete();
                     self.updates = None;
                     return;
+                }
+                if self.turn.running && (!was_running || self.pending.iter().skip(before).any(|item| matches!(item, Ok(ProviderEvent::TextDelta {text,..} | ProviderEvent::ReasoningSummaryDelta {text,..}) if !text.is_empty()))) {
+                    self.deadline = deadline_after(self.idle);
                 }
             }
             Decoded::Unreadable => self.pending.push_back(Ok(ProviderEvent::Warning {
@@ -646,9 +650,6 @@ where
                 self.updates = None;
                 return;
             }
-        }
-        if self.turn.running {
-            self.deadline = deadline_after(self.idle);
         }
     }
 }
@@ -692,6 +693,37 @@ mod tests {
             &mut VecDeque::new(),
         );
         turn
+    }
+
+    #[test]
+    fn only_new_response_content_extends_a_running_turn() {
+        use super::{CascadeGuard, Frame, Pump};
+        let initial = super::Instant::now();
+        let mut pump = Pump::<futures_util::stream::Empty<Result<Vec<u8>, super::ProviderError>>> {
+            updates: None,
+            turn: started(),
+            pending: VecDeque::new(),
+            cancel: super::CancellationToken::new(),
+            deadline: initial,
+            idle: super::Duration::from_secs(60),
+            guard: CascadeGuard::new(
+                super::CancellationToken::new(),
+                super::CancellationToken::new(),
+            ),
+        };
+        let frame = |body: Value| Frame {
+            end_stream: false,
+            payload: serde_json::to_vec(&body).unwrap(),
+        };
+        pump.consume(&frame(json!({})));
+        pump.consume(&frame(json!({"update":{"status": STATUS_RUNNING}})));
+        assert_eq!(pump.deadline, initial);
+        let content = frame(json!({"update":step("", "Hello", "RUNNING")}));
+        pump.consume(&content);
+        assert!(pump.deadline > initial);
+        pump.deadline = initial;
+        pump.consume(&content);
+        assert_eq!(pump.deadline, initial);
     }
 
     fn feed(turn: &mut Turn, updates: &[Value]) -> Vec<Item> {

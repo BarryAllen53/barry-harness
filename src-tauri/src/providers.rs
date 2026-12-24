@@ -77,6 +77,19 @@ fn source_of(stored: &KeyState, in_environment: bool) -> Option<KeySource> {
     }
 }
 
+pub fn preserve_key_origin(spec: &mut ProviderSpec, store: &CredentialStore) {
+    if spec.credential_key == "openkodo"
+        && matches!(spec.id.as_str(), "openkodo" | "openkodo-anthropic")
+        && let Ok(Some(saved)) = store.get_compat(&spec.credential_key)
+        && saved.origin.as_deref() == Some("https://api.openkodo.dev")
+        && canonical_origin(&spec.base_url).as_deref() == Some("https://api.openkodo.ai")
+    {
+        spec.base_url =
+            spec.base_url
+                .replacen("https://api.openkodo.ai", "https://api.openkodo.dev", 1);
+    }
+}
+
 pub fn key_source(state: &AppState, spec: &ProviderSpec) -> Option<KeySource> {
     let stored = state
         .store()
@@ -224,7 +237,7 @@ pub async fn resolve(
     }
     let Some(id) = provider_id(&settings.provider) else {
         return Ok(Resolved {
-            provider: compatible(settings, state.store(), &settings.provider, conversation)?,
+            provider: compatible(settings, state, &settings.provider, conversation).await?,
             signed_in: None,
             images: compatible_image_api(settings, state.store(), &settings.provider),
         });
@@ -271,7 +284,8 @@ fn compatible_image_api(
     store: &CredentialStore,
     id: &str,
 ) -> Option<crate::images::Api> {
-    let spec = spec_for(settings, id)?;
+    let mut spec = spec_for(settings, id)?;
+    preserve_key_origin(&mut spec, store);
     let stored = store.get_compat(&spec.credential_key).ok()?;
     let key = provider_key(&spec, stored.as_ref()).ok()?;
     Some(crate::images::Api {
@@ -380,24 +394,41 @@ fn boxed<P: Provider + 'static>(
         .map_err(provider_envelope)
 }
 
-fn compatible(
+async fn compatible(
     settings: &Settings,
-    store: &CredentialStore,
+    state: &AppState,
     id: &str,
     conversation: &str,
 ) -> Result<Arc<dyn Provider>, ErrorEnvelope> {
-    let Some(spec) = spec_for(settings, id) else {
+    let Some(mut spec) = spec_for(settings, id) else {
         return Err(not_configured(id));
     };
-    let stored = store
+    preserve_key_origin(&mut spec, state.store());
+    let stored = state
+        .store()
         .get_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
     let key = provider_key(&spec, stored.as_ref())?;
-    bh_compat::build(
+    let (mut api, mut tools) = state
+        .catalog()
+        .model_protocol(id, &settings.model)
+        .unwrap_or_default();
+    if !spec.routes.is_empty() && api.is_none() {
+        let models = bh_compat::list_models(&spec, key.as_deref())
+            .await
+            .map_err(provider_envelope)?;
+        if let Some(model) = models.into_iter().find(|model| model.id == settings.model) {
+            api = Some(model.api.unwrap_or_else(|| "chat-completions".to_owned()));
+            tools = model.tools;
+        }
+    }
+    bh_compat::build_for_model(
         &spec,
         key.as_deref(),
         Some(conversation),
         settings.cache.compatible,
+        api.as_deref(),
+        tools,
     )
     .map_err(provider_envelope)
 }
@@ -576,7 +607,8 @@ pub fn list(state: &AppState) -> Vec<ProviderInfo> {
             notes_url: None,
         });
     }
-    for spec in presets::ready() {
+    for mut spec in presets::ready() {
+        preserve_key_origin(&mut spec, state.store());
         let custom = settings
             .custom_providers
             .iter()

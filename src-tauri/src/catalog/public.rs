@@ -194,6 +194,7 @@ mod tests {
             stale: false,
             tools,
             vision: None,
+            api: None,
         }
     }
 

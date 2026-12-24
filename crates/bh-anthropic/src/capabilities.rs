@@ -34,9 +34,22 @@ pub(crate) fn official_capabilities(
     {
         current_family()
     } else {
-        configured
-            .cloned()
-            .unwrap_or_else(|| unknown_model(known_context_window(model), minimum_prefix(model)))
+        configured.cloned().unwrap_or_else(|| {
+            let mut capabilities =
+                unknown_model(known_context_window(model), minimum_prefix(model));
+            if model.starts_with("claude-opus-4-7")
+                || model.starts_with("claude-opus-4-8")
+                || model.starts_with("claude-sonnet-5")
+            {
+                capabilities.efforts.extend([Effort::Xhigh, Effort::Max]);
+            } else if model.starts_with("claude-opus-4-6")
+                || model.starts_with("claude-sonnet-4-6")
+                || model.starts_with("claude-mythos-preview")
+            {
+                capabilities.efforts.push(Effort::Max);
+            }
+            capabilities
+        })
     }
 }
 
@@ -159,6 +172,23 @@ mod tests {
     #[test]
     fn a_compatible_anthropic_endpoint_reports_tools() {
         assert!(compatible_capabilities(None, false).tools);
+    }
+
+    #[test]
+    fn effort_levels_match_the_model_generation() {
+        for model in [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+        ] {
+            let levels = capabilities_for(model).efforts;
+            assert!(levels.contains(&super::Effort::Max));
+            assert_eq!(
+                levels.contains(&super::Effort::Xhigh),
+                !model.ends_with("-4-6")
+            );
+        }
     }
 
     #[test]

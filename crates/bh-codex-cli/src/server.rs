@@ -22,6 +22,20 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
+struct PendingRequest<'a> {
+    pending: &'a Pending,
+    id: u64,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Notification {
@@ -171,32 +185,41 @@ impl AppServer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, sender);
-        self.write(&json!({ "id": id, "method": method, "params": params }))
-            .await?;
-        let outcome = tokio::time::timeout(within, receiver).await;
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
-        match outcome {
-            Err(_) => Err(CodexError::TimedOut),
-            Ok(Err(_)) => Err(CodexError::Closed),
-            Ok(Ok(Err(message))) => Err(CodexError::Rejected(message)),
-            Ok(Ok(Ok(value))) => Ok(value),
-        }
+        let _registration = PendingRequest {
+            pending: &self.pending,
+            id,
+        };
+        tokio::time::timeout(within, async {
+            self.write(&json!({ "id": id, "method": method, "params": params }))
+                .await?;
+            receiver
+                .await
+                .map_err(|_| CodexError::Closed)?
+                .map_err(CodexError::Rejected)
+        })
+        .await
+        .map_err(|_| CodexError::TimedOut)?
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), CodexError> {
-        self.write(&json!({ "method": method, "params": params }))
-            .await
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            self.write(&json!({ "method": method, "params": params })),
+        )
+        .await
+        .map_err(|_| CodexError::TimedOut)?
     }
 
     pub async fn refuse(&self, id: &Value, message: &str) -> Result<(), CodexError> {
-        self.write(&json!({
-            "id": id,
-            "error": { "code": -32000, "message": message }
-        }))
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            self.write(&json!({
+                "id": id,
+                "error": { "code": -32000, "message": message }
+            })),
+        )
         .await
+        .map_err(|_| CodexError::TimedOut)?
     }
 }
 
@@ -205,6 +228,22 @@ mod tests {
     use serde_json::json;
 
     use super::{Incoming, classify};
+
+    #[test]
+    fn dropping_a_request_releases_its_waiter() {
+        let pending = super::Pending::default();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        pending.lock().unwrap().insert(1, sender);
+        drop(super::PendingRequest {
+            pending: &pending,
+            id: 1,
+        });
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+    }
 
     #[test]
     fn a_line_with_a_method_and_an_id_is_a_request_from_the_server() {

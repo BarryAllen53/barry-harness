@@ -61,6 +61,8 @@ pub struct ModelInfo {
     pub stale: bool,
     pub tools: Option<bool>,
     pub vision: Option<bool>,
+    #[serde(skip)]
+    pub api: Option<String>,
 }
 
 pub struct Catalog {
@@ -93,6 +95,14 @@ impl Catalog {
 
     pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
         self.registry.vision(provider, model)
+    }
+
+    pub fn model_protocol(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Option<(Option<String>, Option<bool>)> {
+        self.registry.model_protocol(provider, model)
     }
 
     pub fn supported_efforts(
@@ -208,6 +218,7 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
         stale: false,
         tools,
         vision,
+        api: None,
     }
 }
 
@@ -237,6 +248,7 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
         stale: false,
         tools: stored.tools,
         vision: stored.vision,
+        api: stored.api,
     }
 }
 
@@ -292,6 +304,7 @@ fn claude_code_model(model: &CliModel) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        api: None,
     }
 }
 
@@ -345,6 +358,7 @@ fn codex_model(model: &CodexModel) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        api: None,
     }
 }
 
@@ -391,12 +405,14 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        api: None,
     }
 }
 
 fn compatible_specs(state: &AppState, settings: &Settings) -> Vec<ProviderSpec> {
     let mut specs = settings.custom_providers.clone();
-    for spec in presets::ready() {
+    for mut spec in presets::ready() {
+        providers::preserve_key_origin(&mut spec, state.store());
         if !specs.iter().any(|own| own.id == spec.id) {
             specs.push(spec);
         }
@@ -437,6 +453,9 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         stale: false,
         tools: model.tools,
         vision: model.vision,
+        api: model
+            .api
+            .or_else(|| (!spec.routes.is_empty()).then(|| "chat-completions".to_owned())),
     }
 }
 
@@ -925,6 +944,7 @@ mod tests {
             stale: false,
             tools: None,
             vision: None,
+            api: None,
         }
     }
 

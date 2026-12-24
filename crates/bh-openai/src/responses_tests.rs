@@ -188,7 +188,12 @@ fn responses_request_encrypted_reasoning_only_when_reasoning_is_requested() {
     let mut request = request(Vec::new());
     request.reasoning.effort = Effort::Medium;
     let body = encoded(&request);
-    assert_eq!(body["reasoning"], json!({ "effort": "medium" }));
+    assert_eq!(
+        body["reasoning"],
+        json!({ "effort": "medium", "summary": "auto" })
+    );
+    request.reasoning.display = bh_provider::ReasoningDisplay::Omitted;
+    assert_eq!(encoded(&request)["reasoning"], json!({"effort":"medium"}));
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(body["store"], false);
 }

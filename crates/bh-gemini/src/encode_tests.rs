@@ -7,6 +7,28 @@ use serde_json::{json, value::RawValue};
 
 use super::{SIGNATURE_SEPARATOR, capabilities_for, contents, encode, encode_cloud};
 
+#[test]
+fn thinking_controls_follow_the_model_and_display_mode() {
+    let mut req = request("gemini-3-flash-preview", vec![], vec![]);
+    req.reasoning.effort = Effort::Medium;
+    assert_eq!(
+        encode(&req)["generationConfig"]["thinkingConfig"],
+        json!({"thinkingLevel":"medium","includeThoughts":true})
+    );
+    req.model = "gemini-2.5-pro".into();
+    req.reasoning.display = ReasoningDisplay::Omitted;
+    assert_eq!(
+        encode_cloud(&req, "project")["request"]["generationConfig"]["thinkingConfig"],
+        json!({"thinkingBudget":4096,"includeThoughts":false})
+    );
+    req.model = "gemini-2.0-flash".into();
+    assert!(
+        encode(&req)["generationConfig"]
+            .get("thinkingConfig")
+            .is_none()
+    );
+}
+
 fn declaration(schema: &str) -> ToolSpec {
     ToolSpec {
         name: "read_file".to_owned(),

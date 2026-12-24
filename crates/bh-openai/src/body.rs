@@ -80,6 +80,9 @@ pub(crate) fn continued(
     }
     if let Some(effort) = effort(request.reasoning.effort) {
         body["reasoning"] = json!({ "effort": effort });
+        if request.reasoning.display == bh_provider::ReasoningDisplay::Summarized {
+            body["reasoning"]["summary"] = json!("auto");
+        }
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
     if let Some(id) = previous {

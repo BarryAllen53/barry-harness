@@ -116,7 +116,13 @@ fn gateways() -> Vec<ProviderSpec> {
         notes(
             catalog(
                 env(
-                    gateway("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+                    reasoning_delta(
+                        reasoning_delta(
+                            gateway("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+                            "reasoning",
+                        ),
+                        "reasoning_details",
+                    ),
                     "OPENROUTER_API_KEY",
                 ),
                 "openrouter",
@@ -238,7 +244,7 @@ fn open_kodo_claude() -> ProviderSpec {
         ..gateway(
             "openkodo-anthropic",
             "OpenKodo Claude",
-            "https://api.openkodo.dev",
+            "https://api.openkodo.ai",
         )
     }
 }
@@ -250,15 +256,15 @@ fn open_kodo() -> Vec<ProviderSpec> {
                 streamed(gateway(
                     "openkodo",
                     "OpenKodo",
-                    "https://api.openkodo.dev/v1",
+                    "https://api.openkodo.ai/v1",
                 )),
                 "OPENKODO_API_KEY",
             ),
-            "https://openkodo.dev",
+            "https://openkodo.ai",
         ),
         notes(
             env(open_kodo_claude(), "OPENKODO_API_KEY"),
-            "https://openkodo.dev",
+            "https://openkodo.ai",
         ),
     ]
 }
@@ -280,7 +286,7 @@ fn refuseless() -> Vec<ProviderSpec> {
 fn locals() -> Vec<ProviderSpec> {
     vec![
         notes(
-            local("ollama", "Ollama", "http://127.0.0.1:11434/v1"),
+            streamed(local("ollama", "Ollama", "http://127.0.0.1:11434/v1")),
             "https://github.com/ollama/ollama/blob/main/docs/openai.md",
         ),
         notes(

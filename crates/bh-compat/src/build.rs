@@ -27,41 +27,52 @@ pub fn build(
             reason: error.to_string(),
         })?;
     if !spec.routes.is_empty() {
-        return routed(spec, key, session, cache_hints);
+        return Ok(Arc::new(crate::route::CatalogProvider {
+            fallback: single(spec, key, session, cache_hints)?,
+            spec: spec.clone(),
+            key: key.map(|value| ApiKey::new(value.to_owned())).transpose()?,
+            session: session.map(str::to_owned),
+            cache_hints,
+        }));
     }
     single(spec, key, session, cache_hints)
 }
 
-fn routed(
+pub fn build_for_model(
     spec: &ProviderSpec,
     key: Option<&str>,
     session: Option<&str>,
     cache_hints: bool,
+    api: Option<&str>,
+    tools: Option<bool>,
 ) -> Result<Arc<dyn Provider>, ProviderError> {
-    let mut routes = Vec::with_capacity(spec.routes.len());
-    for route in &spec.routes {
-        let protocol = crate::route::protocol_for_api(&route.api).ok_or_else(|| {
-            ProviderError::InvalidRequest {
-                reason: format!("route api {:?} is not a family this app speaks", route.api),
-            }
-        })?;
+    spec.validate()
+        .map_err(|error| invalid(&error.to_string()))?;
+    let inner = if spec.routes.is_empty() {
+        single(spec, key, session, cache_hints)?
+    } else {
+        let api = api.ok_or_else(|| invalid("Refresh the model list to determine its API."))?;
+        let protocol =
+            crate::route::protocol_for_api(api).ok_or_else(|| invalid("Unsupported model API."))?;
+        let endpoint = spec
+            .routes
+            .iter()
+            .find(|route| route.api == api)
+            .map(|route| &route.base_url)
+            .or_else(|| (protocol == spec.protocol).then_some(&spec.base_url))
+            .ok_or_else(|| invalid("No endpoint is configured for the selected model API."))?;
         let variant = ProviderSpec {
             protocol,
-            base_url: route.base_url.clone(),
-            routes: Vec::new(),
+            base_url: endpoint.clone(),
+            routes: vec![],
             ..spec.clone()
         };
-        routes.push((
-            route.api.clone(),
-            single(&variant, key, session, cache_hints)?,
-        ));
+        single(&variant, key, session, cache_hints)?
+    };
+    if tools == Some(false) {
+        return Ok(Arc::new(crate::route::TextToolProvider { inner }));
     }
-    let fallback = single(spec, key, session, cache_hints)?;
-    Ok(Arc::new(crate::route::Routed::new(
-        spec.id.clone(),
-        routes,
-        fallback,
-    )))
+    Ok(inner)
 }
 
 fn single(
@@ -222,12 +233,39 @@ mod tests {
     use super::build;
 
     #[test]
+    fn routed_models_use_only_known_protocols_and_honor_tool_support() {
+        let spec = crate::presets::find("opencode").unwrap();
+        for api in ["messages", "responses", "chat-completions"] {
+            let provider =
+                super::build_for_model(&spec, Some("test-key"), None, true, Some(api), Some(false))
+                    .unwrap();
+            let capabilities = provider.capabilities("model");
+            assert!(!capabilities.tools);
+            assert!(!capabilities.parallel_tool_calls);
+            assert!(!capabilities.streaming_tool_args);
+        }
+        for api in [None, Some("unknown")] {
+            assert!(
+                super::build_for_model(&spec, Some("test-key"), None, true, api, None).is_err()
+            );
+        }
+    }
+
+    #[test]
     fn every_ready_preset_resolves_a_usable_cache_policy() {
         let presets = crate::presets::ready();
         assert_ne!(presets.len(), 0);
         for preset in presets {
             let key = (preset.auth != AuthStyle::None).then_some("test-key");
-            let provider = build(&preset, key, Some("session"), true).unwrap();
+            let provider = super::build_for_model(
+                &preset,
+                key,
+                Some("session"),
+                true,
+                Some("chat-completions"),
+                None,
+            )
+            .unwrap();
             let cache = provider.capabilities("model").cache;
             if preset.group == ProviderGroup::Local {
                 assert_eq!(

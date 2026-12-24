@@ -64,6 +64,7 @@ pub struct SessionConfig {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub max_output_tokens: u32,
     pub permission_mode: Option<String>,
     pub resume: Option<String>,
     pub mcp_config: Option<PathBuf>,
@@ -306,6 +307,10 @@ impl Session {
         config: &SessionConfig,
     ) -> Result<(Arc<Self>, mpsc::Receiver<CliEvent>), CliError> {
         let mut command = base_command(&config.program);
+        command.env(
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            config.max_output_tokens.to_string(),
+        );
         command.current_dir(&config.cwd).args([
             "--include-partial-messages",
             "--permission-prompt-tool",
@@ -433,6 +438,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             model: Some("sonnet".to_owned()),
             effort: Some("low".to_owned()),
+            max_output_tokens: 4096,
             permission_mode: None,
             resume: None,
             mcp_config: None,

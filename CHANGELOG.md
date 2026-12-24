@@ -19,6 +19,23 @@ The main changes in each version are listed below. For the latest download, visi
 - Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
 - Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
 
+### Fixed
+
+- Stop stalled Claude sessions, cancel pending writes and apply the requested output limit when starting Claude Code.
+- Prevent duplicate or unreadable Antigravity updates from keeping a stalled response alive.
+- Limit ChatGPT and Antigravity reply text locally using an estimated token count when the service does not expose an output limit.
+- Respect model catalog entries that disable native tool calls and use text-based tools in project chats.
+- Keep OpenCode and OpenCode Go API routes with their cached models across restarts and discard obsolete routes on refresh.
+- Preserve OpenRouter reasoning details across tool calls for the same model and endpoint.
+- Apply Gemini thinking levels or budgets and request summaries when enabled. Request OpenAI reasoning summaries and honor Ollama reasoning effort.
+- Accept supported high effort levels on Claude 4.6, 4.7 and 4.8 models.
+- Use the current OpenKodo API address for new keys while keeping saved keys bound to their original host.
+- Stop ChatGPT requests during startup and report a timeout after five minutes without response progress.
+- Apply request timeouts to Codex writes and release pending requests on failure or cancellation.
+- Prevent ChatGPT from starting a conversation when Barry cannot verify which Codex MCP servers to disable.
+- Respect the reasoning summary setting on every ChatGPT turn, including follow-up messages.
+- Distinguish ChatGPT account timeouts, connection failures and canceled workspace switches from sign-in errors.
+
 ## [0.9.0] - 2026-12-21
 
 See [Tool workflows and new commands](docs/tool-workflows.md) for setup instructions and required inputs.

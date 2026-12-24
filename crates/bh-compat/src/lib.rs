@@ -6,7 +6,7 @@ mod route;
 use bh_auth::CompatCredential;
 use bh_types::{AuthStyle, ProviderSpec};
 
-pub use build::build;
+pub use build::{build, build_for_model};
 pub use models::{ListedModel, family_of, list_models, lists_no_models};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

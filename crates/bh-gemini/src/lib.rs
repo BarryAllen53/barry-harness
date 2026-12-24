@@ -370,6 +370,44 @@ impl Provider for GeminiProvider {
     }
 }
 
+fn thinking_config(request: &ProviderRequest) -> Option<Value> {
+    let model = request.model.trim_start_matches("models/");
+    let effort = request.reasoning.effort;
+    let mut config =
+        json!({"includeThoughts": request.reasoning.display == ReasoningDisplay::Summarized});
+    if model.starts_with("gemini-2.5-") {
+        let budget = match effort {
+            Effort::None if model.starts_with("gemini-2.5-pro") => -1,
+            Effort::None => 0,
+            Effort::Minimal | Effort::Low => 1024,
+            Effort::Medium => 4096,
+            Effort::High | Effort::Xhigh | Effort::Max => 8192,
+        };
+        config["thinkingBudget"] = json!(budget);
+    } else if model.starts_with("gemini-3")
+        || model.starts_with("gemini-4")
+        || model.starts_with("gemini-helium")
+    {
+        let supports_minimal = !model.contains("-pro") && !model.starts_with("gemini-4-");
+        let level = match effort {
+            Effort::None | Effort::Minimal if supports_minimal => "minimal",
+            Effort::None | Effort::Minimal | Effort::Low => "low",
+            Effort::Medium if model.starts_with("gemini-3-pro") => "high",
+            Effort::Medium => "medium",
+            Effort::Xhigh | Effort::Max
+                if model.starts_with("gemini-4-") || model.starts_with("gemini-helium") =>
+            {
+                "xhigh"
+            }
+            Effort::High | Effort::Xhigh | Effort::Max => "high",
+        };
+        config["thinkingLevel"] = json!(level);
+    } else {
+        return None;
+    }
+    Some(config)
+}
+
 fn encode(request: &ProviderRequest) -> Value {
     let mut payload = json!({
         "contents": contents(request),
@@ -377,6 +415,9 @@ fn encode(request: &ProviderRequest) -> Value {
             "maxOutputTokens": request.max_output_tokens,
         },
     });
+    if let Some(config) = thinking_config(request) {
+        payload["generationConfig"]["thinkingConfig"] = config;
+    }
     let system = system_text(request);
     if !system.is_empty() {
         payload["systemInstruction"] = json!({ "parts": [{ "text": system }] });

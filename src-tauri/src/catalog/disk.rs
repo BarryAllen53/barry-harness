@@ -31,6 +31,8 @@ pub struct StoredModel {
     pub tools: Option<bool>,
     #[serde(default)]
     pub vision: Option<bool>,
+    #[serde(default)]
+    pub api: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +137,7 @@ mod tests {
             free: false,
             tools: Some(true),
             vision: Some(true),
+            api: Some("messages".into()),
         }
     }
 

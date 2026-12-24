@@ -246,17 +246,20 @@ impl AntigravityProvider {
             model: request.model,
             usage: Usage::default(),
         }));
-        Ok(self.idle.track(
-            chain,
-            stream::provider_events(Pump {
-                updates: Some(updates),
-                turn,
-                pending,
-                cancel,
-                deadline: deadline_after(self.timeouts.first_event),
-                idle: self.timeouts.idle,
-                guard,
-            }),
+        Ok(bh_provider::limit_unmetered_output(
+            self.idle.track(
+                chain,
+                stream::provider_events(Pump {
+                    updates: Some(updates),
+                    turn,
+                    pending,
+                    cancel,
+                    deadline: deadline_after(self.timeouts.first_event),
+                    idle: self.timeouts.idle,
+                    guard,
+                }),
+            ),
+            request.max_output_tokens,
         ))
     }
 }

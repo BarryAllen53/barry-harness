@@ -180,6 +180,7 @@ fn stored(model: &ModelInfo) -> StoredModel {
         free: model.free,
         tools: model.tools,
         vision: model.vision,
+        api: model.api.clone(),
     }
 }
 
@@ -409,6 +410,20 @@ impl Registry {
             .iter()
             .find(|listed| listed.id == model)?
             .max_output
+    }
+
+    pub fn model_protocol(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Option<(Option<String>, Option<bool>)> {
+        let slots = self.slots();
+        let listed = slots
+            .get(provider)?
+            .models
+            .iter()
+            .find(|listed| listed.id == model)?;
+        Some((listed.api.clone(), listed.tools))
     }
 
     pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
@@ -643,6 +658,34 @@ mod tests {
                 .as_deref()
                 .is_some_and(|message| message.contains("503"))
         );
+    }
+
+    #[tokio::test]
+    async fn model_protocol_survives_restart_and_is_replaced_on_refresh() {
+        let scratch = Scratch::new("registry-protocol");
+        let path = scratch.cache_file();
+        let registry = Registry::new(DiskCache::new(path.clone()));
+        let mut target = target("account");
+        target.provider = "opencode".into();
+        let mut model = listed("model", None);
+        model.provider = target.provider.clone();
+        model.api = Some("messages".into());
+        model.tools = Some(false);
+        refresh(&registry, &target, async {
+            Ok(listing("account", vec![model]))
+        })
+        .await;
+        let restored = Registry::new(DiskCache::new(path));
+        restored.view(&target);
+        assert_eq!(
+            restored.model_protocol("opencode", "model"),
+            Some((Some("messages".into()), Some(false)))
+        );
+        refresh(&restored, &target, async {
+            Ok(listing("account", vec![listed("new", None)]))
+        })
+        .await;
+        assert_eq!(restored.model_protocol("opencode", "model"), None);
     }
 
     #[tokio::test]

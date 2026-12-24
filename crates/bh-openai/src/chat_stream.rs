@@ -33,6 +33,7 @@ pub(crate) struct ChatDecoder {
     started: bool,
     text: Option<String>,
     reasoning: Option<(String, String)>,
+    details: Vec<Value>,
     finish_reason: Option<String>,
     usage: Usage,
     calls: BTreeMap<u32, PendingCall>,
@@ -55,6 +56,7 @@ impl ChatDecoder {
             started: false,
             text: None,
             reasoning: None,
+            details: Vec::new(),
             finish_reason: None,
             usage: Usage::default(),
             calls: BTreeMap::new(),
@@ -104,6 +106,23 @@ impl ChatDecoder {
     }
 
     fn apply_reasoning(&mut self, delta: &Value, out: &mut Vec<Item>) {
+        if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array)
+            && self
+                .reasoning_fields
+                .iter()
+                .any(|field| field == "reasoning_details")
+        {
+            for detail in details.iter().filter(|value| value.is_object()) {
+                self.details.push(detail.clone());
+            }
+            if !self.details.is_empty() && self.reasoning.is_none() {
+                out.push(Ok(ProviderEvent::BlockStart {
+                    index: REASONING_INDEX,
+                    kind: BlockKind::Reasoning,
+                }));
+                self.reasoning = Some(("reasoning".to_owned(), String::new()));
+            }
+        }
         let Some((field, fragment)) = self.reasoning_fields.iter().find_map(|field| {
             string(delta, field)
                 .filter(|fragment| !fragment.is_empty())
@@ -317,23 +336,26 @@ impl ChatDecoder {
     fn close_reasoning(&mut self, out: &mut Vec<Item>) {
         if let Some((field, reasoning)) = self.reasoning.take() {
             out.push(self.reasoning_block(&field, reasoning));
+            self.details.clear();
         }
     }
 
     fn reasoning_block(&self, field: &str, reasoning: String) -> Item {
-        let raw = serde_json::value::to_raw_value(
-            &json!({ "field": field, "text": reasoning, "model": self.model }),
-        )
-        .map_err(|error| ProviderError::Protocol {
-            message: format!("the reasoning text could not be stored: {error}"),
-        })?;
+        let mut stored = json!({ "field": field, "text": reasoning, "model": self.model });
+        if !self.details.is_empty() {
+            stored["reasoning_details"] = json!(self.details);
+        }
+        let raw =
+            serde_json::value::to_raw_value(&stored).map_err(|error| ProviderError::Protocol {
+                message: format!("the reasoning text could not be stored: {error}"),
+            })?;
         Ok(ProviderEvent::BlockDone {
             index: REASONING_INDEX,
             block: ContentBlock::Reasoning(ReasoningBlock {
                 provider: self.kind,
                 origin: self.origin.clone(),
                 raw,
-                summary: Some(reasoning),
+                summary: (!reasoning.is_empty()).then_some(reasoning),
             }),
         })
     }
