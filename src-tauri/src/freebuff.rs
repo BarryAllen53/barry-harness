@@ -7,6 +7,7 @@ use std::{
 use bh_types::ipc::ErrorEnvelope;
 use tauri::{Manager, State};
 use tokio::{
+    io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
     sync::Mutex,
     time::{sleep, timeout},
@@ -19,7 +20,7 @@ use crate::{
 
 static ROUTER: Mutex<Option<Child>> = Mutex::const_new(None);
 const BUN: &str = "node_modules/@oven/bun-windows-x64/bin/bun.exe";
-const SERVER: &str = "node_modules/freebuff2api/bin/freebuff2api.js";
+const SERVER: &str = "node_modules/freebuff2api/router/server.ts";
 const CLI: &str = "node_modules/freebuff/index.js";
 const ADDRESS: &str = "127.0.0.1:8787";
 
@@ -77,6 +78,58 @@ async fn run(cmd: &mut Command, failure: &str) -> Result<(), ErrorEnvelope> {
     }
 }
 
+fn login_url(line: &str) -> Option<reqwest::Url> {
+    let start = line.find("https://")?;
+    let raw = line[start..]
+        .split(|ch: char| ch.is_control() || ch.is_whitespace())
+        .next()?;
+    let url = reqwest::Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && matches!(url.host_str(), Some("freebuff.com" | "www.freebuff.com"))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "/login" | "/login/"))
+    .then_some(url)
+}
+
+async fn sign_in(dir: &Path, home: &Path) -> Result<(), ErrorEnvelope> {
+    let failure =
+        || settings_error("Freebuff sign-in failed. Check your connection and try again.");
+    let mut child = command(&node()?, dir)
+        .env("HOME", home)
+        .arg(CLI)
+        .arg("login")
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| failure())?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or_else(failure)?).lines();
+    let url = timeout(Duration::from_secs(90), async {
+        while let Some(line) = lines.next_line().await.map_err(|_| failure())? {
+            if let Some(url) = login_url(&line) {
+                return Ok(url);
+            }
+        }
+        Err(failure())
+    })
+    .await
+    .map_err(|_| failure())??;
+    open::that_detached(url.as_str()).map_err(|_| {
+        settings_error("Cannot open your browser. Run npx.cmd freebuff login in PowerShell.")
+    })?;
+    let status = timeout(Duration::from_secs(300), async {
+        while lines.next_line().await?.is_some() {}
+        child.wait().await
+    })
+    .await
+    .map_err(|_| settings_error("Freebuff sign-in timed out. Connect again to retry."))?
+    .map_err(|_| failure())?;
+    if !status.success() {
+        return Err(failure());
+    }
+    Ok(())
+}
+
 async fn prepare(dir: &Path, home: &Path) -> Result<(), ErrorEnvelope> {
     if ![BUN, SERVER, CLI]
         .iter()
@@ -109,14 +162,7 @@ async fn prepare(dir: &Path, home: &Path) -> Result<(), ErrorEnvelope> {
         .await?;
     }
     if !home.join(".config/manicode/credentials.json").is_file() {
-        run(
-            command(&node()?, dir)
-                .env("HOME", home)
-                .arg(CLI)
-                .arg("login"),
-            "Freebuff sign-in did not finish. Run npx.cmd freebuff login in PowerShell and retry.",
-        )
-        .await?;
+        sign_in(dir, home).await?;
     }
     Ok(())
 }
@@ -129,10 +175,9 @@ async fn start(dir: &Path, home: &Path, key: &str) -> Result<Child, ErrorEnvelop
         .build()
         .map_err(|_| settings_error("Cannot initialize the router health check."))?;
     let mut child = command(&dir.join(BUN), dir)
-        .arg(SERVER)
+        .args(["--no-env-file", "-e", include_str!("freebuff-router.js")])
         .env("HOME", home)
         .env("ROUTER_KEY", key)
-        .env("ROUTER_CONFIG", dir.join("barry-router.json"))
         .spawn()
         .map_err(|_| {
             settings_error("Cannot start Freebuff2API. Check your Windows x64 installation.")
@@ -253,4 +298,20 @@ pub async fn freebuff_connect(
     crate::account::credential_set(state.clone(), id.clone(), key)?;
     *router = Some(child);
     providers::provider_enable(state, id, true)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn accepts_only_freebuff_login_links() {
+        let line = "\x1b[36mhttps://freebuff.com/login?from=cli\x1b[0m";
+        assert_eq!(super::login_url(line).unwrap().query(), Some("from=cli"));
+        for invalid in [
+            "http://freebuff.com/login",
+            "https://freebuff.com.invalid/login",
+            "https://freebuff.com/other",
+        ] {
+            assert!(super::login_url(invalid).is_none());
+        }
+    }
 }
