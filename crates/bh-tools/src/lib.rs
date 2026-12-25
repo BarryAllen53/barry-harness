@@ -2328,18 +2328,24 @@ mod tests {
         let path = root.path().join("book.ipynb");
         let malformed = r#"{"cells":[5]}"#;
         std::fs::write(&path, malformed).unwrap();
-        note_read(ctx.scope, &path, malformed);
+        let read = execute("read_file", r#"{"path":"book.ipynb"}"#, &ctx).await;
+        assert!(!read.is_error, "{}", read.content);
         let result = execute(
             "notebook_edit",
             r#"{"path":"book.ipynb","action":"replace","source":"x","cell":0}"#,
             &ctx,
         )
         .await;
-        assert!(result.is_error && result.content.contains("JSON object"));
+        assert!(
+            result.is_error && result.content.contains("JSON object"),
+            "{}",
+            result.content
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
         let book = r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"markdown","metadata":{},"source":[],"id":"cell-1"}]}"#;
         std::fs::write(&path, book).unwrap();
-        note_read(ctx.scope, &path, book);
+        let read = execute("read_file", r#"{"path":"book.ipynb"}"#, &ctx).await;
+        assert!(!read.is_error, "{}", read.content);
         let result = execute(
             "notebook_edit",
             r#"{"path":"book.ipynb","action":"insert","source":"x","cell":1}"#,
