@@ -30,6 +30,10 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             format!("{name} is not a readable notebook: {error}"),
         )
     })?;
+    let needs_id = notebook["nbformat"].as_u64() == Some(4)
+        && notebook["nbformat_minor"]
+            .as_u64()
+            .is_some_and(|minor| minor >= 5);
     let Some(cells) = notebook.get_mut("cells").and_then(Value::as_array_mut) else {
         return Err(ToolError::new(
             bh_types::ErrorCode::ToolInvalidInput,
@@ -42,6 +46,12 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 return Err(out_of_range(&name, cell, cells.len()));
             };
             let source = source_lines(&string_arg(args, "source")?);
+            if !target.is_object() {
+                return Err(ToolError::new(
+                    bh_types::ErrorCode::ToolInvalidInput,
+                    format!("{name}: cell {cell} must be a JSON object"),
+                ));
+            }
             set_source(target, &source);
             clear_outputs(target);
         }
@@ -62,6 +72,17 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 "metadata": {},
                 "source": source,
             });
+            if needs_id {
+                let ids: std::collections::HashSet<_> = cells
+                    .iter()
+                    .filter_map(|existing| existing["id"].as_str())
+                    .collect();
+                let mut index = cells.len();
+                while ids.contains(format!("cell-{index}").as_str()) {
+                    index += 1;
+                }
+                fresh["id"] = Value::String(format!("cell-{index}"));
+            }
             if cell_type == "code" {
                 fresh["execution_count"] = Value::Null;
                 fresh["outputs"] = json!([]);

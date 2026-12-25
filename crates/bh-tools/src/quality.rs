@@ -412,24 +412,10 @@ pub async fn check(context: &ToolContext<'_>, args: &Value) -> Result<String, To
 async fn run_plan(context: &ToolContext<'_>, kind: Kind) -> Result<String, ToolError> {
     let plan = plan(kind, context.root)?;
     let guessed = configured(context.root, kind)?.is_none();
-    let result = execute(context, &plan.argv, plan.cwd.as_deref()).await;
-    match result {
-        Err(error)
-            if guessed
-                && kind == Kind::Test
-                && ecosystem(context.root) == Ecosystem::Python
-                && error.message.contains("exit 5") =>
-        {
-            Err(ToolError::new(
-                error.code,
-                format!(
-                    "{}\npytest collected no tests. If this project tests with something else, set the test command in .barry/checks.json, for example {{\"test\": {{\"command\": \"runner args\", \"cwd\": \"folder\"}}}}.",
-                    error.message
-                ),
-            ))
-        }
-        other => other,
-    }
+    let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
+    let default_pytest =
+        guessed && kind == Kind::Test && ecosystem(context.root) == Ecosystem::Python;
+    result.into_result(default_pytest)
 }
 
 pub async fn update(context: &ToolContext<'_>) -> Result<String, ToolError> {
@@ -442,6 +428,40 @@ async fn execute(
     argv: &[String],
     cwd: Option<&Path>,
 ) -> Result<String, ToolError> {
+    run_command(context, argv, cwd).await?.into_result(false)
+}
+
+struct CommandResult {
+    code: i32,
+    output: String,
+}
+
+impl CommandResult {
+    fn into_result(mut self, default_pytest: bool) -> Result<String, ToolError> {
+        if self.code == 0 {
+            return Ok(self.output);
+        }
+        if default_pytest && self.code == 5 {
+            self.output.push_str(r#"
+pytest collected no tests. If this project tests with something else, set the test command in .barry/checks.json, for example {"test": {"command": "runner args", "cwd": "folder"}}."#);
+        }
+        Err(ToolError::new(ErrorCode::ToolFailed, self.output))
+    }
+
+    fn outcome(&self) -> Value {
+        serde_json::json!({
+            "passed":self.code == 0,
+            "exit_code":self.code,
+            "detected_failures":failure_names(&self.output)
+        })
+    }
+}
+
+async fn run_command(
+    context: &ToolContext<'_>,
+    argv: &[String],
+    cwd: Option<&Path>,
+) -> Result<CommandResult, ToolError> {
     let Some((program, rest)) = argv.split_first() else {
         return Err(ToolError::new(ErrorCode::ToolFailed, "empty command"));
     };
@@ -475,18 +495,12 @@ async fn execute(
     let text = truncate(&captured.text);
     let code = captured.code.unwrap_or(-1);
     let head = argv.join(" ");
-    if code == 0 {
-        Ok(if text.trim().is_empty() {
-            format!("{head}: exit {code}, clean")
-        } else {
-            format!("{head}: exit {code}\n{text}")
-        })
+    let output = if code == 0 && text.trim().is_empty() {
+        format!("{head}: exit {code}, clean")
     } else {
-        Err(ToolError::new(
-            ErrorCode::ToolFailed,
-            format!("{head}: exit {code}\n{text}"),
-        ))
-    }
+        format!("{head}: exit {code}\n{text}")
+    };
+    Ok(CommandResult { code, output })
 }
 
 fn truncate(text: &str) -> String {
@@ -717,19 +731,13 @@ pub async fn tests_tool(
     let start = std::time::Instant::now();
     for _ in 0..runs {
         let before = std::time::Instant::now();
-        let result = execute(context, &plan.argv, plan.cwd.as_deref()).await;
+        let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
         timings.push(before.elapsed().as_millis());
-        let passed = result.is_ok();
-        last = match result {
-            Ok(text) => text,
-            Err(e) if e.code == ErrorCode::ToolFailed && e.message.contains("exit ") => {
-                first_failure.get_or_insert_with(|| e.message.clone());
-                e.message
-            }
-            Err(e) => return Err(e),
-        };
-        outcomes
-            .push(serde_json::json!({"passed":passed,"detected_failures":failure_names(&last)}));
+        outcomes.push(result.outcome());
+        if result.code != 0 {
+            first_failure.get_or_insert_with(|| result.output.clone());
+        }
+        last = result.output;
         if start.elapsed() >= TIMEOUT && outcomes.len() < usize::try_from(runs).unwrap_or(5) {
             return Err(ToolError::new(
                 ErrorCode::ToolTimeout,
@@ -838,6 +846,38 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{Kind, argv, truncate, update_argv};
+
+    #[test]
+    fn different_failure_codes_produce_distinct_outcomes() {
+        let outcome = |code| {
+            super::CommandResult {
+                code,
+                output: String::new(),
+            }
+            .outcome()
+        };
+        assert_ne!(outcome(1), outcome(2));
+        assert_eq!(outcome(1)["exit_code"], 1);
+        assert_eq!(outcome(2)["passed"], false);
+    }
+
+    #[test]
+    fn pytest_hint_requires_the_exact_default_runner_exit_code() {
+        let hint = |code, default_pytest| {
+            super::CommandResult {
+                code,
+                output: "output mentions exit 5".to_owned(),
+            }
+            .into_result(default_pytest)
+            .unwrap_err()
+            .message
+            .contains("pytest collected no tests")
+        };
+        assert!(hint(5, true));
+        assert!(!hint(50, true));
+        assert!(!hint(1, true));
+        assert!(!hint(5, false));
+    }
 
     #[test]
     fn long_output_keeps_its_start_and_its_end() {

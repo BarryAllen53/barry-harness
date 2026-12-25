@@ -2322,6 +2322,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn notebook_edits_validate_cells_and_avoid_id_collisions() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        let path = root.path().join("book.ipynb");
+        let malformed = r#"{"cells":[5]}"#;
+        std::fs::write(&path, malformed).unwrap();
+        note_read(ctx.scope, &path, malformed);
+        let result = execute(
+            "notebook_edit",
+            r#"{"path":"book.ipynb","action":"replace","source":"x","cell":0}"#,
+            &ctx,
+        )
+        .await;
+        assert!(result.is_error && result.content.contains("JSON object"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+        let book = r#"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"markdown","metadata":{},"source":[],"id":"cell-1"}]}"#;
+        std::fs::write(&path, book).unwrap();
+        note_read(ctx.scope, &path, book);
+        let result = execute(
+            "notebook_edit",
+            r#"{"path":"book.ipynb","action":"insert","source":"x","cell":1}"#,
+            &ctx,
+        )
+        .await;
+        assert!(!result.is_error, "{}", result.content);
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(doc["cells"][0]["id"], "cell-1");
+        assert_eq!(doc["cells"][1]["id"], "cell-2");
+    }
+
+    #[tokio::test]
     async fn stale_notebooks_failed_batches_and_cancelled_waits_report_errors() {
         let root = scratch();
         let ctx = context(&root);

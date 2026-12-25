@@ -458,6 +458,7 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             "the tracker holds at most {MAX_TRACKER_ITEMS} tasks"
         )));
     }
+    let mut aliases = std::collections::HashMap::new();
     let mut normalized = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let title = item
@@ -491,6 +492,9 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             .chars()
             .take(2_000)
             .collect::<String>();
+        if let Some(original) = explicit {
+            aliases.insert(original, id.clone());
+        }
         normalized.push(serde_json::json!({
             "id": id,
             "title": title.chars().take(300).collect::<String>(),
@@ -498,6 +502,15 @@ pub fn tracker_write(context: &ToolContext<'_>, args: &Value) -> Result<String, 
             "notes": notes,
             "requires":item.get("requires").cloned().unwrap_or_else(||serde_json::json!([])),
         }));
+    }
+    for item in &mut normalized {
+        if let Some(deps) = item["requires"].as_array_mut() {
+            for dep in deps {
+                if let Some(id) = dep.as_str().and_then(|key| aliases.get(key.trim())) {
+                    *dep = Value::String(id.clone());
+                }
+            }
+        }
     }
     let (path, _guard) = lock_tracker(context)?;
     validate_graph(&normalized)?;
@@ -912,6 +925,23 @@ mod tests {
         assert!(tracker_write(&context(&root), &invalid).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tracker_resolves_forward_references_to_normalized_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        tracker_write(
+            &ctx,
+            &json!({"items":[
+                {"title":"UI","requires":["API"]},{"id":"API","title":"Backend"}
+            ]}),
+        )
+        .unwrap();
+        let result = super::tracker_action(&ctx, "tracker_get", &json!({"id":"ui"})).unwrap();
+        let task: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(task["task"]["requires"], json!(["api"]));
+        assert_eq!(task["waiting_for"], json!(["api"]));
     }
 
     #[test]

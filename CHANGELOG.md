@@ -21,6 +21,11 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Reject malformed notebook cells without interrupting the session or changing the file.
+- Assign unique IDs to new cells in Jupyter notebooks using format 4.5 or later.
+- Keep task prerequisites linked when saving tasks whose IDs are normalized.
+- Report each test run's exit code and flag changes between runs even when both runs fail.
+- Show the pytest "no tests collected" hint only when the default pytest command exits with code 5.
 - Stop stalled Claude sessions, cancel pending writes and apply the requested output limit when starting Claude Code.
 - Prevent duplicate or unreadable Antigravity updates from keeping a stalled response alive.
 - Limit ChatGPT and Antigravity reply text locally using an estimated token count when the service does not expose an output limit.
