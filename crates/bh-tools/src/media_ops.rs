@@ -357,14 +357,14 @@ fn capture(
     let samples = Arc::new(Mutex::new(Vec::<i16>::with_capacity(capacity)));
     let buffer = samples.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
-    let on_error = move |e: cpal::StreamError| {
+    let on_error = move |e: cpal::Error| {
         let _ = sender.send(e.to_string());
     };
     let stream_config = config.config();
     macro_rules! build {
         ($t:ty) => {
             device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[$t], _: &_| {
                     let mut target = buffer
                         .lock()

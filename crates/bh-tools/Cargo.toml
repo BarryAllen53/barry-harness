@@ -15,7 +15,7 @@ categories.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 uiautomation = "0.26"
-cpal = "0.17.3"
+cpal = "0.18.2"
 hound = "3.5"
 
 [dependencies]
