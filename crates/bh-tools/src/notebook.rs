@@ -59,34 +59,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             if cell > cells.len() {
                 return Err(out_of_range(&name, cell, cells.len()));
             }
-            let cell_type = string_arg(args, "cell_type").unwrap_or_else(|_| "code".to_owned());
-            if !matches!(cell_type.as_str(), "code" | "markdown" | "raw") {
-                return Err(ToolError::new(
-                    bh_types::ErrorCode::ToolInvalidInput,
-                    "cell_type must be code, markdown or raw",
-                ));
-            }
-            let source = source_lines(&string_arg(args, "source")?);
-            let mut fresh = json!({
-                "cell_type": cell_type,
-                "metadata": {},
-                "source": source,
-            });
-            if needs_id {
-                let ids: std::collections::HashSet<_> = cells
-                    .iter()
-                    .filter_map(|existing| existing["id"].as_str())
-                    .collect();
-                let mut index = cells.len();
-                while ids.contains(format!("cell-{index}").as_str()) {
-                    index += 1;
-                }
-                fresh["id"] = Value::String(format!("cell-{index}"));
-            }
-            if cell_type == "code" {
-                fresh["execution_count"] = Value::Null;
-                fresh["outputs"] = json!([]);
-            }
+            let fresh = new_cell(args, cells, needs_id)?;
             cells.insert(cell, fresh);
         }
         "delete" => {
@@ -117,6 +90,38 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
     Ok(format!(
         "{name}: {action} at cell {cell}; the notebook now has {cells} cells."
     ))
+}
+
+fn new_cell(args: &Value, cells: &[Value], needs_id: bool) -> Result<Value, ToolError> {
+    let cell_type = string_arg(args, "cell_type").unwrap_or_else(|_| "code".to_owned());
+    if !matches!(cell_type.as_str(), "code" | "markdown" | "raw") {
+        return Err(ToolError::new(
+            bh_types::ErrorCode::ToolInvalidInput,
+            "cell_type must be code, markdown or raw",
+        ));
+    }
+    let source = source_lines(&string_arg(args, "source")?);
+    let mut fresh = json!({
+        "cell_type": cell_type,
+        "metadata": {},
+        "source": source,
+    });
+    if needs_id {
+        let ids: std::collections::HashSet<_> = cells
+            .iter()
+            .filter_map(|existing| existing["id"].as_str())
+            .collect();
+        let mut index = cells.len();
+        while ids.contains(format!("cell-{index}").as_str()) {
+            index += 1;
+        }
+        fresh["id"] = Value::String(format!("cell-{index}"));
+    }
+    if cell_type == "code" {
+        fresh["execution_count"] = Value::Null;
+        fresh["outputs"] = json!([]);
+    }
+    Ok(fresh)
 }
 
 fn source_lines(source: &str) -> Vec<String> {
