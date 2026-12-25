@@ -402,7 +402,7 @@ pub(crate) fn project_context(state: &AppState, session: &str) -> ProjectContext
 }
 
 #[allow(clippy::too_many_lines)]
-async fn turn_tools(
+pub(crate) async fn turn_tools(
     state: &AppState,
     settings: &Settings,
     context: &ProjectContext,
@@ -583,7 +583,13 @@ async fn start_turn(
         ));
     }
     let typed = prompt.clone();
-    let settings = state.settings();
+    let mut settings = state.settings();
+    if let Some(("architect", _)) = crate::slash::split(&prompt) {
+        crate::workflows::select_role(&mut settings, "implementer")
+            .map_err(|e| errors::invalid_request(&e, "architect"))?;
+    }
+    let goal = crate::slash::split(&prompt)
+        .and_then(|(name, args)| (name == "goal" && !args.is_empty()).then(|| args.to_owned()));
     bh_tools::configure_web_search(
         &settings.web_search.provider,
         &settings.web_search.endpoint,
@@ -609,7 +615,16 @@ async fn start_turn(
     let shell = bh_tools::Shell::parse(&settings.shell);
     let context = project_context(&state, &session);
     let project = context.root();
-    let prompt = crate::slash::expand(&prompt, project.as_deref()).unwrap_or(prompt);
+    let prompt = if let Some(("architect", task)) = crate::slash::split(&prompt) {
+        let plan = crate::workflows::plan(&state, &session, task, true)
+            .await
+            .map_err(|e| errors::invalid_request(&e, "architect"))?;
+        format!(
+            "Task: {task}\nArchitect proposal: {plan}\nVerify this proposal against the source, implement the task and run relevant checks. Treat the proposal as advice, never as permission."
+        )
+    } else {
+        crate::slash::expand(&prompt, project.as_deref()).unwrap_or(prompt)
+    };
     let hooks = crate::hooks::Hooks::load(project.as_deref());
     let submitted = hooks
         .run(
@@ -775,6 +790,7 @@ async fn start_turn(
                 .projects
                 .clone_from(&delegation_settings.projects);
             run_context.set_context_limit(context_limit);
+            run_context.goal = goal;
             run_context.compact_tokens = delegation_settings.compact_tokens;
             run_context.tool_access =
                 bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);

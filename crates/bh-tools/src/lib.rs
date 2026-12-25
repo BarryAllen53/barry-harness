@@ -47,6 +47,12 @@ mod inspect;
 mod lsp;
 mod media;
 mod media_ops;
+#[cfg(windows)]
+pub use media_ops::dictate;
+#[cfg(windows)]
+mod dictation;
+#[cfg(windows)]
+pub use dictation::{microphones, speech_ready};
 mod notebook;
 mod patch;
 mod preview;

@@ -97,6 +97,8 @@ struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     throughput: Option<StoredThroughput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_question: Option<PendingQuestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inbox: Vec<AgentMessage>,
@@ -354,6 +356,7 @@ impl Store {
             messages: Vec::new(),
             usage: None,
             throughput: None,
+            goal: None,
             pending_question: None,
             inbox: Vec::new(),
         });
@@ -500,6 +503,33 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn goal(&self, session: &str) -> Option<String> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .and_then(|entry| entry.goal.clone())
+    }
+
+    pub fn set_goal(&self, session: &str, goal: Option<String>) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let Some(index) = data.sessions.iter().position(|entry| entry.id == session) else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        if data.sessions[index].goal == goal {
+            return Ok(());
+        }
+        let previous = data.clone();
+        let change = data.next_change();
+        let entry = &mut data.sessions[index];
+        entry.change = change;
+        entry.goal = goal;
+        self.commit(&mut data, previous)
+    }
+
     pub fn set_pending_question(
         &self,
         session: &str,
@@ -640,6 +670,7 @@ impl Store {
             messages,
             usage: None,
             throughput: None,
+            goal: None,
             pending_question: None,
             inbox: Vec::new(),
         });
@@ -974,6 +1005,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         messages: Vec::new(),
         usage: None,
         throughput: None,
+        goal: None,
         pending_question: None,
         inbox: Vec::new(),
     });

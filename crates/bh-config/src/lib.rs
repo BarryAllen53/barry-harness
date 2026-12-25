@@ -97,6 +97,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
+    pub dictation: bh_types::ipc::DictationSettings,
+    #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
@@ -358,6 +360,7 @@ impl Default for Settings {
             simple_replies: false,
             professional_coding: false,
             compact_tokens: None,
+            dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),
@@ -388,6 +391,7 @@ impl Settings {
             tracing::warn!("the trio assistant tool access is unknown, falling back to role");
             "role".clone_into(&mut self.trio.agents.tool_access);
         }
+        self.dictation.normalize();
         self.compact_tokens = self.compact_tokens.and_then(|tokens| {
             if tokens == 0 {
                 return None;

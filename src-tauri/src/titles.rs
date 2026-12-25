@@ -134,7 +134,7 @@ fn request(
     }
 }
 
-fn text_of(blocks: &[ContentBlock]) -> String {
+pub(crate) fn text_of(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|block| match block {
@@ -258,7 +258,7 @@ pub async fn name(
     }
 }
 
-struct Silent;
+pub(crate) struct Silent;
 
 impl turn::FrameSink for Silent {
     fn send(&self, _frame: StreamFrame) -> Result<(), String> {

@@ -6,6 +6,14 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Set a persistent goal with `/goal`, check results against the target and resume paused work.
+- Review a `/batch` plan before starting independent tasks in separate Git worktrees. Use `/fork` with a prompt to run a conversation copy in the background.
+- Use `/architect` to plan with the configured architect and apply changes with the implementer model.
+- Inspect estimated context costs with `/context`, change the summary threshold with `/autocompact` and ask a private side question with `/btw` without saving it to the transcript.
+- Watch a project file for new instructions with `/watch` and review the request before sending.
+- Dictate editable messages with the microphone beside the composer or `/voice` on Windows x64. Settings > Dictation manages the local model, microphone, language detection, punctuation, hesitation filtering, vocabulary, recording time and CPU usage.
+- Start an authenticated loopback API with `barry serve` for local session management, streaming turns, tool decisions and cancellation.
+
 - Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
 - Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
 - Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.

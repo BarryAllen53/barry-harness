@@ -26,6 +26,7 @@ mod hooks;
 mod humanizer;
 mod images;
 mod learning;
+mod local_api;
 mod logging;
 mod maintenance;
 mod menu;
@@ -47,6 +48,7 @@ mod tool_text;
 mod trio;
 mod turn;
 mod updater;
+mod workflows;
 mod workspace;
 
 use std::{process::ExitCode, sync::Arc};
@@ -73,6 +75,9 @@ fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     let logging = logging::init();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
+        return local_api::serve();
+    }
     let webview_guard = tauri::plugin::Builder::<tauri::Wry>::new("webview-guard")
         .on_navigation(|webview, url| {
             let dev_url = tauri::is_dev()
@@ -90,6 +95,7 @@ fn main() -> ExitCode {
         .build();
     let result = tauri::Builder::default()
         .manage(AppState::from_environment())
+        .manage(workflows::Workflows::default())
         .manage(updater::Updates::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main")
@@ -147,6 +153,7 @@ fn main() -> ExitCode {
             commands::send_prompt,
             commands::steer_prompt,
             commands::compact_session,
+            workflows::workflow,
             slash::slash_list,
             logging::log_frontend,
             logging::log_open_folder,

@@ -39,7 +39,22 @@ fn matching_commands(
 #[test]
 fn command_menu_filters_only_the_leading_command_token() {
     let commands = crate::ipc::builtin_commands();
-    assert_eq!(matching_commands("/", &commands).len(), 8);
+    assert_eq!(matching_commands("/", &commands), commands);
+    for name in [
+        "goal",
+        "architect",
+        "batch",
+        "watch",
+        "voice",
+        "context",
+        "autocompact",
+        "btw",
+        "fork",
+    ] {
+        let result = matching_commands(&format!("/{name}"), &commands);
+        assert_eq!(result[0].name, name);
+        assert_eq!(result.iter().filter(|cmd| cmd.name == name).count(), 1);
+    }
     assert_eq!(matching_commands("/REVIEW", &commands)[0].name, "review");
     assert_eq!(matching_commands("/port", &commands)[0].name, "export");
     for text in ["hello /", "/review src", "//", "/a/b", "/unknown"] {
@@ -51,6 +66,8 @@ fn command_menu_filters_only_the_leading_command_token() {
 #[allow(clippy::too_many_lines)]
 pub fn Composer(
     generating: Signal<bool>,
+    recording: Signal<bool>,
+    on_dictate: Callback<()>,
     loading: Signal<bool>,
     input: NodeRef<Textarea>,
     on_send: Callback<(String, Vec<Attachment>), bool>,
@@ -103,6 +120,7 @@ pub fn Composer(
                     .cloned()
             }) {
                 if command.action
+                    && !(token.eq_ignore_ascii_case("fork") && name.trim() != token)
                     && (generating.get_untracked()
                         || !files.with_untracked(Vec::is_empty)
                         || name.trim() != token)
@@ -363,6 +381,16 @@ pub fn Composer(
                         }
                     }
                 ></textarea>
+                <div class="composer-actions">
+                    <button type="button" class="button microphone-button"
+                        class:button-stop=move||recording.get()
+                        aria-pressed=move||recording.get().to_string()
+                        aria-label=move||if recording.get(){"Stop dictation"}else{"Start microphone dictation"}
+                        title=move||if recording.get(){"Stop dictation"}else{"Dictate a message"}
+                        disabled=move||loading.get()&&!recording.get()
+                        on:click=move |_|on_dictate.run(())>
+                        {move||if recording.get(){view!{<Icon name=IconName::Stop />}}else{view!{<Icon name=IconName::Microphone />}}}
+                    </button>
                 {move || {
                     if generating.get() {
                         view! {
@@ -411,6 +439,7 @@ pub fn Composer(
                             .into_any()
                     }
                 }}
+                </div>
             </div>
             <input
                 type="file"

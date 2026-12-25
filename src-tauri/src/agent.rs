@@ -295,6 +295,11 @@ pub async fn run(
     let mut trimmed_through = request.messages.len();
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
+    let goal = agent.run.and_then(|run| run.goal.as_deref());
+    let mut checks = 0;
+    if let Some(goal) = goal {
+        request.system.segments.push(bh_types::SystemSegment{stability:bh_types::Stability::Session,text:format!("Active goal: {goal}\nWork until you can verify completion with concrete evidence. Report blockers and ask when input is essential. Respect all permission boundaries.")});
+    }
     let mut retry_text = false;
     let mut prefix = PromptPrefix::default();
     let report = std::sync::Mutex::new(bh_types::ipc::CacheReport::default());
@@ -559,6 +564,70 @@ pub async fn run(
                 messages,
                 "The conversation could not be saved. Check your storage before continuing.",
             );
+        }
+        if finished
+            && uses.is_empty()
+            && matches!(
+                outcome.close,
+                CloseReason::Completed {
+                    stop_reason: StopReason::EndTurn
+                }
+            )
+            && let Some(goal) = goal
+        {
+            checks += 1;
+            let verdict = crate::workflows::evaluate(
+                provider,
+                &request,
+                goal,
+                &messages,
+                agent.cancel.clone(),
+            )
+            .await;
+            if agent.cancel.is_cancelled() {
+                return AgentRun {
+                    messages,
+                    close: CloseReason::Cancelled,
+                };
+            }
+            match verdict {
+                Ok(crate::workflows::Verdict::Continue) if checks < 6 => {
+                    let message = Message {
+                        role: Role::User,
+                        origin: None,
+                        blocks: vec![ContentBlock::Text(TextBlock {
+                            text: format!(
+                                "Goal check {checks}/6 found missing evidence. Continue the original goal, verify the result, or identify the concrete blocker."
+                            ),
+                        })],
+                    };
+                    if record(agent, &message).is_err() {
+                        return stopped(agent, messages, "Could not save goal progress.");
+                    }
+                    messages.push(message);
+                    continue;
+                }
+                Ok(crate::workflows::Verdict::Continue) => {
+                    return stopped(
+                        agent,
+                        messages,
+                        "Goal paused after six checks. Use /goal resume to continue.",
+                    );
+                }
+                Ok(crate::workflows::Verdict::Met) => {
+                    if let Some(store) = agent.store
+                        && store.store.set_goal(agent.session, None).is_err()
+                    {
+                        return stopped(
+                            agent,
+                            messages,
+                            "Goal met, but its saved state could not be cleared.",
+                        );
+                    }
+                }
+                Ok(crate::workflows::Verdict::Blocked) => {}
+                Err(error) => return stopped(agent, messages, &error),
+            }
         }
         if finished {
             if !uses.is_empty() {
@@ -1238,6 +1307,15 @@ async fn execute_call(
     sink: &impl FrameSink,
     catalog: &[ToolSpec],
 ) -> CallOutcome {
+    if agent.run.is_some_and(|run| run.enforce_catalog)
+        && !catalog.iter().any(|tool| tool.name == call.name)
+    {
+        return CallOutcome::Result(result(
+            call,
+            "This operation is unavailable in this session.",
+            true,
+        ));
+    }
     if agent.run.is_some_and(|run| {
         run.role
             .is_some_and(|role| !role.permits_tool_with(&call.name, run.tool_access))
@@ -4920,6 +4998,13 @@ mod tests {
     async fn run_items(
         script: impl Fn(usize) -> Vec<Result<ProviderEvent, ProviderError>> + Send + Sync + 'static,
     ) -> (AgentRun, usize, std::path::PathBuf) {
+        run_scoped(None, script).await
+    }
+
+    async fn run_scoped(
+        scope: Option<&crate::run_context::RunContext>,
+        script: impl Fn(usize) -> Vec<Result<ProviderEvent, ProviderError>> + Send + Sync + 'static,
+    ) -> (AgentRun, usize, std::path::PathBuf) {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
         let provider = Scripted {
@@ -4940,11 +5025,45 @@ mod tests {
             todos: None,
             extensions: None,
             text_tools: false,
-            run: None,
+            run: scope,
         };
         let run = run(&provider, request(), &agent, &Silent, &renew()).await;
         let calls = provider.calls.load(Ordering::SeqCst);
         (run, calls, root)
+    }
+
+    #[tokio::test]
+    async fn goal_continues_after_missing_evidence_then_stops_on_verification() {
+        let mut scope = crate::run_context::RunContext::root("goal-check".into());
+        scope.goal = Some("Confirm the result".into());
+        let (run, calls, root) = run_scoped(Some(&scope), |index| {
+            let answer = ["Initial answer", "CONTINUE", "Verified answer", "MET"][index];
+            vec![
+                Ok(text_event(0, answer)),
+                Ok(stop(bh_types::StopReason::EndTurn)),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 4);
+        assert_eq!(run.messages.len(), 3);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn goal_has_a_finite_verification_budget() {
+        let mut scope = crate::run_context::RunContext::root("goal-limit".into());
+        scope.goal = Some("Verify".into());
+        let (run, calls, root) = run_scoped(Some(&scope), |_| {
+            vec![
+                Ok(text_event(0, "CONTINUE")),
+                Ok(stop(bh_types::StopReason::EndTurn)),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 12);
+        assert!(matches!(run.close, CloseReason::Failed { .. }));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

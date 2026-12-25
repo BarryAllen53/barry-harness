@@ -45,6 +45,8 @@ use crate::{
     router::{self, Route, navigate},
 };
 
+mod workflows;
+
 fn slash_action(text: &str) -> Option<&'static str> {
     let name = text.trim().strip_prefix('/')?;
     bh_types::ipc::SLASH_ACTIONS
@@ -306,6 +308,59 @@ impl Chat {
         true
     }
 
+    fn desktop_request(self, event: &bh_types::ipc::UiEvent, expected: Option<&str>) {
+        if let bh_types::ipc::UiEvent::DesktopRequest {
+            session,
+            project,
+            request_id,
+            operation,
+            arguments,
+        } = event
+            && expected == Some(session.as_str())
+        {
+            let session = session.clone();
+            let request_id = request_id.clone();
+            let settings = self.notifications.get_value();
+            let operation = operation.clone();
+            let arguments = arguments.clone();
+            let project = project.clone();
+            spawn_local(async move {
+                let result = if operation == "notify_user" {
+                    let args: serde_json::Value =
+                        serde_json::from_str(&arguments).unwrap_or_default();
+                    match args["body"]
+                        .as_str()
+                        .filter(|v| !v.trim().is_empty() && v.len() <= 2000)
+                    {
+                        Some(body) if settings.enabled => {
+                            ipc::notify("Barry Harness", body, settings.sound)
+                                .await
+                                .map(|()| "Notification requested.".to_owned())
+                                .map_err(|e| e.message)
+                        }
+                        Some(_) => Err("Notifications are disabled.".into()),
+                        None => Err("Invalid notification.".into()),
+                    }
+                } else {
+                    crate::components::automations::operate(
+                        &session,
+                        project.as_deref(),
+                        &operation,
+                        &arguments,
+                    )
+                };
+                let answer = match result {
+                    Ok(text) => vec!["ok".into(), text],
+                    Err(error) => vec!["error".into(), error],
+                };
+                if let Err(error) = ipc::question_answer(&session, &request_id, vec![answer]).await
+                {
+                    web_sys::console::error_1(&error.message.into());
+                }
+            });
+        }
+    }
+
     fn apply_batch(self, state: RwSignal<AssistantState>, frames: &[TimedFrame], turn: u64) {
         if self.turn.get_value() != turn {
             return;
@@ -331,57 +386,7 @@ impl Chat {
                         {
                             self.project.set(Some(project.clone()));
                         }
-                        if let bh_types::ipc::UiEvent::DesktopRequest {
-                            session,
-                            project,
-                            request_id,
-                            operation,
-                            arguments,
-                        } = event
-                            && self.session.get_value().as_ref() == Some(session)
-                        {
-                            let session = session.clone();
-                            let request_id = request_id.clone();
-                            let settings = self.notifications.get_value();
-                            let operation = operation.clone();
-                            let arguments = arguments.clone();
-                            let project = project.clone();
-                            spawn_local(async move {
-                                let result = if operation == "notify_user" {
-                                    let args: serde_json::Value =
-                                        serde_json::from_str(&arguments).unwrap_or_default();
-                                    match args["body"]
-                                        .as_str()
-                                        .filter(|v| !v.trim().is_empty() && v.len() <= 2000)
-                                    {
-                                        Some(body) if settings.enabled => {
-                                            ipc::notify("Barry Harness", body, settings.sound)
-                                                .await
-                                                .map(|()| "Notification requested.".to_owned())
-                                                .map_err(|e| e.message)
-                                        }
-                                        Some(_) => Err("Notifications are disabled.".into()),
-                                        None => Err("Invalid notification.".into()),
-                                    }
-                                } else {
-                                    crate::components::automations::operate(
-                                        &session,
-                                        project.as_deref(),
-                                        &operation,
-                                        &arguments,
-                                    )
-                                };
-                                let answer = match result {
-                                    Ok(text) => vec!["ok".into(), text],
-                                    Err(error) => vec!["error".into(), error],
-                                };
-                                if let Err(error) =
-                                    ipc::question_answer(&session, &request_id, vec![answer]).await
-                                {
-                                    web_sys::console::error_1(&error.message.into());
-                                }
-                            });
-                        }
+                        self.desktop_request(event, self.session.get_value().as_deref());
                     }
                     plan_ready |= events.iter().any(|event| {
                         matches!(
@@ -887,9 +892,17 @@ pub fn App() -> impl IntoView {
         });
     };
     refresh_sessions();
+    let workflow = workflows::Panel::new(
+        &chat,
+        active,
+        draft,
+        settings,
+        Callback::new(move |()| refresh_sessions()),
+    );
     StoredValue::new_local(ipc::listen_sessions_changed(refresh_sessions));
     let session_tick = set_interval_with_handle(
         move || {
+            workflow.poll();
             if chat.generating.get_untracked() {
                 refresh_sessions();
             }
@@ -1568,11 +1581,15 @@ pub fn App() -> impl IntoView {
                                         </p>
                                     }
                                 >
+                                {workflow.view()}
                                 <Composer
+                                    recording=Signal::derive(move||workflow.recording.get().is_some())
+                                    on_dictate=Callback::new(move |()|workflow.toggle_voice())
                                     generating=chat.generating.into()
                                     loading=chat.loading.into()
                                     input=input
                                     on_send=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        if let Some(accepted)=workflow.submit(&text,!attachments.is_empty()){return accepted;}
                                         if let Some(action) = slash_action(&text) {
                                             run_action.run(action);
                                             return true;
@@ -1589,6 +1606,7 @@ pub fn App() -> impl IntoView {
                                         accepted
                                     })
                                     on_queue=Callback::new(move |(text, attachments): (String, Vec<Attachment>)| -> bool {
+                                        if let Some(accepted)=workflow.submit(&text,!attachments.is_empty()){return accepted;}
                                         if let Some(action) = slash_action(&text) {
                                             run_action.run(action);
                                             return true;

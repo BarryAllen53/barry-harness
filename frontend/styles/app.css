@@ -1727,6 +1727,28 @@ textarea {
 .pressure-critical .status-fill {
   background: var(--color-danger);
 }
+.workflow-panel {
+  inline-size: min(calc(100% - 2 * var(--space-4)), var(--layout-composer-max));
+  margin-inline: auto;
+  max-block-size: 32vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-sunken);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.workflow-panel article + article {
+  border-block-start: var(--border-width) solid var(--color-border-subtle);
+  padding-block-start: var(--space-3);
+}
+
+.workflow-panel [role="status"] {
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .composer-actions {
   display: flex;
   align-items: center;

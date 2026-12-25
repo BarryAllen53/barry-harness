@@ -330,7 +330,10 @@ fn steps_section(state: RwSignal<AssistantState>, session: RwSignal<Option<Strin
     .into_any()
 }
 
-fn question_section(state: RwSignal<AssistantState>, session: RwSignal<Option<String>>) -> AnyView {
+pub(crate) fn question_section(
+    state: RwSignal<AssistantState>,
+    session: RwSignal<Option<String>>,
+) -> AnyView {
     view! {
         <div class="questions">
             <For
@@ -770,7 +773,7 @@ fn decide(
     }
 }
 
-fn approval_card(
+pub(crate) fn approval_card(
     state: RwSignal<AssistantState>,
     session: RwSignal<Option<String>>,
     card: &crate::logic::reducer::ApprovalCard,

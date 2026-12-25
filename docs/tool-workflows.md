@@ -146,3 +146,39 @@ Required inputs appear in bold. Use the runtime schema for accepted values and n
 | `test_run` | filter | Run the project test plan. Optionally filter Rust or Python tests by name. Return timing and detected failures. |
 | `web_compare` | **urls**, find | Read two to four public text pages in parallel with the same optional literal line filter. Returns source URLs and excerpts. |
 | `web_search_many` | **queries**, max_results | Search up to four queries together. Results are untrusted data. Each query reports its own errors. |
+## Conversation commands
+
+Use `/btw question` to ask about the current discussion without adding messages to its history. The selected model receives recent conversation text and the question. No tools are supplied. The reply stays in the command panel until dismissed or replaced.
+
+Use `/context` to see estimated token costs for saved messages, results, instructions, tools and images. Counts use serialized sizes before trimming and can differ from billed input. Use `/autocompact 100k` to set a global threshold for future turns. Valid values range from 4,000 to 2,000,000 tokens. The model's safety margin still applies. Use `/autocompact auto` to reset or `/autocompact` to inspect the setting.
+
+Use `/goal target` to save an objective in this conversation. At the end of a response the selected model reviews recent evidence separately. A check can mark the goal complete, ask the agent to continue or pause for input. Verification uses model requests and can be wrong. Review the actual results before relying on them. There are at most six verification rounds per invocation. Stop cancels the current turn. Use `/goal` to see the saved target, `/goal resume` to retry it and `/goal clear` to remove it.
+
+Choose an architect model in the agent role settings. Use `/architect request` to send the request, recent discussion and an available repository map to that model. The implementer receives its proposal and the original request, checks the source and performs the edits under the current permission policy. If the implementer has no model override, the active model handles editing.
+
+### Background work
+
+Use `/fork` to switch to a copy or `/fork task` to work in a copy without leaving this conversation. Forks share the same project files. Avoid simultaneous edits to the same files.
+
+Use `/batch request` to propose 2 to 12 tasks. Check that they can start independently from the same Git commit. Use the displayed approval command to create separate branches, worktrees and project conversations. Use `/batch cancel` to discard a plan. Uncommitted files are excluded. The results panel displays individual approvals, questions, stop controls and final reports. Review and merge branches explicitly. Closing the application stops local work.
+
+### File watch and dictation
+
+Use `/watch src/main.rs` to watch one project file up to 1 MiB. Save a new standalone comment starting with `//`, `#`, `--` or `;` and ending in `AI!`. Barry checks the file while the current conversation and draft are idle. Review and send the proposed text. Existing comments are ignored. Switching conversations or using `/watch off` stops the watch.
+
+On Windows x64, open **Settings > Dictation** to install the multilingual Base Q5 model and CPU runtime. Setup downloads about 69 MB and verifies both files before use. Select the microphone, automatic language detection or a single language, punctuation, hesitation filtering, vocabulary hints, recording duration, CPU threads and beam size. Save the settings. Select the microphone beside the message box or type `/voice` to record. Select Stop dictation or repeat the command to finish. Temporary audio is removed after processing. Check the draft before sending. Short phrases and mixed languages can be misrecognized.
+
+## Local API
+
+Set `BARRY_API_TOKEN` to a random secret of 32 to 256 printable ASCII characters without spaces. Start `barry serve --port 4890` in the intended project. The server binds only to IPv4 loopback and rejects browser Origin headers. Use an HTTP client with an Authorization header containing the Bearer scheme and your token. Use JSON for request bodies. Do not expose the listener through a proxy.
+
+| Request | Result |
+| --- | --- |
+| POST /sessions | Create an in-memory conversation and return its id |
+| GET /sessions/{id} | Read the running flag and message history |
+| POST /sessions/{id}/messages | Supply a prompt and optional model. Read newline-delimited JSON frames until the closed event |
+| POST /sessions/{id}/decisions | Send the pending call_id and an allow boolean while reading the stream |
+| POST /sessions/{id}/cancel | Cancel the current turn |
+| DELETE /sessions/{id} | Release an idle session |
+
+The API uses the configured provider. Native project tools are restricted to file inspection, search and file edits. Plan mode excludes edits. Keep the stream open while approving changes. The server limits sessions to 32, accepts one active turn per session and cancels turns after 15 minutes. Save the transcript before deleting a session or stopping the process.

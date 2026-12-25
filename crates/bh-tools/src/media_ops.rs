@@ -329,26 +329,74 @@ pub async fn record(context: &ToolContext<'_>, args: &Value) -> Result<String, T
     }
     let cancel = context.cancel.child_token();
     let _guard = cancel.clone().drop_guard();
-    tokio::task::spawn_blocking(move || capture(&output, seconds, &cancel))
+    tokio::task::spawn_blocking(move || capture(&output, seconds, &cancel, None, ""))
         .await
         .map_err(|e| invalid(e.to_string()))?
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_lines)]
+pub async fn dictate(
+    stop: tokio_util::sync::CancellationToken,
+    settings: bh_types::ipc::DictationSettings,
+) -> Result<String, ToolError> {
+    let temp = tempfile::tempdir().map_err(|e| invalid(e.to_string()))?;
+    let output = temp.path().join("dictation.wav");
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    let recording = cancel.clone();
+    let device = settings.microphone.clone();
+    tokio::task::spawn_blocking(move || {
+        capture(&output, settings.seconds, &recording, Some(&stop), &device)
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))??;
+    let context = ToolContext {
+        session: "dictation",
+        scope: "dictation",
+        root: temp.path(),
+        shell: crate::Shell::Auto,
+        cancel,
+        output: None,
+    };
+    crate::dictation::transcribe(&context, &settings).await
+}
+
+#[cfg(windows)]
 fn capture(
     output: &Path,
     seconds: u64,
     cancel: &tokio_util::sync::CancellationToken,
+    stop: Option<&tokio_util::sync::CancellationToken>,
+    microphone: &str,
 ) -> Result<String, ToolError> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::sync::{Arc, Mutex};
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or_else(|| invalid("no default playback device"))?;
-    let config = device
-        .default_output_config()
-        .map_err(|e| invalid(e.to_string()))?;
+    let host = cpal::default_host();
+    let (device, config) = if stop.is_some() {
+        let device = if microphone.is_empty() {
+            host.default_input_device()
+        } else {
+            microphone
+                .parse()
+                .ok()
+                .and_then(|id| host.device_by_id(&id))
+        }
+        .ok_or_else(|| {
+            invalid("Microphone unavailable. Select another device in Dictation settings.")
+        })?;
+        let config = device
+            .default_input_config()
+            .map_err(|e| invalid(e.to_string()))?;
+        (device, config)
+    } else {
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| invalid("no default playback device"))?;
+        let config = device
+            .default_output_config()
+            .map_err(|e| invalid(e.to_string()))?;
+        (device, config)
+    };
     let capacity =
         usize::try_from(u64::from(config.channels()) * u64::from(config.sample_rate()) * seconds)
             .ok()
@@ -395,7 +443,9 @@ fn capture(
     .map_err(|e| invalid(e.to_string()))?;
     stream.play().map_err(|e| invalid(e.to_string()))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(seconds);
-    while std::time::Instant::now() < deadline {
+    while std::time::Instant::now() < deadline
+        && !stop.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    {
         if cancel.is_cancelled() {
             return Err(ToolError::new(
                 bh_types::ErrorCode::Cancelled,
@@ -417,6 +467,16 @@ fn capture(
     if samples.is_empty() {
         return Err(invalid("the playback device delivered no samples"));
     }
+    save_recording(output, &samples, &config, cancel)
+}
+
+#[cfg(windows)]
+fn save_recording(
+    output: &Path,
+    samples: &[i16],
+    config: &cpal::SupportedStreamConfig,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
     let mut file = tempfile::NamedTempFile::new_in(
         output
             .parent()
@@ -431,7 +491,7 @@ fn capture(
     };
     let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file.as_file_mut()), spec)
         .map_err(|e| invalid(e.to_string()))?;
-    for &sample in samples.iter() {
+    for &sample in samples {
         writer
             .write_sample(sample)
             .map_err(|e| invalid(e.to_string()))?;

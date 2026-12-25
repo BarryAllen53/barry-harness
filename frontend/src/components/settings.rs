@@ -61,12 +61,13 @@ enum Tab {
     Extensions,
     Agents,
     Appearance,
+    Dictation,
     Notifications,
     Logs,
     About,
 }
 
-const TABS: [(Tab, &str, &str); 10] = [
+const TABS: [(Tab, &str, &str); 11] = [
     (Tab::Providers, "providers", "Providers"),
     (Tab::Instructions, "instructions", "Instructions"),
     (Tab::Tools, "tools", "Tools and safety"),
@@ -74,13 +75,14 @@ const TABS: [(Tab, &str, &str); 10] = [
     (Tab::Extensions, "extensions", "Extensions"),
     (Tab::Agents, "agents", "Agents"),
     (Tab::Appearance, "appearance", "Appearance"),
+    (Tab::Dictation, "dictation", "Dictation"),
     (Tab::Notifications, "notifications", "Notifications"),
     (Tab::Logs, "logs", "Logs"),
     (Tab::About, "about", "About"),
 ];
 
 #[component]
-fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 10]) -> impl IntoView {
+fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 11]) -> impl IntoView {
     let on_keydown = move |event: ev::KeyboardEvent| {
         let current = tab.get_untracked();
         let index = TABS
@@ -241,7 +243,7 @@ pub fn SettingsView(
     close_requested: RwSignal<bool>,
 ) -> impl IntoView {
     let tab = RwSignal::new(Tab::Providers);
-    let tab_buttons = [NodeRef::<Button>::new(); 10];
+    let tab_buttons = [NodeRef::<Button>::new(); 11];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
     let log_info = RwSignal::new(None::<ipc::LogInfo>);
@@ -456,6 +458,9 @@ pub fn SettingsView(
                 </div>
                 <TabBar tab=tab buttons=tab_buttons />
                 <div class="settings-body">
+                <div role="tabpanel" id="settings-panel-dictation" aria-labelledby="settings-tab-dictation" hidden=move || tab.get()!=Tab::Dictation>
+                    <Show when=move||tab.get()==Tab::Dictation><DictationPanel draft=draft /></Show>
+                </div>
                 <div role="tabpanel" id="settings-panel-instructions" aria-labelledby="settings-tab-instructions" hidden=move || tab.get() != Tab::Instructions>
                     <fieldset class="settings-group">
                         <legend>"Instructions"</legend>
@@ -2428,4 +2433,104 @@ fn persist(
             }
         }
     });
+}
+
+#[component]
+fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
+    let devices = RwSignal::new(Vec::<(String, String)>::new());
+    let status = RwSignal::new(String::new());
+    let working = RwSignal::new(false);
+    let installed = RwSignal::new(false);
+    let refresh = move |setup: bool| {
+        if working.get_untracked() {
+            return;
+        }
+        working.set(true);
+        status.set(
+            if setup {
+                "Downloading and verifying speech files…"
+            } else {
+                "Checking the model and microphones…"
+            }
+            .into(),
+        );
+        spawn_local(async move {
+            let command = if setup {
+                "/voice setup"
+            } else {
+                "/voice devices"
+            };
+            let reply = ipc::workflow("", command).await;
+            if working.try_set(false).is_some() {
+                return;
+            }
+            match reply {
+                Ok(reply) => {
+                    if !setup {
+                        devices.set(reply.devices);
+                    }
+                    installed.set(reply.ready == Some(true));
+                    status.set(
+                        if installed.get_untracked() {
+                            "Ready for offline dictation."
+                        } else {
+                            "Install the speech files to enable dictation."
+                        }
+                        .into(),
+                    );
+                }
+                Err(e) => status.set(e.message),
+            }
+        });
+    };
+    refresh(false);
+    view! {
+        <fieldset class="settings-group">
+            <legend>"Dictation"</legend>
+            <p class="settings-note">"Multilingual Base Q5 · Windows x64 · CPU. Setup downloads about 69 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
+            <p role="status">{move||status.get()}</p>
+            <Show when=move||!installed.get()>
+                <button type="button" class="button button-primary" disabled=move||working.get() on:click=move |_|refresh(true)>"Install speech files"</button>
+            </Show>
+            <label class="field"><span>"Microphone"</span>
+                <select on:change=move|e|draft.update(|s|s.dictation.microphone=event_target_value(&e))>
+                    <option value="" selected=move||draft.with(|s|s.dictation.microphone.is_empty())>"System default"</option>
+                    {move||devices.get().into_iter().map(|(id,label)|{
+                        let value=id.clone();
+                        view!{<option value=id selected=move||draft.with(|s|s.dictation.microphone==value)>{label}</option>}
+                    }).collect_view()}
+                </select>
+            </label>
+            <button type="button" class="button button-quiet" disabled=move||working.get() on:click=move |_|refresh(false)>"Refresh microphones and model status"</button>
+            <label class="field"><span>"Spoken language"</span>
+                <select on:change=move|e|draft.update(|s|s.dictation.language=event_target_value(&e))>
+                    {bh_types::ipc::DICTATION_LANGUAGES.iter().map(|&(code,label)|view!{
+                        <option value=code selected=move||draft.with(|s|s.dictation.language==code)>{label}</option>
+                    }).collect_view()}
+                </select>
+            </label>
+            <p class="settings-note">"Choose a language for short phrases. Automatic detection uses the beginning of each recording."</p>
+            <label class="field"><span>"Maximum recording time in seconds (5–120)"</span>
+                <input type="number" min="5" max="120" prop:value=move||draft.with(|s|s.dictation.seconds.to_string()) on:change=move|e|{
+                    if let Ok(n)=event_target_value(&e).parse::<u64>(){draft.update(|s|s.dictation.seconds=n.clamp(5,120));}
+                }/>
+            </label>
+            <label><input type="checkbox" prop:checked=move||draft.with(|s|s.dictation.punctuation) on:change=move|e|draft.update(|s|s.dictation.punctuation=event_target_checked(&e))/>" Automatic punctuation"</label>
+            <label><input type="checkbox" prop:checked=move||draft.with(|s|s.dictation.remove_fillers) on:change=move|e|draft.update(|s|s.dictation.remove_fillers=event_target_checked(&e))/>" Remove isolated hesitation sounds"</label>
+            <label class="field"><span>"Names and vocabulary to recognize"</span>
+                <textarea rows="3" maxlength="400" prop:value=move||draft.with(|s|s.dictation.vocabulary.clone()) on:input=move|e|draft.update(|s|s.dictation.vocabulary=event_target_value(&e))></textarea>
+            </label>
+            <label class="field"><span>"CPU threads (0 for automatic, up to 8)"</span>
+                <input type="number" min="0" max="8" prop:value=move||draft.with(|s|s.dictation.threads.to_string()) on:change=move|e|{
+                    if let Ok(n)=event_target_value(&e).parse::<u8>(){draft.update(|s|s.dictation.threads=n.min(8));}
+                }/>
+            </label>
+            <label class="field"><span>"Beam size (1–8, higher values may improve accuracy but take longer)"</span>
+                <input type="number" min="1" max="8" prop:value=move||draft.with(|s|s.dictation.beam.to_string()) on:change=move|e|{
+                    if let Ok(n)=event_target_value(&e).parse::<u8>(){draft.update(|s|s.dictation.beam=n.clamp(1,8));}
+                }/>
+            </label>
+            <button type="button" class="button button-quiet" on:click=move |_|draft.update(|s|s.dictation=bh_types::ipc::DictationSettings::default())>"Reset dictation settings"</button>
+        </fieldset>
+    }
 }

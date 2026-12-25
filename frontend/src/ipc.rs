@@ -205,6 +205,32 @@ pub async fn turn_running(session: &str) -> Result<bool, ErrorEnvelope> {
     invoke_value("turn_running", &serde_json::json!({ "session": session })).await
 }
 
+#[derive(Deserialize, Clone)]
+pub struct BackgroundJob {
+    pub session: String,
+    pub prompt: String,
+    pub label: String,
+}
+#[derive(Deserialize)]
+pub struct WorkflowReply {
+    pub ready: Option<bool>,
+    #[serde(default)]
+    pub devices: Vec<(String, String)>,
+    pub message: Option<String>,
+    pub draft: Option<String>,
+    pub prompt: Option<String>,
+    pub watch: Option<bool>,
+    #[serde(default)]
+    pub jobs: Vec<BackgroundJob>,
+}
+pub async fn workflow(session: &str, line: &str) -> Result<WorkflowReply, ErrorEnvelope> {
+    invoke_value(
+        "workflow",
+        &serde_json::json!({"session":session,"line":line}),
+    )
+    .await
+}
+
 pub async fn compact_session(
     session: &str,
 ) -> Result<bh_types::ipc::CompactOutcome, ErrorEnvelope> {
@@ -737,6 +763,8 @@ pub struct Settings {
     #[serde(default)]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
+    pub dictation: bh_types::ipc::DictationSettings,
+    #[serde(default)]
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
@@ -1089,6 +1117,7 @@ impl Default for Settings {
             simple_replies: false,
             professional_coding: false,
             compact_tokens: None,
+            dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,
             custom_providers: Vec::new(),
