@@ -95,6 +95,16 @@ pub async fn list_models(
         .ok_or_else(|| ProviderError::InvalidRequest {
             reason: "the model list address cannot be built".to_owned(),
         })?;
+    let headers = headers(spec, key);
+    let vercel = spec.id == "vercel";
+    if vercel
+        && (key.is_none_or(|value| value.trim().is_empty())
+            || !headers.contains_key(reqwest::header::AUTHORIZATION))
+    {
+        return Err(ProviderError::Auth {
+            message: "Vercel AI Gateway needs a valid API key to list models.".to_owned(),
+        });
+    }
     let client = client_builder(&url, CONNECT_TIMEOUT)
         .timeout(CLIENT_TIMEOUT)
         .build()
@@ -103,7 +113,7 @@ pub async fn list_models(
         })?;
     let response = client
         .get(url)
-        .headers(headers(spec, key))
+        .headers(headers)
         .send()
         .await
         .map_err(|error| {
@@ -147,6 +157,7 @@ pub async fn list_models(
         label_key.as_deref(),
         required_api,
         routable_only,
+        vercel,
     )
     .inspect_err(|_| {
         tracing::warn!(provider = %spec.id, "the model list answer could not be read");
@@ -356,6 +367,7 @@ fn parse(
     label_key: Option<&str>,
     required_api: Option<&str>,
     routable_only: bool,
+    vercel: bool,
 ) -> Result<Vec<ListedModel>, ProviderError> {
     let body = serde_json::from_slice::<serde_json::Value>(body)
         .map_err(|_| unreadable("the model list answer is not JSON"))?;
@@ -365,12 +377,18 @@ fn parse(
         .ok_or_else(|| unreadable("the model list answer holds no list of models"))?;
     Ok(items
         .iter()
-        .filter(|item| is_chat_entry(item))
+        .filter(|item| {
+            if vercel {
+                item.get("type").and_then(serde_json::Value::as_str) == Some("language")
+            } else {
+                is_chat_entry(item)
+            }
+        })
         .filter(|item| required_api.is_none_or(|required| served_here(item, required)))
         .filter(|item| !routable_only || serves_known_family(item))
         .filter_map(|item| {
             let id = item.get(id_key)?.as_str()?.trim();
-            if id.is_empty() || !is_chat_id(id) {
+            if id.is_empty() || (!vercel && !is_chat_id(id)) {
                 return None;
             }
             let label = label_key
@@ -388,6 +406,13 @@ fn parse(
                 )
                 .or_else(|| nested_number(item, "limit", "context")),
                 max_output: number(item, &["max_output_tokens", "max_completion_tokens"])
+                    .or_else(|| {
+                        if vercel {
+                            number(item, &["max_tokens"])
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| nested_number(item, "limit", "output"))
                     .or_else(|| nested_number(item, "top_provider", "max_completion_tokens")),
                 efforts: efforts_of(item),
@@ -587,6 +612,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vercel_lists_language_models_with_gateway_limits_and_capabilities() {
+        let mut gateway = crate::presets::find("vercel").unwrap();
+        assert_eq!(gateway.base_url, "https://ai-gateway.vercel.sh/v1");
+        assert_eq!(gateway.env_var.as_deref(), Some("AI_GATEWAY_API_KEY"));
+        assert_eq!(gateway.credential_key, "vercel");
+        assert_eq!(gateway.auth, bh_types::AuthStyle::Bearer);
+        assert_eq!(gateway.protocol, bh_types::Protocol::OpenAiChat);
+        for key in [None, Some(" "), Some("bad\nkey")] {
+            assert!(matches!(
+                list_models(&gateway, key).await,
+                Err(ProviderError::Auth { .. })
+            ));
+        }
+        gateway.base_url = answer(
+            "200 OK",
+            r#"{"data":[
+            {"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","type":"language",
+             "context_window":1048576,"max_tokens":32768,"supported_parameters":["tools"],
+             "modalities":{"input":["text","image"]}},
+            {"id":"a","type":"evaluation"},{"id":"b","type":"extraction"},
+            {"id":"c","type":"reranking"},{"id":"d","type":"speech"},{"id":"unknown"}
+        ]}"#,
+        )
+        .await;
+        let listed = list_models(&gateway, Some("test-key")).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        let model = &listed[0];
+        assert_eq!(model.id, "deepseek/deepseek-v4.1-flash");
+        assert_eq!(model.label, "DeepSeek V4.1 Flash");
+        assert_eq!(model.context_window, Some(1_048_576));
+        assert_eq!(model.max_output, Some(32_768));
+        assert_eq!(model.tools, Some(true));
+        assert_eq!(model.vision, Some(true));
+    }
+
+    #[tokio::test]
     async fn a_live_list_is_read_from_the_spec_keys_and_ignores_typed_ids() {
         let base = answer("200 OK", r#"{"data":[{"id":"a-model","name":"A Model"}]}"#).await;
         let listed = list_models(&spec(&base, live(), &["typed-model"]), Some("sk-1"))
@@ -639,6 +700,7 @@ mod tests {
             None,
             None,
             false,
+            false,
         )
         .unwrap();
         let free: Vec<(&str, bool)> = listed
@@ -675,6 +737,7 @@ mod tests {
             "id",
             None,
             None,
+            false,
             false,
         )
         .unwrap();
@@ -714,6 +777,7 @@ mod tests {
             "id",
             None,
             None,
+            false,
             false,
         )
         .unwrap();
@@ -809,6 +873,7 @@ mod tests {
             Some("name"),
             None,
             false,
+            false,
         )
         .unwrap();
         assert_eq!(listed[0].context_window, Some(1_000_000));
@@ -846,7 +911,7 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&body).unwrap();
         let parse = |required, routable| {
-            super::parse(&bytes, "data", "id", None, required, routable).unwrap()
+            super::parse(&bytes, "data", "id", None, required, routable, false).unwrap()
         };
         let chat = parse(Some("chat-completions"), false);
         let ids: Vec<&str> = chat.iter().map(|model| model.id.as_str()).collect();

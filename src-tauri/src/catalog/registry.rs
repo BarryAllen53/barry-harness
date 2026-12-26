@@ -83,6 +83,9 @@ impl Drop for InFlight<'_> {
 
 impl Target {
     fn disk_key(&self) -> Option<String> {
+        if self.provider == "vercel" {
+            return None;
+        }
         self.account
             .as_ref()
             .map(|account| format!("{}:{account}", self.provider))
@@ -348,6 +351,10 @@ impl Registry {
                 }
             }
             Err(failure) => {
+                if target.provider == "vercel" {
+                    slot.models.clear();
+                    slot.fetched_at = None;
+                }
                 slot.failed_at = Some(Instant::now());
                 let (state, message) = match failure {
                     Failure::NeedsLogin(message) => (ListState::NeedsLogin, message),
@@ -766,6 +773,35 @@ mod tests {
         })
         .await;
         assert_eq!(registry.view(&target("account-a")).models[0].id, "claude-a");
+    }
+
+    #[tokio::test]
+    async fn vercel_does_not_restore_or_reuse_models_after_access_is_denied() {
+        let scratch = Scratch::new("registry-vercel");
+        let path = scratch.cache_file();
+        let registry = Registry::new(DiskCache::new(path.clone()));
+        let gateway = Target {
+            provider: "vercel".to_owned(),
+            name: "Vercel AI Gateway".to_owned(),
+            account: Some("account-a".to_owned()),
+        };
+        refresh(&registry, &gateway, async {
+            Ok(listing(
+                "account-a",
+                vec![listed("deepseek/deepseek-v4.1-flash", None)],
+            ))
+        })
+        .await;
+        assert_eq!(registry.view(&gateway).models.len(), 1);
+        assert!(!path.exists());
+        registry.expire(Some(&gateway.provider));
+        refresh(&registry, &gateway, async {
+            Err(Failure::Failed("Access denied.".to_owned()))
+        })
+        .await;
+        let view = registry.view(&gateway);
+        assert!(view.models.is_empty());
+        assert_eq!(view.status.state, ListState::Error);
     }
 
     #[tokio::test]

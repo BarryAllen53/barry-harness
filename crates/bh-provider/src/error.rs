@@ -4,7 +4,8 @@ use bh_types::{ErrorCode, ToolCallId};
 
 const BODY_EXCERPT_LIMIT: usize = 2048;
 const LONG_SECRET_TAIL: usize = 20;
-const SECRET_PREFIXES: [(&str, usize); 8] = [
+const SECRET_PREFIXES: [(&str, usize); 9] = [
+    ("vck_", LONG_SECRET_TAIL),
     ("sk-", 1),
     ("AIza", 1),
     ("ya29.", 1),

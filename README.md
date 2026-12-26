@@ -25,7 +25,9 @@ The latest release may not include every change described here. The latest devel
 3. Type a message and send it.
 4. To work with your files, add a folder under **Projects** and select it for your conversation.
 
-Barry supports Claude, ChatGPT, Gemini and Antigravity, as well as services such as OpenRouter, OpenCode Go, DeepSeek, Groq, Refuseless, Ollama and LM Studio. You can also add a compatible service in Settings. Available models depend on the service and your account.
+Barry supports Claude, ChatGPT, Gemini and Antigravity, as well as services such as Vercel AI Gateway, OpenRouter, OpenCode Go, DeepSeek, Groq, Refuseless, Ollama and LM Studio. You can also add a compatible service in Settings. Available models depend on the service and your account.
+
+To use Vercel AI Gateway, [create a gateway API key](https://vercel.com/docs/ai-gateway/getting-started). Save it under Vercel AI Gateway in Settings or set `AI_GATEWAY_API_KEY` before starting Barry and enable the provider in Settings. Barry lists only the language models returned for your key. Select a model such as `deepseek/deepseek-v4.1-flash` in the model picker.
 
 A subscription or API key may be required, and service charges may apply. An app subscription and API access are not always interchangeable. For example, OpenCode and OpenCode Go have separate entries; free OpenCode models may only be available inside OpenCode.
 

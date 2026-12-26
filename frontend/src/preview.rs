@@ -856,6 +856,13 @@ fn providers() -> Vec<ProviderInfo> {
     });
     let presets = [
         (
+            "vercel",
+            "Vercel AI Gateway",
+            "https://ai-gateway.vercel.sh/v1",
+            None,
+            false,
+        ),
+        (
             "opencode",
             "OpenCode",
             "https://opencode.ai/inference/openai/v1",

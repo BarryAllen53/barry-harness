@@ -37,6 +37,7 @@ fn failure(spec: &ProviderSpec, keyed: bool, error: &ProviderError) -> Failure {
     let name = &spec.name;
     let local = spec.group == ProviderGroup::Local;
     Failure::Failed(match error {
+        ProviderError::Auth { message } => message.clone(),
         ProviderError::Http {
             status: 401 | 403, ..
         } if !keyed => format!("{name} needs an API key to list models. Add one in Settings."),
