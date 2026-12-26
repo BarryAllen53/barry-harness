@@ -157,9 +157,26 @@ fn group_name(group: ProviderGroup) -> &'static str {
     }
 }
 
-fn efforts_for(provider: &str) -> Vec<String> {
+fn efforts_for(provider: &str, model: &str) -> Vec<String> {
+    let levels = match provider {
+        "anthropic" => {
+            let mut levels = bh_anthropic::capabilities_for(model).efforts;
+            if !levels.contains(&Effort::None) {
+                levels.insert(0, Effort::None);
+            }
+            Some(levels)
+        }
+        "gemini" => Some(bh_gemini::capabilities_for(model).efforts),
+        "openai" => Some(bh_openai::reasoning_levels(model).to_vec()),
+        _ => None,
+    };
+    if let Some(levels) = levels {
+        return levels
+            .into_iter()
+            .map(|level| level.name().to_owned())
+            .collect();
+    }
     let scale: &[&str] = match provider {
-        "anthropic" => &["none", "low", "medium", "high", "xhigh"],
         providers::ANTIGRAVITY => &["none"],
         providers::CLAUDE_CODE | providers::CODEX => &["low", "medium", "high", "xhigh", "max"],
         _ => &["none", "low", "medium", "high"],
@@ -209,7 +226,9 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
         group: group_for(provider).to_owned(),
         family: family_of(&listed.id).to_owned(),
         label: listed.label.unwrap_or_else(|| listed.id.clone()),
-        efforts: listed.efforts.unwrap_or_else(|| efforts_for(provider)),
+        efforts: listed
+            .efforts
+            .unwrap_or_else(|| efforts_for(provider, &listed.id)),
         id: listed.id,
         context_window: listed.context_window,
         max_output: listed.max_output,
@@ -235,7 +254,7 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
             .unwrap_or_else(|| group_for(provider).to_owned()),
         family,
         efforts: if stored.efforts.is_empty() {
-            efforts_for(provider)
+            efforts_for(provider, &stored.id)
         } else {
             stored.efforts
         },
@@ -397,7 +416,7 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         family: family_of(&model.id).to_owned(),
         id: model.id.clone(),
         label: quota::quota_label(&model.label, model.quota.as_ref(), today),
-        efforts: efforts_for(providers::ANTIGRAVITY),
+        efforts: efforts_for(providers::ANTIGRAVITY, &model.id),
         context_window: None,
         max_output: None,
         free: false,
@@ -426,6 +445,7 @@ fn compatible_specs(state: &AppState, settings: &Settings) -> Vec<ProviderSpec> 
 fn compatible_efforts(spec: &ProviderSpec) -> Vec<String> {
     let scale: &[&str] = match spec.reasoning {
         ReasoningStyle::None => &["none"],
+        ReasoningStyle::ThinkingToggle(_) => &["none", "high"],
         _ => &["none", "low", "medium", "high"],
     };
     scale.iter().map(|value| (*value).to_owned()).collect()
@@ -443,7 +463,13 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         free: model.free,
         id: model.id,
         label: model.label,
-        efforts: if model.efforts.is_empty() {
+        efforts: if model.efforts.is_empty()
+            || (spec.group == ProviderGroup::Custom
+                && spec.protocol == bh_types::Protocol::OpenAiChat
+                && matches!(
+                    spec.reasoning,
+                    ReasoningStyle::None | ReasoningStyle::ThinkingToggle(_)
+                )) {
             efforts.to_vec()
         } else {
             model.efforts
@@ -998,7 +1024,10 @@ mod tests {
         );
         assert_eq!(listed.provider_name, "Anthropic");
         assert_eq!(listed.label, "claude-opus-5-5");
-        assert_eq!(listed.efforts, ["none", "low", "medium", "high", "xhigh"]);
+        assert_eq!(
+            listed.efforts,
+            ["none", "low", "medium", "high", "xhigh", "max"]
+        );
         assert_eq!(listed.context_window, Some(1_000_000));
         assert_eq!(super::built_in_name("gemini"), "Google");
         assert_eq!(super::built_in_name("antigravity"), "Antigravity");

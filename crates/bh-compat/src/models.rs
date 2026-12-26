@@ -157,7 +157,7 @@ pub async fn list_models(
         label_key.as_deref(),
         required_api,
         routable_only,
-        vercel,
+        &spec.id,
     )
     .inspect_err(|_| {
         tracing::warn!(provider = %spec.id, "the model list answer could not be read");
@@ -367,8 +367,9 @@ fn parse(
     label_key: Option<&str>,
     required_api: Option<&str>,
     routable_only: bool,
-    vercel: bool,
+    provider: &str,
 ) -> Result<Vec<ListedModel>, ProviderError> {
+    let vercel = provider == "vercel";
     let body = serde_json::from_slice::<serde_json::Value>(body)
         .map_err(|_| unreadable("the model list answer is not JSON"))?;
     let items = body
@@ -415,7 +416,7 @@ fn parse(
                     })
                     .or_else(|| nested_number(item, "limit", "output"))
                     .or_else(|| nested_number(item, "top_provider", "max_completion_tokens")),
-                efforts: efforts_of(item),
+                efforts: efforts_of(provider, id, item),
                 free: is_free(item),
                 tools: tools_of(item),
                 vision: vision_of(item),
@@ -516,24 +517,83 @@ fn nested_number(item: &serde_json::Value, object: &str, field: &str) -> Option<
         .and_then(|value| u32::try_from(value).ok())
 }
 
-const KNOWN_EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-fn efforts_of(item: &serde_json::Value) -> Vec<String> {
-    let listed = item
-        .get("capabilities")
-        .and_then(|capabilities| capabilities.get("reasoning"))
-        .and_then(|reasoning| reasoning.get("effort"))
-        .or_else(|| item.get("reasoning_efforts"))
-        .and_then(serde_json::Value::as_array);
-    let Some(listed) = listed else {
-        return Vec::new();
-    };
-    listed
+fn efforts_of(provider: &str, id: &str, item: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let reasoning = &item["reasoning"];
+    let capability = &item["capabilities"]["reasoning"];
+    if [reasoning, capability]
         .iter()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_ascii_lowercase)
-        .filter(|effort| KNOWN_EFFORTS.contains(&effort.as_str()))
-        .collect()
+        .any(|entry| entry.as_bool() == Some(false) || entry["supported"] == false)
+    {
+        return vec!["none".to_owned()];
+    }
+    let option = item["reasoning_options"].as_array().and_then(|options| {
+        options.iter().find_map(|option| {
+            (option["type"] == "effort")
+                .then(|| option["values"].as_array())
+                .flatten()
+        })
+    });
+    let listed = option.or_else(|| {
+        [
+            &capability["effort"],
+            &capability["efforts"],
+            &item["reasoning_efforts"],
+            &reasoning["supported_efforts"],
+            &reasoning["efforts"],
+            &reasoning["options"],
+            &item["supported_reasoning_efforts"],
+            &item["capabilities"]["effort"]["levels"],
+        ]
+        .into_iter()
+        .find_map(Value::as_array)
+    });
+    if let Some(values) = listed {
+        let mut levels = Vec::new();
+        for value in values {
+            let Some(name) = value
+                .as_str()
+                .or_else(|| value["effort"].as_str())
+                .or_else(|| value["level"].as_str())
+            else {
+                continue;
+            };
+            let level = name.trim().to_ascii_lowercase();
+            if bh_types::Effort::from_name(&level).is_some()
+                && !(level == "none" && reasoning["mandatory"] == true)
+                && !levels.contains(&level)
+            {
+                levels.push(level);
+            }
+        }
+        if !levels.is_empty() {
+            return levels;
+        }
+    }
+    let levels: &[&str] = match provider {
+        "deepseek"
+            if id.starts_with("deepseek-v4") || matches!(id, "deepseek-flash" | "deepseek-pro") =>
+        {
+            &["none", "low", "high", "max"]
+        }
+        "groq" if id == "qwen/qwen3.8-27b" => &["none", "low", "medium", "high"],
+        "groq" if id.contains("muse-spark-open") => &["low", "medium", "high", "xhigh"],
+        "groq" | "together" | "ollama" | "lmstudio"
+            if id.contains("gpt-oss-") || id.starts_with("gpt-oss:") =>
+        {
+            &["low", "medium", "high"]
+        }
+        "xai" if id.starts_with("grok-4.3") => &["none", "low", "medium"],
+        "xai" if id.starts_with("grok-4.5") => &["low", "medium", "high"],
+        "xai" if id.starts_with("grok-4.6") || id.starts_with("grok-4.7") => {
+            &["low", "medium", "high", "xhigh"]
+        }
+        "mistral" if id.starts_with("mistral-large-4") => &["low", "medium", "high"],
+        "mistral" if id.starts_with("mistral-medium-3.5") => &["none", "high"],
+        "mistral" if id.contains("glm-5.3") => &["low", "high", "max"],
+        _ => &[],
+    };
+    levels.iter().map(|level| (*level).to_owned()).collect()
 }
 
 #[cfg(test)]
@@ -630,6 +690,7 @@ mod tests {
             r#"{"data":[
             {"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","type":"language",
              "context_window":1048576,"max_tokens":32768,"supported_parameters":["tools"],
+             "reasoning_options":[{"type":"toggle"},{"type":"effort","values":["none","low","high","max"]}],
              "modalities":{"input":["text","image"]}},
             {"id":"a","type":"evaluation"},{"id":"b","type":"extraction"},
             {"id":"c","type":"reranking"},{"id":"d","type":"speech"},{"id":"unknown"}
@@ -641,6 +702,7 @@ mod tests {
         let model = &listed[0];
         assert_eq!(model.id, "deepseek/deepseek-v4.1-flash");
         assert_eq!(model.label, "DeepSeek V4.1 Flash");
+        assert_eq!(model.efforts, ["none", "low", "high", "max"]);
         assert_eq!(model.context_window, Some(1_048_576));
         assert_eq!(model.max_output, Some(32_768));
         assert_eq!(model.tools, Some(true));
@@ -700,7 +762,7 @@ mod tests {
             None,
             None,
             false,
-            false,
+            "test",
         )
         .unwrap();
         let free: Vec<(&str, bool)> = listed
@@ -738,7 +800,7 @@ mod tests {
             None,
             None,
             false,
-            false,
+            "test",
         )
         .unwrap();
         let tools: Vec<(&str, Option<bool>)> = listed
@@ -778,7 +840,7 @@ mod tests {
             None,
             None,
             false,
-            false,
+            "test",
         )
         .unwrap();
         let vision: Vec<(&str, Option<bool>)> = listed
@@ -844,6 +906,34 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_scales_respect_explicit_support_and_provider_limits() {
+        use serde_json::json;
+        let router = json!({"reasoning":{"mandatory":true,"supported_efforts":["max","high","none","HIGH","unknown"]}});
+        assert_eq!(
+            super::efforts_of("openrouter", "model", &router),
+            ["max", "high"]
+        );
+        let disabled = json!({"capabilities":{"reasoning":false}});
+        assert_eq!(
+            super::efforts_of("deepseek", "deepseek-flash", &disabled),
+            ["none"]
+        );
+        for (provider, id, expected) in [
+            ("deepseek", "deepseek-flash", "none low high max"),
+            ("groq", "openai/gpt-oss-20b", "low medium high"),
+            ("xai", "grok-4.6", "low medium high xhigh"),
+            ("mistral", "mistral-medium-3.5", "none high"),
+            ("vercel", "unknown", ""),
+            ("groq", "unknown", ""),
+        ] {
+            assert_eq!(
+                super::efforts_of(provider, id, &json!({})).join(" "),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn limits_and_efforts_are_read_from_the_list_entry() {
         let body = serde_json::json!({
             "data": [
@@ -873,7 +963,7 @@ mod tests {
             Some("name"),
             None,
             false,
-            false,
+            "test",
         )
         .unwrap();
         assert_eq!(listed[0].context_window, Some(1_000_000));
@@ -911,7 +1001,7 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&body).unwrap();
         let parse = |required, routable| {
-            super::parse(&bytes, "data", "id", None, required, routable, false).unwrap()
+            super::parse(&bytes, "data", "id", None, required, routable, "test").unwrap()
         };
         let chat = parse(Some("chat-completions"), false);
         let ids: Vec<&str> = chat.iter().map(|model| model.id.as_str()).collect();

@@ -85,7 +85,7 @@ pub(crate) fn encode(
         body.insert("tools".to_owned(), Value::Array(tools));
         body.insert("tool_choice".to_owned(), json!("auto"));
     }
-    apply_reasoning(&mut body, reasoning, request.reasoning.effort);
+    apply_reasoning(&mut body, reasoning, request.reasoning.effort, origin);
     body::apply_cache(&mut body, request, kind, origin, false);
     body::to_bytes(&Value::Object(body))
 }
@@ -232,16 +232,42 @@ fn assistant(
     Ok((!text.is_empty() || !calls_empty).then_some(encoded))
 }
 
-fn apply_reasoning(body: &mut Map<String, Value>, style: &ReasoningStyle, effort: Effort) {
+fn apply_reasoning(
+    body: &mut Map<String, Value>,
+    style: &ReasoningStyle,
+    effort: Effort,
+    origin: Option<&str>,
+) {
+    let endpoint = origin.and_then(|url| reqwest::Url::parse(url).ok());
+    let host = endpoint.as_ref().and_then(reqwest::Url::host_str);
+    let explicit_off = matches!(
+        host,
+        Some(
+            "ai-gateway.vercel.sh"
+                | "openrouter.ai"
+                | "api.x.ai"
+                | "api.mistral.ai"
+                | "api.groq.com"
+        )
+    );
+    let level = (explicit_off || effort != Effort::None).then(|| effort.name());
     match style {
         ReasoningStyle::None => {}
         ReasoningStyle::EffortField(field) => {
-            if let Some(level) = chat_effort(effort) {
+            if host == Some("api.deepseek.com") && field == "reasoning_effort" {
+                let state = if effort == Effort::None {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                body.insert("thinking".to_owned(), json!({"type":state}));
+            }
+            if let Some(level) = level {
                 body.insert(field.clone(), json!(level));
             }
         }
         ReasoningStyle::NestedEffort(path) => {
-            if let Some(level) = chat_effort(effort) {
+            if let Some(level) = level {
                 insert_path(body, path, json!(level));
             }
         }
@@ -254,10 +280,6 @@ fn apply_reasoning(body: &mut Map<String, Value>, style: &ReasoningStyle, effort
             insert_path(body, path, json!({ "type": state }));
         }
     }
-}
-
-fn chat_effort(effort: Effort) -> Option<&'static str> {
-    (effort != Effort::None).then(|| effort.name())
 }
 
 fn insert_path(object: &mut Map<String, Value>, path: &str, value: Value) {

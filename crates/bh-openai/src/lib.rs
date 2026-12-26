@@ -552,6 +552,49 @@ fn known_tools(model: &str) -> bool {
         || model.starts_with("o4")
 }
 
+pub fn reasoning_levels(model: &str) -> &'static [Effort] {
+    use Effort::{High, Low, Max, Medium, Minimal, Xhigh};
+    if model.starts_with("gpt-6.3-astra") {
+        &[Low, Medium, High, Xhigh, Max]
+    } else if model.starts_with("gpt-6")
+        || model.contains("codex-max")
+        || model.starts_with("gpt-5.3-codex")
+    {
+        &[Low, Medium, High, Xhigh]
+    } else if model.starts_with("gpt-5.2-pro")
+        || model.starts_with("gpt-5.4-pro")
+        || model.starts_with("gpt-5.5-pro")
+    {
+        &[Medium, High, Xhigh]
+    } else if model.starts_with("gpt-5.2-codex") {
+        &[Low, Medium, High, Xhigh]
+    } else if model.starts_with("gpt-5.2")
+        || model.starts_with("gpt-5.4")
+        || model.starts_with("gpt-5.5")
+    {
+        &[Effort::None, Low, Medium, High, Xhigh]
+    } else if model.starts_with("gpt-5-pro") || model.starts_with("o3-pro") {
+        &[High]
+    } else if model.starts_with("gpt-5-codex")
+        || model.starts_with("gpt-5.1-codex")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+        || model.starts_with("o1")
+    {
+        &[Low, Medium, High]
+    } else if model == "gpt-5"
+        || model.starts_with("gpt-5-mini")
+        || model.starts_with("gpt-5-nano")
+        || model.starts_with("gpt-5-2025")
+    {
+        &[Minimal, Low, Medium, High]
+    } else if model.starts_with("gpt-4") || model.starts_with("gpt-3") {
+        &[Effort::None]
+    } else {
+        &[Effort::None, Low, Medium, High]
+    }
+}
+
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gpt-5") || model.starts_with("gpt-4.1");
     let vision = known_vision(model);
@@ -565,7 +608,7 @@ pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     ProviderCapabilities {
         context_window,
         max_output_tokens: if known { 128_000 } else { 16_384 },
-        efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
+        efforts: reasoning_levels(model).to_vec(),
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
         tools: known_tools(model),
         parallel_tool_calls: true,

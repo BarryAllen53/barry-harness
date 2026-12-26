@@ -28,14 +28,14 @@ pub fn build(
         })?;
     if !spec.routes.is_empty() {
         return Ok(Arc::new(crate::route::CatalogProvider {
-            fallback: single(spec, key, session, cache_hints)?,
+            fallback: single(spec, key, session, cache_hints, &[])?,
             spec: spec.clone(),
             key: key.map(|value| ApiKey::new(value.to_owned())).transpose()?,
             session: session.map(str::to_owned),
             cache_hints,
         }));
     }
-    single(spec, key, session, cache_hints)
+    single(spec, key, session, cache_hints, &[])
 }
 
 pub fn build_for_model(
@@ -45,11 +45,12 @@ pub fn build_for_model(
     cache_hints: bool,
     api: Option<&str>,
     tools: Option<bool>,
+    efforts: &[Effort],
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     spec.validate()
         .map_err(|error| invalid(&error.to_string()))?;
     let inner = if spec.routes.is_empty() {
-        single(spec, key, session, cache_hints)?
+        single(spec, key, session, cache_hints, efforts)?
     } else {
         let api = api.ok_or_else(|| invalid("Refresh the model list to determine its API."))?;
         let protocol =
@@ -67,7 +68,7 @@ pub fn build_for_model(
             routes: vec![],
             ..spec.clone()
         };
-        single(&variant, key, session, cache_hints)?
+        single(&variant, key, session, cache_hints, efforts)?
     };
     if tools == Some(false) {
         return Ok(Arc::new(crate::route::TextToolProvider { inner }));
@@ -80,9 +81,28 @@ fn single(
     key: Option<&str>,
     session: Option<&str>,
     cache_hints: bool,
+    efforts: &[Effort],
 ) -> Result<Arc<dyn Provider>, ProviderError> {
     let origin = canonical_origin(&spec.base_url);
-    let capabilities = spec_capabilities(spec);
+    let reasoning = if efforts == [Effort::None] {
+        ReasoningStyle::None
+    } else if !efforts.is_empty()
+        && spec.reasoning == ReasoningStyle::None
+        && spec.group != bh_types::ProviderGroup::Custom
+    {
+        match spec.id.as_str() {
+            "vercel" | "openrouter" => ReasoningStyle::NestedEffort("reasoning.effort".to_owned()),
+            _ => ReasoningStyle::EffortField("reasoning_effort".to_owned()),
+        }
+    } else {
+        spec.reasoning.clone()
+    };
+    let mut capabilities = spec_capabilities(spec, &reasoning);
+    if let Some(caps) = &mut capabilities
+        && !efforts.is_empty()
+    {
+        caps.efforts = efforts.to_vec();
+    }
     let extra_headers = extra_headers(spec, session);
     match spec.protocol {
         Protocol::OpenAiChat | Protocol::OpenAiResponses => {
@@ -91,7 +111,7 @@ fn single(
                 protocol: openai_protocol(spec.protocol),
                 auth: openai_auth(spec, key)?,
                 extra_headers: extra_headers.clone(),
-                reasoning: spec.reasoning.clone(),
+                reasoning,
                 reasoning_delta_fields: spec.reasoning_delta_fields.clone(),
                 token_limit: bh_openai::TokenLimitField::MaxTokens,
                 kind: ProviderKind::Compatible,
@@ -180,12 +200,15 @@ fn openai_auth(spec: &ProviderSpec, key: Option<&str>) -> Result<OpenAiAuth, Pro
     }
 }
 
-fn spec_capabilities(spec: &ProviderSpec) -> Option<ProviderCapabilities> {
-    let reasons = spec.reasoning != ReasoningStyle::None;
+fn spec_capabilities(
+    spec: &ProviderSpec,
+    reasoning: &ReasoningStyle,
+) -> Option<ProviderCapabilities> {
+    let reasons = *reasoning != ReasoningStyle::None;
     if spec.context_window.is_none() && spec.max_output.is_none() && !reasons {
         return None;
     }
-    let efforts = match spec.reasoning {
+    let efforts = match reasoning {
         ReasoningStyle::None => Vec::new(),
         ReasoningStyle::ThinkingToggle(_) => {
             vec![Effort::None, Effort::Low, Effort::Medium, Effort::High]
@@ -236,9 +259,16 @@ mod tests {
     fn routed_models_use_only_known_protocols_and_honor_tool_support() {
         let spec = crate::presets::find("opencode").unwrap();
         for api in ["messages", "responses", "chat-completions"] {
-            let provider =
-                super::build_for_model(&spec, Some("test-key"), None, true, Some(api), Some(false))
-                    .unwrap();
+            let provider = super::build_for_model(
+                &spec,
+                Some("test-key"),
+                None,
+                true,
+                Some(api),
+                Some(false),
+                &[],
+            )
+            .unwrap();
             let capabilities = provider.capabilities("model");
             assert!(!capabilities.tools);
             assert!(!capabilities.parallel_tool_calls);
@@ -246,7 +276,8 @@ mod tests {
         }
         for api in [None, Some("unknown")] {
             assert!(
-                super::build_for_model(&spec, Some("test-key"), None, true, api, None).is_err()
+                super::build_for_model(&spec, Some("test-key"), None, true, api, None, &[])
+                    .is_err()
             );
         }
     }
@@ -264,6 +295,7 @@ mod tests {
                 true,
                 Some("chat-completions"),
                 None,
+                &[],
             )
             .unwrap();
             let cache = provider.capabilities("model").cache;

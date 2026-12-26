@@ -8,6 +8,35 @@ use serde_json::{json, value::RawValue};
 use super::{SIGNATURE_SEPARATOR, capabilities_for, contents, encode, encode_cloud};
 
 #[test]
+fn advertised_levels_round_trip_through_the_thinking_config() {
+    for (model, levels) in [
+        ("gemini-3-pro-preview", "low high"),
+        ("gemini-3.1-pro-preview", "low medium high"),
+        ("gemini-3-flash-preview", "minimal low medium high"),
+        ("gemini-4-neon", "low medium high xhigh"),
+        ("gemini-4-carbon", "low medium high"),
+    ] {
+        let mut req = request(model, vec![], vec![]);
+        let efforts = capabilities_for(model).efforts;
+        assert_eq!(
+            efforts
+                .iter()
+                .map(|e| e.name())
+                .collect::<Vec<_>>()
+                .join(" "),
+            levels
+        );
+        for effort in efforts {
+            req.reasoning.effort = effort;
+            assert_eq!(
+                encode(&req)["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                effort.name()
+            );
+        }
+    }
+}
+
+#[test]
 fn thinking_controls_follow_the_model_and_display_mode() {
     let mut req = request("gemini-3-flash-preview", vec![], vec![]);
     req.reasoning.effort = Effort::Medium;

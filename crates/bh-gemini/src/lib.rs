@@ -388,20 +388,8 @@ fn thinking_config(request: &ProviderRequest) -> Option<Value> {
         || model.starts_with("gemini-4")
         || model.starts_with("gemini-helium")
     {
-        let supports_minimal = !model.contains("-pro") && !model.starts_with("gemini-4-");
-        let level = match effort {
-            Effort::None | Effort::Minimal if supports_minimal => "minimal",
-            Effort::None | Effort::Minimal | Effort::Low => "low",
-            Effort::Medium if model.starts_with("gemini-3-pro") => "high",
-            Effort::Medium => "medium",
-            Effort::Xhigh | Effort::Max
-                if model.starts_with("gemini-4-") || model.starts_with("gemini-helium") =>
-            {
-                "xhigh"
-            }
-            Effort::High | Effort::Xhigh | Effort::Max => "high",
-        };
-        config["thinkingLevel"] = json!(level);
+        let level = effort.clamp_to(thinking_levels(model));
+        config["thinkingLevel"] = json!(level.name());
     } else {
         return None;
     }
@@ -597,12 +585,39 @@ fn system_text(request: &ProviderRequest) -> String {
         .join("\n\n")
 }
 
+fn thinking_levels(model: &str) -> &'static [Effort] {
+    use Effort::{High, Low, Medium, Minimal, Xhigh};
+    if model.starts_with("gemini-3-pro") {
+        &[Low, High]
+    } else if model.starts_with("gemini-helium") {
+        &[Minimal, Low, Medium, High, Xhigh]
+    } else if model.starts_with("gemini-4-neon") || model.starts_with("gemini-4-hydrogen") {
+        &[Low, Medium, High, Xhigh]
+    } else if model.starts_with("gemini-3.1-flash-lite-image") {
+        &[Minimal, High]
+    } else if model.starts_with("gemini-3")
+        && !model.contains("-pro")
+        && !model.starts_with("gemini-3.8-")
+    {
+        &[Minimal, Low, Medium, High]
+    } else if model.starts_with("gemini-3")
+        || model.starts_with("gemini-4")
+        || model.starts_with("gemini-2.5-pro")
+    {
+        &[Low, Medium, High]
+    } else if model.starts_with("gemini-2.5-") {
+        &[Effort::None, Low, Medium, High]
+    } else {
+        &[Effort::None]
+    }
+}
+
 pub fn capabilities_for(model: &str) -> ProviderCapabilities {
     let known = model.starts_with("gemini-");
     ProviderCapabilities {
         context_window: if known { Some(1_000_000) } else { None },
         max_output_tokens: if known { 65_536 } else { 8_192 },
-        efforts: vec![Effort::None, Effort::Low, Effort::Medium, Effort::High],
+        efforts: thinking_levels(model.trim_start_matches("models/")).to_vec(),
         reasoning_display: vec![ReasoningDisplay::Summarized, ReasoningDisplay::Omitted],
         tools: known,
         parallel_tool_calls: true,

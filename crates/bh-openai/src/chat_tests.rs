@@ -979,6 +979,45 @@ fn encoded_with(style: &ReasoningStyle, effort: Effort) -> Value {
 }
 
 #[test]
+fn gateways_disable_reasoning_explicitly_at_the_chat_endpoint() {
+    let encode = |endpoint, style, effort| {
+        let mut req = request(Vec::new());
+        req.reasoning.effort = effort;
+        let bytes = crate::chat_body::encode(
+            &req,
+            &style,
+            crate::TokenLimitField::MaxTokens,
+            ProviderKind::Compatible,
+            Some(endpoint),
+            &[],
+        )
+        .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    for endpoint in [
+        "https://ai-gateway.vercel.sh/v1/chat/completions",
+        "https://openrouter.ai/api/v1/chat/completions",
+    ] {
+        for effort in [Effort::None, Effort::Low, Effort::High, Effort::Max] {
+            let body = encode(
+                endpoint,
+                ReasoningStyle::NestedEffort("reasoning.effort".into()),
+                effort,
+            );
+            assert_eq!(body["reasoning"]["effort"], effort.name());
+        }
+    }
+    let field = ReasoningStyle::EffortField("reasoning_effort".into());
+    let endpoint = "https://api.deepseek.com/v1/chat/completions";
+    let off = encode(endpoint, field.clone(), Effort::None);
+    assert_eq!(off["thinking"]["type"], "disabled");
+    assert!(off.get("reasoning_effort").is_none());
+    let on = encode(endpoint, field, Effort::Max);
+    assert_eq!(on["thinking"]["type"], "enabled");
+    assert_eq!(on["reasoning_effort"], "max");
+}
+
+#[test]
 fn an_effort_field_carries_the_exact_level_the_model_advertises() {
     let style = ReasoningStyle::EffortField("reasoning_effort".to_owned());
     for (effort, name) in [

@@ -424,6 +424,21 @@ fn anthropic_efforts(capability: Option<&Value>) -> Option<Vec<String>> {
                 .iter()
                 .find_map(|key| fields.get(*key).and_then(Value::as_array))
                 .and_then(|levels| with_none(level_names(levels)))
+                .or_else(|| {
+                    let names = ["low", "medium", "high", "xhigh", "max"];
+                    if !names.iter().any(|name| fields.contains_key(*name)) {
+                        return None;
+                    }
+                    let mut levels = only_none();
+                    for name in names {
+                        if let Some(flag) = fields.get(name)
+                            && (flag.as_bool() == Some(true) || flag["supported"] == true)
+                        {
+                            levels.push(name.to_owned());
+                        }
+                    }
+                    Some(levels)
+                })
         }
         _ => None,
     }
@@ -1319,6 +1334,18 @@ mod tests {
         assert_eq!(
             cloud_code_models(&json!({ "models": {} }), "2026-11-29"),
             Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn anthropic_reads_support_flags_for_individual_levels() {
+        let capability = serde_json::json!({
+            "supported":true,"low":{"supported":true},"medium":false,
+            "high":true,"xhigh":{"supported":false},"max":{"supported":true}
+        });
+        assert_eq!(
+            super::anthropic_efforts(Some(&capability)).unwrap(),
+            ["none", "low", "high", "max"]
         );
     }
 

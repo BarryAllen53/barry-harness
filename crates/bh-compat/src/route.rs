@@ -47,6 +47,11 @@ impl Provider for CatalogProvider {
                 self.cache_hints,
                 Some(model.api.as_deref().unwrap_or("chat-completions")),
                 model.tools,
+                &model
+                    .efforts
+                    .iter()
+                    .filter_map(|level| bh_types::Effort::from_name(level))
+                    .collect::<Vec<_>>(),
             )?;
             provider.stream(request, cancel).await
         })

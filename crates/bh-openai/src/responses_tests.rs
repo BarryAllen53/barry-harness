@@ -194,6 +194,10 @@ fn responses_request_encrypted_reasoning_only_when_reasoning_is_requested() {
     );
     request.reasoning.display = bh_provider::ReasoningDisplay::Omitted;
     assert_eq!(encoded(&request)["reasoning"], json!({"effort":"medium"}));
+    for effort in [Effort::Minimal, Effort::Xhigh, Effort::Max] {
+        request.reasoning.effort = effort;
+        assert_eq!(encoded(&request)["reasoning"]["effort"], effort.name());
+    }
     assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(body["store"], false);
 }

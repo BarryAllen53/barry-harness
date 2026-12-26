@@ -78,7 +78,13 @@ pub(crate) fn continued(
             .collect();
         body["tool_choice"] = json!("auto");
     }
-    if let Some(effort) = effort(request.reasoning.effort) {
+    if request.reasoning.effort == Effort::None
+        && kind == ProviderKind::OpenAi
+        && request.model.starts_with("gpt-5.")
+        && crate::reasoning_levels(&request.model).contains(&Effort::None)
+    {
+        body["reasoning"] = json!({"effort":"none"});
+    } else if let Some(effort) = effort(request.reasoning.effort) {
         body["reasoning"] = json!({ "effort": effort });
         if request.reasoning.display == bh_provider::ReasoningDisplay::Summarized {
             body["reasoning"]["summary"] = json!("auto");
@@ -333,13 +339,8 @@ pub(crate) fn to_bytes(body: &Value) -> Result<Vec<u8>, ProviderError> {
     })
 }
 
-pub(crate) fn effort(effort: Effort) -> Option<&'static str> {
-    match effort {
-        Effort::None => None,
-        Effort::Minimal | Effort::Low => Some("low"),
-        Effort::Medium => Some("medium"),
-        Effort::High | Effort::Xhigh | Effort::Max => Some("high"),
-    }
+fn effort(effort: Effort) -> Option<&'static str> {
+    (effort != Effort::None).then(|| effort.name())
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ The main changes in each version are listed below. For the latest download, visi
 ### Added
 
 - Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.
+- Choose the reasoning levels advertised by each model. Barry now reads Vercel AI Gateway and OpenRouter effort lists and preserves Minimal, Extra high and Max in Responses API requests.
 - Set a persistent goal with `/goal`, check results against the target and resume paused work.
 - Review a `/batch` plan before starting independent tasks in separate Git worktrees. Use `/fork` with a prompt to run a conversation copy in the background.
 - Use `/architect` to plan with the configured architect and apply changes with the implementer model.

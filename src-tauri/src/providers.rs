@@ -413,13 +413,32 @@ async fn compatible(
         .catalog()
         .model_protocol(id, &settings.model)
         .unwrap_or_default();
-    if !spec.routes.is_empty() && api.is_none() {
+    let mut efforts = state.catalog().supported_efforts(id, &settings.model, &[]);
+    if (!spec.routes.is_empty() && api.is_none())
+        || (efforts.is_empty()
+            && matches!(
+                id,
+                "vercel"
+                    | "openrouter"
+                    | "deepseek"
+                    | "groq"
+                    | "xai"
+                    | "mistral"
+                    | "together"
+                    | "openkodo-anthropic"
+            ))
+    {
         let models = bh_compat::list_models(&spec, key.as_deref())
             .await
             .map_err(provider_envelope)?;
         if let Some(model) = models.into_iter().find(|model| model.id == settings.model) {
             api = Some(model.api.unwrap_or_else(|| "chat-completions".to_owned()));
             tools = model.tools;
+            efforts = model
+                .efforts
+                .iter()
+                .filter_map(|name| bh_types::Effort::from_name(name))
+                .collect();
         }
     }
     bh_compat::build_for_model(
@@ -429,6 +448,7 @@ async fn compatible(
         settings.cache.compatible,
         api.as_deref(),
         tools,
+        &efforts,
     )
     .map_err(provider_envelope)
 }
