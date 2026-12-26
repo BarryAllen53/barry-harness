@@ -202,6 +202,7 @@ pub fn ComposerToolbar(
             <label class="toolbar-field">
                 <span>"Permissions"</span>
                 <select
+                    title="Security review remains active in Allow tools. High-risk actions may require one-time approval."
                     prop:value=permission
                     prop:disabled=move || tool_less().is_some()
                     on:change=move |event| {

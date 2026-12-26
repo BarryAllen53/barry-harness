@@ -48,8 +48,12 @@ Choose a project folder when you want Barry to read or change files. Removing a 
 The **Permissions** menu controls tool use:
 
 - **Ask first** asks before actions that need approval. Some read-only actions can run without asking.
-- **Allow tools** lets Barry use available tools without asking each time. This can include changing files and running commands.
+- **Allow tools** lets Barry edit files, run commands and use other available tools without asking each time. Security review stays active. A high-risk action can still require one-time approval.
 - **No tools** prevents tool use.
+
+Security review checks tool actions locally, including background commands and nested calls. When a tool result contains suspicious instructions, Barry can assess the risk while the next response is in progress. It can also check a proposed action before execution. These checks use the selected model in separate requests without tools. They may include a shortened operator request, an excerpt or an action target, and can incur provider charges. Barry limits these requests to six per agent turn. Connections without isolated requests use local checks and confirmation.
+
+A security prompt applies to one action, even when the tool is already allowed for the session. If a review is unavailable or inconclusive, the flagged action requires confirmation. Review cannot grant permissions or override a deny rule. It can miss unsafe commands, so keep secrets outside the project and check the target before approving.
 
 Review the requested action before approving it. Some models cannot use tools; choose another model if you need Barry to work with files.
 

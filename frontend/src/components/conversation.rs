@@ -783,7 +783,12 @@ pub(crate) fn approval_card(
     let click_deny = decide(state, session, card.call_id.clone());
     let key_allow = decide(state, session, card.call_id.clone());
     let key_deny = decide(state, session, card.call_id.clone());
-    let shell = card.name == "run_shell";
+    let shell = card.name == "run_shell"
+        && !card
+            .preview
+            .note
+            .as_deref()
+            .is_some_and(|note| note.starts_with("Security review: "));
     view! {
         <div
             class="approval-card"

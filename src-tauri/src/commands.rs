@@ -882,6 +882,7 @@ async fn start_turn(
                 project: project.as_deref(),
                 permission,
                 shell,
+                review: None,
                 approvals: managed.approvals(),
                 cancel: ticket.cancel,
                 correlation: guard.correlation_id(),

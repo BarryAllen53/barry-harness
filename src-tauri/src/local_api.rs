@@ -258,6 +258,7 @@ async fn send(
             project: Some(&s.root),
             permission,
             shell: bh_tools::Shell::Auto,
+            review: None,
             approvals: s.app.approvals(),
             cancel: cancel.clone(),
             correlation: &id,

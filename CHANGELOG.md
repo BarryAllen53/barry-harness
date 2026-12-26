@@ -6,6 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Keep security review active in Allow tools. Barry checks for suspicious instructions, sensitive transfers, destructive commands and permission changes before letting risky actions proceed.
 - Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.
 - Choose the reasoning levels advertised by each model. Barry now reads Vercel AI Gateway and OpenRouter effort lists and preserves Minimal, Extra high and Max in Responses API requests.
 - Set a persistent goal with `/goal`, check results against the target and resume paused work.

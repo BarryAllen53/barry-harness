@@ -51,6 +51,13 @@ impl Approvals {
         receiver
     }
 
+    pub fn cancel_request(&self, session: &str, call_id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(session.to_owned(), call_id.to_owned()));
+    }
+
     pub fn decide(
         &self,
         session: &str,

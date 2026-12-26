@@ -335,6 +335,10 @@ impl AnthropicProvider {
 }
 
 impl Provider for AnthropicProvider {
+    fn supports_isolated_review(&self) -> bool {
+        true
+    }
+
     fn warm_prefix(
         &self,
         request: &ProviderRequest,

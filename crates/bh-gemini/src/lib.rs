@@ -308,6 +308,10 @@ impl GeminiProvider {
 }
 
 impl Provider for GeminiProvider {
+    fn supports_isolated_review(&self) -> bool {
+        true
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::Gemini
     }

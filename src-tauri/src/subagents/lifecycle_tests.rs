@@ -108,6 +108,7 @@ impl Fixture {
             project: Some(&self.root),
             permission,
             shell: bh_tools::Shell::Auto,
+            review: None,
             approvals: &self.approvals,
             cancel: self.cancel.clone(),
             correlation: "test",

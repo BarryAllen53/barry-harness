@@ -182,6 +182,10 @@ impl SessionSlot<String> {
 }
 
 pub trait Provider: Send + Sync {
+    fn supports_isolated_review(&self) -> bool {
+        false
+    }
+
     fn warm_prefix(
         &self,
         _request: &ProviderRequest,

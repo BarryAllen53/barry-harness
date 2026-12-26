@@ -817,6 +817,7 @@ mod tests {
                 project: Some(project),
                 permission: PermissionMode::Allow,
                 shell: bh_tools::Shell::Auto,
+                review: None,
                 approvals: &approvals,
                 cancel: CancellationToken::new(),
                 correlation: "flow",

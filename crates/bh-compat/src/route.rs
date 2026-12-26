@@ -63,6 +63,10 @@ pub(crate) struct TextToolProvider {
 }
 
 impl Provider for TextToolProvider {
+    fn supports_isolated_review(&self) -> bool {
+        self.inner.supports_isolated_review()
+    }
+
     fn warm_prefix(
         &self,
         request: &ProviderRequest,

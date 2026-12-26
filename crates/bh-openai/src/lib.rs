@@ -398,6 +398,10 @@ fn is_reserved(name: &HeaderName) -> bool {
 }
 
 impl Provider for OpenAiProvider {
+    fn supports_isolated_review(&self) -> bool {
+        true
+    }
+
     fn kind(&self) -> ProviderKind {
         self.kind
     }
