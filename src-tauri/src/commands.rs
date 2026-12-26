@@ -277,8 +277,59 @@ pub fn system_prompt(settings: &Settings) -> SystemPrompt {
     }
 }
 
+fn external_url(input: &str) -> Option<reqwest::Url> {
+    if input
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(input).ok()?;
+    match url.scheme() {
+        "http" | "https"
+            if url.has_host() && url.username().is_empty() && url.password().is_none() =>
+        {
+            Some(url)
+        }
+        "mailto" if url.cannot_be_a_base() && url.path().contains('@') => Some(url),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub async fn open_external(url: String) -> Result<(), String> {
+    let target = external_url(&url).ok_or("Unsupported link")?;
+    open::that_detached(target.as_str()).map_err(|error| error.to_string())
+}
+
+#[test]
+fn restrict_external_message_links() {
+    for url in [
+        "https://example.org/docs?q=a&b=c",
+        "http://example.org",
+        "mailto:a@example.org",
+    ] {
+        assert!(external_url(url).is_some());
+    }
+    for url in [
+        "file:///C:/data",
+        "javascript:alert(1)",
+        "data:text/plain,x",
+        "https://trusted.org@other.org",
+        "https://host/\n",
+        "//host",
+        "mailto://host",
+    ] {
+        assert!(external_url(url).is_none());
+    }
+}
+
 fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> SystemPrompt {
     let mut segments = system_prompt(settings).segments;
+    segments.push(SystemSegment {
+        text: "Use Markdown when it improves readability. Use headings for distinct sections, lists for steps, tables for comparisons, and fenced code blocks with language identifiers for code. Avoid raw HTML for layout. Respect the user's requested output format.".to_owned(),
+        stability: Stability::Static,
+    });
     segments.extend(crate::humanizer::segments(settings));
     segments.extend(crate::coding_standard::segment(settings));
     if tools {

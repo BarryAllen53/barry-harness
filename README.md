@@ -93,6 +93,10 @@ Deleted conversations can be restored from **Deleted sessions** in the sidebar f
 
 If you need to back up or inspect local files, settings and history are under `%APPDATA%\BarryHarness`. The history files are `sessions.db` and `sessions.db.bak`. Close Barry before copying or replacing them.
 
+## Replies and formatting
+
+Replies in live and saved conversations show headings, lists, tables, quotes, links and code blocks as formatted text. Each code block shows its language, detected automatically when the reply does not name one, with syntax colors and a **Copy code** button that copies the original text. Links open in your browser. Raw HTML in a reply is shown as plain text and images are not loaded.
+
 ## Build from source
 
 To build Barry yourself, install Rust with `rustup`, the Visual Studio C++ build tools and [Trunk](https://trunkrs.dev). The repository specifies the Rust version and WebAssembly target.

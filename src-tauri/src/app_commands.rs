@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 86] = [
+pub const APP_COMMANDS: [&str; 87] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -76,6 +76,7 @@ pub const APP_COMMANDS: [&str; 86] = [
     "update_install",
     "slash_list",
     "log_frontend",
+    "open_external",
     "log_open_folder",
     "logs_recent",
     "logs_info",

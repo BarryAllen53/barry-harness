@@ -386,7 +386,7 @@ fn render_step(
                     .with(|current| current.view.text_at(index))
                     .unwrap_or_default()
             });
-            (move || crate::logic::markdown::view(&text.get())).into_any()
+            crate::logic::markdown::view(text).into_any()
         }
         Step::Tool(key) => {
             let line = live_tool_line(state, &key);
@@ -570,7 +570,7 @@ fn child_panel(
     .into_any()
 }
 
-pub(super) fn copy_text(text: String) {
+pub(crate) fn copy_text(text: String) {
     spawn_local(async move {
         let Some(clipboard) = web_sys::window().map(|window| window.navigator().clipboard()) else {
             return;

@@ -156,6 +156,7 @@ fn main() -> ExitCode {
             workflows::workflow,
             slash::slash_list,
             logging::log_frontend,
+            commands::open_external,
             logging::log_open_folder,
             logging::logs_recent,
             logging::logs_info,

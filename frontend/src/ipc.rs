@@ -873,6 +873,10 @@ pub async fn logs_clear() -> Result<usize, ErrorEnvelope> {
     invoke_value("logs_clear", &()).await
 }
 
+pub async fn open_external(url: &str) -> Result<(), ErrorEnvelope> {
+    invoke("open_external", &serde_json::json!({ "url": url })).await
+}
+
 pub async fn log_open_folder() -> Result<(), ErrorEnvelope> {
     invoke("log_open_folder", &()).await
 }
