@@ -487,10 +487,6 @@ mod tests {
 
     #[test]
     fn a_touched_file_set_covers_edits_and_patches() {
-        // `touched_files` hands back the resolved path, which on Windows expands the
-        // 8.3 short name in the temp directory and separates every component. Compare
-        // against the same resolved root, so the assertion is about the file set and
-        // not about how the temp directory happens to be spelled.
         let root = scratch().canonicalize().unwrap();
         let context = context(&root);
         let files = touched_files(
