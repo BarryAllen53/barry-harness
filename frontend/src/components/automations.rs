@@ -1,6 +1,5 @@
 use crate::ipc;
 use leptos::{prelude::*, task::spawn_local};
-use serde::{Deserialize, Serialize};
 
 const TEMPLATES: [(&str, &str); 5] = [
     (
@@ -25,7 +24,10 @@ const TEMPLATES: [(&str, &str); 5] = [
     ),
 ];
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
+const LIMIT: usize = 20;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Schedule {
     prompt: String,
     minutes: u32,
@@ -33,7 +35,6 @@ struct Schedule {
     paused: bool,
     due: u64,
     project: Option<String>,
-    #[serde(default)]
     last_sent: Option<u64>,
 }
 
@@ -45,39 +46,42 @@ struct Schedule {
 fn now() -> u64 {
     js_sys::Date::now() as u64
 }
-fn key(session: &str) -> String {
-    format!("barry.automations.v1.{session}")
+
+fn whole_seconds(ms: u64) -> u64 {
+    ms / 1000
 }
-fn storage() -> Result<web_sys::Storage, String> {
-    window()
-        .local_storage()
-        .ok()
-        .flatten()
-        .ok_or_else(|| "Local storage is unavailable.".into())
+
+fn rows_from(items: &[ipc::AutomationSettings], project: Option<&str>) -> Vec<Schedule> {
+    items
+        .iter()
+        .filter(|item| item.project.as_deref() == project)
+        .map(|item| Schedule {
+            prompt: item.prompt.clone(),
+            minutes: item.minutes,
+            recurring: item.recurring,
+            paused: item.paused,
+            due: item.due.saturating_mul(1000),
+            project: item.project.clone(),
+            last_sent: item.last_sent.map(|seconds| seconds.saturating_mul(1000)),
+        })
+        .collect()
 }
-fn read(session: &str) -> Result<Vec<Schedule>, String> {
-    let Some(data) = storage()?
-        .get_item(&key(session))
-        .map_err(|_| "Could not read automations.")?
-    else {
-        return Ok(Vec::new());
-    };
-    let rows: Vec<Schedule> =
-        serde_json::from_str(&data).map_err(|_| "Could not read saved automations.")?;
-    if rows.len() > 20 || rows.iter().any(|row| !valid(&row.prompt, row.minutes)) {
-        return Err("Invalid automation data.".into());
-    }
-    Ok(rows)
-}
-fn save(session: &str, rows: &[Schedule]) -> Result<(), String> {
-    let data = serde_json::to_string(rows).map_err(|_| "Could not encode automations.")?;
-    storage()?
-        .set_item(&key(session), &data)
-        .map_err(|_| "Could not save automations.".into())
-}
-pub fn forget(session: &str) {
-    if let Ok(store) = storage() {
-        let _ = store.remove_item(&key(session));
+
+fn apply_rows(settings: &mut ipc::Settings, project: Option<&str>, rows: &[Schedule]) {
+    settings
+        .automations
+        .retain(|item| item.project.as_deref() != project);
+    for (index, row) in rows.iter().enumerate() {
+        settings.automations.push(ipc::AutomationSettings {
+            id: schedule_id(index, row),
+            prompt: row.prompt.clone(),
+            minutes: row.minutes,
+            recurring: row.recurring,
+            paused: row.paused,
+            due: whole_seconds(row.due),
+            project: row.project.clone(),
+            last_sent: row.last_sent.map(whole_seconds),
+        });
     }
 }
 
@@ -85,17 +89,43 @@ fn valid(prompt: &str, minutes: u32) -> bool {
     !prompt.trim().is_empty() && prompt.chars().count() <= 4000 && (1..=525_600).contains(&minutes)
 }
 
-pub(crate) fn operate(
-    session: &str,
+async fn store(
+    project: Option<&str>,
+    expected: &[Schedule],
+    rows: &[Schedule],
+) -> Result<(), String> {
+    let mut settings = ipc::settings_get().await.map_err(|error| error.message)?;
+    let current = rows_from(&settings.automations, project);
+    if current != expected {
+        return Err("Schedules changed in another window. Review them and retry.".into());
+    }
+    let base = ipc::settings_revision()
+        .await
+        .map_err(|error| error.message)?;
+    apply_rows(&mut settings, project, rows);
+    ipc::settings_set(&settings, Some(base))
+        .await
+        .map_err(|error| error.message)?;
+    Ok(())
+}
+
+pub(crate) async fn operate(
     project: Option<&str>,
     operation: &str,
     arguments: &str,
 ) -> Result<String, String> {
-    let mut rows = read(session)?;
+    let mut settings = ipc::settings_get().await.map_err(|error| error.message)?;
+    let mut rows = rows_from(&settings.automations, project);
     let args = serde_json::from_str(arguments).map_err(|_| "Invalid schedule arguments.")?;
     let result = change(&mut rows, project, operation, &args, now())?;
     if operation != "automation_list" {
-        save(session, &rows)?;
+        let base = ipc::settings_revision()
+            .await
+            .map_err(|error| error.message)?;
+        apply_rows(&mut settings, project, &rows);
+        ipc::settings_set(&settings, Some(base))
+            .await
+            .map_err(|error| error.message)?;
     }
     Ok(result)
 }
@@ -127,7 +157,7 @@ fn change(
     }
     let creating = operation == "automation_create";
     let index = if creating {
-        if rows.len() >= 20 {
+        if rows.len() >= LIMIT {
             return Err("The schedule limit is 20.".into());
         }
         rows.len()
@@ -174,7 +204,7 @@ fn change(
     if !valid(&row.prompt, row.minutes) {
         return Err("Use 1 to 525600 minutes and a prompt of 1 to 4000 characters.".into());
     }
-    row.due = at.saturating_add(u64::from(row.minutes) * 60000);
+    row.due = (whole_seconds(at) + u64::from(row.minutes) * 60) * 1000;
     let result = serde_json::json!({"id":schedule_id(index,&row),"schedule":row}).to_string();
     if creating {
         rows.push(row);
@@ -191,13 +221,13 @@ fn next(rows: &[Schedule], project: Option<&str>, at: u64) -> Option<usize> {
         .min_by_key(|(_, r)| r.due)
         .map(|(i, _)| i)
 }
-fn advance(rows: &mut Vec<Schedule>, index: usize, at: u64) {
+fn advance(rows: &mut [Schedule], index: usize, at: u64) {
     let row = &mut rows[index];
+    row.last_sent = Some(at);
     if row.recurring {
-        row.last_sent = Some(at);
-        row.due = at.saturating_add(u64::from(row.minutes) * 60000);
+        row.due = (whole_seconds(at) + u64::from(row.minutes) * 60) * 1000;
     } else {
-        rows.remove(index);
+        row.paused = true;
     }
 }
 
@@ -211,6 +241,10 @@ fn date(ms: u64) -> String {
         .into()
 }
 
+fn due_after(minutes: u32, at: u64) -> u64 {
+    (whole_seconds(at) + u64::from(minutes) * 60) * 1000
+}
+
 #[component]
 #[allow(clippy::too_many_lines)]
 pub fn Automations(
@@ -220,64 +254,71 @@ pub fn Automations(
     send: Callback<String, bool>,
 ) -> impl IntoView {
     let id = StoredValue::new(session);
-    let initial = read(&id.get_value());
-    let note = RwSignal::new(initial.as_ref().err().cloned().unwrap_or_default());
-    let rows = RwSignal::new(initial.unwrap_or_default());
+    let note = RwSignal::new(String::new());
+    let rows = RwSignal::new(Vec::<Schedule>::new());
     let opened = RwSignal::new(false);
     let prompt = RwSignal::new(String::new());
     let minutes = RwSignal::new("60".to_owned());
     let recurring = RwSignal::new(false);
     let editing = RwSignal::new(None::<usize>);
     let checking = RwSignal::new(false);
+
     let commit = move |updated: Vec<Schedule>| {
-        let session = id.get_value();
-        match read(&session) {
-            Ok(current) if current != rows.get_untracked() => {
-                rows.set(current);
-                editing.set(None);
-                note.set("Schedules changed in another window. Review them and retry.".into());
-                return false;
-            }
-            Err(error) => {
-                note.set(error);
-                return false;
-            }
-            _ => {}
-        }
-        if let Err(error) = save(&session, &updated) {
-            note.set(error);
-            return false;
-        }
-        rows.set(updated);
+        let project = project.get_untracked();
+        let before = rows.get_untracked();
+        rows.set(updated.clone());
         note.set(String::new());
-        true
+        spawn_local(async move {
+            match store(project.as_deref(), &before, &updated).await {
+                Ok(()) => editing.set(None),
+                Err(error) => {
+                    rows.set(before);
+                    note.set(error);
+                }
+            }
+        });
     };
+
+    let refresh = move || {
+        spawn_local(async move {
+            match ipc::settings_get().await {
+                Ok(settings) => {
+                    let project = project.get_untracked();
+                    let current = rows_from(&settings.automations, project.as_deref());
+                    if current != rows.get_untracked() {
+                        rows.set(current);
+                    }
+                }
+                Err(error) => note.set(error.message),
+            }
+        });
+    };
+
+    spawn_local(async move {
+        match ipc::settings_get().await {
+            Ok(settings) => {
+                let project = project.get_untracked();
+                rows.set(rows_from(&settings.automations, project.as_deref()));
+            }
+            Err(error) => note.set(error.message),
+        }
+    });
+
     let tick = set_interval_with_handle(
         move || {
             if checking.get_untracked() || editing.get_untracked().is_some() || !ready.run(()) {
                 return;
             }
-            match read(&id.get_value()) {
-                Ok(current) => {
-                    if current != rows.get_untracked() {
-                        rows.set(current);
-                    }
-                }
-                Err(error) => {
-                    note.set(error);
-                    return;
-                }
-            }
             if rows
                 .with_untracked(|list| next(list, project.get_untracked().as_deref(), now()))
                 .is_none()
             {
+                refresh();
                 return;
             }
             checking.set(true);
-            let session = id.get_value();
             spawn_local(async move {
-                let idle = matches!(ipc::turn_running(&session).await, Ok(false));
+                let idle = matches!(ipc::turn_running(&id.get_value()).await, Ok(false));
                 if checking.try_get_untracked().is_none() {
                     return;
                 }
@@ -285,19 +326,38 @@ pub fn Automations(
                 if !idle || !ready.run(()) || editing.get_untracked().is_some() {
                     return;
                 }
-                let before = rows.get_untracked();
+                let Ok(settings) = ipc::settings_get().await else {
+                    return;
+                };
+                let project_value = project.get_untracked();
+                let before = rows_from(&settings.automations, project_value.as_deref());
+                if before != rows.get_untracked() {
+                    rows.set(before.clone());
+                }
                 let at = now();
-                let Some(index) = next(&before, project.get_untracked().as_deref(), at) else {
+                let Some(index) = next(&before, project_value.as_deref(), at) else {
                     return;
                 };
                 let text = before[index].prompt.clone();
                 let mut updated = before.clone();
                 advance(&mut updated, index, at);
-                if commit(updated) {
-                    if send.run(text) {
-                        note.set("Automation sent to this conversation.".into());
-                    } else {
-                        commit(before);
+                rows.set(updated.clone());
+                match store(project_value.as_deref(), &before, &updated).await {
+                    Ok(()) => {
+                        if send.run(text) {
+                            note.set("Automation sent to this conversation.".into());
+                        } else {
+                            rows.set(before.clone());
+                            if let Err(error) =
+                                store(project_value.as_deref(), &before, &before).await
+                            {
+                                note.set(error);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        rows.set(before);
+                        note.set(error);
                     }
                 }
             });
@@ -320,7 +380,7 @@ pub fn Automations(
                 on:keydown=move |event|if event.key()=="Escape"{opened.set(false)}>
                 <div class="automation-line"><strong>"Conversation automations"</strong>
                 <button type="button" class="button button-quiet" on:click=move |_|opened.set(false)>"Close"</button></div>
-                <p class="settings-note">"Runs when this conversation is open and idle in the same project. Uses current permissions and model credits. Prompts are stored locally. Keep secrets out."</p>
+                <p class="settings-note">"Runs when this conversation is open and idle in the same project. Saved automations also run in the background when the computer starts with background automations turned on in Settings. Uses current permissions and model credits. Keep secrets out of prompts."</p>
                 <label class="field">"Start from a template"
                     <select on:change=move |event|{
                         if let Ok(index)=event_target_value(&event).parse::<usize>()
@@ -346,13 +406,14 @@ pub fn Automations(
                         let text=prompt.get_untracked().trim().to_owned();
                         let interval=minutes.get_untracked().parse::<u32>().unwrap_or(0);
                         if !valid(&text,interval){note.set("Enter a prompt and 1–525600 whole minutes.".into());return;}
-                        let mut row=Schedule{prompt:text,minutes:interval,recurring:recurring.get_untracked(),paused:false,due:now()+u64::from(interval)*60000,project:project.get_untracked(),last_sent:None};
+                        let mut row=Schedule{prompt:text,minutes:interval,recurring:recurring.get_untracked(),paused:false,due:due_after(interval,now()),project:project.get_untracked(),last_sent:None};
                         if let Some(index)=editing.get_untracked(){
                             row.paused=list[index].paused;
+                            if !row.paused {row.due=due_after(interval,now());}
                             list[index]=row;
-                        }else if list.len()<20 {list.push(row);}
+                        }else if list.len()<LIMIT {list.push(row);}
                         else {note.set("This conversation already has 20 schedules.".into());return;}
-                        if commit(list){prompt.set(String::new());editing.set(None);note.set("Schedule saved.".into());}
+                        commit(list);prompt.set(String::new());
                     }>{move ||if editing.get().is_some(){"Save changes"}else{"Schedule"}}</button>
                     <button class="button button-quiet" type="button" hidden=move ||editing.get().is_none() on:click=move |_|{editing.set(None);prompt.set(String::new());}>"Cancel edit"</button>
                 </div>
@@ -370,7 +431,7 @@ pub fn Automations(
                             let mut list=rows.get_untracked();
                             let item=&mut list[index];
                             item.paused= !item.paused;
-                            if !item.paused {item.due=now()+u64::from(item.minutes)*60000;}
+                            if !item.paused {item.due=due_after(item.minutes,now());}
                             commit(list);
                         }>{if row.paused{"Resume"}else{"Pause"}}</button>
                         <button type="button" class="button button-quiet" disabled=move ||editing.get().is_some() on:click=move |_|{
@@ -398,45 +459,70 @@ mod tests {
         assert_eq!(next(&rows, Some("a"), 120_005), Some(0));
         let args = serde_json::json!({"id":schedule_id(0,&rows[0]),"paused":true});
         assert!(change(&mut rows, Some("b"), "automation_delete", &args, 20).is_err());
-        change(&mut rows, Some("a"), "automation_update", &args, 20).unwrap();
-        assert_eq!(next(&rows, Some("a"), 200_000), None);
-        assert!(change(&mut rows, Some("a"), "automation_delete", &args, 20).is_err());
-        let args = serde_json::json!({"id":schedule_id(0,&rows[0])});
-        assert!(
+        assert_eq!(
             change(
                 &mut rows,
                 Some("a"),
-                "automation_update",
-                &serde_json::json!({"id":args["id"],"minutes":0}),
+                "automation_list",
+                &serde_json::json!({}),
                 20
             )
-            .is_err()
+            .unwrap(),
+            format!(
+                "[{}]",
+                serde_json::json!({"id":schedule_id(0,&rows[0]),"schedule":&rows[0]})
+            )
         );
-        assert_eq!(rows[0].minutes, 2);
-        change(&mut rows, Some("a"), "automation_delete", &args, 20).unwrap();
-        assert_eq!(rows, Vec::<Schedule>::new());
+        change(&mut rows, Some("a"), "automation_update", &args, 20).unwrap();
+        assert!(rows[0].paused);
+        let fresh = serde_json::json!({"id": schedule_id(0, &rows[0])});
+        assert!(change(&mut rows, Some("a"), "automation_delete", &fresh, 20).is_ok());
+        assert_eq!(rows.len(), 0);
     }
     #[test]
     fn due_jobs_are_scoped_and_missed_intervals_coalesce() {
-        let mut rows = vec![Schedule {
-            prompt: "Check".into(),
-            minutes: 5,
-            paused: false,
+        let mut r = vec![
+            Schedule {
+                prompt: "a".into(),
+                minutes: 5,
+                recurring: true,
+                paused: false,
+                due: 1000,
+                project: Some("p".into()),
+                last_sent: None,
+            },
+            Schedule {
+                prompt: "b".into(),
+                minutes: 5,
+                recurring: false,
+                paused: false,
+                due: 500,
+                project: Some("q".into()),
+                last_sent: None,
+            },
+        ];
+        assert_eq!(next(&r, Some("p"), 2000), Some(0));
+        advance(&mut r, 0, 1_000_000);
+        assert_eq!(r[0].due, 1_300_000);
+        assert!(next(&r, Some("q"), 100).is_none());
+        assert_eq!(r.len(), 2);
+    }
+    #[test]
+    fn rows_round_trip_through_settings_in_whole_seconds() {
+        let row = Schedule {
+            prompt: "check".into(),
+            minutes: 30,
             recurring: true,
-            due: 10,
-            project: None,
-            last_sent: None,
-        }];
-        assert_eq!(next(&rows, Some("other"), 12), None);
-        assert_eq!(next(&rows, None, 9), None);
-        assert_eq!(next(&rows, None, 1_000_000), Some(0));
-        advance(&mut rows, 0, 1_000_000);
-        assert_eq!(rows[0].due, 1_300_000);
-        rows[0].paused = true;
-        assert_eq!(next(&rows, None, 2_000_000), None);
-        rows[0].recurring = false;
-        advance(&mut rows, 0, 2_000_000);
-        assert_eq!(rows, Vec::new());
-        assert!(!valid(" ", 2) && !valid("hello", 0));
+            paused: false,
+            due: 1_700_000_000_000,
+            project: Some("p".into()),
+            last_sent: Some(1_699_999_000_000),
+        };
+        let mut settings = ipc::Settings::default();
+        apply_rows(&mut settings, Some("p"), std::slice::from_ref(&row));
+        assert_eq!(settings.automations.len(), 1);
+        assert_eq!(settings.automations[0].due, 1_700_000_000);
+        assert_eq!(rows_from(&settings.automations, Some("p")), vec![row]);
+        assert_eq!(rows_from(&settings.automations, Some("other")).len(), 0);
     }
 }

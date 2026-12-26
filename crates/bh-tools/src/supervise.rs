@@ -127,6 +127,13 @@ pub async fn run(
     input: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
 ) -> Result<(Finished, Output), ToolError> {
     let started = Instant::now();
+    if crate::sandbox::enabled() {
+        let (finished, output, text) = crate::sandbox::run(spec, cancel).await?;
+        if !text.is_empty() {
+            sink(Stream::Stdout, &text);
+        }
+        return Ok((finished, output));
+    }
     let mut child = spawn(spec, input.is_some())?;
     let mut writer = None;
     if let Some(mut input) = input
@@ -269,7 +276,7 @@ async fn read<R>(
     }
 }
 
-async fn kill_tree(child: &mut Child) {
+pub(crate) async fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     if let Some(id) = child.id() {
         let mut command = Command::new("taskkill");

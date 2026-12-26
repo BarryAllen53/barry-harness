@@ -731,6 +731,26 @@ pub struct Settings {
     #[serde(default)]
     pub elevated_shell: bool,
     #[serde(default)]
+    pub sandbox: String,
+    #[serde(default)]
+    pub auto_format: bool,
+    #[serde(default = "enabled_by_default")]
+    pub secret_scanning: bool,
+    #[serde(default)]
+    pub audit_log: bool,
+    #[serde(default)]
+    pub zero_data_retention: bool,
+    #[serde(default)]
+    pub idle_warming: IdleWarmingSettings,
+    #[serde(default)]
+    pub egress: EgressSettings,
+    #[serde(default)]
+    pub automations: Vec<AutomationSettings>,
+    #[serde(default)]
+    pub automations_background: bool,
+    #[serde(default)]
+    pub enterprise: EnterpriseSettings,
+    #[serde(default)]
     pub plan_mode: bool,
     #[serde(default)]
     pub tool_rules: Vec<String>,
@@ -902,6 +922,72 @@ impl Default for CacheSettings {
             warm_prefix: false,
             stored_continuation: false,
             compatible: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IdleWarmingSettings {
+    pub enabled: bool,
+    pub interval_minutes: u32,
+}
+
+impl Default for IdleWarmingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: 15,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EgressSettings {
+    pub block_private: bool,
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for EgressSettings {
+    fn default() -> Self {
+        Self {
+            block_private: true,
+            allow_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutomationSettings {
+    pub id: String,
+    pub prompt: String,
+    pub minutes: u32,
+    pub recurring: bool,
+    pub paused: bool,
+    pub due: u64,
+    pub project: Option<String>,
+    pub last_sent: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_field_names)]
+pub struct EnterpriseSettings {
+    pub sso_required: bool,
+    pub sso_issuer: String,
+    pub sso_client_id: String,
+    pub sso_scopes: String,
+}
+
+impl Default for EnterpriseSettings {
+    fn default() -> Self {
+        Self {
+            sso_required: false,
+            sso_issuer: String::new(),
+            sso_client_id: String::new(),
+            sso_scopes: "openid profile email".to_owned(),
         }
     }
 }
@@ -1105,6 +1191,16 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: "auto".to_owned(),
             elevated_shell: false,
+            sandbox: "off".to_owned(),
+            auto_format: false,
+            secret_scanning: true,
+            audit_log: false,
+            zero_data_retention: false,
+            idle_warming: IdleWarmingSettings::default(),
+            egress: EgressSettings::default(),
+            automations: Vec::new(),
+            automations_background: false,
+            enterprise: EnterpriseSettings::default(),
             plan_mode: false,
             tool_rules: Vec::new(),
             tool_hook: String::new(),
@@ -1238,6 +1334,7 @@ pub struct PluginView {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ServerView {
     pub id: String,
     pub name: String,
@@ -1248,6 +1345,12 @@ pub struct ServerView {
     pub error: Option<String>,
     #[serde(default)]
     pub builtin: bool,
+    #[serde(default)]
+    pub oauth: bool,
+    #[serde(default)]
+    pub oauth_signed_in: bool,
+    #[serde(default)]
+    pub oauth_expires_at: Option<u64>,
 }
 
 impl ServerView {
@@ -1291,6 +1394,69 @@ pub async fn extensions_get(project: Option<&str>) -> Result<ExtensionsView, Err
 
 pub async fn mcp_sync() -> Result<ExtensionsView, ErrorEnvelope> {
     invoke_value("mcp_sync", &()).await
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OAuthStatus {
+    pub signed_in: bool,
+    pub expires_at: Option<u64>,
+}
+
+pub async fn mcp_oauth_sign_in(server_id: &str) -> Result<OAuthStatus, ErrorEnvelope> {
+    invoke_value(
+        "mcp_oauth_sign_in",
+        &serde_json::json!({ "serverId": server_id }),
+    )
+    .await
+}
+
+pub async fn mcp_oauth_sign_out(server_id: &str) -> Result<OAuthStatus, ErrorEnvelope> {
+    invoke_value(
+        "mcp_oauth_sign_out",
+        &serde_json::json!({ "serverId": server_id }),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SsoStatus {
+    pub signed_in: bool,
+    pub expires_at: Option<u64>,
+    pub issuer: String,
+}
+
+pub async fn sso_status() -> Result<SsoStatus, ErrorEnvelope> {
+    invoke_value("sso_status", &()).await
+}
+
+pub async fn sso_sign_in() -> Result<SsoStatus, ErrorEnvelope> {
+    invoke_value("sso_sign_in", &()).await
+}
+
+pub async fn sso_sign_out() -> Result<SsoStatus, ErrorEnvelope> {
+    invoke_value("sso_sign_out", &()).await
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomAgentView {
+    pub name: String,
+    pub description: String,
+    pub role: String,
+    pub tools: Vec<String>,
+    pub model: Option<String>,
+}
+
+pub async fn custom_agents_list(
+    project: Option<&str>,
+) -> Result<Vec<CustomAgentView>, ErrorEnvelope> {
+    invoke_value(
+        "custom_agents_list",
+        &serde_json::json!({ "project": project }),
+    )
+    .await
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

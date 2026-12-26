@@ -279,6 +279,111 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, clippy::await_holding_lock)]
+async fn a_custom_agent_name_runs_with_its_tools_model_and_instructions() {
+    let root = std::env::temp_dir().join(format!("bh-child-custom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join(".barry").join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("triage.md"),
+        "---\nname: triage\ndescription: Sorts incoming reports\ntools: read_file, grep\nmodel: local/small-model\nrole: researcher\n---\nOnly inspect logs and never edit files.\n",
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let resolved = Arc::new(Mutex::new(Vec::new()));
+    let resolve: RoleResolver = {
+        let seen = Arc::clone(&seen);
+        let resolved = Arc::clone(&resolved);
+        Arc::new(move |settings, _session| {
+            resolved
+                .lock()
+                .unwrap()
+                .push((settings.provider.clone(), settings.model.clone()));
+            let provider = Arc::new(Answering {
+                seen: Arc::clone(&seen),
+                mode: Mode::Answer,
+            });
+            Box::pin(async move {
+                Ok(ResolvedChild {
+                    provider,
+                    renew: Box::new(|| Box::pin(async { None })),
+                    output_limit: 16_000,
+                    context_limit: Some(200_000),
+                    efforts: Vec::new(),
+                })
+            })
+        })
+    };
+    let runtime = Arc::new(Runtime {
+        settings: Settings::default(),
+        resolve,
+        learning: None,
+        children: std::sync::Mutex::new(std::collections::HashMap::new()),
+    });
+    let mut context = RunContext::root("root-run".to_owned());
+    context.delegates = Some(runtime);
+    let approvals = Approvals::default();
+    let tasks = Arc::new(Registry::default());
+    let agent = Agent {
+        session: "session-custom",
+        project: Some(&root),
+        permission: PermissionMode::Allow,
+        shell: bh_tools::Shell::Auto,
+        review: None,
+        approvals: &approvals,
+        cancel: CancellationToken::new(),
+        correlation: "test",
+        store: None,
+        tasks: Some(Arc::clone(&tasks)),
+        todos: None,
+        extensions: None,
+        text_tools: false,
+        run: Some(&context),
+    };
+    let sink = super::tests::Recording::default();
+    let result = super::execute(&agent, 0, &call("triage"), &sink).await;
+    assert!(
+        matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error),
+        "the custom agent did not run"
+    );
+    assert_eq!(
+        *resolved.lock().unwrap(),
+        vec![("local".to_owned(), "small-model".to_owned())]
+    );
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["grep", "read_file"]);
+    assert!(
+        requests[0].system.segments.iter().any(|segment| segment
+            .text
+            .contains("Only inspect logs and never edit files.")),
+        "the custom instructions are missing from the child system prompt"
+    );
+    assert!(
+        requests[0]
+            .system
+            .segments
+            .iter()
+            .any(|segment| segment.text.contains("triage")),
+        "the custom agent name is missing from the child system prompt"
+    );
+
+    drop(requests);
+    let unknown = super::execute(&agent, 0, &call("nobody"), &sink).await;
+    assert!(
+        matches!(unknown, CallOutcome::Result(ContentBlock::ToolResult(result)) if result.is_error),
+        "an unknown role name must fail"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn a_started_event_with_the_bounded_task_precedes_the_first_child_frame() {
     let root = std::env::temp_dir().join(format!("bh-child-started-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -546,6 +651,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
         }],
         enabled: true,
         timeout_ms: 30_000,
+        oauth: false,
     });
     let runtime = Arc::new(Runtime {
         settings,

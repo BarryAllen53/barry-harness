@@ -68,7 +68,6 @@ fn SessionRow(
                             spawn_local(async move {
                                 match ipc::session_delete(&remove).await {
                                     Ok(_) => {
-                                        crate::components::automations::forget(&remove);
                                         refresh.run(());
                                         if matches!(route.get_untracked(), Route::Conversation(ref current) if *current == remove) {
                                             navigate(route, Route::Root);

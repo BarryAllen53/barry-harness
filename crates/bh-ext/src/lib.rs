@@ -6,6 +6,7 @@ use serde_json::value::RawValue;
 pub mod agents;
 pub mod catalog;
 pub mod mcp;
+pub mod oidc;
 pub mod plugins;
 pub mod skills;
 

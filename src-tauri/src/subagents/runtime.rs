@@ -17,7 +17,10 @@ use futures_util::{FutureExt, future::BoxFuture};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::RunSink;
+use super::{
+    RunSink,
+    custom::{self, CustomAgent},
+};
 use crate::{
     agent::{self, Agent, AgentRun, CallOutcome, PermissionMode, Renew},
     run_context::RunContext,
@@ -85,6 +88,7 @@ pub struct Runtime {
 #[derive(Clone)]
 pub struct StoredChild {
     pub role: AgentRole,
+    pub agent: Option<String>,
     pub history: Vec<Message>,
     pub worktree: Option<String>,
 }
@@ -145,7 +149,7 @@ pub fn spec() -> ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
         description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
-        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"worktree":{"type":"string","description":"Bind the child to the named checkout created by git_worktree_create. Continuations reuse it."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":7200},"role":{"type":"string","enum":["researcher","architect","implementer","reviewer","tester"],"description":"Role whose configured model and tool limits run the child."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
+        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"worktree":{"type":"string","description":"Bind the child to the named checkout created by git_worktree_create. Continuations reuse it."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":7200},"role":{"type":"string","description":"Built-in role (researcher, architect, implementer, reviewer, tester) or the name of a custom agent defined in .barry/agents or the global agents folder. The role picks the configured model and tool limits."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }
 
@@ -214,7 +218,8 @@ async fn perform(
         .project
         .filter(|path| path.is_dir())
         .ok_or("Open a readable project before starting an agent.")?;
-    let (role, task, seed, worktree, timeout_seconds) = if call.name == "delegate_continue" {
+    let (role, custom, task, seed, worktree, timeout_seconds) = if call.name == "delegate_continue"
+    {
         let arguments: ContinueArguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "delegate_continue needs a run_id and a task.")?;
         let stored = runtime
@@ -224,8 +229,16 @@ async fn perform(
             .get(&arguments.run_id)
             .cloned()
             .ok_or("That child run is no longer available; start a new child with delegate.")?;
+        let custom = match stored.agent.as_deref() {
+            Some(name) => Some(
+                custom::find(Some(project), name)
+                    .ok_or_else(|| format!("The custom agent {name:?} is no longer defined in .barry/agents or the global agents folder."))?,
+            ),
+            None => None,
+        };
         (
             stored.role,
+            custom,
             arguments.task,
             Some(stored.history),
             stored.worktree,
@@ -234,15 +247,19 @@ async fn perform(
     } else {
         let arguments: Arguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "The delegate tool needs a supported role and task.")?;
-        let role = AgentRole::parse(&arguments.role).ok_or("This agent role is not supported.")?;
+        let (role, custom) = resolve_role(project, &arguments.role)?;
         (
             role,
+            custom,
             arguments.task,
             None,
             arguments.worktree,
             arguments.timeout_seconds,
         )
     };
+    let agent_name = custom
+        .as_ref()
+        .map_or_else(|| role.name().to_owned(), |agent| agent.name.clone());
     if task.trim().is_empty() {
         return Err("The child task must not be empty.".to_owned());
     }
@@ -266,6 +283,14 @@ async fn perform(
         settings.provider = provider;
         settings.model = model;
     }
+    if let Some(agent) = &custom {
+        if let Some(provider) = &agent.provider {
+            settings.provider = provider.clone();
+        }
+        if let Some(model) = &agent.model {
+            settings.model = model.clone();
+        }
+    }
     let start = context.claim_start(role)?;
     let tasks = parent
         .tasks
@@ -274,9 +299,7 @@ async fn perform(
     let preview = ToolPreview {
         title: format!(
             "{} using {} / {}",
-            role.name(),
-            settings.provider,
-            settings.model
+            agent_name, settings.provider, settings.model
         ),
         path: worktree
             .as_ref()
@@ -303,14 +326,14 @@ async fn perform(
     if parent.cancel.is_cancelled() {
         return Err("The delegation was cancelled.".to_owned());
     }
-    let (id, stop) = tasks.begin(parent.session, &format!("Agent: {}", role.name()));
+    let (id, stop) = tasks.begin(parent.session, &format!("Agent: {agent_name}"));
     let mut child = start.child(id.clone(), call.call_id.as_str().to_owned());
     child.worktree = worktree;
     let _ = sink.send(StreamFrame::Batch {
         events: vec![UiEvent::SubagentStarted {
             run_id: child.id.clone(),
             parent_call_id: call.call_id.as_str().to_owned(),
-            role: role.name().to_owned(),
+            role: agent_name.clone(),
             provider: settings.provider.clone(),
             model: settings.model.clone(),
             task: task.chars().take(TASK_PREVIEW_CHARS).collect(),
@@ -335,6 +358,7 @@ async fn perform(
             seed,
             settings.clone(),
             cancel.clone(),
+            custom.as_ref(),
             &child_sink,
         ))
         .catch_unwind()
@@ -421,7 +445,7 @@ async fn perform(
     if let Some(learning) = &runtime.learning {
         learning.run(learning.summary(crate::learning::Facts {
             run_id: child.id.clone(),
-            role: Some(role.name().to_owned()),
+            role: Some(agent_name.clone()),
             close: close.clone(),
             model_calls: Some(u64::try_from(iterations).unwrap_or(u64::MAX)),
             tool_calls: Some(u64::try_from(calls).unwrap_or(u64::MAX)),
@@ -431,7 +455,7 @@ async fn perform(
         }));
     }
     let text = serde_json::json!({
-        "runId": child.id, "parentRunId": child.parent_id, "role": role.name(),
+        "runId": child.id, "parentRunId": child.parent_id, "role": agent_name,
         "provider": settings.provider, "model": settings.model, "outcome": close,
         "report": report.chars().take(12000).collect::<String>(), "truncated": report.chars().count() > 12000,
         "limited": matches!(close, CloseReason::Completed { stop_reason: StopReason::MaxTokens }),
@@ -452,6 +476,7 @@ impl Runtime {
         seed: Option<Vec<Message>>,
         settings: Settings,
         cancel: CancellationToken,
+        custom: Option<&CustomAgent>,
         sink: &RunSink<'_>,
     ) -> Result<AgentRun, String> {
         let resolved = tokio::select! {
@@ -466,6 +491,9 @@ impl Runtime {
             tools.push(extensions.skill_spec());
         }
         tools.retain(|tool| role.permits_tool_with(&tool.name, context.tool_access));
+        if let Some(agent) = custom {
+            tools.retain(|tool| custom::keeps_tool(agent, &tool.name));
+        }
         tools.sort_by(|left, right| left.name.cmp(&right.name));
         let mut system = SystemPrompt {
             segments: vec![SystemSegment {
@@ -479,6 +507,15 @@ impl Runtime {
         system
             .segments
             .extend(crate::coding_standard::segment(&settings));
+        if let Some(agent) = custom {
+            system.segments.push(SystemSegment {
+                text: format!(
+                    "You are the {} custom agent ({}). Your standing instructions follow and are part of this role:\n{}",
+                    agent.name, agent.description, agent.prompt
+                ),
+                stability: Stability::Static,
+            });
+        }
         if let Some(extensions) = parent.extensions {
             system
                 .segments
@@ -582,6 +619,7 @@ impl Runtime {
                         StoredChild {
                             worktree: context.worktree.clone(),
                             role,
+                            agent: custom.map(|agent| agent.name.clone()),
                             history: history.clone(),
                         },
                     );
@@ -604,6 +642,24 @@ impl Runtime {
             });
         }
         Err(INTERNAL_CHILD_FAILURE.to_owned())
+    }
+}
+
+fn resolve_role(project: &Path, raw: &str) -> Result<(AgentRole, Option<CustomAgent>), String> {
+    if let Some(role) = AgentRole::parse(raw) {
+        return Ok((role, None));
+    }
+    if !custom::valid_name(raw) {
+        return Err("This agent role is not supported.".to_owned());
+    }
+    match custom::find(Some(project), raw) {
+        Some(agent) => {
+            let base = agent.base;
+            Ok((base, Some(agent)))
+        }
+        None => Err(format!(
+            "This agent role is not supported. Define it in .barry/agents/{raw}.md or the global agents folder first."
+        )),
     }
 }
 

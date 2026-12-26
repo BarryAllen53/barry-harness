@@ -128,6 +128,7 @@ fn browse_spec() -> McpServerSpec {
         headers: Vec::new(),
         enabled: true,
         timeout_ms: 60_000,
+        oauth: false,
     }
 }
 

@@ -10,6 +10,7 @@ pub const MAX_TOTAL_CHARS: usize = 96 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 6;
 const SKIPPED: [&str; 6] = [".git", "node_modules", "target", "dist", "build", ".barry"];
+pub const NAMES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 
 impl InstructionFile {
     pub fn segment(&self) -> SystemSegment {
@@ -29,28 +30,24 @@ pub fn discover(global: &Path, project: Option<&Path>) -> Vec<InstructionFile> {
     let mut files = Vec::new();
     let mut budget = MAX_TOTAL_CHARS;
     let Some(project) = project else {
-        read_into(
-            &global.join("AGENTS.md"),
-            "AGENTS.md in the global config folder",
-            &mut files,
-            &mut budget,
-        );
+        read_folder(global, "the global config folder", &mut files, &mut budget);
         return files;
     };
-    read_into(
-        &project.join("AGENTS.md"),
-        "AGENTS.md in the project root",
-        &mut files,
-        &mut budget,
-    );
+    read_folder(project, "the project root", &mut files, &mut budget);
     walk(project, project, 0, &mut files, &mut budget);
-    read_into(
-        &global.join("AGENTS.md"),
-        "AGENTS.md in the global config folder",
-        &mut files,
-        &mut budget,
-    );
+    read_folder(global, "the global config folder", &mut files, &mut budget);
     files
+}
+
+fn read_folder(folder: &Path, place: &str, files: &mut Vec<InstructionFile>, budget: &mut usize) {
+    for name in NAMES {
+        read_into(
+            &folder.join(name),
+            &format!("{name} in {place}"),
+            files,
+            budget,
+        );
+    }
 }
 
 pub fn read_instruction(path: &Path, label: &str) -> Option<InstructionFile> {
@@ -89,10 +86,10 @@ fn walk(
                 continue;
             }
             walk(root, &entry.path(), depth + 1, files, budget);
-        } else if file_type.is_file() && name == "AGENTS.md" && directory != root {
+        } else if file_type.is_file() && NAMES.contains(&name.as_ref()) && directory != root {
             read_into(
                 &entry.path(),
-                &format!("AGENTS.md under {}", relative(root, directory)),
+                &format!("{name} under {}", relative(root, directory)),
                 files,
                 budget,
             );
@@ -226,6 +223,55 @@ mod tests {
         }
         let files = super::discover(&root.join("config"), Some(&project));
         assert_eq!(files.len(), super::MAX_FILES);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn instruction_files_from_other_tools_are_read_too() {
+        let root = scratch("compat");
+        let global = root.join("config");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(global.join("AGENTS.md"), "global agents").unwrap();
+        std::fs::write(global.join("CLAUDE.md"), "global claude").unwrap();
+        std::fs::write(global.join("GEMINI.md"), "global gemini").unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("AGENTS.md"), "root agents").unwrap();
+        std::fs::write(project.join("CLAUDE.md"), "root claude").unwrap();
+        std::fs::write(project.join("GEMINI.md"), "root gemini").unwrap();
+        std::fs::write(project.join("src/CLAUDE.md"), "module claude").unwrap();
+        std::fs::write(project.join("src/GEMINI.md"), "module gemini").unwrap();
+        let files = super::discover(&global, Some(&project));
+        let texts: Vec<&str> = files.iter().map(|file| file.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "root agents",
+                "root claude",
+                "root gemini",
+                "module claude",
+                "module gemini",
+                "global agents",
+                "global claude",
+                "global gemini",
+            ]
+        );
+        assert_eq!(files[1].label, "CLAUDE.md in the project root");
+        assert_eq!(files[3].label, "CLAUDE.md under src");
+        assert_eq!(files[7].label, "GEMINI.md in the global config folder");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn without_a_project_the_global_files_of_every_name_are_read() {
+        let root = scratch("global-only");
+        let global = root.join("config");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(global.join("CLAUDE.md"), "global claude").unwrap();
+        std::fs::write(global.join("GEMINI.md"), "global gemini").unwrap();
+        let files = super::discover(&global, None);
+        let texts: Vec<&str> = files.iter().map(|file| file.text.as_str()).collect();
+        assert_eq!(texts, ["global claude", "global gemini"]);
         std::fs::remove_dir_all(root).ok();
     }
 }

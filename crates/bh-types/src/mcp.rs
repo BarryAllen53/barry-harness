@@ -72,6 +72,8 @@ pub struct McpServerSpec {
     pub enabled: bool,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth: bool,
 }
 
 impl McpServerSpec {
@@ -108,6 +110,12 @@ impl McpServerSpec {
                     ));
                 }
             }
+        }
+        if self.oauth && self.transport != McpTransport::Http {
+            return Err(format!(
+                "the server \"{}\" can sign in with OAuth only over http",
+                self.id
+            ));
         }
         if self.env.len() > MAX_MCP_VARS || self.headers.len() > MAX_MCP_VARS {
             return Err(format!(
@@ -190,6 +198,7 @@ impl McpServerSpec {
                 .collect(),
             enabled: self.enabled,
             timeout_ms: self.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            oauth: self.oauth,
         };
         spec.validate().ok().map(|()| spec)
     }
@@ -293,6 +302,7 @@ mod tests {
             headers: Vec::new(),
             enabled: true,
             timeout_ms: 30_000,
+            oauth: false,
         }
     }
 

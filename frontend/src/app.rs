@@ -343,11 +343,11 @@ impl Chat {
                     }
                 } else {
                     crate::components::automations::operate(
-                        &session,
                         project.as_deref(),
                         &operation,
                         &arguments,
                     )
+                    .await
                 };
                 let answer = match result {
                     Ok(text) => vec!["ok".into(), text],

@@ -377,7 +377,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     {
         sink.powershell_started(&command);
     }
-    if !crate::elevation::enabled() && !cfg!(test) {
+    if !crate::elevation::enabled() && !crate::sandbox::enabled() && !cfg!(test) {
         let result = crate::shell_session::run(
             context.session,
             context.root,

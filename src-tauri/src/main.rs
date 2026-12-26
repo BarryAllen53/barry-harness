@@ -6,10 +6,13 @@ mod agent;
 mod app_commands;
 mod approvals;
 mod attachments;
+mod audit;
+mod automations;
 mod bounded;
 mod catalog;
 mod checkpoints;
 mod claude_account;
+mod cli;
 mod coalescer;
 mod codex_account;
 mod coding_standard;
@@ -22,6 +25,7 @@ mod errors;
 mod extensions;
 mod graphify;
 mod guard;
+mod headless;
 mod hooks;
 mod humanizer;
 mod images;
@@ -33,11 +37,13 @@ mod menu;
 mod messaging;
 mod navigation;
 mod notifications;
+mod privacy;
 mod providers;
 mod run_context;
 mod session;
 mod sessions;
 mod slash;
+mod sso;
 mod subagents;
 mod tasks;
 #[cfg(test)]
@@ -48,6 +54,7 @@ mod tool_text;
 mod trio;
 mod turn;
 mod updater;
+mod warming;
 mod workflows;
 mod workspace;
 
@@ -56,6 +63,21 @@ use std::{process::ExitCode, sync::Arc};
 use tauri::{Emitter, Manager};
 
 use crate::commands::AppState;
+
+pub(crate) fn apply_tool_settings(settings: &bh_config::Settings) {
+    bh_tools::set_enabled(settings.elevated_shell);
+    bh_tools::set_sandbox(settings.sandbox == "restricted");
+    bh_tools::configure_egress(settings.egress.block_private, &settings.egress.allow_hosts);
+    let config =
+        std::env::var_os("APPDATA").map(|base| std::path::PathBuf::from(base).join("BarryHarness"));
+    bh_tools::configure_format(settings.auto_format, config.as_deref());
+    privacy::configure(settings.secret_scanning, settings.zero_data_retention);
+    audit::configure(settings.audit_log, None);
+    warming::configure(
+        settings.idle_warming.enabled && !settings.zero_data_retention,
+        settings.idle_warming.interval_minutes,
+    );
+}
 
 fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == "main"
@@ -75,8 +97,12 @@ fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
     let logging = logging::init();
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("serve") {
         return local_api::serve();
+    }
+    if let Some(code) = cli::dispatch(&args) {
+        return code;
     }
     let webview_guard = tauri::plugin::Builder::<tauri::Wry>::new("webview-guard")
         .on_navigation(|webview, url| {
@@ -137,6 +163,8 @@ fn main() -> ExitCode {
             logging::banner(&started_with);
             std::thread::spawn(checkpoints::prune);
             maintenance::spawn(app.handle().clone());
+            automations::spawn(app.handle().clone());
+            warming::spawn(app.handle().clone());
             notifications::register_app_id();
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());
@@ -174,6 +202,13 @@ fn main() -> ExitCode {
             commands::question_dismiss,
             extensions::extensions_get,
             extensions::mcp_sync,
+            extensions::mcp_oauth_status,
+            extensions::mcp_oauth_sign_in,
+            extensions::mcp_oauth_sign_out,
+            extensions::custom_agents_list,
+            sso::sso_status,
+            sso::sso_sign_in,
+            sso::sso_sign_out,
             extensions::catalog_list,
             extensions::catalog_install,
             extensions::catalog_remove,

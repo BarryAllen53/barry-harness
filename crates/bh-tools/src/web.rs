@@ -242,7 +242,16 @@ pub(crate) async fn vet(
         ));
     }
     let host = url.host_str().unwrap_or_default().to_owned();
-    if host.is_empty() || !public_host(&host) {
+    if host.is_empty() {
+        return Err(denied(&host));
+    }
+    let private_ok = match crate::egress::check(&host) {
+        crate::egress::Verdict::Allowed { private_ok } => private_ok,
+        crate::egress::Verdict::Denied(reason) => {
+            return Err(ToolError::new(bh_types::ErrorCode::PolicyDenied, reason));
+        }
+    };
+    if !private_ok && !public_host(&host) {
         return Err(denied(&host));
     }
     let port = url.port_or_known_default().unwrap_or(443);
@@ -256,13 +265,22 @@ pub(crate) async fn vet(
             )
         })?
         .collect();
-    if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
+    if addresses.is_empty() {
+        if private_ok {
+            return Err(ToolError::new(
+                bh_types::ErrorCode::ToolFailed,
+                format!("{host} could not be resolved"),
+            ));
+        }
+        return Err(denied(&host));
+    }
+    if !private_ok && addresses.iter().any(|address| !public_ip(address.ip())) {
         return Err(denied(&host));
     }
     Ok((host, addresses))
 }
 
-fn public_host(host: &str) -> bool {
+pub(crate) fn public_host(host: &str) -> bool {
     let host = host
         .trim_matches(|character| character == '[' || character == ']')
         .to_ascii_lowercase();

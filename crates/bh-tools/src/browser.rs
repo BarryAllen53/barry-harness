@@ -599,6 +599,9 @@ fn check_url(raw: &str) -> Result<(), ToolError> {
             "{host} is a link-local or cloud metadata address, so the browser does not open it"
         )));
     }
+    if let crate::egress::Verdict::Denied(reason) = crate::egress::check(&host) {
+        return Err(denied(reason));
+    }
     Ok(())
 }
 

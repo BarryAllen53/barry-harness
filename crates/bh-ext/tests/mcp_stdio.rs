@@ -15,6 +15,7 @@ fn fixture() -> McpServerSpec {
         headers: Vec::new(),
         enabled: true,
         timeout_ms: 15_000,
+        oauth: false,
     }
 }
 
@@ -106,6 +107,69 @@ async fn a_server_that_cannot_start_is_reported_and_forgotten() {
     assert_eq!(status.len(), 1);
     assert!(!status[0].running);
     assert!(status[0].error.is_some());
+}
+
+#[tokio::test]
+async fn a_stdio_server_lists_and_renders_prompts() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    let prompts = manager.list_prompts(None).await;
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_eq!(prompts[0].server, "fixture");
+    assert_eq!(prompts[0].name, "review");
+    assert_eq!(prompts[0].title.as_deref(), Some("Review changes"));
+    assert_eq!(
+        prompts[0].description.as_deref(),
+        Some("Review the given file")
+    );
+    assert_eq!(prompts[0].arguments.len(), 2);
+    assert_eq!(prompts[0].arguments[0].name, "path");
+    assert!(prompts[0].arguments[0].required);
+    assert!(!prompts[0].arguments[1].required);
+    assert_eq!(prompts[1].name, "empty");
+    assert_eq!(prompts[1].arguments.len(), 0);
+
+    let filtered = manager.list_prompts(Some("other")).await;
+    assert_eq!(filtered.len(), 0);
+
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("path".to_owned(), json!("src/main.rs"));
+    let messages = manager
+        .get_prompt("fixture", "review", &arguments)
+        .await
+        .expect("the prompt renders");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].text, "review src/main.rs");
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].text, "sure");
+    assert!(
+        messages[2].text.contains("image/png"),
+        "{}",
+        messages[2].text
+    );
+
+    let messages = manager
+        .get_prompt("fixture", "empty", &serde_json::Map::new())
+        .await
+        .expect("the prompt renders without arguments");
+    assert_eq!(messages[0].text, "embedded");
+
+    assert!(
+        manager
+            .get_prompt("fixture", "missing", &serde_json::Map::new())
+            .await
+            .is_err()
+    );
+    assert!(
+        manager
+            .get_prompt("nope", "review", &arguments)
+            .await
+            .is_err()
+    );
+
+    manager.sync(&[], None).await;
+    assert_eq!(manager.list_prompts(None).await.len(), 0);
 }
 
 #[tokio::test]

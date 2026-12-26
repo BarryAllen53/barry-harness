@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sso-sign-in"
+description = "Enables the sso_sign_in command without any pre-configured scope."
+commands.allow = ["sso_sign_in"]
+
+[[permission]]
+identifier = "deny-sso-sign-in"
+description = "Denies the sso_sign_in command without any pre-configured scope."
+commands.deny = ["sso_sign_in"]

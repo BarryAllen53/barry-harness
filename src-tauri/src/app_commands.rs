@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 87] = [
+pub const APP_COMMANDS: [&str; 94] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -13,6 +13,13 @@ pub const APP_COMMANDS: [&str; 87] = [
     "session_question_clear",
     "extensions_get",
     "mcp_sync",
+    "mcp_oauth_status",
+    "mcp_oauth_sign_in",
+    "mcp_oauth_sign_out",
+    "custom_agents_list",
+    "sso_status",
+    "sso_sign_in",
+    "sso_sign_out",
     "catalog_list",
     "catalog_install",
     "catalog_remove",

@@ -515,7 +515,7 @@ pub(crate) async fn turn_tools(
         extra.push(segment);
     }
     extra.push(SystemSegment {
-        text: if settings.auto_memory {
+        text: if settings.auto_memory && !crate::privacy::zero_data_retention() {
             MEMORY_POLICY.to_owned()
         } else {
             MEMORY_OFF.to_owned()
@@ -649,7 +649,7 @@ async fn start_turn(
     state
         .approvals()
         .set_policy(&settings.tool_rules, &settings.tool_hook);
-    bh_tools::set_enabled(settings.elevated_shell);
+    crate::apply_tool_settings(&settings);
     if let Some(store) = state.history() {
         let _ = store.set_pending_question(&session, None);
     }
@@ -773,6 +773,7 @@ async fn start_turn(
         session: session.clone(),
         title: typed.chars().take(60).collect(),
         notify: Some(session_changes(window.clone(), session.clone())),
+        keep_history: !crate::privacy::zero_data_retention(),
     });
     let first_exchange = store
         .as_ref()
@@ -1061,7 +1062,7 @@ pub async fn compact_session(
         .catalog()
         .output_limit(&settings.provider, &settings.model)
         .unwrap_or(capabilities.max_output_tokens);
-    let request = ProviderRequest {
+    let mut request = ProviderRequest {
         model: settings.model.clone(),
         system: SystemPrompt::default(),
         messages,
@@ -1073,6 +1074,9 @@ pub async fn compact_session(
         },
         cache: bh_provider::CachePlan::default(),
     };
+    if crate::privacy::secret_scanning() {
+        crate::privacy::scrub_request(&mut request);
+    }
     let bytes_before = serde_json::to_string(&request.messages)
         .ok()
         .map(|text| text.len());

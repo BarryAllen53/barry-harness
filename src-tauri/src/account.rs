@@ -86,13 +86,46 @@ pub fn settings_set(
     base: Option<u64>,
 ) -> Result<Settings, ErrorEnvelope> {
     providers::adopt(&mut settings);
+    let before = state.settings();
     match base {
         Some(base) => state.replace_settings_at(base, settings)?,
         None => state.replace_settings(settings)?,
     }
     let saved = state.settings();
-    bh_tools::set_enabled(saved.elevated_shell);
+    crate::apply_tool_settings(&saved);
+    if before.automations_background != saved.automations_background {
+        let install = saved.automations_background;
+        std::thread::spawn(move || match crate::automations::set_logon_task(install) {
+            Ok(message) => tracing::info!(%message, "automation sign-in task changed"),
+            Err(error) => {
+                tracing::warn!(%error, "the automation sign-in task could not be changed");
+            }
+        });
+    }
+    let keys = changed_settings_keys(&before, &saved);
+    if !keys.is_empty() {
+        crate::audit::record("settings_saved", serde_json::json!({ "keys": keys }));
+    }
     Ok(saved)
+}
+
+fn changed_settings_keys(before: &Settings, after: &Settings) -> Vec<String> {
+    let (Ok(before), Ok(after)) = (serde_json::to_value(before), serde_json::to_value(after))
+    else {
+        return Vec::new();
+    };
+    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| before.get(*key) != after.get(*key))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 #[tauri::command(async)]
@@ -113,6 +146,17 @@ pub fn credential_set(
     provider: String,
     api_key: String,
 ) -> Result<SignInStatus, ErrorEnvelope> {
+    if state.settings().enterprise.sso_required {
+        return Err(ErrorEnvelope {
+            code: ErrorCode::InvalidRequest,
+            message: "API keys are turned off while single sign-on is required. Sign in with your organization account, or turn the requirement off in Settings."
+                .to_owned(),
+            retryable: false,
+            user_action: None,
+            request_id: None,
+            correlation_id: "settings".to_owned(),
+        });
+    }
     let trimmed = api_key.trim().to_owned();
     if trimmed.is_empty() {
         return Err(ErrorEnvelope {
@@ -130,6 +174,10 @@ pub fn credential_set(
             .set(id, Mode::ApiKey, &Credential::ApiKey(trimmed))
             .map_err(auth_envelope)?;
         state.catalog().invalidate(built_in_key(id));
+        crate::audit::record(
+            "credential_saved",
+            serde_json::json!({ "provider": built_in_key(id) }),
+        );
         return status(state.store(), id);
     }
     let mut settings = state.settings();
@@ -154,6 +202,10 @@ pub fn credential_set(
         state.replace_settings(settings)?;
     }
     tracing::info!(provider = %spec.id, "api key stored for a compatible provider");
+    crate::audit::record(
+        "credential_saved",
+        serde_json::json!({ "provider": spec.id }),
+    );
     Ok(compatible_status(&spec, true))
 }
 
@@ -189,6 +241,10 @@ pub fn credential_delete(
             .delete(id, Mode::ApiKey)
             .map_err(auth_envelope)?;
         state.catalog().invalidate(built_in_key(id));
+        crate::audit::record(
+            "credential_saved",
+            serde_json::json!({ "provider": built_in_key(id) }),
+        );
         return status(state.store(), id);
     }
     let settings = state.settings();
@@ -200,6 +256,10 @@ pub fn credential_delete(
         .delete_compat(&spec.credential_key)
         .map_err(auth_envelope)?;
     state.catalog().invalidate(&spec.id);
+    crate::audit::record(
+        "credential_removed",
+        serde_json::json!({ "provider": spec.id }),
+    );
     Ok(compatible_status(&spec, false))
 }
 
@@ -227,7 +287,14 @@ pub async fn sign_in(
         "sign-in finished"
     );
     let tokens = outcome.map_err(auth_envelope)?;
-    store_tokens(state.inner(), provider, tokens).await
+    let signed_in = store_tokens(state.inner(), provider, tokens).await;
+    if signed_in.is_ok() {
+        crate::audit::record(
+            "sign_in",
+            serde_json::json!({ "provider": built_in_key(provider) }),
+        );
+    }
+    signed_in
 }
 
 #[tauri::command]

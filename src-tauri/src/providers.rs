@@ -242,7 +242,7 @@ pub async fn resolve(
             images: compatible_image_api(settings, state.store(), &settings.provider),
         });
     };
-    let api_key = stored_api_key(state.store(), id).map_err(auth_envelope)?;
+    let api_key = provider_api_key(state, settings, id).await?;
     let granted = access(state.refresher(), state.store(), id, api_key)
         .await
         .map_err(auth_envelope)?
@@ -355,6 +355,19 @@ pub fn stored_api_key(
     })
 }
 
+async fn provider_api_key(
+    state: &AppState,
+    settings: &Settings,
+    id: ProviderId,
+) -> Result<Option<String>, ErrorEnvelope> {
+    if settings.enterprise.sso_required {
+        return crate::sso::access_token(&settings.enterprise.sso_issuer)
+            .await
+            .map(Some);
+    }
+    stored_api_key(state.store(), id).map_err(auth_envelope)
+}
+
 pub fn environment_api_key(id: ProviderId) -> Option<String> {
     environment_key(key_variable(id))
 }
@@ -404,11 +417,15 @@ async fn compatible(
         return Err(not_configured(id));
     };
     preserve_key_origin(&mut spec, state.store());
-    let stored = state
-        .store()
-        .get_compat(&spec.credential_key)
-        .map_err(auth_envelope)?;
-    let key = provider_key(&spec, stored.as_ref())?;
+    let key = if settings.enterprise.sso_required {
+        Some(crate::sso::access_token(&settings.enterprise.sso_issuer).await?)
+    } else {
+        let stored = state
+            .store()
+            .get_compat(&spec.credential_key)
+            .map_err(auth_envelope)?;
+        provider_key(&spec, stored.as_ref())?
+    };
     let (mut api, mut tools) = state
         .catalog()
         .model_protocol(id, &settings.model)

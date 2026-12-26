@@ -69,6 +69,28 @@ enum Kind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptInfo {
+    pub server: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub arguments: Vec<PromptArgument>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptArgument {
+    pub name: String,
+    pub description: Option<String>,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceInfo {
     pub server: String,
     pub uri: String,
@@ -483,6 +505,147 @@ impl Manager {
         Ok(contents)
     }
 
+    pub async fn list_prompts(&self, server: Option<&str>) -> Vec<PromptInfo> {
+        let targets: Vec<(String, Arc<Connection>, Duration)> = {
+            let inner = self.inner.lock().await;
+            inner
+                .running
+                .iter()
+                .filter(|(id, _)| server.is_none_or(|wanted| wanted == *id))
+                .map(|(id, running)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&running.client),
+                        Duration::from_millis(running.spec.timeout_ms),
+                    )
+                })
+                .collect()
+        };
+        let mut found = Vec::new();
+        for (id, client, timeout) in targets {
+            let mut cursor: Option<String> = None;
+            for _ in 0..wire::MAX_PAGES {
+                let params = cursor
+                    .as_deref()
+                    .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+                let Ok(result) = client.request("prompts/list", params, timeout).await else {
+                    break;
+                };
+                for item in result
+                    .get("prompts")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice)
+                {
+                    let Some(name) = item.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let arguments = item
+                        .get("arguments")
+                        .and_then(Value::as_array)
+                        .map_or(&[][..], Vec::as_slice)
+                        .iter()
+                        .filter_map(|argument| {
+                            Some(PromptArgument {
+                                name: argument.get("name").and_then(Value::as_str)?.to_owned(),
+                                description: argument
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                required: argument
+                                    .get("required")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            })
+                        })
+                        .collect();
+                    found.push(PromptInfo {
+                        server: id.clone(),
+                        name: name.to_owned(),
+                        title: item.get("title").and_then(Value::as_str).map(str::to_owned),
+                        description: item
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        arguments,
+                    });
+                }
+                cursor = result
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .filter(|cursor| !cursor.is_empty())
+                    .map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    pub async fn get_prompt(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Result<Vec<PromptMessage>, ExtError> {
+        let (client, timeout) = {
+            let inner = self.inner.lock().await;
+            let running = inner
+                .running
+                .get(server)
+                .ok_or_else(|| ExtError::Protocol(format!("the {server} server is not running")))?;
+            (
+                Arc::clone(&running.client),
+                Duration::from_millis(running.spec.timeout_ms),
+            )
+        };
+        let params = if arguments.is_empty() {
+            json!({ "name": name })
+        } else {
+            json!({ "name": name, "arguments": Value::Object(arguments.clone()) })
+        };
+        let result = client.request("prompts/get", params, timeout).await?;
+        let mut messages = Vec::new();
+        for item in result
+            .get("messages")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            let role = item
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_owned();
+            let content = item.get("content").unwrap_or(&Value::Null);
+            let text = match content.get("type").and_then(Value::as_str) {
+                Some("text") => content
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                Some("resource") => content
+                    .pointer("/resource/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("[embedded resource]")
+                    .to_owned(),
+                Some("image" | "audio") => format!(
+                    "[{} content: {}]",
+                    content
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("media"),
+                    content
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown type")
+                ),
+                _ => "[unsupported prompt content]".to_owned(),
+            };
+            messages.push(PromptMessage { role, text });
+        }
+        Ok(messages)
+    }
+
     pub async fn recent_events(&self, server: &str, limit: usize) -> Option<Vec<Value>> {
         let client = Arc::clone(&self.inner.lock().await.running.get(server)?.client);
         Some(match &client.kind {
@@ -541,7 +704,11 @@ async fn connect(
 ) -> Result<(Connection, Vec<wire::ToolDef>, Option<String>), ExtError> {
     let connection = match spec.transport {
         McpTransport::Stdio => Connection::stdio(Stdio::spawn(spec, cwd)?),
-        McpTransport::Http => Connection::http(Http::new(spec)?),
+        McpTransport::Http => {
+            let mut spec = spec.clone();
+            super::oauth::attach(&mut spec).await?;
+            Connection::http(Http::new(&spec)?)
+        }
     };
     let timeout = Duration::from_millis(spec.timeout_ms);
     let instructions = match connection

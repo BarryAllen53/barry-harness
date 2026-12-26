@@ -2,10 +2,24 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [1.0.0] - 2026-12-22
+## [1.0.0] - 2026-12-26
 
 ### Added
 
+- Run shell commands in a restricted Windows token from Settings > Tools and safety. Turn on Command sandbox to deny administrator rights and other users' files to commands Barry starts.
+- Format edited files automatically. Turn on Format files after Barry edits them and Barry runs the formatter for the project after each successful file change. A formatter.json in the project or in the app data folder maps file extensions to commands; common languages work when their formatter is installed.
+- Mask secrets before they leave the computer. With Mask secrets on, API keys, tokens and private keys in messages and tool results are replaced with a placeholder before a request is sent to the model provider; the conversation on screen stays the same.
+- Keep web tools off private and local networks, with an allow list of host names that may still be reached. The rule covers page fetching, search and the browser tools.
+- Write an audit log of tool decisions, settings changes, sign-in changes and automation runs, and read the latest lines with barry audit.
+- Keep turns out of saved history with zero data retention. When on, turns are not written to the session file, automatic memory pauses and idle cache warming stops.
+- Require organization single sign-on. Enter an OpenID Connect identity provider URL, a client ID and scopes in Settings, then sign in from the Providers tab. While the requirement is on, API keys cannot be entered by hand and model providers use the organization token.
+- Connect to MCP servers that sign in with OAuth. Tick the OAuth box when adding a web server and sign in from the browser. The sign-in refreshes itself when it expires.
+- Read prompts offered by MCP servers, so a prompt from a connected server can be listed and filled in from a conversation.
+- Ask for a specialist of your own. Drop a Markdown file with a name, description, role, optional tools and optional model into .barry/agents in the project or the agents folder in the app data folder, and the delegate tool can use it by name.
+- Run schedules while the app is closed. Turn on background schedules in Settings to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
+- Warm the prompt cache while idle. When the setting is on, Barry refreshes the cached prompt prefix in the background so the next message starts faster.
+- Run a one-off task from a terminal with barry exec, and print shell completions for PowerShell, bash, zsh, fish and elvish with barry completions. Use --json or --stream-json for machine-readable output and --allow-tool to permit named tools without a prompt.
+- Read CLAUDE.md and GEMINI.md alongside AGENTS.md, both in the project and in the global instructions folder, so instructions written for other tools still apply.
 - Read live and saved replies with Markdown headings, nested lists, tables, quotes, links, and syntax-highlighted code blocks with a copy button.
 - Keep security review active in Allow tools. Barry checks for suspicious instructions, sensitive transfers, destructive commands and permission changes before letting risky actions proceed.
 - Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.

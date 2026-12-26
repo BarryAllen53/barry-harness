@@ -27,7 +27,7 @@ pub fn spawn(app: tauri::AppHandle) {
 async fn pass(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let settings = state.settings();
-    bh_tools::set_enabled(settings.elevated_shell);
+    crate::apply_tool_settings(&settings);
     if !settings.auto_update {
         return Err("the setting is off".to_owned());
     }

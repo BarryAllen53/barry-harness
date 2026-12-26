@@ -29,6 +29,9 @@ const MAX_CUSTOM_PROVIDERS: usize = 64;
 const MAX_ENABLED_PROVIDERS: usize = 128;
 const MAX_FALLBACKS: usize = 5;
 pub const SHELLS: [&str; 5] = ["auto", "powershell", "pwsh", "cmd", "bash"];
+pub const SANDBOX_MODES: [&str; 2] = ["off", "restricted"];
+const MAX_AUTOMATIONS: usize = 20;
+const MAX_EGRESS_HOSTS: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEntry {
@@ -56,6 +59,26 @@ pub struct Settings {
     pub shell: String,
     #[serde(default)]
     pub elevated_shell: bool,
+    #[serde(default = "default_sandbox")]
+    pub sandbox: String,
+    #[serde(default)]
+    pub auto_format: bool,
+    #[serde(default = "scan_default")]
+    pub secret_scanning: bool,
+    #[serde(default)]
+    pub audit_log: bool,
+    #[serde(default)]
+    pub zero_data_retention: bool,
+    #[serde(default)]
+    pub idle_warming: IdleWarmingSettings,
+    #[serde(default)]
+    pub egress: EgressSettings,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub automations: Vec<AutomationSettings>,
+    #[serde(default)]
+    pub automations_background: bool,
+    #[serde(default)]
+    pub enterprise: EnterpriseSettings,
     #[serde(default)]
     pub plan_mode: bool,
     #[serde(
@@ -193,6 +216,89 @@ impl Default for LogSettings {
             files_kept: 3,
             tool_details: false,
             frontend: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct IdleWarmingSettings {
+    pub enabled: bool,
+    pub interval_minutes: u32,
+}
+
+impl Default for IdleWarmingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: 15,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EgressSettings {
+    #[serde(default = "scan_default")]
+    pub block_private: bool,
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for EgressSettings {
+    fn default() -> Self {
+        Self {
+            block_private: true,
+            allow_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AutomationSettings {
+    pub id: String,
+    pub prompt: String,
+    pub minutes: u32,
+    pub recurring: bool,
+    pub paused: bool,
+    pub due: u64,
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sent: Option<u64>,
+}
+
+impl Default for AutomationSettings {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            prompt: String::new(),
+            minutes: 15,
+            recurring: false,
+            paused: false,
+            due: 0,
+            project: None,
+            last_sent: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct EnterpriseSettings {
+    pub sso_required: bool,
+    pub sso_issuer: String,
+    pub sso_client_id: String,
+    pub sso_scopes: String,
+}
+
+impl Default for EnterpriseSettings {
+    fn default() -> Self {
+        Self {
+            sso_required: false,
+            sso_issuer: String::new(),
+            sso_client_id: String::new(),
+            sso_scopes: "openid profile email".to_owned(),
         }
     }
 }
@@ -344,6 +450,16 @@ impl Default for Settings {
             trio: TrioSettings::default(),
             shell: default_shell(),
             elevated_shell: false,
+            sandbox: default_sandbox(),
+            auto_format: false,
+            secret_scanning: true,
+            audit_log: false,
+            zero_data_retention: false,
+            idle_warming: IdleWarmingSettings::default(),
+            egress: EgressSettings::default(),
+            automations: Vec::new(),
+            automations_background: false,
+            enterprise: EnterpriseSettings::default(),
             plan_mode: false,
             tool_rules: Vec::new(),
             tool_hook: String::new(),
@@ -414,6 +530,52 @@ impl Settings {
         self.custom_providers = sanitized_custom_providers(self.custom_providers);
         self.fallback_models = sanitized_fallbacks(self.fallback_models);
         self.logs = self.logs.sanitized();
+        if !SANDBOX_MODES.contains(&self.sandbox.as_str()) {
+            tracing::warn!("the sandbox mode is unknown, turning the sandbox off");
+            default_sandbox().clone_into(&mut self.sandbox);
+        }
+        self.idle_warming.interval_minutes = self.idle_warming.interval_minutes.clamp(1, 1440);
+        self.egress.allow_hosts = self
+            .egress
+            .allow_hosts
+            .into_iter()
+            .map(|host| host.trim().to_ascii_lowercase())
+            .filter(|host| {
+                !host.is_empty()
+                    && host.len() <= 253
+                    && host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '*'))
+            })
+            .take(MAX_EGRESS_HOSTS)
+            .collect();
+        self.automations = self
+            .automations
+            .into_iter()
+            .filter(automation_valid)
+            .take(MAX_AUTOMATIONS)
+            .collect();
+        self.enterprise.sso_issuer = self
+            .enterprise
+            .sso_issuer
+            .trim()
+            .chars()
+            .take(500)
+            .collect();
+        self.enterprise.sso_client_id = self
+            .enterprise
+            .sso_client_id
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        self.enterprise.sso_scopes = self
+            .enterprise
+            .sso_scopes
+            .split_whitespace()
+            .take(20)
+            .collect::<Vec<_>>()
+            .join(" ");
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
         let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
@@ -437,6 +599,27 @@ impl Settings {
 
 fn default_shell() -> String {
     "auto".to_owned()
+}
+
+fn default_sandbox() -> String {
+    "off".to_owned()
+}
+
+const fn scan_default() -> bool {
+    true
+}
+
+fn automation_valid(item: &AutomationSettings) -> bool {
+    let id_ok = !item.id.is_empty()
+        && item.id.len() <= 64
+        && item
+            .id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    let prompt_ok = !item.prompt.trim().is_empty()
+        && item.prompt.chars().count() <= 4000
+        && !item.prompt.chars().any(char::is_control);
+    id_ok && prompt_ok && (1..=525_600).contains(&item.minutes)
 }
 
 fn graphify_auto_by_default() -> bool {
@@ -989,6 +1172,7 @@ mod tests {
             headers: Vec::new(),
             enabled: true,
             timeout_ms: 30_000,
+            oauth: false,
         });
         config.replace(settings).unwrap();
         let reopened = Config::open_at(path).settings().mcp_servers.clone();
@@ -1157,5 +1341,76 @@ mod tests {
         config.replace(settings).unwrap();
         assert!(!Config::open_at(path).settings().auto_check_updates);
         std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn unknown_sandbox_modes_are_turned_off_and_hosts_are_normalized() {
+        let settings = Settings {
+            sandbox: "unrestricted".to_owned(),
+            egress: super::EgressSettings {
+                block_private: true,
+                allow_hosts: vec![
+                    " API.Example.org ".to_owned(),
+                    "bad host".to_owned(),
+                    "*.internal".to_owned(),
+                ],
+            },
+            idle_warming: super::IdleWarmingSettings {
+                enabled: true,
+                interval_minutes: 0,
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.sandbox, "off");
+        assert_eq!(
+            settings.egress.allow_hosts,
+            vec!["api.example.org".to_owned(), "*.internal".to_owned()]
+        );
+        assert_eq!(settings.idle_warming.interval_minutes, 1);
+    }
+
+    #[test]
+    fn automations_with_missing_fields_are_dropped_and_valid_ones_survive() {
+        let valid = super::AutomationSettings {
+            id: "0-abc".to_owned(),
+            prompt: "Run the tests".to_owned(),
+            minutes: 30,
+            recurring: true,
+            paused: false,
+            due: 10,
+            project: None,
+            last_sent: None,
+        };
+        let bad = super::AutomationSettings {
+            id: "bad id".to_owned(),
+            ..valid.clone()
+        };
+        let settings = Settings {
+            automations: vec![bad, valid.clone()],
+            enterprise: super::EnterpriseSettings {
+                sso_required: true,
+                sso_issuer: "  https://id.example.org  ".to_owned(),
+                sso_client_id: " app ".to_owned(),
+                sso_scopes: "openid  email".to_owned(),
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.automations, vec![valid]);
+        assert_eq!(settings.enterprise.sso_issuer, "https://id.example.org");
+        assert_eq!(settings.enterprise.sso_client_id, "app");
+        assert_eq!(settings.enterprise.sso_scopes, "openid email");
+    }
+
+    #[test]
+    fn new_security_defaults_are_conservative() {
+        let settings = Settings::default();
+        assert_eq!(settings.sandbox, "off");
+        assert!(settings.secret_scanning);
+        assert!(!settings.audit_log);
+        assert!(!settings.zero_data_retention);
+        assert!(!settings.idle_warming.enabled);
+        assert!(!settings.auto_format);
     }
 }

@@ -58,6 +58,7 @@ pub struct AgentStore {
     pub session: String,
     pub title: String,
     pub notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub keep_history: bool,
 }
 
 impl AgentStore {
@@ -72,6 +73,9 @@ impl AgentStore {
         text: &str,
         blocks: Vec<ContentBlock>,
     ) -> Result<(), bh_store::StoreError> {
+        if !self.keep_history {
+            return Ok(());
+        }
         self.store
             .append_message(&self.session, &self.title, "user", text, Some(blocks))?;
         self.changed();
@@ -84,6 +88,9 @@ impl AgentStore {
         text: &str,
         blocks: Vec<ContentBlock>,
     ) -> Result<(), bh_store::StoreError> {
+        if !self.keep_history {
+            return Ok(());
+        }
         self.store
             .append_message(&self.session, &self.title, role, text, Some(blocks))?;
         self.changed();
@@ -95,6 +102,9 @@ impl AgentStore {
         role: &str,
         blocks: Vec<ContentBlock>,
     ) -> Result<(), bh_store::StoreError> {
+        if !self.keep_history {
+            return Ok(());
+        }
         self.store
             .extend_last_message(&self.session, role, blocks)?;
         self.changed();
@@ -410,8 +420,16 @@ pub async fn run(
                 "shrank earlier tool output and reasoning in the provider request"
             );
         }
+        if crate::privacy::secret_scanning() {
+            let redacted = crate::privacy::scrub_request(&mut iteration);
+            if redacted > 0 {
+                tracing::warn!(redacted, "masked secret-like text in the outgoing request");
+            }
+        }
         refresh_cache_plan(&mut iteration, &provider.capabilities(&request.model).cache);
         let reason = prefix.prepare(&mut iteration, provider.kind());
+        crate::warming::touch(agent.session);
+        crate::warming::remember(agent.session, &iteration);
         let metered = CacheMeter {
             inner: sink,
             report: &report,
@@ -1071,6 +1089,9 @@ pub(crate) async fn summarize(
                 capabilities.max_output_tokens,
             ));
     summary_request.reasoning.effort = bh_types::Effort::None.clamp_to(&capabilities.efforts);
+    if crate::privacy::secret_scanning() {
+        crate::privacy::scrub_request(&mut summary_request);
+    }
     tokio::time::timeout(
         crate::context_compaction::summary_timeout(plan.prefix.len()),
         turn::drive(
@@ -1447,7 +1468,11 @@ async fn dispatch_call(
     if call.name == "generate_image" {
         return image_call(agent, index, call, sink).await;
     }
-    if call.name == "list_mcp_resources" || call.name == "read_mcp_resource" {
+    if call.name == "list_mcp_resources"
+        || call.name == "read_mcp_resource"
+        || call.name == "list_mcp_prompts"
+        || call.name == "get_mcp_prompt"
+    {
         return resources_call(agent, index, call, sink).await;
     }
     builtin_call(agent, index, call, sink, catalog).await
@@ -2034,6 +2059,36 @@ pub(crate) async fn decide(
     preview: &ToolPreview,
     sink: &impl FrameSink,
 ) -> Option<ToolDecision> {
+    let outcome = decide_core(agent, call, preview, sink).await;
+    if crate::audit::enabled() {
+        let decision = match outcome {
+            Some(ToolDecision::Allow) => "allow",
+            Some(ToolDecision::AllowSession) => "allow_session",
+            Some(ToolDecision::Deny) => "deny",
+            None => "cancelled",
+        };
+        let permission = match agent.permission {
+            PermissionMode::Allow => "permission mode allow",
+            PermissionMode::Ask => "permission mode ask",
+            PermissionMode::Deny => "permission mode deny",
+        };
+        crate::audit::tool_decision(
+            &call.name,
+            decision,
+            permission,
+            agent.session,
+            call.arguments.as_str(),
+        );
+    }
+    outcome
+}
+
+async fn decide_core(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    preview: &ToolPreview,
+    sink: &impl FrameSink,
+) -> Option<ToolDecision> {
     if agent.permission == PermissionMode::Deny {
         return Some(ToolDecision::Deny);
     }
@@ -2085,6 +2140,8 @@ pub(crate) async fn decide(
                     | "automation_list"
                     | "submit_and_exit"
                     | "read_mcp_resource"
+                    | "list_mcp_prompts"
+                    | "get_mcp_prompt"
                     | "memory_write"
                     | "tracker_write"
                     | "tracker_update"
@@ -3543,6 +3600,9 @@ async fn resources_call(
     sink: &impl FrameSink,
 ) -> CallOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    if call.name == "list_mcp_prompts" || call.name == "get_mcp_prompt" {
+        return prompts_call(agent, index, call, sink).await;
+    }
     let mut preview = ToolPreview {
         title: if call.name == "list_mcp_resources" {
             "List MCP resources".to_owned()
@@ -3666,6 +3726,156 @@ async fn resources_call(
         parts.push(text_part(String::new()));
     }
     let text = joined_text(&parts);
+    preview.note = Some(excerpt(&text, 1200));
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result_parts(call, parts, is_error))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn prompts_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let listing = call.name == "list_mcp_prompts";
+    let server = args
+        .get("server")
+        .and_then(serde_json::Value::as_str)
+        .filter(|server| !server.trim().is_empty());
+    let name = args
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let preview = ToolPreview {
+        title: if listing {
+            "List MCP prompts".to_owned()
+        } else {
+            "Render an MCP prompt".to_owned()
+        },
+        note: (!listing && !name.is_empty())
+            .then(|| format!("{name} on {}", server.unwrap_or("unknown server"))),
+        ..ToolPreview::default()
+    };
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(extensions) = agent.extensions else {
+        return CallOutcome::Result(result(
+            call,
+            "no extension host is available in this window",
+            true,
+        ));
+    };
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    if matches!(decision, ToolDecision::Deny) {
+        return CallOutcome::Result(result(call, "the operator denied this tool call", true));
+    }
+    let mut parts = Vec::new();
+    let mut is_error = false;
+    if listing {
+        let found = extensions.mcp().list_prompts(server).await;
+        if found.is_empty() {
+            parts.push(text_part(
+                "the connected servers listed no prompts".to_owned(),
+            ));
+        } else {
+            let text = found
+                .iter()
+                .map(|prompt| {
+                    let mut line = format!("{} · {}", prompt.server, prompt.name);
+                    if let Some(title) = prompt.title.as_deref() {
+                        let _ = write!(line, " · {title}");
+                    }
+                    if let Some(description) = prompt.description.as_deref() {
+                        let _ = write!(line, " · {description}");
+                    }
+                    if !prompt.arguments.is_empty() {
+                        let arguments = prompt
+                            .arguments
+                            .iter()
+                            .map(|argument| {
+                                if argument.required {
+                                    format!("{} (required)", argument.name)
+                                } else {
+                                    argument.name.clone()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = write!(line, " · arguments: {arguments}");
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            parts.push(text_part(text));
+        }
+    } else if server.is_none() || name.is_empty() {
+        parts.push(text_part(
+            "give the server name and the prompt name".to_owned(),
+        ));
+        is_error = true;
+    } else {
+        let mut arguments = serde_json::Map::new();
+        if let Some(given) = args.get("arguments").and_then(serde_json::Value::as_object) {
+            for (key, value) in given {
+                let text = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                arguments.insert(key.clone(), serde_json::Value::String(text));
+            }
+        }
+        let server = server.unwrap_or_default();
+        match extensions.mcp().get_prompt(server, name, &arguments).await {
+            Ok(messages) if messages.is_empty() => {
+                parts.push(text_part(format!(
+                    "the {name} prompt on {server} came back empty"
+                )));
+            }
+            Ok(messages) => {
+                let text = messages
+                    .iter()
+                    .map(|message| format!("{}: {}", message.role, message.text))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                parts.push(text_part(text));
+            }
+            Err(error) => {
+                parts.push(text_part(format!(
+                    "the {name} prompt could not be rendered: {error}"
+                )));
+                is_error = true;
+            }
+        }
+    }
+    if !is_error && parts.is_empty() {
+        parts.push(text_part(String::new()));
+    }
+    let text = joined_text(&parts);
+    let mut preview = preview;
     preview.note = Some(excerpt(&text, 1200));
     if !emit(
         sink,
@@ -5665,6 +5875,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn zero_data_retention_keeps_the_conversation_out_of_the_session_file() {
+        let store_directory = scratch();
+        let store = std::sync::Arc::new(
+            bh_store::Store::open(&store_directory.join("sessions.json")).unwrap(),
+        );
+        store.create_session("s-1", "go", None).unwrap();
+        let text = |value: &str| {
+            vec![ContentBlock::Text(TextBlock {
+                text: value.to_owned(),
+            })]
+        };
+        let kept = super::AgentStore {
+            store: std::sync::Arc::clone(&store),
+            session: "s-1".to_owned(),
+            title: "go".to_owned(),
+            notify: None,
+            keep_history: true,
+        };
+        kept.record_user("hello", text("hello")).unwrap();
+        assert_eq!(store.messages("s-1").unwrap().len(), 1);
+        let hidden = super::AgentStore {
+            store: std::sync::Arc::clone(&store),
+            session: "s-1".to_owned(),
+            title: "go".to_owned(),
+            notify: None,
+            keep_history: false,
+        };
+        hidden
+            .record_user("private question", text("private question"))
+            .unwrap();
+        hidden
+            .record("assistant", "private answer", text("private answer"))
+            .unwrap();
+        hidden.extend_last("assistant", text("more")).unwrap();
+        let saved = store.messages("s-1").unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(
+            saved
+                .iter()
+                .all(|message| !message.text.contains("private"))
+        );
+        std::fs::remove_dir_all(store_directory).ok();
+    }
+
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn each_result_is_saved_as_its_call_finishes_and_a_reload_after_the_first_stays_paired() {
@@ -5678,6 +5933,7 @@ mod tests {
             session: "s-1".to_owned(),
             title: "go".to_owned(),
             notify: None,
+            keep_history: true,
         };
         agent_store
             .record_user(
@@ -5810,6 +6066,7 @@ mod tests {
             session: "s-1".to_owned(),
             title: "go".to_owned(),
             notify: None,
+            keep_history: true,
         };
         agent_store
             .record_user(

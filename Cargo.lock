@@ -599,16 +599,20 @@ dependencies = [
 name = "bh-ext"
 version = "1.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bh-process",
  "bh-provider",
  "bh-types",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
+ "urlencoding",
  "zip",
 ]
 

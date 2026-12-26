@@ -303,7 +303,7 @@ async fn send(
         .into_response())
 }
 
-fn prepare_request(
+pub(crate) fn prepare_request(
     provider: &dyn bh_provider::Provider,
     settings: &bh_config::Settings,
     mut messages: Vec<Message>,

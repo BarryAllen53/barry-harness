@@ -4,7 +4,7 @@ use bh_types::{ErrorCode, ToolCallId};
 
 const BODY_EXCERPT_LIMIT: usize = 2048;
 const LONG_SECRET_TAIL: usize = 20;
-const SECRET_PREFIXES: [(&str, usize); 9] = [
+const SECRET_PREFIXES: [(&str, usize); 16] = [
     ("vck_", LONG_SECRET_TAIL),
     ("sk-", 1),
     ("AIza", 1),
@@ -14,6 +14,13 @@ const SECRET_PREFIXES: [(&str, usize); 9] = [
     ("nvapi-", LONG_SECRET_TAIL),
     ("fw_", LONG_SECRET_TAIL),
     ("csk-", LONG_SECRET_TAIL),
+    ("ghp_", LONG_SECRET_TAIL),
+    ("gho_", LONG_SECRET_TAIL),
+    ("ghu_", LONG_SECRET_TAIL),
+    ("ghs_", LONG_SECRET_TAIL),
+    ("ghr_", LONG_SECRET_TAIL),
+    ("github_pat_", LONG_SECRET_TAIL),
+    ("AKIA", 16),
 ];
 const REDACTED: &str = "[REDACTED]";
 const UNREACHABLE: [&str; 14] = [

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mcp-oauth-sign-out"
+description = "Enables the mcp_oauth_sign_out command without any pre-configured scope."
+commands.allow = ["mcp_oauth_sign_out"]
+
+[[permission]]
+identifier = "deny-mcp-oauth-sign-out"
+description = "Denies the mcp_oauth_sign_out command without any pre-configured scope."
+commands.deny = ["mcp_oauth_sign_out"]

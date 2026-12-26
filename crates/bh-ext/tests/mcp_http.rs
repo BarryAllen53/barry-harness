@@ -49,6 +49,7 @@ fn spec(port: u16) -> McpServerSpec {
         }],
         enabled: true,
         timeout_ms: 10_000,
+        oauth: false,
     }
 }
 

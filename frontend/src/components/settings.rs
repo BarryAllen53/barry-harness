@@ -287,6 +287,38 @@ pub fn SettingsView(
     let new_server_args = RwSignal::new(String::new());
     let new_server_url = RwSignal::new(String::new());
     let new_server_http = RwSignal::new(false);
+    let new_server_oauth = RwSignal::new(false);
+    let sso = RwSignal::new(None::<ipc::SsoStatus>);
+    let sso_error = RwSignal::new(None::<String>);
+    let custom_agents = RwSignal::new(Vec::<ipc::CustomAgentView>::new());
+    let refresh_sso = move || {
+        spawn_local(async move {
+            match ipc::sso_status().await {
+                Ok(status) => {
+                    sso.set(Some(status));
+                    sso_error.set(None);
+                }
+                Err(error) => sso_error.set(Some(error.message)),
+            }
+        });
+    };
+    let refresh_custom_agents = move || {
+        let path = draft.with_untracked(ipc::Settings::extension_project);
+        spawn_local(async move {
+            match ipc::custom_agents_list(path.as_deref()).await {
+                Ok(list) => custom_agents.set(list),
+                Err(_) => custom_agents.set(Vec::new()),
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if tab.get() == Tab::Providers {
+            refresh_sso();
+        }
+        if tab.get() == Tab::Agents {
+            refresh_custom_agents();
+        }
+    });
 
     let project = Memo::new(move |_| draft.with(ipc::Settings::extension_project));
     let project_path = move || project.get_untracked();
@@ -671,6 +703,173 @@ pub fn SettingsView(
                             />
                         </label>
                     </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Sandbox, outbound data and audit"</legend>
+                        <label class="field">
+                            <span>"Command sandbox"</span>
+                            <select
+                                prop:value=move || draft.get().sandbox
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.sandbox = value);
+                                }
+                            >
+                                <option value="off">"Off: commands run with Barry's own rights"</option>
+                                <option value="restricted">"Restricted: commands run with a limited token"</option>
+                            </select>
+                        </label>
+                        <p class="settings-note">
+                            "When restricted, shell commands start through a restricted Windows token, so they are denied administrator rights, other users' files and some system settings. Write access depends on the token Windows grants the current user. Turn this on for untrusted commands."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().auto_format
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.auto_format = value);
+                                }
+                            />
+                            <span>"Format files after Barry edits them"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Runs the formatter configured for the project after write_file, edit_file, multi_edit and apply_patch succeed. A formatter.json in the project or in %APPDATA%\\BarryHarness maps file extensions to commands, for example {\".rs\": [\"rustfmt --edition 2021\"], \".go\": \"gofmt -w\"}. Built-in formatters cover common languages when they are installed; a missing formatter is skipped."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().secret_scanning
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.secret_scanning = value);
+                                }
+                            />
+                            <span>"Mask secrets before they leave the computer"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Scans the conversation and tool results for API keys, tokens and private keys and replaces them with a placeholder before a request is sent to the model provider. What you see in the conversation stays unchanged."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().audit_log
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.audit_log = value);
+                                }
+                            />
+                            <span>"Write an audit log"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Appends one JSON line per tool decision, settings change, sign-in change and automation run to audit.jsonl in the logs folder. Secret values are never written. Run barry audit in a terminal to read the latest lines."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().zero_data_retention
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.zero_data_retention = value);
+                                }
+                            />
+                            <span>"Zero data retention: keep turns out of saved history"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Turns are not written to the session file, automatic memory is paused and idle cache warming is turned off, so the conversation lives only while the window is open."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().egress.block_private
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.egress.block_private = value);
+                                }
+                            />
+                            <span>"Keep web tools off private and local networks"</span>
+                        </label>
+                        <label class="field">
+                            <span>"Allowed hostnames (one per line)"</span>
+                            <textarea
+                                rows="3"
+                                placeholder="api.example.org&#10;*.internal.example.org"
+                                prop:value=move || draft.get().egress.allow_hosts.join("\n")
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| {
+                                        current.egress.allow_hosts = value
+                                            .lines()
+                                            .map(str::trim)
+                                            .filter(|line| !line.is_empty())
+                                            .map(str::to_owned)
+                                            .collect();
+                                    });
+                                }
+                            ></textarea>
+                        </label>
+                        <p class="settings-note">
+                            "web_fetch, web_search and the browser tools refuse localhost, private, link-local and internal addresses by default. List a hostname here to reach it even when it resolves to a private address; * is not accepted on its own. A leading *. matches subdomains."
+                        </p>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().enterprise.sso_required
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.enterprise.sso_required = value);
+                                }
+                            />
+                            <span>"Require single sign-on for model providers"</span>
+                        </label>
+                        <label class="field">
+                            <span>"Identity provider URL"</span>
+                            <input
+                                type="url"
+                                placeholder="https://id.example.org"
+                                prop:value=move || draft.get().enterprise.sso_issuer
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.enterprise.sso_issuer = value);
+                                }
+                            />
+                        </label>
+                        <label class="field">
+                            <span>"Application client ID"</span>
+                            <input
+                                type="text"
+                                autocomplete="off"
+                                prop:value=move || draft.get().enterprise.sso_client_id
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.enterprise.sso_client_id = value);
+                                }
+                            />
+                        </label>
+                        <label class="field">
+                            <span>"Scopes"</span>
+                            <input
+                                type="text"
+                                autocomplete="off"
+                                prop:value=move || draft.get().enterprise.sso_scopes
+                                on:input=move |event| {
+                                    let value = event_target_value(&event);
+                                    draft.update(|current| current.enterprise.sso_scopes = value);
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "When required, API keys cannot be entered by hand and providers are reached with the sign-in token from your organization's OpenID Connect identity provider instead. The sign-in button is on the Providers tab."
+                        </p>
+                        <button
+                            type="button"
+                            class="button"
+                            on:click=move |_| {
+                                draft.update(|current| current.enterprise.sso_required = false);
+                            }
+                        >
+                            "Allow API keys again"
+                        </button>
+                    </fieldset>
                 </div>
 
                 <div role="tabpanel" id="settings-panel-memory" aria-labelledby="settings-tab-memory" hidden=move || tab.get() != Tab::Memory>
@@ -801,9 +1000,90 @@ pub fn SettingsView(
                             "OpenRouter, LiteLLM and similar gateways may forward cache hints to Anthropic or OpenAI. Some endpoints reject unknown fields with a 400; turn this off if that happens. Local servers usually ignore the hints."
                         </p>
                     </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Idle cache warming"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().idle_warming.enabled
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.idle_warming.enabled = value);
+                                }
+                            />
+                            <span>"Keep prompt caches warm while idle"</span>
+                        </label>
+                        <label class="field">
+                            <span>{move || format!("Warm again after {} minutes", draft.get().idle_warming.interval_minutes)}</span>
+                            <input
+                                type="range"
+                                min="1"
+                                max="120"
+                                prop:value=move || draft.get().idle_warming.interval_minutes.to_string()
+                                prop:disabled=move || !draft.get().idle_warming.enabled
+                                on:input=move |event| {
+                                    let value = event_target_value(&event).parse().unwrap_or(15);
+                                    draft.update(|current| current.idle_warming.interval_minutes = value);
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "After an idle period, sends one short request with the saved prompt prefix of up to eight recent conversations so the provider's prompt cache stays warm. No answer is stored. Cache writes may incur charges. Turns off while zero data retention is on."
+                        </p>
+                    </fieldset>
                 </div>
 
                 <div role="tabpanel" id="settings-panel-providers" aria-labelledby="settings-tab-providers" hidden=move || tab.get() != Tab::Providers>
+                    <fieldset class="settings-group">
+                        <legend>"Organization single sign-on"</legend>
+                        <p class="account-status" role="status">
+                            {move || match sso.get() {
+                                None => "Checking single sign-on".to_owned(),
+                                Some(status) if status.signed_in => format!("Signed in with {}", status.issuer),
+                                Some(_) => "Not signed in".to_owned(),
+                            }}
+                        </p>
+                        <Show when=move || sso_error.get().is_some()>
+                            <p class="settings-message" role="status">{move || sso_error.get().unwrap_or_default()}</p>
+                        </Show>
+                        <p class="settings-note">
+                            "Uses the identity provider URL, client ID and scopes from the Tools tab. Sign in opens your browser and returns here when the provider finishes."
+                        </p>
+                        <div class="account-row">
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| {
+                                    sso_error.set(None);
+                                    message.set(Some("Finish signing in in your browser…".to_owned()));
+                                    spawn_local(async move {
+                                        match ipc::sso_sign_in().await {
+                                            Ok(status) => sso.set(Some(status)),
+                                            Err(error) => sso_error.set(Some(error.message)),
+                                        }
+                                        message.set(None);
+                                    });
+                                }
+                            >
+                                "Sign in"
+                            </button>
+                            <button
+                                type="button"
+                                class="button"
+                                on:click=move |_| {
+                                    sso_error.set(None);
+                                    spawn_local(async move {
+                                        match ipc::sso_sign_out().await {
+                                            Ok(status) => sso.set(Some(status)),
+                                            Err(error) => sso_error.set(Some(error.message)),
+                                        }
+                                    });
+                                }
+                            >
+                                "Sign out"
+                            </button>
+                        </div>
+                    </fieldset>
     <details class="provider-menu"><summary>"Claude"</summary>
                     <fieldset class="settings-group">
                         <legend>"Account and key"</legend>
@@ -1361,6 +1641,53 @@ pub fn SettingsView(
                                                 >
                                                     "Remove"
                                                 </button>
+                                                {move || {
+                                                    let Some(status) = extensions.get().as_ref().and_then(|view| {
+                                                        view.servers.iter().find(|status| status.id == id).cloned()
+                                                    }) else {
+                                                        return ().into_any();
+                                                    };
+                                                    if !status.oauth {
+                                                        return ().into_any();
+                                                    }
+                                                    let signed_in = status.oauth_signed_in;
+                                                    let server_id = id.clone();
+                                                    let label = if signed_in { "Sign out" } else { "Sign in with OAuth" };
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="button"
+                                                            on:click=move |_| {
+                                                                let server_id = server_id.clone();
+                                                                extension_error.set(None);
+                                                                if signed_in {
+                                                                    spawn_local(async move {
+                                                                        match ipc::mcp_oauth_sign_out(&server_id).await {
+                                                                            Ok(_) => message.set(Some("MCP sign-in removed.".to_owned())),
+                                                                            Err(error) => extension_error.set(Some(error.message)),
+                                                                        }
+                                                                        if let Ok(view) = ipc::extensions_get(None).await {
+                                                                            extensions.set(Some(view));
+                                                                        }
+                                                                    });
+                                                                } else {
+                                                                    message.set(Some("Finish signing in in your browser…".to_owned()));
+                                                                    spawn_local(async move {
+                                                                        match ipc::mcp_oauth_sign_in(&server_id).await {
+                                                                            Ok(_) => message.set(Some("MCP sign-in saved.".to_owned())),
+                                                                            Err(error) => extension_error.set(Some(error.message)),
+                                                                        }
+                                                                        if let Ok(view) = ipc::extensions_get(None).await {
+                                                                            extensions.set(Some(view));
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        >
+                                                            {label}
+                                                        </button>
+                                                    }.into_any()
+                                                }}
                                             </div>
                                         </div>
                                     }
@@ -1430,6 +1757,17 @@ pub fn SettingsView(
                                             on:input=move |event| new_server_url.set(event_target_value(&event))
                                         />
                                     </label>
+                                    <label class="field field-inline">
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=move || new_server_oauth.get()
+                                            on:change=move |event| new_server_oauth.set(event_target_checked(&event))
+                                        />
+                                        <span>"Sign in with OAuth in the browser"</span>
+                                    </label>
+                                    <p class="settings-note">
+                                        "Turn this on when the server asks you to sign in with your account instead of an API key. You sign in after saving the settings."
+                                    </p>
                                 }
                                     .into_any()
                             } else {
@@ -1507,6 +1845,7 @@ pub fn SettingsView(
                                         server["url"] = serde_json::Value::String(
                                             new_server_url.get_untracked().trim().to_owned(),
                                         );
+                                        server["oauth"] = serde_json::Value::Bool(new_server_oauth.get_untracked());
                                     } else {
                                         server["command"] = serde_json::Value::String(
                                             new_server_command.get_untracked().trim().to_owned(),
@@ -1524,6 +1863,7 @@ pub fn SettingsView(
                                     new_server_command.set(String::new());
                                     new_server_args.set(String::new());
                                     new_server_url.set(String::new());
+                                    new_server_oauth.set(false);
                                     extension_error.set(None);
                                     message.set(Some(
                                         "Service added. Once your settings are saved, select Sync servers.".to_owned(),
@@ -1672,6 +2012,39 @@ pub fn SettingsView(
                 </div>
 
                 <div role="tabpanel" id="settings-panel-agents" aria-labelledby="settings-tab-agents" hidden=move || tab.get() != Tab::Agents>
+                    <fieldset class="settings-group">
+                        <legend>"Custom subagents"</legend>
+                        <p class="settings-note">
+                            "Drop a Markdown file into .barry/agents in the project or into the agents folder in the app data directory. Each file starts with a short header: name, description, role (researcher, architect, implementer, reviewer or tester), optional tools and optional model as provider/model. The delegate tool can then use that name."
+                        </p>
+                        {move || {
+                            let list = custom_agents.get();
+                            if list.is_empty() {
+                                return view! { <p class="settings-note">"No custom subagents found."</p> }.into_any();
+                            }
+                            list.into_iter()
+                                .map(|agent| {
+                                    let tools = if agent.tools.is_empty() {
+                                        "the role's tools".to_owned()
+                                    } else {
+                                        agent.tools.join(", ")
+                                    };
+                                    let model = agent.model.unwrap_or_else(|| "the role's model".to_owned());
+                                    view! {
+                                        <div class="extension-row">
+                                            <div>
+                                                <p class="account-name">{agent.name}</p>
+                                                <p class="account-status" role="status">
+                                                    {format!("{} · role {} · tools: {} · model: {}", agent.description, agent.role, tools, model)}
+                                                </p>
+                                            </div>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </fieldset>
                     <fieldset class="settings-group">
                         <legend>"Trio"</legend>
                         <p class="settings-note">

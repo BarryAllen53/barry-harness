@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
         let answer = match method.as_str() {
             "initialize" => Some(json!({
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}},
                 "serverInfo": {"name": "fixture", "version": "1.0.0"},
                 "instructions": "Call echo with a value and it comes back."
             })),
@@ -46,6 +46,19 @@ fn main() -> std::io::Result<()> {
                 }
             ]})),
             "tools/call" => Some(call(&message)),
+            "prompts/list" => Some(json!({"prompts": [
+                {
+                    "name": "review",
+                    "title": "Review changes",
+                    "description": "Review the given file",
+                    "arguments": [
+                        {"name": "path", "description": "File to review", "required": true},
+                        {"name": "style", "description": "Tone"}
+                    ]
+                },
+                {"name": "empty", "description": "Needs no arguments"}
+            ]})),
+            "prompts/get" => get_prompt(&message),
             _ => None,
         };
         let response = answer.map_or_else(
@@ -56,6 +69,33 @@ fn main() -> std::io::Result<()> {
         stdout.flush()?;
     }
     Ok(())
+}
+
+fn get_prompt(message: &Value) -> Option<Value> {
+    let name = message
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match name {
+        "review" => {
+            let path = message
+                .pointer("/params/arguments/path")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some(json!({
+                "description": "Review the given file",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": format!("review {path}")}},
+                    {"role": "assistant", "content": {"type": "text", "text": "sure"}},
+                    {"role": "user", "content": {"type": "image", "mimeType": "image/png", "data": "AA=="}}
+                ]
+            }))
+        }
+        "empty" => Some(json!({
+            "messages": [{"role": "user", "content": {"type": "resource", "resource": {"uri": "file:///a", "text": "embedded"}}}]
+        })),
+        _ => None,
+    }
 }
 
 fn call(message: &Value) -> Value {

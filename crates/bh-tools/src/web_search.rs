@@ -211,6 +211,34 @@ async fn chain(query: &str, wanted: u8) -> Result<String, ToolError> {
     Ok(no_results(query))
 }
 
+fn egress_ok(url: &reqwest::Url, allow_private: bool) -> Result<(), ToolError> {
+    let host = url.host_str().unwrap_or_default();
+    let private_ok = match crate::egress::check(host) {
+        crate::egress::Verdict::Allowed { private_ok } => private_ok,
+        crate::egress::Verdict::Denied(reason) => {
+            return Err(ToolError::new(bh_types::ErrorCode::PolicyDenied, reason));
+        }
+    };
+    if !allow_private && !private_ok && !crate::web::public_host(host) {
+        return Err(ToolError::new(
+            bh_types::ErrorCode::PolicyDenied,
+            format!("{host} is a local or private address, so it is not fetched"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_http(url: &str, engine: Engine) -> Result<reqwest::Url, ToolError> {
+    reqwest::Url::parse(url).map_err(|_| failed_invalid(engine))
+}
+
+fn failed_invalid(engine: Engine) -> ToolError {
+    ToolError::new(
+        bh_types::ErrorCode::ToolInvalidInput,
+        format!("the {} address is not valid", engine.name()),
+    )
+}
+
 async fn ask(engine: Engine, query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     match engine {
         Engine::DuckDuckGo => duckduckgo(query, wanted).await,
@@ -220,8 +248,13 @@ async fn ask(engine: Engine, query: &str, wanted: u8) -> Result<Outcome, ToolErr
 
 async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     let client = client()?;
+    let landing_url = parse_http(
+        &format!("https://duckduckgo.com/?q={}", encode(query)),
+        Engine::DuckDuckGo,
+    )?;
+    egress_ok(&landing_url, false)?;
     let landing = client
-        .get(format!("https://duckduckgo.com/?q={}", encode(query)))
+        .get(landing_url)
         .header("accept-language", "en-US,en;q=0.9")
         .send()
         .await
@@ -236,12 +269,17 @@ async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     let Some(token) = vqd_token(&page) else {
         return Ok(Outcome::Blocked(None));
     };
-    let response = client
-        .get(format!(
+    let answer_url = parse_http(
+        &format!(
             "https://html.duckduckgo.com/html/?q={}&vqd={}",
             encode(query),
             encode(&token)
-        ))
+        ),
+        Engine::DuckDuckGo,
+    )?;
+    egress_ok(&answer_url, false)?;
+    let response = client
+        .get(answer_url)
         .header("accept-language", "en-US,en;q=0.9")
         .header("referer", "https://duckduckgo.com/")
         .send()
@@ -270,11 +308,16 @@ async fn duckduckgo(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
 
 async fn bing(query: &str, wanted: u8) -> Result<Outcome, ToolError> {
     let client = client()?;
-    let response = client
-        .get(format!(
+    let search_url = parse_http(
+        &format!(
             "https://www.bing.com/search?q={}&setlang=en&count=10",
             encode(query)
-        ))
+        ),
+        Engine::Bing,
+    )?;
+    egress_ok(&search_url, false)?;
+    let response = client
+        .get(search_url)
         .header("accept-language", "en-US,en;q=0.9")
         .send()
         .await
@@ -329,6 +372,7 @@ async fn searx(endpoint: &str, query: &str, wanted: u8) -> Result<String, ToolEr
         .append_pair("q", query)
         .append_pair("format", "json")
         .append_pair("safesearch", "0");
+    egress_ok(&url, true)?;
     let body = client
         .get(url)
         .send()

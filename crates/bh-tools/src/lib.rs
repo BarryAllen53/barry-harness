@@ -35,6 +35,7 @@ mod computer {
 
 mod browser;
 mod cache;
+mod egress;
 mod elevation;
 mod exec;
 mod extras;
@@ -53,12 +54,14 @@ pub use media_ops::dictate;
 mod dictation;
 #[cfg(windows)]
 pub use dictation::{microphones, speech_ready};
+mod format;
 mod notebook;
 mod patch;
 mod preview;
 mod quality;
 mod read;
 mod repo_map;
+mod sandbox;
 mod screen;
 mod script;
 mod search;
@@ -102,10 +105,14 @@ pub trait OutputSink: Sync {
 
 pub use browser::shutdown as shutdown_browsers;
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
+pub use egress::configure as configure_egress;
 pub use elevation::set_enabled;
 pub use extras::{matching_tools, memory_file, tool_search, user_memory_file};
+pub use format::configure as configure_format;
+pub use format::set_enabled as set_auto_format;
 pub use git::linked_checkout;
 pub use guard::resolve as resolve_project_path;
+pub use sandbox::set_enabled as set_sandbox;
 
 pub async fn public_socket_addresses(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
     let https = url
@@ -1425,6 +1432,16 @@ pub fn resources() -> Vec<ToolSpec> {
             "Read one MCP resource by its uri. Text comes back as text; images come back as images; other binary data is described but not shown. Both server and uri are required.",
             r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name from the resource list."},"uri":{"type":"string","description":"Resource uri from the resource list."}},"required":["server","uri"],"additionalProperties":false}"#,
         ),
+        (
+            "list_mcp_prompts",
+            "List the prompt templates the connected MCP servers offer. A prompt template has a name, a description and optional arguments. Use get_mcp_prompt to render one.",
+            r#"{"type":"object","properties":{"server":{"type":"string","description":"Only list this server. Omit for every connected server."}},"additionalProperties":false}"#,
+        ),
+        (
+            "get_mcp_prompt",
+            "Render one MCP prompt template into messages. Pass the arguments the template asks for; required ones must be given.",
+            r#"{"type":"object","properties":{"server":{"type":"string","description":"MCP server name from the prompt list."},"name":{"type":"string","description":"Prompt name from the prompt list."},"arguments":{"type":"object","description":"Argument name to value. Values are converted to text."}},"required":["server","name"],"additionalProperties":false}"#,
+        ),
     ]
     .into_iter()
     .map(|(name, description, schema)| ToolSpec {
@@ -1621,6 +1638,18 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                         format!("the screen capture worker failed: {error}"),
                     ))
                 });
+        }
+        name @ ("write_file" | "edit_file" | "multi_edit" | "apply_patch")
+            if format::enabled() && !cfg!(test) =>
+        {
+            let touched = args.clone();
+            let outcome = match name {
+                "write_file" => write::write(context, &touched),
+                "edit_file" => write::edit(context, &touched),
+                "multi_edit" => write::multi_edit(context, &touched),
+                _ => patch::run(context, &touched),
+            };
+            outcome.map(|output| format::after_edit(context, name, &touched, output))
         }
         "write_file" => write::write(context, &args),
         "edit_file" => write::edit(context, &args),
