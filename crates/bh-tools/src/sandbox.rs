@@ -406,6 +406,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_restricted_command_runs_and_reports_its_output_and_exit_code() {
             let folder = folder("ok");
             let spec = Spec {
@@ -432,6 +433,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_failing_restricted_command_keeps_its_exit_code() {
             let folder = folder("fail");
             let spec = Spec {
@@ -451,6 +453,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_restricted_command_that_runs_too_long_is_stopped() {
             let folder = folder("slow");
             let spec = Spec {

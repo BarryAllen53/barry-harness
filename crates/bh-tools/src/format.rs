@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn a_touched_file_set_covers_edits_and_patches() {
-        let root = scratch().canonicalize().unwrap();
+        let root = scratch();
         let context = context(&root);
         let files = touched_files(
             &context,
