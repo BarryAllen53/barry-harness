@@ -800,7 +800,7 @@ mod tests {
         })
         .await;
         let view = registry.view(&gateway);
-        assert!(view.models.is_empty());
+        assert_eq!(view.models, [] as [ModelInfo; 0]);
         assert_eq!(view.status.state, ListState::Error);
     }
 

@@ -1,10 +1,11 @@
-use bh_provider::{ProviderEvent, ProviderRequest, ReasoningConfig, ReasoningDisplay};
+use bh_provider::{CachePlan, ProviderEvent, ProviderRequest, ReasoningConfig, ReasoningDisplay};
 use bh_types::{
-    ContentBlock, Effort, Message, Role, TextBlock, ToolOrigin, ToolResultBlock, ToolResultPart,
-    ToolSpec,
+    ContentBlock, Effort, Message, Role, SystemPrompt, TextBlock, ToolOrigin, ToolResultBlock,
+    ToolResultPart, ToolSpec,
 };
 use futures_util::StreamExt;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 #[ignore = "Uses AI_GATEWAY_API_KEY and bills two DeepSeek V4.1 Flash requests"]
@@ -30,8 +31,8 @@ async fn vercel_streams_a_tool_call_and_uses_its_result() {
         let request = ProviderRequest {
             model: model.id.clone(),
             messages: messages.clone(),
-            system: Default::default(),
-            cache: Default::default(),
+            system: SystemPrompt::default(),
+            cache: CachePlan::default(),
             reasoning: ReasoningConfig {
                 effort: Effort::None,
                 display: ReasoningDisplay::Summarized,
@@ -47,7 +48,10 @@ async fn vercel_streams_a_tool_call_and_uses_its_result() {
                 origin: ToolOrigin::Builtin,
             }],
         };
-        let mut stream = provider.stream(request, Default::default()).await.unwrap();
+        let mut stream = provider
+            .stream(request, CancellationToken::new())
+            .await
+            .unwrap();
         let mut blocks = Vec::new();
         let mut text = String::new();
         let mut stopped = false;
