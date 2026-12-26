@@ -131,8 +131,21 @@ mod windows {
 
         let left = deadline.saturating_sub(started.elapsed()) + GRACE;
         let mut give_up = Box::pin(sleep(left));
+        // The wrapper writes the exit code into `code`, and the shell creates that file
+        // before the value lands in it. Waiting for the file alone can therefore read an
+        // empty file and report a finished command with no exit code, which is what the
+        // tests saw on a loaded runner. Wait for a value we can actually read instead.
+        let reported = |path: &Path| -> Option<String> {
+            let text = std::fs::read_to_string(path).ok()?;
+            let text = text.trim().to_owned();
+            if text == TIMEOUT_MARK || text.parse::<i32>().is_ok() {
+                Some(text)
+            } else {
+                None
+            }
+        };
         let finished = loop {
-            if code.is_file() {
+            if reported(&code).is_some() {
                 break Finished::Exited;
             }
             tokio::select! {

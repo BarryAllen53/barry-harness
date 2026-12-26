@@ -487,14 +487,18 @@ mod tests {
 
     #[test]
     fn a_touched_file_set_covers_edits_and_patches() {
-        let root = scratch();
+        // `touched_files` hands back the resolved path, which on Windows expands the
+        // 8.3 short name in the temp directory and separates every component. Compare
+        // against the same resolved root, so the assertion is about the file set and
+        // not about how the temp directory happens to be spelled.
+        let root = scratch().canonicalize().unwrap();
         let context = context(&root);
         let files = touched_files(
             &context,
             "write_file",
             &serde_json::json!({"path": "a/b.rs"}),
         );
-        assert_eq!(files, vec![root.join("a/b.rs")]);
+        assert_eq!(files, vec![root.join("a").join("b.rs")]);
         let files = touched_files(
             &context,
             "edit_file",
@@ -509,7 +513,11 @@ mod tests {
         );
         assert_eq!(
             files,
-            vec![root.join("x.py"), root.join("y.go"), root.join("z.go")]
+            vec![
+                root.join("x.py"),
+                root.join("y.go"),
+                root.join("z.go")
+            ]
         );
         std::fs::remove_dir_all(root).ok();
     }
