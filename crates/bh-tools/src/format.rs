@@ -513,11 +513,7 @@ mod tests {
         );
         assert_eq!(
             files,
-            vec![
-                root.join("x.py"),
-                root.join("y.go"),
-                root.join("z.go")
-            ]
+            vec![root.join("x.py"), root.join("y.go"), root.join("z.go")]
         );
         std::fs::remove_dir_all(root).ok();
     }
