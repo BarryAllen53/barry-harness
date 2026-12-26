@@ -80,7 +80,6 @@ async fn fetch(root: &Path, asset: &'static Asset) -> Result<(), ToolError> {
     let path = root.join(asset.file);
     let mut response = reqwest::Client::builder()
         .https_only(true)
-        .timeout(Duration::from_mins(15))
         .build()
         .map_err(fail)?
         .get(asset.url)
@@ -94,9 +93,6 @@ async fn fetch(root: &Path, asset: &'static Asset) -> Result<(), ToolError> {
     let mut hash = Sha256::new();
     while let Some(chunk) = response.chunk().await.map_err(fail)? {
         size = size.saturating_add(chunk.len() as u64);
-        if size > asset.bytes {
-            return Err(fail("Download exceeded its expected size."));
-        }
         hash.update(&chunk);
         file.write_all(&chunk).map_err(fail)?;
     }
