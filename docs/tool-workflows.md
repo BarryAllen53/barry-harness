@@ -166,7 +166,7 @@ Use `/batch request` to propose 2 to 12 tasks. Check that they can start indepen
 
 Use `/watch src/main.rs` to watch one project file up to 1 MiB. Save a new standalone comment starting with `//`, `#`, `--` or `;` and ending in `AI!`. Barry checks the file while the current conversation and draft are idle. Review and send the proposed text. Existing comments are ignored. Switching conversations or using `/watch off` stops the watch.
 
-On Windows x64, open **Settings > Dictation** to install the multilingual Base Q5 model and CPU runtime. Setup downloads about 69 MB and verifies both files before use. Select the microphone, automatic language detection or a single language, punctuation, hesitation filtering, vocabulary hints, recording duration, CPU threads and beam size. Save the settings. Select the microphone beside the message box or type `/voice` to record. Select Stop dictation or repeat the command to finish. Temporary audio is removed after processing. Check the draft before sending. Short phrases and mixed languages can be misrecognized.
+On Windows x64, open **Settings > Dictation** to install the multilingual Large-v3 Turbo model and CPU runtime. Setup downloads about 575 MB and verifies both files before use. Select the microphone, automatic language detection or a single language, punctuation, hesitation filtering, vocabulary hints, recording duration, CPU threads and beam size. Save the settings. Select the microphone beside the message box or type `/voice` to record. Select Stop dictation or repeat the command to finish. Temporary audio is removed after processing. Check the draft before sending. Short phrases and mixed languages can be misrecognized.
 
 ## Local API
 

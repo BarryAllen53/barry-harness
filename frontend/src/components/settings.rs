@@ -870,6 +870,23 @@ pub fn SettingsView(
                             "Allow API keys again"
                         </button>
                     </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Background automations"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().automations_background
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.automations_background = value);
+                                }
+                            />
+                            <span>"Run saved automations after sign-in, even when Barry is closed"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Turn this on to have Windows start a background check each time you sign in. Due one-time and recurring automations saved in a project run without the Barry window open; tool calls that would need approval are denied. Turn it off to remove the sign-in task. Automations in an open conversation keep running as before."
+                        </p>
+                    </fieldset>
                 </div>
 
                 <div role="tabpanel" id="settings-panel-memory" aria-labelledby="settings-tab-memory" hidden=move || tab.get() != Tab::Memory>
@@ -2860,7 +2877,7 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
     view! {
         <fieldset class="settings-group">
             <legend>"Dictation"</legend>
-            <p class="settings-note">"Multilingual Base Q5 · Windows x64 · CPU. Setup downloads about 69 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
+            <p class="settings-note">"Multilingual Large-v3 Turbo · Windows x64 · CPU. Setup downloads about 575 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
             <p role="status">{move||status.get()}</p>
             <Show when=move||!installed.get()>
                 <button type="button" class="button button-primary" disabled=move||working.get() on:click=move |_|refresh(true)>"Install speech files"</button>

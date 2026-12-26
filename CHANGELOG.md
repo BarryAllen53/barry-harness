@@ -16,7 +16,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Connect to MCP servers that sign in with OAuth. Tick the OAuth box when adding a web server and sign in from the browser. The sign-in refreshes itself when it expires.
 - Read prompts offered by MCP servers, so a prompt from a connected server can be listed and filled in from a conversation.
 - Ask for a specialist of your own. Drop a Markdown file with a name, description, role, optional tools and optional model into .barry/agents in the project or the agents folder in the app data folder, and the delegate tool can use it by name.
-- Run schedules while the app is closed. Turn on background schedules in Settings to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
+- Run schedules while the app is closed. Turn on background automations in Settings > Tools and safety to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
 - Warm the prompt cache while idle. When the setting is on, Barry refreshes the cached prompt prefix in the background so the next message starts faster.
 - Run a one-off task from a terminal with barry exec, and print shell completions for PowerShell, bash, zsh, fish and elvish with barry completions. Use --json or --stream-json for machine-readable output and --allow-tool to permit named tools without a prompt.
 - Read CLAUDE.md and GEMINI.md alongside AGENTS.md, both in the project and in the global instructions folder, so instructions written for other tools still apply.
