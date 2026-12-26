@@ -131,8 +131,17 @@ mod windows {
 
         let left = deadline.saturating_sub(started.elapsed()) + GRACE;
         let mut give_up = Box::pin(sleep(left));
+        let reported = |path: &Path| -> Option<String> {
+            let text = std::fs::read_to_string(path).ok()?;
+            let text = text.trim().to_owned();
+            if text == TIMEOUT_MARK || text.parse::<i32>().is_ok() {
+                Some(text)
+            } else {
+                None
+            }
+        };
         let finished = loop {
-            if code.is_file() {
+            if reported(&code).is_some() {
                 break Finished::Exited;
             }
             tokio::select! {
@@ -397,6 +406,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_restricted_command_runs_and_reports_its_output_and_exit_code() {
             let folder = folder("ok");
             let spec = Spec {
@@ -423,6 +433,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_failing_restricted_command_keeps_its_exit_code() {
             let folder = folder("fail");
             let spec = Spec {
@@ -442,6 +453,7 @@ mod windows {
 
         #[cfg(windows)]
         #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
         async fn a_restricted_command_that_runs_too_long_is_stopped() {
             let folder = folder("slow");
             let spec = Spec {

@@ -487,14 +487,14 @@ mod tests {
 
     #[test]
     fn a_touched_file_set_covers_edits_and_patches() {
-        let root = scratch();
+        let root = crate::guard::plain(&scratch().canonicalize().unwrap());
         let context = context(&root);
         let files = touched_files(
             &context,
             "write_file",
             &serde_json::json!({"path": "a/b.rs"}),
         );
-        assert_eq!(files, vec![root.join("a/b.rs")]);
+        assert_eq!(files, vec![root.join("a").join("b.rs")]);
         let files = touched_files(
             &context,
             "edit_file",
