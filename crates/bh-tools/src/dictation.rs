@@ -39,13 +39,13 @@ const ENGINE: Asset = Asset {
     ],
 };
 const MODEL: Asset = Asset {
-    file: "ggml-base-q5_1.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
-    bytes: 59_707_625,
+    file: "ggml-large-v3-turbo-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+    bytes: 574_041_195,
     hash: [
-        0x42, 0x2f, 0x1a, 0xe4, 0x52, 0xad, 0xe6, 0xf3, 0x0a, 0x00, 0x4d, 0x7e, 0x5c, 0x6a, 0x43,
-        0x19, 0x5e, 0x44, 0x33, 0xbc, 0x37, 0x0b, 0xf2, 0x3f, 0xac, 0x9c, 0xc5, 0x91, 0xf0, 0x1a,
-        0x88, 0x98,
+        0x39, 0x42, 0x21, 0x70, 0x9c, 0xd5, 0xad, 0x1f, 0x40, 0xc4, 0x6e, 0x60,
+        0x31, 0xca, 0x61, 0xbc, 0xe8, 0x89, 0x31, 0xe6, 0xe0, 0x88, 0xc1, 0x88,
+        0x29, 0x4c, 0x6d, 0x5a, 0x55, 0xff, 0xa7, 0xe2,
     ],
 };
 fn fail(e: impl std::fmt::Display) -> ToolError {
@@ -80,7 +80,7 @@ async fn fetch(root: &Path, asset: &'static Asset) -> Result<(), ToolError> {
     let path = root.join(asset.file);
     let mut response = reqwest::Client::builder()
         .https_only(true)
-        .timeout(Duration::from_mins(5))
+        .timeout(Duration::from_mins(15))
         .build()
         .map_err(fail)?
         .get(asset.url)
@@ -262,7 +262,7 @@ pub async fn transcribe(
             .ok_or_else(|| fail("Invalid engine path."))?,
         &args,
         &[],
-        Duration::from_mins(5),
+        Duration::from_mins(10),
     )
     .await
     .map_err(|error| match error {

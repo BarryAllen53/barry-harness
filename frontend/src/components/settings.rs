@@ -2877,7 +2877,7 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
     view! {
         <fieldset class="settings-group">
             <legend>"Dictation"</legend>
-            <p class="settings-note">"Multilingual Base Q5 · Windows x64 · CPU. Setup downloads about 69 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
+            <p class="settings-note">"Multilingual Large-v3 Turbo · Windows x64 · CPU. Setup downloads about 575 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
             <p role="status">{move||status.get()}</p>
             <Show when=move||!installed.get()>
                 <button type="button" class="button button-primary" disabled=move||working.get() on:click=move |_|refresh(true)>"Install speech files"</button>
