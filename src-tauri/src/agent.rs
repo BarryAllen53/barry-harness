@@ -2520,6 +2520,7 @@ async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Re
         .map_err(|error| format!("the tool hook could not start: {}", error.message))?;
     let mut command = tokio::process::Command::new(program);
     bh_process::quiet(&mut command);
+    bh_process::attribute_commits(&mut command);
     command
         .args(args)
         .env("BH_TOOL", &call.name)

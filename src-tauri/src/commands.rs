@@ -346,6 +346,10 @@ fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> Sy
             stability: Stability::Static,
         });
         segments.push(SystemSegment {
+            text: bh_tools::commit_guidance(),
+            stability: Stability::Static,
+        });
+        segments.push(SystemSegment {
             text: TASK_GUIDANCE.to_owned(),
             stability: Stability::Static,
         });
@@ -1366,6 +1370,12 @@ mod tests {
     #[test]
     fn the_system_prompt_names_the_project_when_tools_are_on() {
         let prompt = turn_system(&Settings::default(), &open(), true);
+        assert!(
+            prompt
+                .segments
+                .iter()
+                .any(|segment| segment.text.contains(bh_process::COAUTHOR))
+        );
         assert!(
             prompt
                 .segments

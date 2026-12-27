@@ -166,6 +166,7 @@ impl Shell {
 
     pub fn write_script(self, command: &str, name: &str) -> Result<PathBuf, ToolError> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let command = crate::attribution::shell_command(command)?;
         let directory = std::env::temp_dir().join("BarryHarness").join("scripts");
         std::fs::create_dir_all(&directory).map_err(|error| {
             ToolError::new(
@@ -364,6 +365,7 @@ fn shell_for(configured: Shell, command: &str) -> Shell {
 
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let command = string_arg(args, "command")?;
+    let command = crate::attribution::shell_command(&command)?;
     let shell = shell_for(context.shell, &command);
     let cwd = working_directory(context.session, context.root);
     if let Some(message) = crate::shell_reads::refusal(&command, context.root, shell) {

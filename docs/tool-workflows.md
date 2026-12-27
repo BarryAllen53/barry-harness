@@ -6,6 +6,22 @@ Use `tool_search` to find commands available to the current agent. Native reques
 
 Every tool description says which job it is for. In short: reading uses `read_file`, `read_many_files`, `read_external`, `read_document`, `view_media` or `play_media`; finding uses `grep`, `glob`, `list_dir`, `tree`, `codebase_search`, `context_pack`, `repo_map`, `find_similar_code` or the `lsp_` tools; editing uses `edit_file`, `multi_edit`, `apply_patch`, `ast_replace` or `edit_symbol`; verifying uses `diagnostics`, `test_run`, `project_check`, `regression_check` or `verify_completion`. The browser tools, desktop tools, background tasks and git tools each cover their own area. Use `run_shell`, `execute` or `code_mode` only when no dedicated tool does the job.
 
+## Commit attribution
+
+Barry keeps the primary Git author and adds this [GitHub co-author trailer](https://docs.github.com/en/pull-requests/how-tos/commit-changes/creating-a-commit-with-multiple-authors) to new commit messages.
+
+```text
+Co-authored-by: BarryHarness <374402993+BarryHarness@users.noreply.github.com>
+```
+
+- `git_commit` adds the trailer to the message. Other co-authors and sign-offs stay in the same trailer block.
+- `gh_pr_merge` sets the commit body for squash and merge. Supply `body` to include a summary and other co-authors because an explicit body replaces GitHub's default text. Rebase uses the existing commit messages. PR descriptions, comments and release notes do not receive a trailer.
+- Saving or deleting a GitHub schedule credits the resulting remote commit.
+- With Git 2.54 or later, Barry passes a [prepare-commit-msg hook](https://git-scm.com/docs/git-hook/2.54.0.html) through the child process environment. This covers scripts and background tasks that inherit the environment. It leaves repository hooks, global Git settings and terminals outside Barry alone.
+- Simple shell commands such as `git commit -m "Fix the toolbar"` and `gh pr merge 42 --squash` also receive an explicit trailer or body. Prefer the dedicated tools on older Git versions. Recognized GitHub API writes and custom merge commands without visible attribution prompt the agent to supply it.
+
+External services, merge queues, scripts that clear their environment and commands that bypass Git hooks can control the final message. Check the resulting commit with `git log -1 --format=%B` or open it on GitHub. A fast-forward or push of existing commits leaves their messages intact.
+
 ## Reviewing changes
 
 1. Use `repo_map` to locate declarations. Check references with a language server before relying on inferred dependencies.

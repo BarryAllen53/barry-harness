@@ -135,6 +135,12 @@ fn argv(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
                     ));
                 }
             });
+            if method != "rebase" {
+                argv.push(format!(
+                    "--body={}",
+                    crate::attribution::merge_body(&body(input)?)
+                ));
+            }
             if flag_arg(input, "delete_branch") {
                 argv.push("--delete-branch".to_owned());
             }
@@ -273,7 +279,10 @@ fn schedule_args(name: &str, input: &Value) -> Result<Vec<String>, ToolError> {
             "PUT".into()
         },
         "-f".into(),
-        format!("message={action} schedule {label}"),
+        format!(
+            "message={action} schedule {label}\n\n{}",
+            bh_process::COAUTHOR
+        ),
     ]);
     if let Some(value) = sha {
         args.extend(["-f".into(), format!("sha={value}")]);
@@ -583,7 +592,31 @@ mod tests {
     #[test]
     fn a_merge_defaults_to_squash() {
         let built = argv("gh_pr_merge", &json!({ "number": 7 })).unwrap();
-        assert_eq!(built, ["pr", "merge", "7", "--squash"]);
+        assert_eq!(&built[..4], ["pr", "merge", "7", "--squash"]);
+        assert_eq!(built[4], format!("--body={}", bh_process::COAUTHOR));
+    }
+
+    #[test]
+    fn coauthor_only_applies_to_new_commit_messages() {
+        let credit = bh_process::COAUTHOR;
+        let args = json!({"number":7,"method":"merge","body":format!("Details\n\n{credit}"),"delete_branch":true});
+        let merge = argv("gh_pr_merge", &args).unwrap();
+        assert_eq!(merge[4], format!("--body=Details\n\n{credit}"));
+        assert_eq!(merge[5], "--delete-branch");
+        let rebase = argv("gh_pr_merge", &json!({"number":7,"method":"rebase"})).unwrap();
+        assert_eq!(rebase, ["pr", "merge", "7", "--rebase"]);
+        let schedule =
+            json!({"name":"nightly","workflow_id":47,"cron":"15 3 * * *","sha":"a".repeat(40)});
+        for name in ["gh_schedule_save", "gh_schedule_delete"] {
+            assert!(
+                argv(name, &schedule)
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with("message=") && s.ends_with(credit))
+            );
+        }
+        let pr = argv("gh_pr_create", &json!({"title":"Title","body":"Details"})).unwrap();
+        assert!(!pr.join(" ").contains(credit));
     }
 
     #[test]

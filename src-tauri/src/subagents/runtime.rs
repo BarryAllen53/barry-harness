@@ -504,6 +504,10 @@ impl Runtime {
                 stability: Stability::Static,
             }],
         };
+        system.segments.push(SystemSegment {
+            text: bh_tools::commit_guidance(),
+            stability: Stability::Static,
+        });
         system
             .segments
             .extend(crate::coding_standard::segment(&settings));

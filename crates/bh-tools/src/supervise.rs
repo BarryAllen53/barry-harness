@@ -100,7 +100,9 @@ fn spawn(spec: &Spec, piped_stdin: bool) -> Result<Child, ToolError> {
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         )
-        .args(&spec.args)
+        .args(&spec.args);
+    bh_process::attribute_commits(&mut command);
+    command
         .current_dir(&spec.cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

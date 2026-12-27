@@ -66,6 +66,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     let via_stdin = code.len() > MAX_ARGUMENT_BYTES;
     let mut command = tokio::process::Command::new("node");
     bh_process::quiet(&mut command);
+    bh_process::attribute_commits(&mut command);
     if let Some(prelude) = prelude() {
         command.arg("--require").arg(prelude);
     }

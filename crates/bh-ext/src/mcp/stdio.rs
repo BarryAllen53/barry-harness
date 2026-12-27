@@ -39,7 +39,7 @@ pub struct Stdio {
 }
 
 impl Stdio {
-    pub fn spawn(spec: &McpServerSpec, cwd: Option<&Path>) -> Result<Self, ExtError> {
+    fn command(spec: &McpServerSpec, cwd: Option<&Path>) -> Result<Command, ExtError> {
         let path = std::env::var_os("PATH");
         let (program, leading) = program_and_leading_args(&spec.command, path.as_deref());
         let mut command = Command::new(&program);
@@ -53,10 +53,15 @@ impl Stdio {
         for variable in &spec.env {
             command.env(&variable.name, crate::expand(&variable.value)?);
         }
+        bh_process::attribute_commits(&mut command);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        let mut child = command.spawn().map_err(|error| {
+        Ok(command)
+    }
+
+    pub fn spawn(spec: &McpServerSpec, cwd: Option<&Path>) -> Result<Self, ExtError> {
+        let mut child = Self::command(spec, cwd)?.spawn().map_err(|error| {
             ExtError::Unavailable(format!("{} could not start: {error}", spec.command))
         })?;
         let stdin = child

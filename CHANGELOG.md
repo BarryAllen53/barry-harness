@@ -6,6 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
 - Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
 - Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
 - Show an audio or video player inside the conversation. Ask Barry to play a local recording or clip, a web address, or a chosen part of it by giving a start and end time, and the reply includes a player the user starts at that point. The player appears between the paragraphs where it fits the reply, not only at the end. Files from any folder on the computer play while Full Access is on, and local files stay on the computer.

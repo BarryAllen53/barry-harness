@@ -350,7 +350,11 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
                     "the commit message must be between 1 and 4000 bytes",
                 ));
             }
-            built = vec!["commit".to_owned(), "-m".to_owned(), message];
+            built = vec![
+                "commit".to_owned(),
+                "-m".to_owned(),
+                crate::attribution::message(&message),
+            ];
         }
         "git_push" => {
             built = vec!["push".to_owned()];
@@ -599,7 +603,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(built[0], "commit");
-        assert_eq!(built[2], "fix: one thing\n\nand another");
+        assert_eq!(
+            built[2],
+            format!("fix: one thing\n\nand another\n\n{}", bh_process::COAUTHOR)
+        );
     }
 
     #[test]
@@ -607,6 +614,87 @@ mod tests {
         let root = std::env::temp_dir();
         let built = argv("git_push", &context(&root), &json!({})).unwrap();
         assert_eq!(built, ["push", "origin"]);
+    }
+
+    #[tokio::test]
+    async fn coauthor_is_scoped_to_barry_and_survives_amend() {
+        if !crate::which("git") {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.org"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["commit", "--allow-empty", "-m", "ordinary"]);
+        let log = || git(&["log", "-1", "--format=%B"]);
+        assert_eq!(log().trim(), "ordinary");
+        std::fs::write(root.join("file"), "one").unwrap();
+        let ctx = context(root);
+        run(
+            "git_commit",
+            &ctx,
+            &json!({"add_all":true, "message":"fix: one"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            log().trim(),
+            format!("fix: one\n\n{}", bh_process::COAUTHOR)
+        );
+        let command = r#"git commit --allow-empty -m "shell credit""#;
+        crate::shell::run(&ctx, &json!({"command":command}))
+            .await
+            .unwrap();
+        assert_eq!(
+            log().trim(),
+            format!("shell credit\n\n{}", bh_process::COAUTHOR)
+        );
+        let supported = git(&["help", "--config"]).contains("hook.<friendly-name>.event");
+        if supported {
+            for args in [
+                &[
+                    "commit",
+                    "--no-verify",
+                    "--allow-empty",
+                    "-m",
+                    "shell",
+                    "-m",
+                    "Co-authored-by: Ada <a@example.org>",
+                ][..],
+                &["commit", "--amend", "--allow-empty", "--no-edit"][..],
+            ] {
+                super::execute(
+                    &ctx,
+                    &args.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    log().trim(),
+                    format!(
+                        "shell\n\nCo-authored-by: Ada <a@example.org>\n{}",
+                        bh_process::COAUTHOR
+                    )
+                );
+            }
+        }
+        git(&["commit", "--allow-empty", "-m", "outside"]);
+        assert_eq!(log().trim(), "outside");
     }
 
     #[tokio::test]

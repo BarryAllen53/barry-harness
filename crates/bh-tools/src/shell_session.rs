@@ -92,6 +92,7 @@ impl Session {
         let (program, args) = shell.persistent_command();
         let mut command = Command::new(program);
         bh_process::quiet(&mut command);
+        bh_process::attribute_commits(&mut command);
         let child = command
             .args(args)
             .current_dir(cwd)

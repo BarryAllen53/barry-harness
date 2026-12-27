@@ -120,6 +120,7 @@ impl AppServer {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         bh_process::quiet(&mut command);
+        bh_process::attribute_commits(&mut command);
         let mut child = command.spawn().map_err(CodexError::Spawn)?;
         let stdin = child.stdin.take().ok_or(CodexError::Closed)?;
         let stdout = child.stdout.take().ok_or(CodexError::Closed)?;

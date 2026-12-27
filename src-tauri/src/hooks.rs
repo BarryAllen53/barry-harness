@@ -214,6 +214,7 @@ async fn execute(
     };
     let mut command = tokio::process::Command::new(program);
     bh_process::quiet(&mut command);
+    bh_process::attribute_commits(&mut command);
     command
         .args(args)
         .env("BH_HOOK_EVENT", event)

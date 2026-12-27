@@ -34,6 +34,8 @@ mod computer {
 }
 
 mod analysis;
+mod attribution;
+pub use attribution::guidance as commit_guidance;
 mod browser;
 mod cache;
 mod egress;
@@ -1283,7 +1285,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "git_commit",
-            "Create a commit with the staged changes. Set add_all to stage every change first. The message must be 1-4000 bytes.",
+            "Create a commit with the staged changes. BarryHarness is automatically added as a co-author. Set add_all to stage every change first. The message must be 1-4000 bytes.",
             r#"{"type":"object","properties":{"message":{"type":"string","description":"Commit message."},"add_all":{"type":"boolean","description":"Stage every change before committing. Defaults to false."}},"required":["message"],"additionalProperties":false}"#,
         ),
         (
@@ -1363,8 +1365,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "gh_pr_merge",
-            "Merge a pull request. Method defaults to squash; delete_branch removes the branch afterwards.",
-            r#"{"type":"object","properties":{"number":{"type":"integer","description":"Pull request number."},"method":{"type":"string","enum":["squash","merge","rebase"],"description":"Merge method. Defaults to squash."},"delete_branch":{"type":"boolean","description":"Delete the branch after merging."}},"required":["number"],"additionalProperties":false}"#,
+            "Merge a pull request. Squash (default) and merge add BarryHarness as a co-author. Rebase keeps existing messages. delete_branch removes the branch afterwards.",
+            r#"{"type":"object","properties":{"number":{"type":"integer","description":"Pull request number."},"method":{"type":"string","enum":["squash","merge","rebase"],"description":"Merge method. Defaults to squash."},"body":{"type":"string","description":"Commit body for squash or merge. Include relevant details and existing co-authors."},"delete_branch":{"type":"boolean","description":"Delete the branch after merging."}},"required":["number"],"additionalProperties":false}"#,
         ),
 
         (

@@ -1,3 +1,39 @@
+pub const COAUTHOR: &str =
+    "Co-authored-by: BarryHarness <374402993+BarryHarness@users.noreply.github.com>";
+
+pub fn attribute_commits(command: &mut tokio::process::Command) {
+    let count = command
+        .as_std()
+        .get_envs()
+        .find(|(key, _)| *key == "GIT_CONFIG_COUNT")
+        .map_or_else(
+            || std::env::var_os("GIT_CONFIG_COUNT"),
+            |(_, value)| value.map(ToOwned::to_owned),
+        );
+    let Some(index) = count
+        .as_deref()
+        .map_or(Some(0), |value| value.to_str()?.parse::<u16>().ok())
+    else {
+        return;
+    };
+    let index = u32::from(index);
+    let hook = format!(
+        r#"barry_credit() {{ test -n "$(git stripspace --strip-comments < "$1")" || return 0; git interpret-trailers --in-place --no-divider --where end --if-exists addIfDifferent --if-missing add --trailer '{COAUTHOR}' -- "$1"; }}; barry_credit"#
+    );
+    command
+        .env("GIT_CONFIG_COUNT", (index + 2).to_string())
+        .env(
+            format!("GIT_CONFIG_KEY_{index}"),
+            "hook.barry-harness.event",
+        )
+        .env(format!("GIT_CONFIG_VALUE_{index}"), "prepare-commit-msg")
+        .env(
+            format!("GIT_CONFIG_KEY_{}", index + 1),
+            "hook.barry-harness.command",
+        )
+        .env(format!("GIT_CONFIG_VALUE_{}", index + 1), hook);
+}
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

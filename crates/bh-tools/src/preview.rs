@@ -21,7 +21,11 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
     match name {
         "gh_schedule_save" | "gh_schedule_delete" => ToolPreview {
             title: "Commit a schedule change to the remote default branch".into(),
-            note: Some(arguments.chars().take(4096).collect()),
+            note: Some(format!(
+                "{}\n\n{}",
+                arguments.chars().take(4096).collect::<String>(),
+                bh_process::COAUTHOR
+            )),
             ..ToolPreview::default()
         },
         "gh_pr_comment"
@@ -224,6 +228,10 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
                 argument("method")
             };
             let mut command = format!("gh pr merge {} --{method}", number.unwrap_or_default());
+            if method != "rebase" {
+                let body = crate::attribution::merge_body(argument("body"));
+                let _ = write!(command, " --body={body:?}");
+            }
             if args.get("delete_branch").and_then(Value::as_bool) == Some(true) {
                 command.push_str(" --delete-branch");
             }
@@ -297,7 +305,11 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
     let mut command = format!("git {subcommand}");
     if let Some(message) = args.get("message").and_then(Value::as_str) {
         command.push_str(" -m ");
-        command.push_str(message);
+        if name == "git_commit" {
+            command.push_str(&crate::attribution::message(message));
+        } else {
+            command.push_str(message);
+        }
     }
     if matches!(name, "git_diff" | "git_diff_stat")
         && args.get("staged").and_then(Value::as_bool) == Some(true)
@@ -445,13 +457,14 @@ fn multi_edit_diff(args: &Value, root: &Path, path: &str) -> Result<String, Stri
 }
 
 fn shell(args: &Value) -> ToolPreview {
+    let command = args["command"].as_str();
+    let attributed = command.map(crate::attribution::shell_command).transpose();
     ToolPreview {
         title: "Run a command".to_owned(),
         path: None,
-        command: args
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        command: attributed
+            .unwrap_or_else(|_| command.map(Into::into))
+            .map(std::borrow::Cow::into_owned),
         diff: None,
         note: None,
         media: None,

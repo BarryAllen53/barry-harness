@@ -81,6 +81,7 @@ mod windows {
         let line = runas_command(&script);
         let mut command = Command::new("runas");
         bh_process::quiet(&mut command);
+        bh_process::attribute_commits(&mut command);
         let child = command
             .arg(RESTRICTED_LEVEL)
             .arg(&line)

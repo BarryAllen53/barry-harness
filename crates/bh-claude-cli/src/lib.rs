@@ -337,6 +337,7 @@ impl Session {
         if let Some(path) = &config.mcp_config {
             command.arg("--mcp-config").arg(path);
         }
+        bh_process::attribute_commits(&mut command);
         let mut child = command.spawn().map_err(CliError::Spawn)?;
         let stdin = child.stdin.take().ok_or(CliError::Closed)?;
         let stdout = child.stdout.take().ok_or(CliError::Closed)?;
