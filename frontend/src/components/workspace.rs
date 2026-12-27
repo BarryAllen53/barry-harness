@@ -919,11 +919,11 @@ fn context_details(
             </div>
             <div>
                 <dt>"Cache tokens (read/write)"</dt>
-                <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_label)}</dd>
+                <dd>{move || tokens().map_or_else(|| "—".to_owned(), super::status_bar::cache_label)}</dd>
             </div>
             <div>
                 <dt>"Cache hit rate"</dt>
-                <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_hit)}</dd>
+                <dd>{move || tokens().map_or_else(|| "—".to_owned(), super::status_bar::cache_hit)}</dd>
             </div>
             {move || usage.get().and_then(|request| request.cache).map(super::status_bar::cache_report)}
             <div>
@@ -972,26 +972,6 @@ fn context_details(
             </div>
         </dl>
     }
-}
-
-fn cache_label(tokens: bh_types::Usage) -> String {
-    format!(
-        "{} / {} · {:.0}% hit",
-        number(tokens.cache_read_tokens),
-        number(
-            tokens
-                .cache_write_5m_tokens
-                .saturating_add(tokens.cache_write_1h_tokens)
-        ),
-        tokens.cache_hit_ratio() * 100.0
-    )
-}
-
-fn cache_hit(tokens: bh_types::Usage) -> String {
-    if tokens.total_input() == 0 {
-        return "—".to_owned();
-    }
-    format!("{:.0}%", tokens.cache_hit_ratio() * 100.0)
 }
 
 fn number(value: u64) -> String {

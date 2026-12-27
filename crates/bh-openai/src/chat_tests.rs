@@ -1158,6 +1158,17 @@ fn gateway_markers_follow_the_model_and_endpoint() {
         system["messages"][0]["content"][0]["cache_control"]["type"],
         "ephemeral"
     );
+    config.base_url = "https://ai-gateway.vercel.sh/v1".to_owned();
+    config.origin = Some("https://ai-gateway.vercel.sh".to_owned());
+    let vercel = OpenAiProvider::new(&config).unwrap();
+    let encode = |req: &ProviderRequest| {
+        serde_json::from_slice::<Value>(&vercel.encode(req).unwrap()).unwrap()
+    };
+    assert_eq!(
+        encode(&input)["providerOptions"]["gateway"]["caching"],
+        "auto"
+    );
     input.cache.key = None;
+    assert!(encode(&input).get("providerOptions").is_none());
     assert_eq!(payload(&input)["messages"][0]["content"], "project rules");
 }

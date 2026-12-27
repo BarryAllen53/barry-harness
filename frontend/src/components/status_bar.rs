@@ -348,24 +348,49 @@ fn context_facts(
     }
 }
 
-fn cache_label(tokens: bh_types::Usage) -> String {
+pub(super) fn cache_label(tokens: bh_types::Usage) -> String {
     format!(
-        "{} / {} · {:.0}% hit",
+        "{} / {}",
         number(tokens.cache_read_tokens),
         number(
             tokens
                 .cache_write_5m_tokens
                 .saturating_add(tokens.cache_write_1h_tokens)
-        ),
-        tokens.cache_hit_ratio() * 100.0
+        )
     )
 }
 
-fn cache_hit(tokens: bh_types::Usage) -> String {
-    if tokens.total_input() == 0 {
+pub(super) fn cache_hit(tokens: bh_types::Usage) -> String {
+    let total = tokens.total_input();
+    if total == 0 {
         return "—".to_owned();
     }
-    format!("{:.0}%", tokens.cache_hit_ratio() * 100.0)
+    let percent = tokens.cache_hit_ratio() * 100.0;
+    if tokens.cache_read_tokens > 0 && percent < 0.1 {
+        return "<0.1%".to_owned();
+    }
+    if tokens.cache_read_tokens < total && percent > 99.9 {
+        return ">99.9%".to_owned();
+    }
+    let rounded = format!("{percent:.1}");
+    format!("{}%", rounded.trim_end_matches(".0"))
+}
+
+#[test]
+fn cache_hit_distinguishes_partial_hits_from_exact_boundaries() {
+    let rate = |read, input| {
+        cache_hit(bh_types::Usage {
+            cache_read_tokens: read,
+            input_tokens: input,
+            ..bh_types::Usage::default()
+        })
+    };
+    assert_eq!(rate(0, 0), "—");
+    assert_eq!(rate(0, 10), "0%");
+    assert_eq!(rate(1, 9999), "<0.1%");
+    assert_eq!(rate(1, 2), "33.3%");
+    assert_eq!(rate(9999, 1), ">99.9%");
+    assert_eq!(rate(10, 0), "100%");
 }
 
 fn number(value: u64) -> String {

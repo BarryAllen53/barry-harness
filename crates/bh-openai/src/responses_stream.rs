@@ -496,22 +496,17 @@ fn usage(response: Option<&Value>) -> Usage {
     let Some(usage) = response.and_then(|value| value.get("usage")) else {
         return Usage::default();
     };
-    let details = usage.get("input_tokens_details");
-    let cached = details
-        .map_or(0, |details| number(details, "cached_tokens"))
-        .max(number(usage, "cache_read_input_tokens"));
-    let (written, written_short, written_long) = crate::stream::cache_writes(details, usage);
     Usage {
-        input_tokens: number(usage, "input_tokens")
-            .saturating_sub(cached)
-            .saturating_sub(written),
         output_tokens: number(usage, "output_tokens"),
-        cache_read_tokens: cached,
-        cache_write_5m_tokens: written_short,
-        cache_write_1h_tokens: written_long,
         reasoning_tokens: usage
             .get("output_tokens_details")
             .map_or(0, |details| number(details, "reasoning_tokens")),
+        ..crate::stream::input_usage(
+            usage,
+            "input_tokens",
+            "input_tokens_details",
+            Usage::default(),
+        )
     }
 }
 

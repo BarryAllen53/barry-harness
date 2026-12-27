@@ -40,6 +40,9 @@ pub fn plan_cache_with(
         .segments
         .iter()
         .rposition(|segment| segment.stability <= Stability::Project);
+    let first_system = last_stable.is_some_and(|last| last > 0)
+        && tokens(characters + count(&system.segments[0].text)) >= minimum;
+    let system_start = breakpoints.len();
     let mut system_characters = system.segments.iter().map(|segment| count(&segment.text));
     if let Some(last_stable) = last_stable {
         characters += system_characters
@@ -57,11 +60,13 @@ pub fn plan_cache_with(
 
     let anchor_message = previous_request_tail(messages);
     let tail_message = messages.len().checked_sub(1);
+    let mut since_anchor = 0_u32;
     let mut anchor = None;
     let mut tail = None;
     for (message_index, message) in messages.iter().enumerate() {
         for (block_index, block) in message.blocks.iter().enumerate() {
             characters += block_characters(block);
+            since_anchor = since_anchor.saturating_add(1);
             if matches!(block, ContentBlock::Reasoning(_)) || tokens(characters) < minimum {
                 continue;
             }
@@ -71,30 +76,35 @@ pub fn plan_cache_with(
             };
             if Some(message_index) == anchor_message {
                 anchor = Some(position);
+                since_anchor = 0;
             }
             if Some(message_index) == tail_message {
                 tail = Some(position);
             }
         }
     }
-    let anchor =
-        anchor.filter(|_| breakpoints.len() + 2 <= usize::from(capabilities.max_breakpoints));
-    let positions = block_positions(messages);
-    let lookback = usize::try_from(capabilities.lookback_blocks).unwrap_or(20);
-    let window = lookback.saturating_sub(2);
-    let anchor = match (anchor, tail) {
-        (Some(anchor), Some(tail)) if blocks_between(&positions, anchor, tail) > window => {
-            midpoint(&positions, anchor, tail).or(Some(anchor))
-        }
-        _ => anchor,
-    };
+    let budget = usize::from(capabilities.max_breakpoints.min(4));
+    let prefix_slots = budget.saturating_sub(usize::from(tail.is_some()));
+    breakpoints.truncate(prefix_slots);
+    let free = prefix_slots - breakpoints.len();
+    let distant = anchor.is_some() && since_anchor >= capabilities.lookback_blocks;
+    if first_system && free > usize::from(distant) {
+        breakpoints.insert(
+            system_start,
+            Breakpoint {
+                at: BreakpointAt::SystemSegment(0),
+                ttl: stable_ttl,
+            },
+        );
+    }
+    let anchor = anchor.filter(|_| breakpoints.len() < prefix_slots);
     for at in [anchor, tail].into_iter().flatten() {
         breakpoints.push(Breakpoint {
             at,
             ttl: CacheTtl::FiveMinutes,
         });
     }
-    breakpoints.truncate(usize::from(capabilities.max_breakpoints));
+    breakpoints.truncate(budget);
     CachePlan {
         breakpoints,
         key: None,
@@ -102,70 +112,6 @@ pub fn plan_cache_with(
         long_ttl,
         ..CachePlan::default()
     }
-}
-
-fn block_positions(messages: &[Message]) -> Vec<(usize, usize)> {
-    let mut positions = Vec::new();
-    for (message_index, message) in messages.iter().enumerate() {
-        for (block_index, block) in message.blocks.iter().enumerate() {
-            if !matches!(block, ContentBlock::Reasoning(_)) {
-                positions.push((message_index, block_index));
-            }
-        }
-    }
-    positions
-}
-
-fn blocks_between(positions: &[(usize, usize)], anchor: BreakpointAt, tail: BreakpointAt) -> usize {
-    let BreakpointAt::MessageBlock {
-        message: anchor_message,
-        block: anchor_block,
-    } = anchor
-    else {
-        return 0;
-    };
-    let BreakpointAt::MessageBlock {
-        message: tail_message,
-        block: tail_block,
-    } = tail
-    else {
-        return 0;
-    };
-    positions
-        .iter()
-        .filter(|position| {
-            **position > (anchor_message, anchor_block) && **position <= (tail_message, tail_block)
-        })
-        .count()
-}
-
-fn midpoint(
-    positions: &[(usize, usize)],
-    anchor: BreakpointAt,
-    tail: BreakpointAt,
-) -> Option<BreakpointAt> {
-    let BreakpointAt::MessageBlock {
-        message: anchor_message,
-        block: anchor_block,
-    } = anchor
-    else {
-        return None;
-    };
-    let BreakpointAt::MessageBlock {
-        message: tail_message,
-        block: tail_block,
-    } = tail
-    else {
-        return None;
-    };
-    let between: Vec<_> = positions
-        .iter()
-        .filter(|position| {
-            **position > (anchor_message, anchor_block) && **position < (tail_message, tail_block)
-        })
-        .collect();
-    let (message, block) = **between.get(between.len() / 2)?;
-    Some(BreakpointAt::MessageBlock { message, block })
 }
 
 fn previous_request_tail(messages: &[Message]) -> Option<usize> {
@@ -205,4 +151,66 @@ fn block_characters(block: &ContentBlock) -> u64 {
             .sum(),
         ContentBlock::Image(_) => 6_400,
     }
+}
+
+#[test]
+fn stable_system_prefixes_yield_to_distant_history_and_the_tail() {
+    let mut caps = CacheCapabilities {
+        mode: bh_provider::CacheMode::ExplicitBreakpoints,
+        max_breakpoints: 3,
+        min_prefix_tokens: 1,
+        ttls: vec![CacheTtl::FiveMinutes],
+        lookback_blocks: 20,
+    };
+    let system = SystemPrompt {
+        segments: [Stability::Static, Stability::Project]
+            .into_iter()
+            .map(|stability| bh_types::SystemSegment {
+                text: "instructions".into(),
+                stability,
+            })
+            .collect(),
+    };
+    let messages = [Role::User, Role::Assistant, Role::User].map(|role| Message {
+        role,
+        origin: None,
+        blocks: vec![ContentBlock::Text(bh_types::TextBlock {
+            text: "hello".into(),
+        })],
+    });
+    let positions = |caps: &CacheCapabilities| {
+        plan_cache(&[], &system, &messages, caps)
+            .breakpoints
+            .into_iter()
+            .map(|bp| bp.at)
+            .collect::<Vec<_>>()
+    };
+    let tail = BreakpointAt::MessageBlock {
+        message: 2,
+        block: 0,
+    };
+    assert_eq!(
+        positions(&caps),
+        [
+            BreakpointAt::SystemSegment(0),
+            BreakpointAt::SystemSegment(1),
+            tail
+        ]
+    );
+    caps.lookback_blocks = 2;
+    assert_eq!(
+        positions(&caps),
+        [
+            BreakpointAt::SystemSegment(1),
+            BreakpointAt::MessageBlock {
+                message: 0,
+                block: 0
+            },
+            tail
+        ]
+    );
+    caps.max_breakpoints = 1;
+    assert_eq!(positions(&caps), [tail]);
+    caps.max_breakpoints = 0;
+    assert_eq!(positions(&caps), Vec::<BreakpointAt>::new());
 }

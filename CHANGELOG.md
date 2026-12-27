@@ -2,6 +2,14 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- Count cached reads and writes once in prompt totals across Chat Completions and Responses. Keep earlier counts when Gemini or Chat Completions streams send partial usage updates. Both usage panels now distinguish partial hits from 0% and 100%.
+- Reuse stable Anthropic system instructions while reserving space for the current conversation tail and retaining the previous prefix on long turns.
+- Enable automatic prompt caching on Vercel AI Gateway when compatible provider cache hints are enabled.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

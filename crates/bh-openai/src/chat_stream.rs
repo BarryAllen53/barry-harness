@@ -80,7 +80,7 @@ impl ChatDecoder {
             }));
         }
         if let Some(usage) = data.get("usage").filter(|usage| usage.is_object()) {
-            self.usage = usage_of(usage);
+            self.usage = usage_of(usage, self.usage);
             out.push(Ok(ProviderEvent::UsageUpdate { usage: self.usage }));
         }
         let Some(choice) = data
@@ -506,35 +506,21 @@ fn stop_reason(reason: &str) -> StopReason {
     }
 }
 
-fn usage_of(usage: &Value) -> Usage {
-    let prompt = number(usage, "prompt_tokens");
-    let details = usage.get("prompt_tokens_details");
-    let cached = details
-        .and_then(|details| details.get("cached_tokens"))
-        .or_else(|| usage.get("cached_tokens"))
-        .or_else(|| usage.get("prompt_cache_hit_tokens"))
-        .or_else(|| usage.get("cache_read_input_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let (written, written_short, written_long) = crate::stream::cache_writes(details, usage);
+fn usage_of(usage: &Value, previous: Usage) -> Usage {
     let reasoning = usage
         .get("completion_tokens_details")
         .and_then(|details| details.get("reasoning_tokens"))
         .or_else(|| usage.get("reasoning_tokens"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or(previous.reasoning_tokens);
     Usage {
-        input_tokens: prompt.saturating_sub(cached).saturating_sub(written),
-        output_tokens: number(usage, "completion_tokens"),
-        cache_read_tokens: cached,
-        cache_write_5m_tokens: written_short,
-        cache_write_1h_tokens: written_long,
+        output_tokens: usage
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(previous.output_tokens),
         reasoning_tokens: reasoning,
+        ..crate::stream::input_usage(usage, "prompt_tokens", "prompt_tokens_details", previous)
     }
-}
-
-fn number(value: &Value, key: &str) -> u64 {
-    value.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

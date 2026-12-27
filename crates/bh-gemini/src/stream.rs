@@ -43,6 +43,7 @@ struct Pump<S> {
     text: String,
     reasoning: Reasoning,
     started: bool,
+    usage: Usage,
     calls: u32,
     next_index: u32,
 }
@@ -89,6 +90,7 @@ where
         text: String::new(),
         reasoning: Reasoning::default(),
         started: false,
+        usage: Usage::default(),
         calls: 0,
         next_index: TEXT_INDEX + 1,
     };
@@ -211,10 +213,10 @@ where
                 usage: Usage::default(),
             }));
         }
-        if let Some(usage) = data.get("usageMetadata") {
-            self.pending.push_back(Ok(ProviderEvent::UsageUpdate {
-                usage: usage_of(usage),
-            }));
+        if let Some(usage) = data.get("usageMetadata").filter(|value| value.is_object()) {
+            self.usage = usage_of(usage, self.usage);
+            self.pending
+                .push_back(Ok(ProviderEvent::UsageUpdate { usage: self.usage }));
         }
         if let Some(reason) = data
             .pointer("/promptFeedback/blockReason")
@@ -224,7 +226,7 @@ where
             self.pending.push_back(Ok(ProviderEvent::MessageStop {
                 stop_reason: StopReason::Refusal,
                 raw_stop: Some(reason.to_owned()),
-                usage: data.get("usageMetadata").map_or(Usage::default(), usage_of),
+                usage: self.usage,
             }));
             self.finished = true;
             return;
@@ -273,7 +275,7 @@ where
                 _ => StopReason::EndTurn,
             }
         };
-        let usage = data.get("usageMetadata").map_or(Usage::default(), usage_of);
+        let usage = self.usage;
         self.flush_answer();
         self.pending.push_back(Ok(ProviderEvent::MessageStop {
             stop_reason,
@@ -386,16 +388,16 @@ fn signature_of(part: &Value) -> Option<&str> {
         .filter(|signature| !signature.is_empty())
 }
 
-fn usage_of(usage: &Value) -> Usage {
-    let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let cached = number("cachedContentTokenCount");
+fn usage_of(usage: &Value, previous: Usage) -> Usage {
+    let number = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let read = number("cachedContentTokenCount").unwrap_or(previous.cache_read_tokens);
+    let total = number("promptTokenCount").unwrap_or_else(|| previous.total_input().max(read));
     Usage {
-        input_tokens: number("promptTokenCount").saturating_sub(cached),
-        output_tokens: number("candidatesTokenCount"),
-        cache_read_tokens: cached,
-        cache_write_5m_tokens: 0,
-        cache_write_1h_tokens: 0,
-        reasoning_tokens: number("thoughtsTokenCount"),
+        input_tokens: total.saturating_sub(read),
+        output_tokens: number("candidatesTokenCount").unwrap_or(previous.output_tokens),
+        cache_read_tokens: read.min(total),
+        reasoning_tokens: number("thoughtsTokenCount").unwrap_or(previous.reasoning_tokens),
+        ..Usage::default()
     }
 }
 
@@ -411,14 +413,31 @@ mod tests {
 
     #[test]
     fn cached_tokens_are_not_counted_twice_in_the_input() {
-        let usage = usage_of(&json!({
-            "promptTokenCount": 100,
-            "cachedContentTokenCount": 60,
-            "candidatesTokenCount": 5,
-        }));
+        let usage = usage_of(
+            &json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 60,
+                "candidatesTokenCount": 5,
+            }),
+            Usage::default(),
+        );
         assert_eq!(usage.input_tokens, 40);
         assert_eq!(usage.cache_read_tokens, 60);
         assert_eq!(usage.total_input(), 100);
+    }
+
+    #[tokio::test]
+    async fn partial_final_usage_retains_the_cached_prompt() {
+        let first = json!({"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":75}});
+        let mut last = answer(&json!([{"text":"ok"}]), "STOP");
+        last["usageMetadata"] = json!({"candidatesTokenCount":3});
+        let items = events(vec![sse(&first), sse(&last)]).await;
+        let Some(Ok(ProviderEvent::MessageStop { usage, .. })) = items.last() else {
+            panic!("missing stop event")
+        };
+        assert_eq!(usage.total_input(), 100);
+        assert_eq!(usage.cache_read_tokens, 75);
+        assert_eq!(usage.output_tokens, 3);
     }
 
     fn sse(data: &Value) -> String {

@@ -119,14 +119,22 @@ pub(crate) fn apply_cache(
     };
     body.insert("prompt_cache_key".to_owned(), json!(key));
     if kind == ProviderKind::Compatible {
-        let gateway = endpoint
-            .and_then(|url| reqwest::Url::parse(url).ok())
-            .is_some_and(|url| url.host_str() == Some("openrouter.ai"));
+        let gateway = endpoint.and_then(|url| reqwest::Url::parse(url).ok());
+        let host = gateway.as_ref().and_then(reqwest::Url::host_str);
+        if host == Some("ai-gateway.vercel.sh") {
+            body.insert(
+                "providerOptions".to_owned(),
+                json!({"gateway":{"caching":"auto"}}),
+            );
+            return;
+        }
+        if host != Some("openrouter.ai") {
+            return;
+        }
         let model = request.model.trim_start_matches('~');
-        if gateway && model.starts_with("anthropic/") {
+        if model.starts_with("anthropic/") {
             body.insert("cache_control".to_owned(), json!({"type":"ephemeral"}));
-        } else if gateway
-            && (model.starts_with("qwen/") || model.starts_with("alibaba/qwen"))
+        } else if (model.starts_with("qwen/") || model.starts_with("alibaba/qwen"))
             && let Some(first) = body
                 .get_mut("messages")
                 .and_then(Value::as_array_mut)
