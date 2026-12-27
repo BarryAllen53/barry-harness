@@ -226,11 +226,12 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(invalid(format!("cannot read memory: {e}"))),
     };
+    let confirm = crate::flag_arg(args, "confirm");
     let next = match mode {
         "append" if !existing.trim().is_empty() && !text.starts_with('\n') => {
             format!("{existing}\n\n{text}")
         }
-        "append" => existing + &text,
+        "append" => format!("{existing}{text}"),
         "update" | "delete" => {
             let old = if mode == "delete" {
                 text.clone()
@@ -242,13 +243,91 @@ pub fn memory_write(context: &ToolContext<'_>, args: &Value) -> Result<String, T
             }
             existing.replacen(&old, if mode == "delete" { "" } else { &text }, 1)
         }
-        _ => text,
+        _ => {
+            let notes: Vec<&str> = existing
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            let kept: Vec<&str> = text.lines().map(str::trim).collect();
+            let dropped = notes.iter().filter(|line| !kept.contains(line)).count();
+            if !notes.is_empty() && dropped > 0 && !confirm {
+                return Err(invalid(format!(
+                    "replace would erase {dropped} of the {} notes saved in {shown}, so nothing was changed. Use append for a new note, update with old_text to change one note, or delete to remove one. To rewrite the whole file on purpose, repeat with \"confirm\": true; the old notes are then kept in a backup.",
+                    notes.len()
+                )));
+            }
+            text
+        }
     };
     if next.chars().count() > 64_000 {
         return Err(invalid("project memory is full; shorten the notes"));
     }
+    if mode == "append" || next == existing {
+        crate::write::atomic_write(&path, &next)?;
+        return Ok(format!("saved memory to {shown}"));
+    }
+    let backup = back_up_memory(&path, &existing)?;
     crate::write::atomic_write(&path, &next)?;
-    Ok(format!("saved memory to {shown}"))
+    let backup_shown = if scope == "project" {
+        relative(context.root, &backup)
+    } else {
+        backup.display().to_string()
+    };
+    Ok(format!(
+        "saved memory to {shown}; the previous notes are kept at {backup_shown}"
+    ))
+}
+
+const MAX_MEMORY_BACKUPS: usize = 20;
+
+fn memory_stamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+fn back_up_memory(path: &std::path::Path, existing: &str) -> Result<std::path::PathBuf, ToolError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| invalid("memory cannot be backed up: it has no folder"))?
+        .join("memory-backups");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| invalid(format!("memory backup folder cannot be created: {error}")))?;
+    let stamp = memory_stamp();
+    let mut backup = dir.join(format!("memory-{stamp}.md"));
+    let mut suffix = 1;
+    while backup.exists() {
+        backup = dir.join(format!("memory-{stamp}-{suffix}.md"));
+        suffix += 1;
+    }
+    crate::write::atomic_write(&backup, existing)?;
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|error| invalid(format!("memory backup folder cannot be read: {error}")))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with("memory-")
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        })
+        .collect();
+    names.sort();
+    while names.len() > MAX_MEMORY_BACKUPS {
+        let oldest = names.remove(0);
+        let _ = std::fs::remove_file(dir.join(oldest));
+    }
+    Ok(backup)
 }
 
 pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
@@ -895,6 +974,96 @@ mod tests {
         assert!(memory_write(&context, &json!({ "text": "x", "mode": "Append" })).is_err());
         let saved = std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap();
         assert_eq!(saved, "keep me");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn replace_refuses_to_drop_notes_and_keeps_a_backup_when_confirmed() {
+        let root = scratch("memory-replace");
+        let context = context(&root);
+        memory_write(&context, &json!({ "text": "[project] first note" })).unwrap();
+        memory_write(&context, &json!({ "text": "[project] second note" })).unwrap();
+        let before = std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap();
+
+        let refused = memory_write(
+            &context,
+            &json!({ "text": "[project] new", "mode": "replace" }),
+        )
+        .unwrap_err()
+        .message;
+        assert!(
+            refused.contains("would erase 2 of the 2 notes"),
+            "{refused}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap(),
+            before
+        );
+        assert!(!root.join(".barry/memory-backups").exists());
+
+        let three = "[project] first note\n[project] second note\n[project] third note";
+        memory_write(&context, &json!({ "text": three, "mode": "replace" })).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap(),
+            three
+        );
+        let refus = memory_write(
+            &context,
+            &json!({ "text": "[project] new", "mode": "replace" }),
+        )
+        .unwrap_err()
+        .message;
+        assert!(refus.contains("would erase 3 of the 3 notes"), "{refus}");
+
+        let saved = memory_write(
+            &context,
+            &json!({ "text": "[project] new", "mode": "replace", "confirm": true }),
+        )
+        .unwrap();
+        assert!(saved.contains("memory-backups"), "{saved}");
+        assert_eq!(
+            std::fs::read_to_string(super::memory_file(&root).unwrap()).unwrap(),
+            "[project] new"
+        );
+        let mut backups: Vec<String> = std::fs::read_dir(root.join(".barry/memory-backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        backups.sort();
+        assert_eq!(backups, vec![before, three.to_owned()]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn update_and_delete_keep_a_backup_of_the_previous_notes() {
+        let root = scratch("memory-update");
+        let context = context(&root);
+        memory_write(&context, &json!({ "text": "[project] old note" })).unwrap();
+        let saved = memory_write(
+            &context,
+            &json!({ "text": "[project] new note", "mode": "update", "old_text": "[project] old note" }),
+        )
+        .unwrap();
+        assert!(saved.contains("memory-backups"), "{saved}");
+        memory_write(
+            &context,
+            &json!({ "text": "[project] new note", "mode": "delete" }),
+        )
+        .unwrap();
+        let mut backups: Vec<String> = std::fs::read_dir(root.join(".barry/memory-backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        backups.sort();
+        assert_eq!(
+            backups,
+            vec![
+                "[project] new note".to_owned(),
+                "[project] old note".to_owned()
+            ]
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

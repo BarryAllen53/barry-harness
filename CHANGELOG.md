@@ -13,6 +13,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Keeping notes from being wiped by accident. Rewriting memory in full now refuses when it would drop existing notes unless the model confirms on purpose, and every change that removes text keeps the previous notes in a backup file next to the memory.
 - Stop asking for a security confirmation on ordinary edits and searches in Full Access. Destructive commands, permission changes and transfers of sensitive files still ask once.
 
 - Keep follow-up messages visible until their turn. Steer now waits for receipt by the running agent and preserves the queued message if the response closes first.
