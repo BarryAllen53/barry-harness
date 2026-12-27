@@ -1,4 +1,4 @@
-use bh_types::ipc::{CloseReason, ToolDecision};
+use bh_types::ipc::{CloseReason, MediaPlayback, ToolDecision};
 use leptos::{html::Div, prelude::*, task::spawn_local};
 
 use crate::{
@@ -601,6 +601,7 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
     let command = tool_field(state, key, |line| line.preview.command.clone());
     let diff = tool_field(state, key, |line| line.preview.diff.clone());
     let note = tool_field(state, key, |line| line.preview.note.clone());
+    let media = tool_field(state, key, |line| line.preview.media.clone());
     let stdout = tool_field(state, key, |line| tail(&line.stdout, 500));
     let stderr = tool_field(state, key, |line| tail(&line.stderr, 500));
     let exit = tool_field(state, key, |line| line.exit);
@@ -624,6 +625,7 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
             })}
             {move || diff.get().flatten().map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
             {move || note.get().flatten().map(|note| view! { <p class="tool-note">{note}</p> })}
+            {move || media.get().flatten().map(|media| media_player(&media))}
             {move || { let text = stdout.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=false /> }) }}
             {move || { let text = stderr.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
             {move || exit.get().flatten().map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
@@ -675,6 +677,7 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .note
                 .clone()
                 .map(|note| view! { <p class="tool-note">{note}</p> })}
+            {line.preview.media.as_ref().map(media_player)}
             {(!line.stdout.is_empty())
                 .then(|| view! { <ToolOutput text=tail(&line.stdout, 500) stderr=false /> })}
             {(!line.stderr.is_empty())
@@ -683,6 +686,32 @@ fn tool_line(line: &ToolLine) -> AnyView {
         </details>
     }
     .into_any()
+}
+
+fn media_player(media: &MediaPlayback) -> AnyView {
+    let title = if media.title.is_empty() {
+        media.src.clone()
+    } else {
+        media.title.clone()
+    };
+    let src = media.src.clone();
+    if media.kind == "video" {
+        view! {
+            <figure class="tool-media">
+                <figcaption class="tool-media-title">{title}</figcaption>
+                <video class="tool-media-player" controls=true preload="metadata" src=src></video>
+            </figure>
+        }
+        .into_any()
+    } else {
+        view! {
+            <figure class="tool-media">
+                <figcaption class="tool-media-title">{title}</figcaption>
+                <audio class="tool-media-player" controls=true preload="metadata" src=src></audio>
+            </figure>
+        }
+        .into_any()
+    }
 }
 
 #[component]

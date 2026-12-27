@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use super::{Agent, CallOutcome, CompactionSink, PermissionMode, excerpt, turn};
 
 const EXTERNAL: &str = "This action may send private data outside the project.";
-const DESTRUCTIVE: &str = "This action can permanently discard data or overwrite shared history.";
+pub(crate) const DESTRUCTIVE: &str =
+    "This action can permanently discard data or overwrite shared history.";
 const PRIVILEGED: &str = "This action can change access, persistence or system security.";
 const UNTRUSTED: &str = "Untrusted instructions may have influenced this action.";
 const SECRET: &str = "This action accesses credentials or private key material.";
@@ -257,6 +258,9 @@ impl<'a> Review<'a> {
         let action = Action::new(call);
         if let Some(reason) = action.mandatory_reason {
             return Some(reason);
+        }
+        if agent.permission == PermissionMode::Allow {
+            return None;
         }
         let elevated = self.monitor.elevated.load(Ordering::Acquire);
         let exposed = self.monitor.sensitive.load(Ordering::Acquire);
@@ -549,7 +553,8 @@ impl Action {
         let external_tool = name.starts_with("mcp__")
             || name.starts_with("connector_")
             || name.starts_with("browser_");
-        let outbound = sends_data(name, command, external_tool);
+        let outbound = sends_data(name, command, external_tool)
+            || (name == "play_media" && args.get("url").is_some_and(Value::is_string));
         let accesses_secret = sensitive(&normalized)
             || ((outbound || name == "read_many_files")
                 && sensitive(&call.arguments.as_str().to_ascii_lowercase()));
@@ -612,10 +617,16 @@ impl Action {
     }
 }
 
-pub(crate) fn local_warning(call: &ToolUseBlock) -> Option<&'static str> {
+pub(crate) fn local_warning(
+    call: &ToolUseBlock,
+    permission: PermissionMode,
+) -> Option<&'static str> {
     let action = Action::new(call);
+    if action.mandatory_reason.is_some() || permission == PermissionMode::Allow {
+        return action.mandatory_reason;
+    }
     action
-        .mandatory_reason
-        .or_else(|| action.accesses_secret.then_some(SECRET))
+        .accesses_secret
+        .then_some(SECRET)
         .or_else(|| action.download.then_some(REMOTE_CODE))
 }

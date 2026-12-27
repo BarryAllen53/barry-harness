@@ -8,8 +8,11 @@ The main changes in each version are listed below. For the latest download, visi
 
 - Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
 - Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
+- Show an audio or video player inside the conversation. Ask Barry to play a local recording or clip, or a web address, and the reply includes a player the user starts. Local files stay on the computer.
 
 ### Fixed
+
+- Stop asking for a security confirmation on ordinary edits and searches in Full Access. Destructive commands, permission changes and transfers of sensitive files still ask once.
 
 - Keep follow-up messages visible until their turn. Steer now waits for receipt by the running agent and preserves the queued message if the response closes first.
 - Show the agent every permitted tool name on large catalogs, prioritize requested and recently used tools, and load matching schemas without exceeding the native tool budget when switching providers or searching repeatedly.

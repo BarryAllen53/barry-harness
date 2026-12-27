@@ -630,6 +630,9 @@ impl TurnView {
                     if preview.note.is_some() {
                         line.preview.note.clone_from(&preview.note);
                     }
+                    if preview.media.is_some() {
+                        line.preview.media.clone_from(&preview.media);
+                    }
                 }
             }
             return;

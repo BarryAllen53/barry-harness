@@ -193,6 +193,7 @@ fn runs_in_parallel(name: &str) -> bool {
                 name,
                 "project_check"
                     | "todo_write"
+                    | "play_media"
                     | "task_output"
                     | "task_stop"
                     | "task_wait"
@@ -1539,6 +1540,9 @@ async fn dispatch_call(
     if call.name == "generate_image" {
         return image_call(agent, index, call, sink).await;
     }
+    if call.name == "play_media" {
+        return player_call(agent, index, call, sink).await;
+    }
     if call.name == "list_mcp_resources"
         || call.name == "read_mcp_resource"
         || call.name == "list_mcp_prompts"
@@ -2170,7 +2174,7 @@ async fn decide_core(
     }
     let warning = match agent.review {
         Some(review) => review.check(agent, call).await,
-        None => security::local_warning(call),
+        None => security::local_warning(call, agent.permission),
     };
     if agent.cancel.is_cancelled() {
         return None;
@@ -4416,6 +4420,61 @@ async fn image_call(
         Ok(text) => CallOutcome::Result(result(call, &text, false)),
         Err(message) => CallOutcome::Result(result(call, &message, true)),
     }
+}
+
+/// Shows the transcript player for `play_media`. The tool runs without a project folder and
+/// touches nothing on disk, so it skips the builtin runner and the project requirement.
+async fn player_call(
+    agent: &Agent<'_>,
+    index: u32,
+    call: &ToolUseBlock,
+    sink: &impl FrameSink,
+) -> CallOutcome {
+    let preview = bh_tools::preview_without_project(&call.name, call.arguments.as_str());
+    if !emit(
+        sink,
+        UiEvent::ToolCall {
+            index,
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            preview: preview.clone(),
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    let Some(decision) = decide(agent, call, &preview, sink).await else {
+        return CallOutcome::Stopped;
+    };
+    let outcome = match decision {
+        ToolDecision::Deny => bh_tools::ToolOutcome {
+            content: "the operator denied playing this media".to_owned(),
+            is_error: true,
+            media: Vec::new(),
+        },
+        ToolDecision::AllowSession => {
+            agent.approvals.allow(agent.allowance_scope(), &call.name);
+            bh_tools::player::outcome(call.arguments.as_str(), agent.project)
+        }
+        ToolDecision::Allow => bh_tools::player::outcome(call.arguments.as_str(), agent.project),
+    };
+    log_tool(
+        call,
+        outcome.is_error,
+        &outcome.content,
+        std::time::Duration::ZERO,
+    );
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok: !outcome.is_error,
+            preview,
+        },
+    ) {
+        return CallOutcome::Stopped;
+    }
+    CallOutcome::Result(result_of(call, &outcome))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -7239,7 +7298,10 @@ mod tests {
                 r#"{"command":"curl.exe -I https://example.org"}"#,
             ),
         ] {
-            assert!(local_warning(&rule_call(tool, args)).is_some(), "{tool}");
+            assert!(
+                local_warning(&rule_call(tool, args), PermissionMode::Ask).is_some(),
+                "{tool}"
+            );
         }
         for (tool, args) in [
             ("run_shell", r#"{"command":"cargo test --release"}"#),
@@ -7250,7 +7312,11 @@ mod tests {
                 r#"{"path":"src/main.rs","content":"git reset --hard"}"#,
             ),
         ] {
-            assert_eq!(local_warning(&rule_call(tool, args)), None, "{tool}");
+            assert_eq!(
+                local_warning(&rule_call(tool, args), PermissionMode::Ask),
+                None,
+                "{tool}"
+            );
         }
     }
 
@@ -7277,7 +7343,8 @@ mod tests {
     async fn security_review_tracks_untrusted_output_and_sensitive_reads_without_granting_access() {
         use super::security::{Monitor, Review};
         let approvals = Approvals::default();
-        let agent = security_agent(&approvals);
+        let mut agent = security_agent(&approvals);
+        agent.permission = PermissionMode::Ask;
         let provider = Scripted {
             calls: AtomicUsize::new(0),
             script: Box::new(|_| panic!("A shared session must not receive review prompts")),
@@ -7311,6 +7378,19 @@ mod tests {
         assert!(other.check(&agent, &push).await.is_some());
         assert!(other.check(&agent, &edit).await.is_none());
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        let mut full_access = agent.clone();
+        full_access.permission = PermissionMode::Allow;
+        let tainted = Review::new(&monitor, &provider, "model".to_owned());
+        assert!(tainted.check(&full_access, &edit).await.is_none());
+        assert!(tainted.check(&full_access, &push).await.is_none());
+        let forced = rule_call("run_shell", r#"{"command":"git reset --hard HEAD"}"#);
+        assert_eq!(
+            tainted.check(&full_access, &forced).await,
+            Some(super::security::DESTRUCTIVE)
+        );
+        let search = rule_call("conversation_search", r#"{"query":"cache"}"#);
+        let tainted_ask = Review::new(&monitor, &provider, "model".to_owned());
+        assert!(tainted_ask.check(&agent, &search).await.is_none());
     }
 
     #[tokio::test]

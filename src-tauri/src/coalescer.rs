@@ -95,6 +95,9 @@ fn preview_len(preview: &ToolPreview) -> usize {
         + preview.command.as_ref().map_or(0, String::len)
         + preview.diff.as_ref().map_or(0, String::len)
         + preview.note.as_ref().map_or(0, String::len)
+        + preview.media.as_ref().map_or(0, |media| {
+            media.kind.len() + media.title.len() + media.src.len()
+        })
 }
 
 fn merge_into(last: Option<&mut UiEvent>, event: UiEvent) -> Option<UiEvent> {

@@ -9,6 +9,9 @@ const MAX_DIFF_LINES: usize = 400;
 const CONTEXT: usize = 3;
 
 pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
+    if name == "play_media" {
+        return crate::player::preview(arguments, Some(root));
+    }
     let Ok(args) = serde_json::from_str::<Value>(arguments) else {
         return plain(name);
     };
@@ -87,6 +90,14 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
     }
 }
 
+/// Preview for a tool that is also allowed while no project folder is open.
+pub fn without_root(name: &str, arguments: &str) -> ToolPreview {
+    if name == "play_media" {
+        return crate::player::preview(arguments, None);
+    }
+    plain(name)
+}
+
 fn check(args: &Value, root: &Path) -> ToolPreview {
     let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
     let command = crate::quality::Kind::parse(kind)
@@ -99,6 +110,7 @@ fn check(args: &Value, root: &Path) -> ToolPreview {
         command,
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -111,6 +123,7 @@ fn update(root: &Path) -> ToolPreview {
             .map(|argv| argv.join(" ")),
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -137,6 +150,7 @@ fn screenshot(args: &Value) -> ToolPreview {
         command: None,
         diff: None,
         note,
+        media: None,
     }
 }
 
@@ -150,6 +164,7 @@ fn plan(args: &Value) -> ToolPreview {
             .get("plan")
             .and_then(Value::as_str)
             .map(|plan| plan.chars().take(4_000).collect()),
+        media: None,
     }
 }
 
@@ -178,6 +193,7 @@ fn patch(args: &Value) -> ToolPreview {
         command: None,
         diff: Some(text.chars().take(20_000).collect()),
         note: None,
+        media: None,
     }
 }
 
@@ -249,6 +265,7 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
         command: Some(command),
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -321,6 +338,7 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
         command: Some(command),
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -331,6 +349,7 @@ fn plain(name: &str) -> ToolPreview {
         command: None,
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -364,6 +383,7 @@ fn write(args: &Value, root: &Path) -> ToolPreview {
         command: None,
         diff,
         note: None,
+        media: None,
     }
 }
 
@@ -389,6 +409,7 @@ fn edit(args: &Value, root: &Path) -> ToolPreview {
         command: None,
         diff,
         note: replace_all.then(|| "Every occurrence is replaced.".to_owned()),
+        media: None,
     }
 }
 
@@ -411,6 +432,7 @@ fn multi_edit(args: &Value, root: &Path) -> ToolPreview {
         command: None,
         diff,
         note,
+        media: None,
     }
 }
 
@@ -433,6 +455,7 @@ fn shell(args: &Value) -> ToolPreview {
             .map(str::to_owned),
         diff: None,
         note: None,
+        media: None,
     }
 }
 
@@ -447,6 +470,7 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
             command: None,
             diff: None,
             note: None,
+            media: None,
         };
     }
     let path = path_of(args, root).filter(|path| !path.is_empty());
@@ -489,6 +513,7 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
         command: None,
         diff: None,
         note: None,
+        media: None,
     }
 }
 

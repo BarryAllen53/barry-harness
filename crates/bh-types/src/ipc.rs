@@ -150,6 +150,19 @@ pub struct ToolPreview {
     pub diff: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaPlayback>,
+}
+
+/// Audio or video the transcript offers to the user with a built-in player.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaPlayback {
+    /// Either `audio` or `video`.
+    pub kind: String,
+    /// Short label shown above the player.
+    pub title: String,
+    /// Address the player element loads: a web URL, or a local file served by the app.
+    pub src: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

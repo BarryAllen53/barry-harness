@@ -33,6 +33,7 @@ mod learning;
 mod local_api;
 mod logging;
 mod maintenance;
+mod media_protocol;
 mod menu;
 mod messaging;
 mod navigation;
@@ -121,6 +122,9 @@ fn main() -> ExitCode {
         .build();
     let result = tauri::Builder::default()
         .manage(AppState::from_environment())
+        .register_uri_scheme_protocol(media_protocol::SCHEME, |_app, request| {
+            media_protocol::handle(&request)
+        })
         .manage(workflows::Workflows::default())
         .manage(updater::Updates::default())
         .setup(|app| {

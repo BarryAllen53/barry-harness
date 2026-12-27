@@ -58,7 +58,7 @@ Global deny and ask rules still apply in Custom mode. Deny wins over Ask, and As
 
 Security review checks tool actions locally, including background commands and nested calls. When a tool result contains suspicious instructions, Barry can assess the risk while the next response is in progress. It can also check a proposed action before execution. These checks use the selected model in separate requests without tools. They may include a shortened operator request, an excerpt or an action target, and can incur provider charges. Barry limits these requests to six per agent turn. Connections without isolated requests use local checks and confirmation.
 
-A security prompt applies to one action, even when the tool is already allowed for the session. If a review is unavailable or inconclusive, the flagged action requires confirmation. Review cannot grant permissions or override a deny rule. It can miss unsafe commands, so keep secrets outside the project and check the target before approving.
+A security prompt applies to one action, even when the tool is already allowed for the session. If a review is unavailable or inconclusive, the flagged action requires confirmation. Review cannot grant permissions or override a deny rule. It can miss unsafe commands, so keep secrets outside the project and check the target before approving. In Full Access, confirmation is limited to destructive commands, permission changes and transfers of sensitive files; ordinary file edits and searches run without a prompt.
 
 Review the requested action before approving it. Some models cannot use tools; choose another model if you need Barry to work with files.
 

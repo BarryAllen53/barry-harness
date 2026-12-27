@@ -133,7 +133,7 @@ fn suggestions(path: &Path) -> String {
     format!(" Files nearby: {}.", names.join(", "))
 }
 
-fn read_head(path: &Path) -> Result<Vec<u8>, ToolError> {
+pub(crate) fn read_head(path: &Path) -> Result<Vec<u8>, ToolError> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).map_err(|error| {
         ToolError::new(
@@ -152,7 +152,7 @@ fn read_head(path: &Path) -> Result<Vec<u8>, ToolError> {
     Ok(head)
 }
 
-fn video_type(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn video_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0, 0, _, _, b'f', b't', b'y', b'p', ..] => match bytes.get(8..12)? {
             b"qt  " => Some("video/quicktime"),
@@ -167,7 +167,7 @@ fn video_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn audio_type(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn audio_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0xFF, 0xF1 | 0xF9, ..] => Some("audio/aac"),
         [b'I', b'D', b'3', ..] | [0xFF, 0xFB | 0xFA | 0xF3 | 0xF2 | 0xE3, ..] => Some("audio/mpeg"),

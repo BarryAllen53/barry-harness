@@ -58,6 +58,7 @@ pub use dictation::{microphones, speech_ready};
 mod format;
 mod notebook;
 mod patch;
+pub mod player;
 mod preview;
 mod quality;
 mod read;
@@ -359,6 +360,7 @@ pub fn is_builtin(name: &str) -> bool {
             | "process_stats"
             | "audio_record_system"
             | "audio_play"
+            | "play_media"
             | "audio_transcribe"
             | "edit_symbol"
             | "lsp_apply_edits"
@@ -557,6 +559,7 @@ pub fn is_read_only(name: &str) -> bool {
             | "computer_windows"
             | "computer_read"
             | "view_media"
+            | "play_media"
             | "diagnostics"
             | "list_dir"
             | "glob"
@@ -568,6 +571,15 @@ pub fn is_read_only(name: &str) -> bool {
             | "task_stop"
             | "task_wait"
             | "task_input"
+            | "conversation_search"
+            | "conversation_read"
+            | "semantic_search"
+            | "process_list"
+            | "process_stats"
+            | "get_context_remaining"
+            | "audio_metadata"
+            | "audio_analyze"
+            | "audio_compare"
     ) || git::is_read_only(name)
         || (name.starts_with("gh_") && github::is_read_only(name))
 }
@@ -1130,6 +1142,11 @@ pub fn builtins() -> Vec<ToolSpec> {
             r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
+            "play_media",
+            "Show an audio or video player in the transcript so the user can listen to or watch a local media file or a web address with the built-in player. Use it when the user asks to hear, play or show media, or when a file you produced (a recording, a rendered clip) is meant to be played. Nothing is sent to you: you cannot hear or see the media, so use view_media or audio_transcribe if you need its content. For a local file give path (relative to the project root, or a full path when no project is open); it must exist. For a web address give url starting with http or https, up to 2048 characters, without a user name or password. Local files are played from the transcript; the file is not copied or uploaded. The user presses play.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Local audio or video file, relative to the project root or a full path."},"url":{"type":"string","description":"An http or https address of the audio or video to play."},"kind":{"type":"string","enum":["audio","video"],"description":"Optional player to show when the type is not clear from the file name or content. Defaults to video for web addresses without a known extension."}},"additionalProperties":false}"#,
+        ),
+        (
             "web_fetch",
             "Fetch a web page or text resource and return it as plain text. Use it to read documentation, changelogs, issues and articles. HTML is reduced to readable text; scripts and styles are dropped. Only public http and https addresses work: local and private network addresses are refused. The request times out after 20 seconds, the page body is cut at 2 MB and the text at about 60,000 characters.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"The full http or https address."},"format":{"type":"string","enum":["text","links","pdf"],"description":"Extract text, HTML links, or text from a PDF."},"page":{"type":"integer","minimum":1,"description":"Optional one-based PDF page."},"find":{"type":"string","description":"Filter lines by case-insensitive literal text before pagination."},"offset":{"type":"integer","minimum":0,"description":"Skip this many Unicode characters."},"max_chars":{"type":"integer","description":"Return at most this many characters (1000 to 60000). Defaults to 60000."}},"required":["url"],"additionalProperties":false}"#,
@@ -1611,6 +1628,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                 ))
             })
         }
+        "play_media" => return player::outcome(arguments, Some(context.root)),
         "view_media" => {
             let args = args.clone();
             let session = context.session.to_owned();
@@ -1985,6 +2003,11 @@ pub fn refuse_before_approval(
 
 pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolPreview {
     preview::of(name, arguments, root)
+}
+
+/// Preview for a tool that is also allowed while no project folder is open.
+pub fn preview_without_project(name: &str, arguments: &str) -> bh_types::ipc::ToolPreview {
+    preview::without_root(name, arguments)
 }
 
 #[cfg(test)]
@@ -2467,7 +2490,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 190);
+        assert_eq!(tools.len(), 191);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             assert!(names.insert(&tool.name), "duplicate {}", tool.name);
