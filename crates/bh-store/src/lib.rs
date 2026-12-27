@@ -7,11 +7,56 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use bh_types::{
-    ContentBlock,
+    ContentBlock, ToolResultPart,
     ipc::{AgentMessage, QuestionPrompt, RequestUsage},
 };
 
 const MAX_INBOX_MESSAGES: usize = 32;
+
+pub fn has_tool_images(blocks: &[ContentBlock]) -> bool {
+    blocks.iter().any(|block| {
+        matches!(block, ContentBlock::ToolResult(result)
+        if result.content.iter().any(|part| matches!(part, ToolResultPart::Image(_))))
+    })
+}
+
+pub fn trim_tool_images<'a>(
+    messages: impl DoubleEndedIterator<Item = &'a mut Vec<ContentBlock>>,
+) -> bool {
+    let mut remaining_images = 3;
+    let mut remaining_bytes = 6 * 1024 * 1024;
+    let mut changed = false;
+    for blocks in messages.rev() {
+        for block in blocks.iter_mut().rev() {
+            let ContentBlock::ToolResult(result) = block else {
+                continue;
+            };
+            for part in result.content.iter_mut().rev() {
+                let ToolResultPart::Image(image) = part else {
+                    continue;
+                };
+                if remaining_images > 0 && image.data.len() <= remaining_bytes {
+                    remaining_images -= 1;
+                    remaining_bytes -= image.data.len();
+                } else {
+                    *part = ToolResultPart::Text {
+                        text: "[Tool image removed to limit conversation size.]".to_owned(),
+                    };
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn trim_stored_images(messages: &mut [StoredMessage]) -> bool {
+    trim_tool_images(
+        messages
+            .iter_mut()
+            .filter_map(|message| message.blocks.as_mut()),
+    )
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingQuestion {
@@ -231,12 +276,16 @@ impl Store {
             data.version = version();
         }
         let before = data.sessions.len();
+        let mut trimmed = false;
         if data.version <= version() {
             data.sessions.retain(|entry| {
                 entry
                     .deleted_at
                     .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
             });
+            for session in &mut data.sessions {
+                trimmed |= trim_stored_images(&mut session.messages);
+            }
         }
         let purge = before != data.sessions.len();
         let store = Self {
@@ -245,8 +294,13 @@ impl Store {
             _file_lock: file_lock,
             recovered,
         };
-        if purge {
+        if purge || trimmed {
             store.persist(&store.lock())?;
+            if trimmed {
+                std::fs::copy(path, beside(path, ".bak")).map_err(|error| {
+                    StoreError::Open(format!("Could not refresh the session backup: {error}"))
+                })?;
+            }
         }
         Ok(store)
     }
@@ -390,11 +444,15 @@ impl Store {
             title.clone_into(&mut entry.title);
         }
         entry.updated_at = now;
+        let added_images = blocks.as_deref().is_some_and(has_tool_images);
         entry.messages.push(StoredMessage {
             role: role.to_owned(),
             text: text.to_owned(),
             blocks,
         });
+        if added_images {
+            trim_stored_images(&mut entry.messages);
+        }
         self.commit(&mut data, previous)
     }
 
@@ -422,7 +480,11 @@ impl Store {
                 "the last message of session {session} is not a {role} message"
             )));
         };
+        let added_images = has_tool_images(&blocks);
         last.blocks.get_or_insert_with(Vec::new).extend(blocks);
+        if added_images {
+            trim_stored_images(&mut entry.messages);
+        }
         entry.change = change;
         entry.updated_at = now();
         self.commit(&mut data, previous)
@@ -1037,6 +1099,110 @@ mod tests {
         ContentBlock::Text(TextBlock {
             text: text.to_owned(),
         })
+    }
+
+    #[test]
+    fn opening_history_removes_old_tool_images_from_both_files_but_keeps_attachments() {
+        use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
+        let path = scratch();
+        let image = |data: &str| ImageBlock {
+            media_type: "image/png".into(),
+            data: data.into(),
+        };
+        let mut blocks = vec![ContentBlock::Image(image("original"))];
+        blocks.push(ContentBlock::ToolResult(ToolResultBlock {
+            call_id: ToolCallId::new("call-1"),
+            content: ["obsolete", "second", "third", "latest"]
+                .map(|value| ToolResultPart::Image(image(value)))
+                .to_vec(),
+            is_error: false,
+        }));
+        let store = Store::open(&path).unwrap();
+        store
+            .append_message("s", "Title", "user", "", None)
+            .unwrap();
+        store.lock().sessions[0].messages[0].blocks = Some(blocks);
+        store.persist(&store.lock()).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        for file in [path.clone(), beside(&path, ".bak")] {
+            let saved = std::fs::read_to_string(file).unwrap();
+            assert!(!saved.contains("obsolete"));
+            for value in ["original", "second", "third", "latest", "call-1"] {
+                assert!(saved.contains(value));
+            }
+        }
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn appended_and_extended_results_evict_old_images_before_reopening() {
+        use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        let result = |id: &str| {
+            vec![ContentBlock::ToolResult(ToolResultBlock {
+                call_id: ToolCallId::new(id),
+                content: vec![ToolResultPart::Image(ImageBlock {
+                    media_type: "image/png".into(),
+                    data: format!("image-{id}"),
+                })],
+                is_error: false,
+            })]
+        };
+        for id in ["one", "two", "three", "four"] {
+            store
+                .append_message("s", "Title", "user", "", Some(result(id)))
+                .unwrap();
+        }
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("image-one"));
+        assert!(saved.contains("image-two"));
+        store
+            .extend_last_message("s", "user", result("five"))
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("image-two"));
+        assert!(saved.contains("image-three"));
+        assert!(saved.contains("image-five"));
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn tool_image_budget_spans_messages_and_preserves_result_text() {
+        use bh_types::{ImageBlock, ToolCallId, ToolResultBlock, ToolResultPart};
+        let result = |size| {
+            vec![ContentBlock::ToolResult(ToolResultBlock {
+                call_id: ToolCallId::new("call-1"),
+                content: vec![
+                    ToolResultPart::Text {
+                        text: "output".into(),
+                    },
+                    ToolResultPart::Image(ImageBlock {
+                        media_type: "image/png".into(),
+                        data: "a".repeat(size),
+                    }),
+                ],
+                is_error: false,
+            })]
+        };
+        let mut messages = [result(1), result(3 * 1024 * 1024), result(3 * 1024 * 1024)];
+        assert!(super::trim_tool_images(messages.iter_mut()));
+        assert!(!super::trim_tool_images(messages.iter_mut()));
+        for (index, blocks) in messages.iter().enumerate() {
+            let ContentBlock::ToolResult(result) = &blocks[0] else {
+                panic!()
+            };
+            assert!(
+                matches!(&result.content[0], ToolResultPart::Text { text } if text == "output")
+            );
+            assert_eq!(
+                matches!(result.content[1], ToolResultPart::Image(_)),
+                index > 0
+            );
+        }
     }
 
     #[test]

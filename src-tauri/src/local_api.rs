@@ -370,7 +370,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let token = format!("{:032x}", rand::random::<u128>());
         let state = Arc::new(Server {
-            app: AppState::from_environment(),
+            app: AppState::with_history(Ok(Arc::new(
+                bh_store::Store::open(&root.path().join("sessions.db")).unwrap(),
+            ))),
             sessions: Mutex::default(),
             root: root.path().to_owned(),
             auth: format!("Bearer {token}"),

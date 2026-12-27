@@ -62,7 +62,11 @@ pub struct AppState {
 
 impl AppState {
     pub fn from_environment() -> Self {
-        let (history, history_error) = match open_store() {
+        Self::with_history(open_store())
+    }
+
+    pub(crate) fn with_history(store: Result<Arc<bh_store::Store>, String>) -> Self {
+        let (history, history_error) = match store {
             Ok(store) => (Some(store), None),
             Err(error) => (None, Some(error)),
         };

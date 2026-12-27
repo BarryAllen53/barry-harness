@@ -303,6 +303,12 @@ pub async fn run(
         }
     }
     let mut route = agent.clone();
+    bh_store::trim_tool_images(
+        request
+            .messages
+            .iter_mut()
+            .map(|message| &mut message.blocks),
+    );
     sanitize_images(&mut request.messages, true);
     let mut catalog = std::mem::take(&mut request.tools);
     slim_tools(&mut catalog);
@@ -837,7 +843,17 @@ pub async fn run(
         if saved.is_ok() && agent.text_tools {
             saved = record(agent, &results);
         }
+        let added_images = bh_store::has_tool_images(&results.blocks);
         messages.push(results);
+        if added_images {
+            bh_store::trim_tool_images(
+                request
+                    .messages
+                    .iter_mut()
+                    .chain(messages.iter_mut())
+                    .map(|message| &mut message.blocks),
+            );
+        }
         if let Err(error) = saved {
             tracing::warn!(%error, "tool results were not saved");
             return stopped(

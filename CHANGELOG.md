@@ -13,6 +13,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Keep up to three recent tool images per conversation within a combined 6 MiB encoded size limit. Barry removes older tool previews from saved conversations and outgoing requests while preserving user attachments, source files and tool text.
+- Show the HTTP status and available provider error message when a request fails. Oversized requests now include specific guidance.
 - Keeping notes from being wiped by accident. Rewriting memory in full now refuses when it would drop existing notes unless the model confirms on purpose, and every change that removes text keeps the previous notes in a backup file next to the memory.
 - Stop asking for a security confirmation on ordinary edits and searches in Full Access. Destructive commands, permission changes and transfers of sensitive files still ask once.
 
