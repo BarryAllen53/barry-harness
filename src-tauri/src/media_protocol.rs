@@ -1,8 +1,3 @@
-//! Streams an approved local audio or video file to the transcript player through the
-//! `barrymedia` uri scheme.
-//!
-//! Only absolute paths that pass the tools' external path check can be read. Range requests are
-//! answered so the browser player can seek.
 
 use std::{
     io::{Read as _, Seek as _, SeekFrom},
@@ -13,8 +8,6 @@ use tauri::http::{Method, Request, Response, StatusCode};
 
 pub const SCHEME: &str = bh_tools::player::SCHEME;
 
-/// Entry point registered with Tauri. Never panics on bad input: every failure becomes a short
-/// text response the player reports as unplayable.
 pub fn handle(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     match serve(request) {
         Ok(response) => response,
@@ -35,7 +28,6 @@ fn serve(request: &Request<Vec<u8>>) -> Result<Response<Vec<u8>>, String> {
         .get("range")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| bh_tools::player::byte_range(len, value));
-    // `byte_range` uses the inclusive HTTP end, the body is sliced with an exclusive end.
     let (status, start, end) = match range {
         Some((start, end)) => (StatusCode::PARTIAL_CONTENT, start, (end + 1).min(len)),
         None => (StatusCode::OK, 0, len),

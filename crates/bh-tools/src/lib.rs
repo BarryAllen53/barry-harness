@@ -2005,7 +2005,6 @@ pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolP
     preview::of(name, arguments, root)
 }
 
-/// Preview for a tool that is also allowed while no project folder is open.
 pub fn preview_without_project(name: &str, arguments: &str) -> bh_types::ipc::ToolPreview {
     preview::without_root(name, arguments)
 }

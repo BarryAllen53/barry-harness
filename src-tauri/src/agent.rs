@@ -4422,8 +4422,6 @@ async fn image_call(
     }
 }
 
-/// Shows the transcript player for `play_media`. The tool runs without a project folder and
-/// touches nothing on disk, so it skips the builtin runner and the project requirement.
 async fn player_call(
     agent: &Agent<'_>,
     index: u32,

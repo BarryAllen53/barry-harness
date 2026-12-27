@@ -154,14 +154,10 @@ pub struct ToolPreview {
     pub media: Option<MediaPlayback>,
 }
 
-/// Audio or video the transcript offers to the user with a built-in player.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaPlayback {
-    /// Either `audio` or `video`.
     pub kind: String,
-    /// Short label shown above the player.
     pub title: String,
-    /// Address the player element loads: a web URL, or a local file served by the app.
     pub src: String,
 }
 

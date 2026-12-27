@@ -90,7 +90,6 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
     }
 }
 
-/// Preview for a tool that is also allowed while no project folder is open.
 pub fn without_root(name: &str, arguments: &str) -> ToolPreview {
     if name == "play_media" {
         return crate::player::preview(arguments, None);

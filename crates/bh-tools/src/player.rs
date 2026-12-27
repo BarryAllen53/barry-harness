@@ -13,7 +13,6 @@ use crate::{
     relative,
 };
 
-/// URI scheme the app registers to stream an approved local media file to the webview.
 pub const SCHEME: &str = "barrymedia";
 
 const MAX_URL_CHARS: usize = 2048;
@@ -29,23 +28,14 @@ const VIDEO_EXTENSIONS: &[&str] = &[
 
 const MEDIA_HELP: &str = "Supported audio: MP3, WAV, OGG, M4A, FLAC, AAC, Opus. Supported video: MP4, WebM, MOV, MKV, AVI.";
 
-/// Audio or video resolved from the tool arguments and ready for the transcript player.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// Either `audio` or `video`.
     pub kind: &'static str,
-    /// Short label shown above the player.
     pub title: String,
-    /// Address the player element loads.
     pub src: String,
-    /// The local file for an app file, `None` for a web address.
     pub path: Option<PathBuf>,
 }
 
-/// Reads the arguments of `play_media`.
-///
-/// `root` is the project folder. Without one only absolute local paths and web addresses are
-/// accepted, because a relative path has nothing to resolve against.
 pub fn source(arguments: &str, root: Option<&Path>) -> Result<Source, ToolError> {
     let args: Value = serde_json::from_str(arguments)
         .map_err(|_| invalid("the arguments were not valid JSON"))?;
@@ -65,8 +55,6 @@ pub fn source(arguments: &str, root: Option<&Path>) -> Result<Source, ToolError>
     }
 }
 
-/// Result text for the tool. The media itself stays in the transcript; the model only learns
-/// that the player appeared.
 pub fn outcome(arguments: &str, root: Option<&Path>) -> ToolOutcome {
     match source(arguments, root) {
         Ok(source) => ToolOutcome {
@@ -81,7 +69,6 @@ pub fn outcome(arguments: &str, root: Option<&Path>) -> ToolOutcome {
     }
 }
 
-/// Transcript preview for `play_media`. Invalid arguments give a preview with the reason in `note`.
 pub fn preview(arguments: &str, root: Option<&Path>) -> ToolPreview {
     match source(arguments, root) {
         Ok(source) => ToolPreview {
@@ -201,7 +188,6 @@ fn validate_url(url: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// The part of the url between the host and any query or fragment, used to find an extension.
 fn url_path(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(url, |at| &url[at + 3..]);
     let no_suffix = after_scheme.split(['#', '?']).next().unwrap_or_default();
@@ -241,8 +227,6 @@ fn explicit_kind(kind: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Address the webview loads for a local file. Windows `WebView2` reaches custom schemes at
-/// `http://<scheme>.localhost`, the other platforms use `<scheme>://localhost`.
 fn local_src(path: &Path) -> String {
     let lossy = path.to_string_lossy();
     let encoded = urlencoding::encode(&lossy);
@@ -277,15 +261,12 @@ fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::ToolInvalidInput, message)
 }
 
-/// One local file the protocol handler may stream to the player.
 pub struct Stream {
     pub path: PathBuf,
     pub media_type: &'static str,
     pub len: u64,
 }
 
-/// Resolves the query of a `barrymedia` request (`?path=<encoded absolute path>`) to the file
-/// to stream. Only absolute paths that point at an existing regular file are accepted.
 pub fn resolve_query(query: Option<&str>) -> Result<Stream, ToolError> {
     let raw = query
         .unwrap_or_default()
@@ -346,10 +327,6 @@ fn stream_type(path: &Path) -> &'static str {
     }
 }
 
-/// Interprets a single `Range: bytes=...` header for a file of `len` bytes.
-///
-/// Returns `None` when the header is missing, malformed, asks for more than one range, or starts
-/// past the end of the file; the caller then serves the whole file.
 pub fn byte_range(len: u64, value: &str) -> Option<(u64, u64)> {
     if len == 0 {
         return None;
@@ -362,7 +339,6 @@ pub fn byte_range(len: u64, value: &str) -> Option<(u64, u64)> {
     let (start, end) = (start.trim(), end.trim());
     let last = len - 1;
     if start.is_empty() {
-        // bytes=-N: the final N bytes.
         let suffix: u64 = end.parse().ok()?;
         if suffix == 0 {
             return None;
