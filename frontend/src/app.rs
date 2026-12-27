@@ -542,7 +542,6 @@ fn approval_count(view: &TurnView) -> usize {
     view.approvals().len()
 }
 
-/// Describes the newest permission request that arrived since `before` was counted.
 fn new_approval(view: &TurnView, before: usize) -> Option<String> {
     let cards = view.approvals();
     if cards.len() <= before {
