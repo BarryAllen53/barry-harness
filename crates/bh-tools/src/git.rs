@@ -311,6 +311,9 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
                 "--oneline".to_owned(),
                 format!("-n{limit}"),
             ];
+            if let Some(range) = optional_string(input, "range")? {
+                built.push(safe_range(&range, "range")?);
+            }
             if let Some(path) = optional_string(input, "path")? {
                 built.push("--".to_owned());
                 built.push(pathspec(context, &path)?);
@@ -475,6 +478,27 @@ fn pathspec(context: &ToolContext<'_>, raw: &str) -> Result<String, ToolError> {
     } else {
         shown
     })
+}
+
+fn safe_range(value: &str, what: &str) -> Result<String, ToolError> {
+    let valid = !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with('-')
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(
+                    character,
+                    '.' | '_' | '-' | '/' | '@' | '{' | '}' | '~' | '^'
+                )
+        });
+    if valid {
+        Ok(value.to_owned())
+    } else {
+        Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{what} is not a revision range git can use"),
+        ))
+    }
 }
 
 fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {

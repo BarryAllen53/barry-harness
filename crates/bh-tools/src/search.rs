@@ -222,9 +222,10 @@ pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
                 let body = trimmed.chars().take(MAX_LINE_CHARS).collect::<String>();
                 let separator = if context_index == index { ':' } else { '-' };
                 if truncated {
+                    let total = trimmed.chars().count();
                     writeln!(
                         out,
-                        "{path}{separator}{number}{separator} {body} [line truncated]"
+                        "{path}{separator}{number}{separator} {body} [line truncated at {MAX_LINE_CHARS} of {total} characters; read_file offset {number}, limit 1 shows the full line]"
                     )
                     .expect("a string write cannot fail");
                 } else {

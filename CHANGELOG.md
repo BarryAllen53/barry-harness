@@ -13,6 +13,13 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Show the full message of a failed tool call wherever the app reads an error as text.
+- Long lines in search results now say how many characters the line has and which read_file call shows the rest of it.
+- Say plainly that a search result does not count as reading a file, when an edit asks for the file to be read first.
+- Automatic review now covers larger edits, waits longer for an answer, and marks evidence that was cut short. Candidate findings are checked against the source with whitespace ignored, and the reviewer is told to reject pattern counts and style notes.
+- Show a commit range such as HEAD..origin/main with git_log, and note in the shell tool that PowerShell does not accept @{u}.
+- Builds no longer print a manifest warning about a missing lints table for the Windows input helper.
+- Storage tests use a unique temporary name, so a leftover file from an earlier run cannot make them fail.
 - Keep up to three recent tool images per conversation within a combined 6 MiB encoded size limit. Barry removes older tool previews from saved conversations and outgoing requests while preserving user attachments, source files and tool text.
 - Show the HTTP status and available provider error message when a request fails. Oversized requests now include specific guidance.
 - Keeping notes from being wiped by accident. Rewriting memory in full now refuses when it would drop existing notes unless the model confirms on purpose, and every change that removes text keeps the previous notes in a backup file next to the memory.

@@ -1087,8 +1087,11 @@ mod tests {
 
     fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
         let name = format!(
-            "bh-store-test-{}-{}.json",
+            "bh-store-test-{}-{}-{stamp}.json",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );

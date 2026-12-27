@@ -238,7 +238,9 @@ pub(crate) fn changed_error(
             "{name} changed since you read it; read it again before {action} (was {} bytes when you read it, now {bytes} bytes)",
             record.bytes
         ),
-        None => format!("{name} has not been read in this conversation; read it before {action}"),
+        None => format!(
+            "{name} has not been read in this conversation; grep does not count as reading it, call read_file before {action}"
+        ),
     };
     ToolError::new(ErrorCode::PolicyDenied, message)
 }
