@@ -134,7 +134,7 @@ Required inputs appear in bold. Use the runtime schema for accepted values and n
 | `nvgt_api_search` | **query** | Find API references by keywords in local extracted NVGT HTML help. Uses NVGT_DOCS or the installed documentation directory. |
 | `nvgt_compile` | **path**, debug, platform, assets | Compile a project NVGT script for the selected platform. Set debug for debug builds and assets to bundle project files. |
 | `nvgt_run` | **path** | Run a local NVGT script with warnings enabled. |
-| `play_media` | path or url, kind | Show an audio or video player in the transcript for a local media file or a web address with the built-in player. Local files play from the computer and are not uploaded. |
+| `play_media` | path or url, kind, start, end | Show an audio or video player in the reply for a local media file or a web address with the built-in player. The player appears where the call is made, so the model can place it between paragraphs. Start and end in seconds open the player at that part. Local files play from the computer and are not uploaded. |
 | `process_list` | filter | List Windows processes with IDs, parent IDs and working set, optionally filtering by process name. |
 | `process_stats` | **pid**, samples, interval_ms | Sample a Windows process by PID for CPU time, working set, private bytes, thread and handle counts. CPU percentage is relative to one logical core. |
 | `repo_map` | view, path, limit | Rank source files by cross-file symbol references. Return declarations and inferred dependencies. Use impact with path for transitive dependents, related for neighbors, or entrypoints for launch sites. Lexical estimates may miss dynamic references. |

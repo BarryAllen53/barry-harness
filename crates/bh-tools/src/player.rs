@@ -83,7 +83,7 @@ pub fn outcome(arguments: &str, root: Option<&Path>) -> ToolOutcome {
     match source(arguments, root) {
         Ok(source) => ToolOutcome {
             content: format!(
-                "The transcript now shows a {} player for \"{}\".{} The user starts it with play. You cannot hear or see this media; use view_media or audio_transcribe if you need its content.",
+                "A {} player for \"{}\" now appears in your reply at this point, above any text you write after this result.{} The user starts it with play. You cannot hear or see this media; use view_media or audio_transcribe if you need its content.",
                 source.kind,
                 source.title,
                 positioned(&source.src)
