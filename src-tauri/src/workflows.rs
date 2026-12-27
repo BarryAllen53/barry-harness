@@ -526,7 +526,11 @@ async fn inspect(state: &AppState, id: &str) -> Result<String, String> {
         .catalog()
         .context_limit(&settings.provider, &settings.model)
         .map(u64::from);
-    let threshold = crate::context_compaction::trigger_tokens(window, settings.compact_tokens);
+    let threshold = crate::context_compaction::trigger_tokens(
+        window,
+        settings.compact_tokens,
+        settings.compaction.buffer_percent,
+    );
     let tokens = counts.map(|n| crate::context_compaction::estimated_tokens(n, None));
     let total = tokens.iter().sum::<u64>();
     let mut lines = vec![format!(

@@ -334,6 +334,8 @@ pub async fn run(
     let report = std::sync::Mutex::new(bh_types::ipc::CacheReport::default());
     let mut warmed = false;
     let mut retried_empty = false;
+    let mut overflow_recoveries = 0_u8;
+    let mut force_compaction = false;
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope()).map(
         |(digest, cut, summary)| {
@@ -417,8 +419,10 @@ pub async fn run(
             renew,
             &mut compacted,
             reported_input,
+            force_compaction,
         )
         .await;
+        force_compaction = false;
         let saved_bytes = crate::context_reduction::deduplicate_tool_results(
             &mut iteration.messages,
             agent.text_tools,
@@ -565,6 +569,21 @@ pub async fn run(
             request.max_output_tokens = next.output_limit;
             drop(warming);
             standby = Some(next);
+            continue;
+        }
+        if let CloseReason::Failed { error } = &outcome.close
+            && error.code == bh_types::ErrorCode::ContextExceeded
+            && is_blank(&outcome.blocks)
+            && overflow_recoveries == 0
+            && agent.run.is_none_or(|run| run.compaction.auto)
+            && !agent.cancel.is_cancelled()
+        {
+            overflow_recoveries += 1;
+            force_compaction = true;
+            tracing::warn!(
+                correlation_id = agent.correlation,
+                "the request was too long; compacting older context and retrying once"
+            );
             continue;
         }
         match outcome.close {
@@ -964,7 +983,7 @@ struct Projection {
     retire_through: usize,
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn compact_if_needed(
     sink: &impl FrameSink,
     provider: &dyn Provider,
@@ -973,7 +992,9 @@ async fn compact_if_needed(
     renew: &Renew,
     cache: &mut Option<([u8; 32], usize, Option<Projection>)>,
     reported: Option<crate::context_compaction::ReportedInput>,
+    force: bool,
 ) {
+    let compaction = agent.run.map_or_default(|run| run.compaction);
     let capabilities = provider.capabilities(&request.model);
     let trigger = crate::context_compaction::trigger_tokens(
         agent
@@ -983,9 +1004,10 @@ async fn compact_if_needed(
             .chain(capabilities.context_window)
             .min(),
         agent.run.and_then(|run| run.compact_tokens),
+        compaction.buffer_percent,
     );
     let overhead = request_overhead_bytes(request);
-    if let Some((known, cut, summary)) = cache {
+    if !force && let Some((known, cut, summary)) = cache {
         if let Some(summary) = summary
             && let Some(plan) = crate::context_compaction::prefix_plan(&request.messages, *cut)
             && *known == crate::context_compaction::prefix_digest(&request.messages, *cut)
@@ -1009,17 +1031,28 @@ async fn compact_if_needed(
         }
         *cache = None;
     }
+    if !force && !compaction.auto {
+        return;
+    }
     let Some(payload_bytes) = crate::context_compaction::payload_bytes(&request.messages, overhead)
     else {
         return;
     };
     let estimated_tokens = crate::context_compaction::estimated_tokens(payload_bytes, reported);
-    let Some(plan) = crate::context_compaction::plan(&request.messages, trigger, estimated_tokens)
-    else {
+    let keep_tokens = u64::from(compaction.keep_tokens);
+    let plan = if force {
+        crate::context_compaction::forced_plan(&request.messages, keep_tokens)
+    } else {
+        crate::context_compaction::plan(&request.messages, trigger, estimated_tokens, keep_tokens)
+    };
+    let Some(plan) = plan else {
         return;
     };
+    if force {
+        *cache = None;
+    }
     let scope = agent.conversation_scope();
-    if crate::context_compaction::failure_backoff_active(scope, payload_bytes) {
+    if !force && crate::context_compaction::failure_backoff_active(scope, payload_bytes) {
         return;
     }
     let digest = crate::context_compaction::prefix_digest(&request.messages, plan.cut);
@@ -1098,10 +1131,24 @@ pub(crate) async fn summarize(
     summary_request.system = bh_types::SystemPrompt {
         segments: vec![bh_types::SystemSegment {
             stability: bh_types::Stability::Session,
-            text: crate::context_compaction::SUMMARY_INSTRUCTIONS.to_owned(),
+            text: crate::context_compaction::summary_instructions(
+                crate::context_compaction::previous_summary(&request.messages),
+            )
+            .to_owned(),
         }],
     };
-    summary_request.messages = request.messages.clone();
+    summary_request.messages = match run
+        .and_then(|run| run.context_limit().map(u64::from))
+        .into_iter()
+        .chain(capabilities.context_window)
+        .min()
+    {
+        Some(window) => crate::context_compaction::trim_to_budget(
+            &request.messages,
+            window.saturating_mul(80) / 100,
+        ),
+        None => request.messages.clone(),
+    };
     summary_request.messages.push(Message {
         role: Role::User,
         origin: None,
@@ -5465,7 +5512,7 @@ mod tests {
                 vec![
                     Ok(text_event(
                         0,
-                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                        "## Objective\nFinish the task.\n## Requirements\nKeep the design.\n## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
                     )),
                     Ok(stop(bh_types::StopReason::EndTurn)),
                 ]
@@ -5517,6 +5564,7 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert!(first.messages.len() < original.messages.len());
@@ -5529,6 +5577,7 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -5549,7 +5598,7 @@ mod tests {
                 vec![
                     Ok(text_event(
                         0,
-                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                        "## Objective\nFinish the task.\n## Requirements\nKeep the design.\n## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
                     )),
                     Ok(stop(bh_types::StopReason::EndTurn)),
                 ]
@@ -5602,6 +5651,7 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -5634,6 +5684,7 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -5650,7 +5701,7 @@ mod tests {
                 vec![
                     Ok(text_event(
                         0,
-                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                        "## Objective\nFinish the task.\n## Requirements\nKeep the design.\n## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
                     )),
                     Ok(stop(bh_types::StopReason::EndTurn)),
                 ]
@@ -5709,6 +5760,7 @@ mod tests {
             &renew(),
             &mut None,
             None,
+            false,
         )
         .await;
         assert_eq!(unreported.messages.len(), original.messages.len());
@@ -5721,6 +5773,7 @@ mod tests {
             &renew(),
             &mut None,
             reported(10_000),
+            false,
         )
         .await;
         assert_eq!(light.messages.len(), original.messages.len());
@@ -5734,6 +5787,7 @@ mod tests {
             &renew(),
             &mut None,
             reported(170_000),
+            false,
         )
         .await;
         assert!(heavy.messages.len() < original.messages.len());
@@ -8027,7 +8081,7 @@ mod tests {
                 vec![
                     Ok(text_event(
                         0,
-                        "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
+                        "## Objective\nFinish the task.\n## Requirements\nKeep the design.\n## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.",
                     )),
                     Ok(stop(bh_types::StopReason::EndTurn)),
                 ]
@@ -8074,6 +8128,7 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -8087,12 +8142,175 @@ mod tests {
             &renew(),
             &mut cache,
             None,
+            false,
         )
         .await;
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second.messages.len(), original.messages.len());
         crate::context_compaction::forget_summary(agent.session);
     }
+
+    fn history_request(repeat: usize) -> ProviderRequest {
+        use bh_types::{Message, Role};
+        let mut built = request();
+        for index in 0..30 {
+            built.messages.push(Message {
+                role: if index % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock {
+                    text: if index % 2 == 0 {
+                        format!("Requirement {index}")
+                    } else {
+                        "details ".repeat(repeat)
+                    },
+                })],
+            });
+        }
+        built
+    }
+
+    fn compaction_provider(summary: &'static str) -> Scripted {
+        Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |_| {
+                vec![
+                    Ok(text_event(0, summary)),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ]
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_compaction_can_be_turned_off() {
+        let summary = "## Objective\nFinish.\n## Requirements\nNone.\n## Decisions\nKeep.\n## Changes\nFiles.\n## Open work\nTests.\n## Evidence\nNone.";
+        let provider = compaction_provider(summary);
+        let approvals = Approvals::default();
+        let mut context = crate::run_context::RunContext::root("auto-off-test".into());
+        context.compaction = bh_config::CompactionSettings {
+            auto: false,
+            buffer_percent: 15,
+            keep_tokens: 15_000,
+        };
+        let agent = Agent {
+            session: "auto-off-test",
+            project: None,
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let original = history_request(3500);
+        let mut candidate = original.clone();
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut candidate,
+            &agent,
+            &renew(),
+            &mut None,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(candidate.messages.len(), original.messages.len());
+        let mut cache = None;
+        let mut forced = original.clone();
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut forced,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+            true,
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(forced.messages.len() < original.messages.len());
+        let mut manual = original.clone();
+        super::compact_if_needed(
+            &super::CompactionSink(None),
+            &provider,
+            &mut manual,
+            &agent,
+            &renew(),
+            &mut cache,
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(manual.messages.len(), forced.messages.len());
+        crate::context_compaction::forget_summary(agent.session);
+    }
+
+    #[tokio::test]
+    async fn an_overlong_rejection_compacts_and_retries_once() {
+        let summary = "## Objective\nFinish the task.\n## Requirements\nKeep it short.\n## Decisions\nKeep.\n## Changes\nFiles.\n## Open work\nTests.\n## Evidence\nNone yet.";
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |index| match index {
+                0 => vec![Err(ProviderError::Reported {
+                    code: bh_types::ErrorCode::ContextExceeded,
+                    message: "the input is too long".to_owned(),
+                })],
+                1 => vec![
+                    Ok(text_event(0, summary)),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ],
+                _ => vec![
+                    Ok(text_event(0, "recovered")),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ],
+            }),
+        };
+        let root = scratch();
+        let approvals = Approvals::default();
+        let context = crate::run_context::RunContext::root("overflow-test".into());
+        let agent = Agent {
+            session: "overflow-test",
+            project: Some(&root),
+            permission: PermissionMode::Deny,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let run = run(&provider, history_request(1000), &agent, &Silent, &renew()).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        let last = run.messages.last().unwrap();
+        assert!(
+            matches!(&last.blocks[0], ContentBlock::Text(text) if text.text == "recovered"),
+            "{:?}",
+            last.blocks
+        );
+        crate::context_compaction::forget_summary(agent.session);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn fresh_context_and_final_submission_follow_the_turn_lifecycle() {
         let root = scratch();

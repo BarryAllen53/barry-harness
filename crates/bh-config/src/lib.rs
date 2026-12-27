@@ -12,6 +12,10 @@ pub const MIN_FONT_SCALE: f32 = 0.8;
 pub const MAX_FONT_SCALE: f32 = 1.6;
 pub const MIN_COMPACT_TOKENS: u32 = 4_000;
 pub const MAX_COMPACT_TOKENS: u32 = 2_000_000;
+pub const MIN_BUFFER_PERCENT: u8 = 1;
+pub const MAX_BUFFER_PERCENT: u8 = 99;
+pub const MIN_KEEP_TOKENS: u32 = 2_000;
+pub const MAX_KEEP_TOKENS: u32 = 200_000;
 pub const MIN_PREVIEW_CHARS: u16 = 40;
 pub const MAX_PREVIEW_CHARS: u16 = 400;
 const DEFAULT_PREVIEW_CHARS: u16 = 120;
@@ -38,6 +42,36 @@ pub struct ProjectEntry {
     pub id: String,
     pub name: String,
     pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompactionSettings {
+    pub auto: bool,
+    pub buffer_percent: u8,
+    pub keep_tokens: u32,
+}
+
+impl CompactionSettings {
+    fn sanitized(self) -> Self {
+        Self {
+            buffer_percent: self
+                .buffer_percent
+                .clamp(MIN_BUFFER_PERCENT, MAX_BUFFER_PERCENT),
+            keep_tokens: self.keep_tokens.clamp(MIN_KEEP_TOKENS, MAX_KEEP_TOKENS),
+            ..self
+        }
+    }
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            buffer_percent: 15,
+            keep_tokens: 15_000,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +157,8 @@ pub struct Settings {
     pub professional_coding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_tokens: Option<u32>,
+    #[serde(default)]
+    pub compaction: CompactionSettings,
     #[serde(default)]
     pub dictation: bh_types::ipc::DictationSettings,
     #[serde(default)]
@@ -484,6 +520,7 @@ impl Default for Settings {
             simple_replies: false,
             professional_coding: false,
             compact_tokens: None,
+            compaction: CompactionSettings::default(),
             dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,
@@ -522,6 +559,7 @@ impl Settings {
             }
             Some(tokens.clamp(MIN_COMPACT_TOKENS, MAX_COMPACT_TOKENS))
         });
+        self.compaction = self.compaction.sanitized();
         if !matches!(
             self.web_search.provider.as_str(),
             "duckduckgo" | "bing" | "searx" | "disabled"
@@ -1307,6 +1345,51 @@ mod tests {
             .unwrap();
         let older: Settings = serde_json::from_value(value).unwrap();
         assert!(older.auto_check_updates);
+    }
+
+    #[test]
+    fn compaction_settings_default_and_clamp() {
+        let defaults = super::CompactionSettings::default();
+        assert!(defaults.auto);
+        assert_eq!(defaults.buffer_percent, 15);
+        assert_eq!(defaults.keep_tokens, 15_000);
+        let clamped = Settings {
+            compaction: super::CompactionSettings {
+                auto: false,
+                buffer_percent: 250,
+                keep_tokens: 10,
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert!(!clamped.compaction.auto);
+        assert_eq!(clamped.compaction.buffer_percent, super::MAX_BUFFER_PERCENT);
+        assert_eq!(clamped.compaction.keep_tokens, super::MIN_KEEP_TOKENS);
+        let directory = scratch("compaction-settings");
+        let path = directory.join("settings.json");
+        let mut config = Config::open_at(path.clone());
+        config
+            .replace(Settings {
+                compaction: super::CompactionSettings {
+                    auto: true,
+                    buffer_percent: 0,
+                    keep_tokens: 9_000_000,
+                },
+                ..Settings::default()
+            })
+            .unwrap();
+        let loaded = Config::open_at(path).settings().compaction;
+        assert_eq!(loaded.buffer_percent, super::MIN_BUFFER_PERCENT);
+        assert_eq!(loaded.keep_tokens, super::MAX_KEEP_TOKENS);
+        std::fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn missing_compaction_settings_load_defaults() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("compaction").unwrap();
+        let older: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(older.compaction, super::CompactionSettings::default());
     }
 
     #[test]

@@ -56,6 +56,7 @@ const LOCAL_HUB_PROVIDER: &str = "antigravity";
 enum Tab {
     Providers,
     Instructions,
+    Context,
     Tools,
     Memory,
     Extensions,
@@ -67,9 +68,10 @@ enum Tab {
     About,
 }
 
-const TABS: [(Tab, &str, &str); 11] = [
+const TABS: [(Tab, &str, &str); 12] = [
     (Tab::Providers, "providers", "Providers"),
     (Tab::Instructions, "instructions", "Instructions"),
+    (Tab::Context, "context", "Context"),
     (Tab::Tools, "tools", "Tools and safety"),
     (Tab::Memory, "memory", "Memory and cache"),
     (Tab::Extensions, "extensions", "Extensions"),
@@ -82,7 +84,7 @@ const TABS: [(Tab, &str, &str); 11] = [
 ];
 
 #[component]
-fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 11]) -> impl IntoView {
+fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 12]) -> impl IntoView {
     let on_keydown = move |event: ev::KeyboardEvent| {
         let current = tab.get_untracked();
         let index = TABS
@@ -249,7 +251,7 @@ pub fn SettingsView(
             Tab::Providers
         },
     );
-    let tab_buttons = [NodeRef::<Button>::new(); 11];
+    let tab_buttons = [NodeRef::<Button>::new(); 12];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
     let log_info = RwSignal::new(None::<ipc::LogInfo>);
@@ -556,8 +558,66 @@ pub fn SettingsView(
                             "Every provider, and every helper agent, writes finished, tested, production-grade code: no comments, no placeholders or drafts, careful error handling and security, tests for every change, and a check of the build and tests before reporting. Your project's own rules still come first."
                         </p>
                     </fieldset>
+                </div>
+
+                <div role="tabpanel" id="settings-panel-context" aria-labelledby="settings-tab-context" hidden=move || tab.get() != Tab::Context>
                     <fieldset class="settings-group">
-                        <legend>"Context"</legend>
+                        <legend>"Context compaction"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().compaction.auto
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.auto = value);
+                                }
+                            />
+                            <span>"Compact the context automatically"</span>
+                        </label>
+                        <p class="settings-note">
+                            "Long conversations are summarized before they fill the model window. Turn this off to compact only when you press Compact context or run /compact."
+                        </p>
+                        <label class="field">
+                            <span>"Keep this share of the window free (%)"</span>
+                            <input
+                                type="number"
+                                min="1"
+                                max="99"
+                                step="1"
+                                prop:value=move || draft.get().compaction.buffer_percent.to_string()
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    if let Ok(parsed) = value.trim().parse::<u8>() {
+                                        draft.update(|current| current.compaction.buffer_percent = parsed);
+                                    }
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "A share of each model's window, so one value fits small and large models. At 15, a 100k model compacts near 84k tokens and a 1M model near 850k. Values are limited to 1 to 99, and at least 16,000 tokens are always kept free."
+                        </p>
+                        <label class="field">
+                            <span>"Keep recent conversation (tokens)"</span>
+                            <input
+                                type="number"
+                                min="2000"
+                                max="200000"
+                                step="1000"
+                                prop:value=move || draft.get().compaction.keep_tokens.to_string()
+                                on:change=move |event| {
+                                    let value = event_target_value(&event);
+                                    if let Ok(parsed) = value.trim().parse::<u32>() {
+                                        draft.update(|current| current.compaction.keep_tokens = parsed);
+                                    }
+                                }
+                            />
+                        </label>
+                        <p class="settings-note">
+                            "The most recent part of the conversation stays word for word beside the summary. Larger values keep more exact detail and leave less room for new work. Values are limited to 2,000 to 200,000 tokens."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Manual limit"</legend>
                         <label class="field">
                             <span>"Compact after this many tokens"</span>
                             <input
@@ -565,7 +625,7 @@ pub fn SettingsView(
                                 min="4000"
                                 max="2000000"
                                 step="1000"
-                                placeholder="Automatic (80% of the context window)"
+                                placeholder="Automatic (the buffer share above)"
                                 prop:value=move || {
                                     draft
                                         .get()
@@ -584,7 +644,7 @@ pub fn SettingsView(
                             />
                         </label>
                         <p class="settings-note">
-                            "Barry summarizes older messages once a request reaches this size. Leave it empty to use 80 percent of the model's context window. Values are limited to 4,000–2,000,000 tokens."
+                            "A smaller cap than the automatic threshold. Older messages are summarized once a request reaches this size. Leave it empty to use the buffer share only. Values are limited to 4,000 to 2,000,000 tokens."
                         </p>
                     </fieldset>
                 </div>

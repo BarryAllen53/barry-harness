@@ -850,6 +850,7 @@ async fn start_turn(
             run_context.set_context_limit(context_limit);
             run_context.goal = goal;
             run_context.compact_tokens = delegation_settings.compact_tokens;
+            run_context.compaction = delegation_settings.compaction;
             run_context.tool_access =
                 bh_router::ToolAccess::parse(&delegation_settings.trio.agents.tool_access);
             run_context.bus = Some(Arc::clone(&bus));
@@ -1003,6 +1004,7 @@ async fn start_turn(
 fn manual_compaction_messages(
     stored: &[bh_store::StoredMessage],
     text_tools: bool,
+    keep_tokens: u64,
 ) -> Option<(Vec<bh_types::Message>, crate::context_compaction::Plan)> {
     let mut messages = crate::session::messages_from(stored);
     messages.push(bh_types::Message {
@@ -1014,7 +1016,7 @@ fn manual_compaction_messages(
     });
     crate::context_reduction::trim_history(&mut messages, text_tools);
     messages.pop();
-    let plan = crate::context_compaction::forced_plan(&messages)?;
+    let plan = crate::context_compaction::forced_plan(&messages, keep_tokens)?;
     Some((messages, plan))
 }
 
@@ -1056,7 +1058,19 @@ pub async fn compact_session(
     let settings = state.settings();
     let resolved = providers::resolve(&state, &settings, &session).await?;
     let capabilities = resolved.provider.capabilities(&settings.model);
-    let Some((messages, plan)) = manual_compaction_messages(&stored, !capabilities.tools) else {
+    let window = state
+        .catalog()
+        .context_limit(&settings.provider, &settings.model)
+        .map(u64::from)
+        .into_iter()
+        .chain(capabilities.context_window)
+        .min();
+    let keep_tokens = window.map_or(u64::from(settings.compaction.keep_tokens), |window| {
+        u64::from(settings.compaction.keep_tokens).min(window / 4)
+    });
+    let Some((messages, plan)) =
+        manual_compaction_messages(&stored, !capabilities.tools, keep_tokens)
+    else {
         return Ok(CompactOutcome {
             compacted: false,
             message: "There is not enough compactable older conversation yet. Keep working and try again later.".to_owned(),
@@ -1311,7 +1325,7 @@ mod tests {
             });
         }
         let (messages, plan) =
-            super::manual_compaction_messages(&stored, true).expect("a manual plan");
+            super::manual_compaction_messages(&stored, true, 15_000).expect("a manual plan");
         let digest = crate::context_compaction::prefix_digest(&messages, plan.cut);
         let mut next = messages.clone();
         next.push(Message {
@@ -1328,7 +1342,7 @@ mod tests {
         );
         let next_plan =
             crate::context_compaction::prefix_plan(&next, plan.cut).expect("the prefix survives");
-        let summary = "## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.";
+        let summary = "## Objective\nFinish the task.\n## Requirements\nKeep the design.\n## Decisions\nKeep the current design.\n## Changes\nUpdated the project files.\n## Open work\nFinish tests.\n## Evidence\nTests were not run yet.";
         assert!(crate::context_compaction::project(
             &next_plan, summary, &mut next
         ));

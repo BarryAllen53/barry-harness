@@ -10,6 +10,8 @@ The main changes in each version are listed below. For the latest download, visi
 - Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
 - Show an audio or video player inside the conversation. Ask Barry to play a local recording or clip, a web address, or a chosen part of it by giving a start and end time, and the reply includes a player the user starts at that point. The player appears between the paragraphs where it fits the reply, not only at the end. Files from any folder on the computer play while Full Access is on, and local files stay on the computer.
 - Get a Windows notification when Barry waits for permission to run an action. Turn it on or off under Settings > Notifications, together with the reply, question and failure notifications.
+- Choose how context compaction works in Settings > Context: turn automatic compaction on or off, pick the share of the model window kept free before compacting, and set how much recent conversation stays word for word beside the summary. The existing token cap moved into the same tab.
+- When a request is rejected as too long, older context is compacted once and the request is retried automatically. The summary request itself is trimmed to the model window, and a repeated compaction updates the existing summary instead of starting over with a fuller handoff that also records the objective and requirements.
 
 ### Fixed
 

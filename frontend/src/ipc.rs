@@ -787,6 +787,8 @@ pub struct Settings {
     #[serde(default)]
     pub compact_tokens: Option<u32>,
     #[serde(default)]
+    pub compaction: CompactionSettings,
+    #[serde(default)]
     pub dictation: bh_types::ipc::DictationSettings,
     #[serde(default)]
     pub projects: Vec<ProjectEntry>,
@@ -800,6 +802,24 @@ pub struct Settings {
     pub disabled_providers: Vec<String>,
     #[serde(default)]
     pub mcp_servers: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompactionSettings {
+    pub auto: bool,
+    pub buffer_percent: u8,
+    pub keep_tokens: u32,
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            buffer_percent: 15,
+            keep_tokens: 15_000,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1225,6 +1245,7 @@ impl Default for Settings {
             simple_replies: false,
             professional_coding: false,
             compact_tokens: None,
+            compaction: CompactionSettings::default(),
             dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,

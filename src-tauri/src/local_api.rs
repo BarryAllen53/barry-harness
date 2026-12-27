@@ -253,6 +253,7 @@ async fn send(
         let mut context = crate::run_context::RunContext::root(id.clone());
         context.enforce_catalog = true;
         context.compact_tokens = settings.compact_tokens;
+        context.compaction = settings.compaction;
         let agent = Agent {
             session: &id,
             project: Some(&s.root),
