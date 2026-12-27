@@ -4430,7 +4430,10 @@ async fn player_call(
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
-    let preview = bh_tools::preview_without_project(&call.name, call.arguments.as_str());
+    let preview = match agent.project {
+        Some(root) => bh_tools::preview(&call.name, call.arguments.as_str(), root),
+        None => bh_tools::preview_without_project(&call.name, call.arguments.as_str()),
+    };
     if !emit(
         sink,
         UiEvent::ToolCall {

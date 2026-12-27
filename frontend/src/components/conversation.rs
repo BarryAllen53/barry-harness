@@ -606,6 +606,7 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
     let stderr = tool_field(state, key, |line| tail(&line.stderr, 500));
     let exit = tool_field(state, key, |line| line.exit);
     view! {
+        {move || media.get().flatten().map(|media| media_player(&media))}
         <details class=move || match tool_state.get() {
             Some(ToolState::Running) => "tool-line running",
             Some(ToolState::Ok) => "tool-line ok",
@@ -625,7 +626,6 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
             })}
             {move || diff.get().flatten().map(|diff| view! { <pre class="tool-diff">{diff}</pre> })}
             {move || note.get().flatten().map(|note| view! { <p class="tool-note">{note}</p> })}
-            {move || media.get().flatten().map(|media| media_player(&media))}
             {move || { let text = stdout.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=false /> }) }}
             {move || { let text = stderr.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
             {move || exit.get().flatten().map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
@@ -641,6 +641,7 @@ fn tool_line(line: &ToolLine) -> AnyView {
         ToolState::Failed => "tool-line failed",
     };
     view! {
+        {line.preview.media.as_ref().map(media_player)}
         <details class=class>
             <summary>
                 <span class="tool-name">{line.name.clone()}</span>
@@ -677,7 +678,6 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .note
                 .clone()
                 .map(|note| view! { <p class="tool-note">{note}</p> })}
-            {line.preview.media.as_ref().map(media_player)}
             {(!line.stdout.is_empty())
                 .then(|| view! { <ToolOutput text=tail(&line.stdout, 500) stderr=false /> })}
             {(!line.stderr.is_empty())
