@@ -693,7 +693,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     assert_eq!(request.messages.len(), 1);
-    assert_eq!(request.system.segments.len(), 1);
+    assert_eq!(request.system.segments.len(), 2);
     let rendered = format!("{request:?}");
     assert!(!rendered.contains("Graphify"));
     assert!(rendered.contains("Inspect the task without changing files."));
@@ -798,5 +798,5 @@ async fn child_agents_follow_the_professional_coding_standard_only_when_it_is_on
     )
     .await;
     assert_eq!(on.len(), off.len() + 1);
-    assert!(on[1].starts_with("Professional coding standard"));
+    assert!(on[2].starts_with("Professional coding standard"));
 }
