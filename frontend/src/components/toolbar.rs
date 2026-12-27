@@ -1,4 +1,4 @@
-﻿use leptos::{prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 
 use crate::{
@@ -8,10 +8,11 @@ use crate::{
     router::{Route, navigate},
 };
 
-const PERMISSIONS: [(&str, &str); 3] = [
-    ("ask", "Ask first"),
-    ("allow", "Allow tools"),
-    ("deny", "No tools"),
+const PERMISSIONS: [(&str, &str); 4] = [
+    ("ask", "Default"),
+    ("custom", "Custom"),
+    ("allow", "Full Access"),
+    ("deny", "No Tools"),
 ];
 
 const SHELLS: [(&str, &str); 5] = [
@@ -108,6 +109,8 @@ pub fn ComposerToolbar(
             persist(settings, notice, move |settings| settings.effort = selected);
         }
     });
+    let warning = NodeRef::<leptos::html::Dialog>::new();
+    let skip_warning = RwSignal::new(false);
     let permission = move || {
         settings.with(|current| {
             current
@@ -202,11 +205,21 @@ pub fn ComposerToolbar(
             <label class="toolbar-field">
                 <span>"Permissions"</span>
                 <select
-                    title="Security review remains active in Allow tools. High-risk actions may require one-time approval."
+                    title="Default asks before changes. Custom uses your allowlist. Full Access skips routine approvals. No Tools disables tool calls."
                     prop:value=permission
-                    prop:disabled=move || tool_less().is_some()
+                    prop:disabled=move || settings.with(Option::is_none)
                     on:change=move |event| {
                         let value = event_target_value(&event);
+                        if value=="allow" && settings.with_untracked(|s|s.as_ref().is_none_or(|s|!s.skip_full_access_warning)){
+                            if let Some(select)=event.target().and_then(|target|target.dyn_into::<web_sys::HtmlSelectElement>().ok()){
+                                select.set_value(&permission());
+                            }
+                            skip_warning.set(false);
+                            if warning.get_untracked().is_none_or(|dialog|dialog.show_modal().is_err()){
+                                notice.set(Some("Could not open the Full Access confirmation. Permissions were not changed.".into()));
+                            }
+                            return;
+                        }
                         persist(settings, notice, move |current| current.permission_mode = value);
                     }
                 >
@@ -216,6 +229,26 @@ pub fn ComposerToolbar(
                         .collect_view()}
                 </select>
             </label>
+            <dialog node_ref=warning class="access-warning" aria-labelledby="access-title" aria-describedby="access-detail">
+                <h2 id="access-title">"Enable Full Access?"</h2>
+                <p id="access-detail">"Barry can change files, run commands and use connected tools without routine approvals. This can cause data loss or send data outside your project. Only use Full Access with projects you trust. Security checks, explicit restrictions and sandbox settings still apply."</p>
+                <label><input type="checkbox" prop:checked=move || skip_warning.get() on:change=move |event|skip_warning.set(event_target_checked(&event))/>" Don’t show again"</label>
+                <div class="access-actions">
+                    <button class="button button-quiet" type="button" autofocus on:click=move |_|{if let Some(dialog)=warning.get_untracked(){dialog.close();}}>"Cancel"</button>
+                    <button class="button button-primary" type="button" on:click=move |_|{
+                        if let Some(dialog)=warning.get_untracked(){dialog.close();}
+                        persist(settings,notice,move |current|{
+                            current.permission_mode="allow".into();
+                            current.skip_full_access_warning=skip_warning.get_untracked();
+                        });
+                    }>"Enable Full Access"</button>
+                </div>
+            </dialog>
+            <Show when=move || permission()=="custom">
+                <button type="button" class="button button-quiet" on:click=move |_|on_open_settings.run(()) title="Configure Custom access in Tools and safety">
+                    {move || settings.with(|s|format!("Custom rules ({})",s.as_ref().map_or(0,|s|s.custom_tool_rules.len())))}
+                </button>
+            </Show>
             <label
                 class="toolbar-field toolbar-check"
                 title="Plan mode: read and plan first; no file or command changes until you approve the plan"
@@ -275,7 +308,7 @@ pub fn ComposerToolbar(
                     .map(|_| {
                         view! {
                             <p class="toolbar-note" role="note">
-                                "This model can't use tools. Choose another model to let Barry read or change files."
+                                "This model lacks native tool calls. Barry can use text calls in an open project when permissions allow."
                             </p>
                         }
                     })

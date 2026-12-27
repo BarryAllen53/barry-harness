@@ -1,4 +1,5 @@
 mod code_mode;
+mod code_review;
 mod operations;
 pub(crate) mod security;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
@@ -38,6 +39,7 @@ pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> +
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionMode {
+    Custom,
     Deny,
     Ask,
     Allow,
@@ -46,6 +48,7 @@ pub enum PermissionMode {
 impl PermissionMode {
     pub fn parse(value: &str) -> Self {
         match value {
+            "custom" => Self::Custom,
             "allow" => Self::Allow,
             "deny" => Self::Deny,
             _ => Self::Ask,
@@ -279,6 +282,25 @@ pub async fn run(
             .tools
             .retain(|tool| role.permits_tool_with(&tool.name, run.tool_access));
     }
+    if agent.permission == PermissionMode::Custom {
+        let rules = agent.approvals.custom_rules();
+        request
+            .tools
+            .retain(|tool| custom_visible(&rules, &tool.name));
+        if agent.text_tools {
+            request.system.segments.retain(|segment| {
+                !segment
+                    .text
+                    .starts_with(crate::tool_text::INSTRUCTION_PREFIX)
+            });
+            if !request.tools.is_empty() {
+                request.system.segments.push(bh_types::SystemSegment {
+                    stability: bh_types::Stability::Static,
+                    text: crate::tool_text::instructions(&request.tools),
+                });
+            }
+        }
+    }
     let mut route = agent.clone();
     sanitize_images(&mut request.messages, true);
     let mut catalog = std::mem::take(&mut request.tools);
@@ -296,6 +318,7 @@ pub async fn run(
     let mut messages: Vec<Message> = Vec::new();
     let goal = agent.run.and_then(|run| run.goal.as_deref());
     let mut checks = 0;
+    let mut quality = code_review::ReviewLoop::default();
     if let Some(goal) = goal {
         request.system.segments.push(bh_types::SystemSegment{stability:bh_types::Stability::Session,text:format!("Active goal: {goal}\nWork until you can verify completion with concrete evidence. Report blockers and ask when input is essential. Respect all permission boundaries.")});
     }
@@ -680,6 +703,7 @@ pub async fn run(
         let available = catalog.as_slice();
         let single = uses.len() == 1;
         let route_project = route.project;
+        let before = code_review::capture(agent, &uses).await;
         'groups: for group in call_groups(&uses, malformed) {
             let batch =
                 futures_util::future::join_all(group.iter().map(|(index, call)| async move {
@@ -753,6 +777,19 @@ pub async fn run(
             }
             if close.is_some() {
                 break 'groups;
+            }
+            if results.len() == uses.len() {
+                Box::pin(quality.feedback(
+                    agent,
+                    provider,
+                    &request.model,
+                    sink,
+                    available,
+                    &uses,
+                    &mut results,
+                    &before,
+                ))
+                .await;
             }
             if !agent.text_tools {
                 saved = record_results(agent, &mut persisted, &results);
@@ -1352,6 +1389,55 @@ async fn execute_call(
             return CallOutcome::Stopped;
         }
         return CallOutcome::Result(result(call, message, true));
+    }
+    let rule = effective_rule(agent, call);
+    if rule == Some(RuleVerdict::Deny)
+        || (agent.permission == PermissionMode::Custom
+            && !catalog.iter().any(|t| t.name == call.name))
+    {
+        return CallOutcome::Result(result(
+            call,
+            "The tool or its arguments are blocked by your permission rules.",
+            true,
+        ));
+    }
+    if rule == Some(RuleVerdict::Ask)
+        && matches!(
+            call.name.as_str(),
+            "delegate"
+                | "delegate_continue"
+                | "send_message"
+                | "task_list"
+                | "task_monitor"
+                | "task_stop"
+                | "suggest_extensions"
+                | "task_output"
+                | "task_wait"
+                | "todo_write"
+                | "record_learning"
+                | "tool_search"
+                | "get_context_remaining"
+                | "question"
+                | "plan_ready"
+                | "enter_plan_mode"
+        )
+    {
+        let preview = ToolPreview {
+            title: call.name.replace('_', " "),
+            note: Some(excerpt(call.arguments.as_str(), 1200)),
+            ..ToolPreview::default()
+        };
+        match decide(agent, call, &preview, sink).await {
+            Some(ToolDecision::Deny) => {
+                return CallOutcome::Result(result(
+                    call,
+                    "The operator denied this tool call.",
+                    true,
+                ));
+            }
+            None => return CallOutcome::Stopped,
+            _ => {}
+        }
     }
     let outcome = dispatch_call(agent, index, call, sink, catalog).await;
     if let Some(review) = agent.review {
@@ -2053,6 +2139,7 @@ pub(crate) async fn decide(
             None => "cancelled",
         };
         let permission = match agent.permission {
+            PermissionMode::Custom => "permission mode custom",
             PermissionMode::Allow => "permission mode allow",
             PermissionMode::Ask => "permission mode ask",
             PermissionMode::Deny => "permission mode deny",
@@ -2077,7 +2164,7 @@ async fn decide_core(
     if agent.permission == PermissionMode::Deny {
         return Some(ToolDecision::Deny);
     }
-    let rule = rule_verdict(&agent.approvals.rules(), call);
+    let rule = effective_rule(agent, call);
     if rule == Some(RuleVerdict::Deny) {
         return Some(ToolDecision::Deny);
     }
@@ -2204,6 +2291,47 @@ enum RuleVerdict {
     Deny,
 }
 
+fn custom_visible(rules: &[String], name: &str) -> bool {
+    let mut visible = false;
+    for rule in rules {
+        let rule = rule.trim();
+        if rule.is_empty() || rule.starts_with('#') {
+            continue;
+        }
+        let body = rule.strip_prefix(['!', '?']).unwrap_or(rule).trim();
+        let (tool, scoped) = body
+            .split_once('(')
+            .map_or((body, false), |(key, _)| (key.trim(), true));
+        if !pattern_matches(tool, name) || tool.is_empty() {
+            continue;
+        }
+        if rule.starts_with('!') {
+            if !scoped {
+                return false;
+            }
+        } else {
+            visible = true;
+        }
+    }
+    visible
+}
+
+fn effective_rule(agent: &Agent<'_>, call: &ToolUseBlock) -> Option<RuleVerdict> {
+    let global = rule_verdict(&agent.approvals.rules(), call);
+    if agent.permission != PermissionMode::Custom || global == Some(RuleVerdict::Deny) {
+        return global;
+    }
+    let rules = agent.approvals.custom_rules();
+    let custom = rule_verdict(&rules, call).unwrap_or(RuleVerdict::Deny);
+    if custom == RuleVerdict::Deny {
+        return Some(custom);
+    }
+    if global == Some(RuleVerdict::Ask) {
+        return global;
+    }
+    Some(custom)
+}
+
 fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
     let target = rule_target(call);
     let mut allowed = None;
@@ -2221,22 +2349,50 @@ fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
         let (name, pattern) = match body.split_once('(') {
             Some((name, rest)) => (
                 name.trim(),
-                Some(rest.trim_end_matches(')').trim().to_owned()),
+                Some(rest.strip_suffix(')').unwrap_or(rest).trim().to_owned()),
             ),
             None => (body, None),
         };
-        if name != call.name {
+        if name.is_empty()
+            || (kind == RuleVerdict::Allow && name != call.name)
+            || !pattern_matches(name, &call.name)
+            || (pattern.is_some() && !body.ends_with(')'))
+        {
             continue;
         }
-        let matched = pattern
-            .as_deref()
-            .is_none_or(|pattern| pattern_matches(pattern, &target));
+        let command = matches!(call.name.as_str(), "run_shell" | "task_background");
+        let matched = pattern.as_deref().is_none_or(|pattern| {
+            if pattern.is_empty() || target.is_empty() {
+                return kind != RuleVerdict::Allow;
+            }
+            if command {
+                let command = target.trim();
+                if kind == RuleVerdict::Allow {
+                    return pattern_matches(pattern, command);
+                }
+                let pattern = pattern.to_ascii_lowercase();
+                return command
+                    .to_ascii_lowercase()
+                    .split([';', '|', '&', '\r', '\n'])
+                    .any(|part| pattern_matches(&pattern, part.trim()))
+                    || pattern_matches(&pattern, &command.to_ascii_lowercase());
+            }
+            pattern_matches(pattern, &target)
+        });
         if !matched {
             continue;
         }
         match kind {
             RuleVerdict::Deny => return Some(RuleVerdict::Deny),
             RuleVerdict::Ask => ask = true,
+            RuleVerdict::Allow
+                if command
+                    && target.contains([
+                        ';', '|', '&', '\n', '\r', '<', '>', '`', '$', '^', '%', '(', ')',
+                    ]) =>
+            {
+                ask = true;
+            }
             RuleVerdict::Allow => allowed = Some(RuleVerdict::Allow),
         }
     }
@@ -2245,8 +2401,13 @@ fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
 
 fn rule_target(call: &ToolUseBlock) -> String {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
-    ["command", "path", "url", "pattern", "uri"]
-        .iter()
+    let keys: &[&str] = match call.name.as_str() {
+        "run_shell" | "task_background" => &["command"],
+        "web_fetch" | "browser_open" => &["url"],
+        "task_input" => &["text"],
+        _ => &["path", "url", "pattern", "uri", "command"],
+    };
+    keys.iter()
         .find_map(|key| args.get(*key).and_then(serde_json::Value::as_str))
         .unwrap_or_default()
         .to_owned()
@@ -2852,6 +3013,15 @@ impl<'a> NativeTools<'a> {
             "screenshot",
             "computer_read",
             "lsp_definition",
+            "context_pack",
+            "affected_tests",
+            "change_impact",
+            "review_changes",
+            "verify_findings",
+            "verify_completion",
+            "regression_check",
+            "ast_search",
+            "diagnostics_diff",
         ]);
         selected.retain(|name| self.catalog.iter().any(|tool| tool.name == *name));
         for name in &self.priority {
@@ -7195,6 +7365,69 @@ mod tests {
 
     fn rules(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn custom_access_grants_only_named_actions_and_preserves_global_blocks() {
+        use super::{RuleVerdict as Verdict, custom_visible, effective_rule};
+        let approvals = Approvals::default();
+        let mut agent = security_agent(&approvals);
+        agent.permission = PermissionMode::Custom;
+        let mut settings = bh_config::Settings {
+            custom_tool_rules: rules(&[
+                "run_shell(git *)",
+                "!run_shell(git push*)",
+                "?run_shell(git commit*)",
+                "read_file(src/*)",
+                "!read_file(src/private/*)",
+                "?mcp__*",
+                "!mcp__chat__send",
+            ]),
+            tool_rules: rules(&["!run_shell(git clean*)", "edit_file"]),
+            ..bh_config::Settings::default()
+        };
+        approvals.configure(&settings);
+        let verdict = |cmd: &str| {
+            effective_rule(
+                &agent,
+                &rule_call("run_shell", &serde_json::json!({"command":cmd}).to_string()),
+            )
+            .unwrap()
+        };
+        assert_eq!(verdict("git status"), Verdict::Allow);
+        assert_eq!(verdict("git clean -f"), Verdict::Deny);
+        assert_eq!(verdict("git commit -m update"), Verdict::Ask);
+        assert_eq!(verdict("git status && git push origin"), Verdict::Deny);
+        assert_eq!(verdict("git status; echo other"), Verdict::Ask);
+        assert_eq!(verdict("npm test"), Verdict::Deny);
+        for (name, visible) in [
+            ("read_file", true),
+            ("edit_file", false),
+            ("mcp__chat__send", false),
+            ("mcp__chat__list", true),
+        ] {
+            assert_eq!(custom_visible(&settings.custom_tool_rules, name), visible);
+        }
+        let call = rule_call(
+            "read_file",
+            r#"{"command":"src/public","path":"src/private/key"}"#,
+        );
+        assert_eq!(effective_rule(&agent, &call), Some(Verdict::Deny));
+        settings.custom_tool_rules.clear();
+        approvals.configure(&settings);
+        assert_eq!(verdict("git status"), Verdict::Deny);
+    }
+
+    #[tokio::test]
+    async fn custom_permissions_reject_direct_tool_calls_before_dispatch() {
+        let approvals = Approvals::default();
+        let mut agent = security_agent(&approvals);
+        agent.permission = PermissionMode::Custom;
+        let call = rule_call("tool_search", r#"{"query":"file"}"#);
+        let out = super::execute_call(&agent, 0, &call, &Silent, &bh_tools::builtins()).await;
+        assert!(
+            matches!(out,super::CallOutcome::Result(ContentBlock::ToolResult(r)) if r.is_error)
+        );
     }
 
     #[test]

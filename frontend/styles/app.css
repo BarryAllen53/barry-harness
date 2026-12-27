@@ -1756,6 +1756,8 @@ textarea {
 }
 
 .queued-list {
+  max-block-size: min(14rem, 26vh);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -2758,3 +2760,19 @@ textarea {
   .app-shell:has(.ps-panel) .session-rail { max-block-size: 3rem; flex-direction: row; overflow: auto; padding: var(--space-1); }
   .app-shell:has(.ps-panel) .session-rail > * { flex: none; white-space: nowrap; }
 }
+
+.access-warning {
+  max-inline-size: min(31rem, 90vw);
+  padding: var(--space-5);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  white-space: normal;
+  line-height: 1.5;
+}
+.access-warning::backdrop { background: rgb(0 0 0 / 55%); }
+.access-warning h2 { margin-block-start: 0; }
+.access-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-2); margin-block-start: var(--space-4); }
+.permission-rule { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.permission-rule code { flex: 1; overflow-wrap: anywhere; }

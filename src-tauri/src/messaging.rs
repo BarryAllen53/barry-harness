@@ -35,6 +35,7 @@ pub struct AgentBus {
 struct Endpoint {
     session: String,
     queue: Mutex<VecDeque<AgentMessage>>,
+    receipts: HashMap<String, tokio::sync::oneshot::Sender<()>>,
     cancel: CancellationToken,
     root: bool,
 }
@@ -117,6 +118,7 @@ impl AgentBus {
                 Endpoint {
                     session: session.to_owned(),
                     queue: Mutex::new(VecDeque::new()),
+                    receipts: HashMap::new(),
                     cancel,
                     root,
                 },
@@ -127,32 +129,41 @@ impl AgentBus {
         }
     }
 
-    pub fn steer(&self, session: &str, message: &AgentMessage) -> Result<usize, String> {
-        let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut delivered = 0;
-        for endpoint in runs.values() {
-            if endpoint.session == session && endpoint.root && !endpoint.cancel.is_cancelled() {
-                push(endpoint, message)?;
-                delivered += 1;
-            }
-        }
-        if delivered == 0 {
-            return Err("No response is running in this session.".to_owned());
-        }
-        Ok(delivered)
+    pub fn steer(
+        &self,
+        session: &str,
+        message: &AgentMessage,
+    ) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let endpoint = runs
+            .values_mut()
+            .find(|e| e.session == session && e.root && !e.cancel.is_cancelled())
+            .ok_or("No response is running in this session.")?;
+        let (sender, receipt) = tokio::sync::oneshot::channel();
+        push(endpoint, message)?;
+        endpoint.receipts.insert(message.id.clone(), sender);
+        Ok(receipt)
     }
 
     pub fn drain(&self, run: &str) -> Vec<AgentMessage> {
-        let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(endpoint) = runs.get(run) else {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(endpoint) = runs.get_mut(run) else {
             return Vec::new();
         };
-        endpoint
+        let messages: Vec<_> = endpoint
             .queue
-            .lock()
+            .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .drain(..)
-            .collect()
+            .collect();
+        for message in &messages {
+            if message.kind == "steer"
+                && let Some(sender) = endpoint.receipts.remove(&message.id)
+            {
+                let _ = sender.send(());
+            }
+        }
+        messages
     }
 
     pub fn send(&self, message: &AgentMessage, target: &str) -> Result<usize, String> {
@@ -565,10 +576,21 @@ mod tests {
         let _child = bus.open("s-1", "task-1", CancellationToken::new());
         let mut steer = message("s-1", "", "session:s-1");
         steer.kind = "steer".to_owned();
-        assert_eq!(bus.steer("s-1", &steer).unwrap(), 1);
+        let mut receipt = bus.steer("s-1", &steer).unwrap();
+        assert_eq!(
+            receipt.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
         assert_eq!(bus.drain("turn-1").len(), 1);
         assert_eq!(bus.drain("task-1"), Vec::<AgentMessage>::new());
+        assert_eq!(receipt.try_recv(), Ok(()));
         assert!(bus.steer("s-2", &steer).is_err());
+        let mut late = bus.steer("s-1", &steer).unwrap();
+        bus.forget_run("turn-1");
+        assert_eq!(
+            late.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
     }
 
     #[test]

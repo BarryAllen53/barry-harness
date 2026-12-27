@@ -689,9 +689,10 @@ fn github_section(data: &WorkspaceOverview) -> AnyView {
 
 fn permission_label(mode: &str) -> String {
     match mode {
-        "allow" => "Allow tools".to_owned(),
-        "deny" => "No tools".to_owned(),
-        _ => "Ask first".to_owned(),
+        "allow" => "Full Access".to_owned(),
+        "custom" => "Custom".to_owned(),
+        "deny" => "No Tools".to_owned(),
+        _ => "Default".to_owned(),
     }
 }
 

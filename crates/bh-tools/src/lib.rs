@@ -33,6 +33,7 @@ mod computer {
     }
 }
 
+mod analysis;
 mod browser;
 mod cache;
 mod egress;
@@ -301,7 +302,26 @@ pub(crate) fn which(program: &str) -> bool {
 pub fn is_builtin(name: &str) -> bool {
     matches!(
         name,
-        "read_file"
+        "context_pack"
+            | "find_similar_code"
+            | "change_impact"
+            | "affected_tests"
+            | "dependency_graph"
+            | "dead_code_scan"
+            | "duplicate_code_scan"
+            | "ast_search"
+            | "ast_replace"
+            | "trace_data_flow"
+            | "trace_execution"
+            | "api_contract_check"
+            | "coverage_diff"
+            | "benchmark_compare"
+            | "diagnostics_diff"
+            | "review_changes"
+            | "verify_findings"
+            | "regression_check"
+            | "verify_completion"
+            | "read_file"
             | "computer_accessibility"
             | "memory_search"
             | "web_search_many"
@@ -478,7 +498,22 @@ pub fn is_builtin(name: &str) -> bool {
 pub fn is_read_only(name: &str) -> bool {
     matches!(
         name,
-        "read_file"
+        "context_pack"
+            | "find_similar_code"
+            | "change_impact"
+            | "affected_tests"
+            | "dependency_graph"
+            | "dead_code_scan"
+            | "duplicate_code_scan"
+            | "ast_search"
+            | "trace_data_flow"
+            | "api_contract_check"
+            | "coverage_diff"
+            | "benchmark_compare"
+            | "diagnostics_diff"
+            | "review_changes"
+            | "verify_findings"
+            | "read_file"
             | "memory_search"
             | "repo_map"
             | "git_worktree_diff"
@@ -540,6 +575,25 @@ pub fn is_read_only(name: &str) -> bool {
 #[allow(clippy::too_many_lines)]
 pub fn builtins() -> Vec<ToolSpec> {
     [
+        ("context_pack", "Rank declarations and neighbors by task and inferred dependencies. Optional approximate token budget.", r#"{"type":"object","properties":{"query":{"type":"string","minLength":1},"budget":{"type":"integer","minimum":1,"maximum":8000}},"required":["query"],"additionalProperties":false}"#),
+        ("find_similar_code", "Find similar declarations and usage neighborhoods by signature words.", r#"{"type":"object","properties":{"query":{"type":"string","minLength":1},"budget":{"type":"integer","minimum":1,"maximum":8000}},"required":["query"],"additionalProperties":false}"#),
+        ("change_impact", "Trace transitive dependents and test candidates for a changed source path.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}"#),
+        ("affected_tests", "Find likely tests among transitive source dependents. Confirm with test_discover.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}"#),
+        ("dependency_graph", "Show inferred imports and users for one source path or a bounded project graph.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":[],"additionalProperties":false}"#),
+        ("dead_code_scan", "Find possible unused declarations by occurrence counts. Verify public APIs and dynamic uses.", r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#),
+        ("duplicate_code_scan", "Locate repeated nonblank six-line source blocks with matching trimmed lines.", r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#),
+        ("ast_search", "Find named Tree-sitter nodes by kind with optional exact text and start line. Rust, Python, JS, TS and TSX.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1}},"required":["path","kind"],"additionalProperties":false}"#),
+        ("ast_replace", "Replace one exact named syntax node after reading the file. Requires kind, start line and exact text. Rejects parse errors.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1},"replacement":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["path","kind","line","text","replacement"],"additionalProperties":false}"#),
+        ("trace_data_flow", "Follow possible assignment, call and return uses of a symbol in a single Rust, Python, JS, TS or TSX file.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1},"symbol":{"type":"string","minLength":1}},"required":["path","symbol"],"additionalProperties":false}"#),
+        ("trace_execution", "Execute a project Python script under line tracing. Runs project code and may have side effects.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}"#),
+        ("api_contract_check", "Compare OpenAPI 3 JSON files for removed operations and changed parameters, bodies, responses, security and schemas.", r#"{"type":"object","properties":{"before":{"type":"string","minLength":1},"after":{"type":"string","minLength":1}},"required":["before","after"],"additionalProperties":false}"#),
+        ("coverage_diff", "Classify changed lines against an LCOV report. Supply source path, report path and changed line numbers.", r#"{"type":"object","properties":{"path":{"type":"string","minLength":1},"report":{"type":"string","minLength":1},"lines":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":10000}},"required":["path","report","lines"],"additionalProperties":false}"#),
+        ("benchmark_compare", "Compare median durations using before and after arrays of milliseconds.", r#"{"type":"object","properties":{"before":{"type":"array","items":{"type":"number","minimum":0},"minItems":1,"maxItems":10000},"after":{"type":"array","items":{"type":"number","minimum":0},"minItems":1,"maxItems":10000}},"required":["before","after"],"additionalProperties":false}"#),
+        ("diagnostics_diff", "Compare before and after diagnostic output by unique nonblank lines.", r#"{"type":"object","properties":{"before":{"type":"string"},"after":{"type":"string"}},"required":["before","after"],"additionalProperties":false}"#),
+        ("review_changes", "Inspect tracked changes against HEAD or a named base revision and request independent review. Optional project path.", r#"{"type":"object","properties":{"base":{"type":"string","minLength":1},"path":{"type":"string","minLength":1}},"required":[],"additionalProperties":false}"#),
+        ("verify_findings", "Deduplicate findings and check exact single-line evidence against current project files. Does not establish behavior.", r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"evidence":{"type":"string","minLength":1}},"required":["path","line","evidence"],"additionalProperties":false},"minItems":1,"maxItems":50}},"required":["findings"],"additionalProperties":false}"#),
+        ("regression_check", "Run project tests and identify failure candidates absent from optional baseline_failures.", r#"{"type":"object","properties":{"baseline_failures":{"type":"array","items":{"type":"string","minLength":1}}},"required":[],"additionalProperties":false}"#),
+        ("verify_completion", "Run project lint and tests. Return execution evidence. Verify task requirements separately.", r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#),
         (
             "git_branches",
             "List local and remote branches with tracking information.",
@@ -1471,9 +1525,39 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         }
     };
     let outcome = match name {
-        "read_file" | "read_external" | "list_dir" | "glob" | "grep" | "read_many_files"
-        | "read_document" | "tree" | "repo_map" | "codebase_search" | "file_info" | "file_hash"
-        | "json_read" | "file_compare" => {
+        "review_changes" => git::review(context, &args).await,
+        "regression_check" | "verify_completion" | "trace_execution" => {
+            quality::verification(name, context, &args).await
+        }
+        "context_pack"
+        | "find_similar_code"
+        | "change_impact"
+        | "affected_tests"
+        | "dependency_graph"
+        | "dead_code_scan"
+        | "duplicate_code_scan"
+        | "ast_search"
+        | "trace_data_flow"
+        | "api_contract_check"
+        | "coverage_diff"
+        | "benchmark_compare"
+        | "diagnostics_diff"
+        | "verify_findings"
+        | "ast_replace"
+        | "read_file"
+        | "read_external"
+        | "list_dir"
+        | "glob"
+        | "grep"
+        | "read_many_files"
+        | "read_document"
+        | "tree"
+        | "repo_map"
+        | "codebase_search"
+        | "file_info"
+        | "file_hash"
+        | "json_read"
+        | "file_compare" => {
             let name = name.to_owned();
             let session = context.session.to_owned();
             let scope = context.scope.to_owned();
@@ -1501,6 +1585,21 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
                     "tree" => extras::tree(&context, &worker_args),
                     "repo_map" => repo_map::run(&context, &worker_args),
                     "codebase_search" => extras::codebase_search(&context, &worker_args),
+                    "context_pack"
+                    | "find_similar_code"
+                    | "change_impact"
+                    | "affected_tests"
+                    | "dependency_graph"
+                    | "dead_code_scan"
+                    | "duplicate_code_scan"
+                    | "ast_search"
+                    | "trace_data_flow"
+                    | "api_contract_check"
+                    | "coverage_diff"
+                    | "benchmark_compare"
+                    | "diagnostics_diff"
+                    | "verify_findings"
+                    | "ast_replace" => analysis::run(&name, &context, &worker_args),
                     _ => inspect::run(&name, &context, &worker_args),
                 }
             })
@@ -1939,6 +2038,219 @@ mod tests {
         }
     }
 
+    async fn analyze(
+        ctx: &ToolContext<'_>,
+        name: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        let outcome = execute(name, &args.to_string(), ctx).await;
+        assert!(!outcome.is_error, "{name}: {}", outcome.content);
+        serde_json::from_str(&outcome.content).unwrap()
+    }
+
+    #[tokio::test]
+    async fn structural_edits_validate_language_location_freshness_and_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        for (path, code) in [
+            ("main.rs", "fn sample() {}"),
+            ("test.py", "def sample():\n    return 42\n"),
+            ("test.js", "function sample() {}"),
+            ("test.ts", "function sample(): void {}"),
+            ("test.tsx", "function sample() {return <div/>}"),
+        ] {
+            std::fs::write(dir.path().join(path), code).unwrap();
+            let found = analyze(
+                &ctx,
+                "ast_search",
+                json!({"path":path,"kind":"identifier","text":"sample"}),
+            )
+            .await;
+            assert_eq!(found["matches"][0]["line"], 1, "{found}");
+        }
+        let path = dir.path().join("main.rs");
+        let mut args = json!({"path":"main.rs","line":1,"kind":"identifier","text":"sample","replacement":"changed"});
+        assert!(
+            execute("ast_replace", &args.to_string(), &ctx)
+                .await
+                .is_error
+        );
+        assert!(
+            !execute("read_file", r#"{"path":"main.rs"}"#, &ctx)
+                .await
+                .is_error
+        );
+        args["dry_run"] = json!(true);
+        analyze(&ctx, "ast_replace", args.clone()).await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn sample() {}");
+        args["dry_run"] = json!(false);
+        args["replacement"] = json!(")");
+        assert!(
+            execute("ast_replace", &args.to_string(), &ctx)
+                .await
+                .is_error
+        );
+        args["replacement"] = json!("changed");
+        analyze(&ctx, "ast_replace", args).await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fn changed() {}");
+        std::fs::write(&path, "fn check(x:i32)->i32 {let y=x; return y;}").unwrap();
+        let flow = analyze(
+            &ctx,
+            "trace_data_flow",
+            json!({"path":"main.rs","symbol":"x"}),
+        )
+        .await;
+        assert_eq!(flow["steps"].as_array().unwrap().len(), 2);
+        assert!(
+            execute(
+                "ast_search",
+                r#"{"path":"../outside.rs","kind":"identifier"}"#,
+                &ctx
+            )
+            .await
+            .is_error
+        );
+    }
+
+    #[tokio::test]
+    async fn review_evidence_distinguishes_unknowns_and_regressions() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        std::fs::write(dir.path().join("lib.rs"), "fn first() {}\nfn second() {}\n").unwrap();
+        std::fs::write(
+            dir.path().join("coverage.info"),
+            "SF:lib.rs\nDA:1,3\nDA:2,0\nend_of_record\n",
+        )
+        .unwrap();
+        let coverage = analyze(
+            &ctx,
+            "coverage_diff",
+            json!({"path":"lib.rs","report":"coverage.info","lines":[1,2,3]}),
+        )
+        .await;
+        assert_eq!(coverage["covered"], json!([1]));
+        assert_eq!(coverage["uncovered"], json!([2]));
+        assert_eq!(coverage["not_instrumented"], json!([3]));
+        let evidence = json!({"path":"lib.rs","line":1,"evidence":"first"});
+        let found = analyze(
+            &ctx,
+            "verify_findings",
+            json!({"findings":[evidence,evidence,{"path":"lib.rs","line":7,"evidence":"bad"}]}),
+        )
+        .await;
+        assert_eq!(found["findings"][0]["source_matches"], true);
+        assert_eq!(found["findings"][1]["source_matches"], false);
+        let metrics = analyze(
+            &ctx,
+            "benchmark_compare",
+            json!({"before":[12,8],"after":[15,17,11]}),
+        )
+        .await;
+        assert_eq!(metrics["change_percent"], 50.0);
+        let diff = analyze(
+            &ctx,
+            "diagnostics_diff",
+            json!({"before":"a\nb","after":"b\nc"}),
+        )
+        .await;
+        assert_eq!(diff["introduced"], json!(["c"]));
+        assert_eq!(diff["resolved"], json!(["a"]));
+        for (file, paths) in [
+            ("a.json", json!({"/users":{"get":{}}})),
+            ("b.json", json!({})),
+        ] {
+            std::fs::write(
+                dir.path().join(file),
+                json!({"openapi":"3.0.0","paths":paths}).to_string(),
+            )
+            .unwrap();
+        }
+        let contracts = analyze(
+            &ctx,
+            "api_contract_check",
+            json!({"before":"a.json","after":"b.json"}),
+        )
+        .await;
+        assert_eq!(contracts["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn ranked_analysis_follows_references_and_obeys_cancellation() {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let mut shared = String::new();
+        for i in 0..8 {
+            let _ = writeln!(shared, "let variable_{i} = calculate({i});");
+        }
+        std::fs::write(
+            dir.path().join("account.rs"),
+            format!("pub fn balance() {{\n{shared}}}\nfn unused() {{}}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("service.rs"),
+            format!("pub fn report() {{ balance();\n{shared}}}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("tests.rs"),
+            "fn test_report() { report(); }",
+        )
+        .unwrap();
+        for name in [
+            "change_impact",
+            "affected_tests",
+            "dependency_graph",
+            "context_pack",
+            "find_similar_code",
+            "dead_code_scan",
+            "duplicate_code_scan",
+        ] {
+            let out = analyze(&ctx, name, json!({"path":"account.rs","query":"balance"})).await;
+            assert!(
+                !out["results"].as_array().unwrap().is_empty(),
+                "{name}: {out}"
+            );
+            if name == "affected_tests" {
+                assert_eq!(out["results"][0]["distance"], 2);
+            }
+        }
+        ctx.cancel.cancel();
+        assert!(
+            execute("context_pack", r#"{"query":"balance"}"#, &ctx)
+                .await
+                .is_error
+        );
+    }
+
+    #[tokio::test]
+    async fn completion_checks_propagate_real_process_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        std::fs::create_dir(dir.path().join(".barry")).unwrap();
+        let config = dir.path().join(".barry/checks.json");
+        std::fs::write(
+            &config,
+            r#"{"lint":["git","--version"],"test":["git","--version"]}"#,
+        )
+        .unwrap();
+        let result = analyze(&ctx, "verify_completion", json!({})).await;
+        assert_eq!(result["checks_passed"], true);
+        assert_eq!(result["evidence"].as_array().unwrap().len(), 2);
+        std::fs::write(&config, r#"{"test":["git","--invalid-argument"]}"#).unwrap();
+        assert!(execute("regression_check", "{}", &ctx).await.is_error);
+        assert!(
+            execute("review_changes", r#"{"base":"--help"}"#, &ctx)
+                .await
+                .is_error
+        );
+        assert!(
+            execute("trace_execution", r#"{"path":".barry/checks.json"}"#, &ctx)
+                .await
+                .is_error
+        );
+    }
     fn clean(root: &Path) {
         std::fs::remove_dir_all(root).ok();
     }
@@ -2155,7 +2467,15 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 171);
+        assert_eq!(tools.len(), 190);
+        let mut names = std::collections::HashSet::new();
+        for tool in &tools {
+            assert!(names.insert(&tool.name), "duplicate {}", tool.name);
+            assert!(super::is_builtin(&tool.name), "unregistered {}", tool.name);
+            let schema: serde_json::Value = serde_json::from_str(tool.input_schema.get()).unwrap();
+            assert_eq!(schema["type"], "object", "{}", tool.name);
+            assert!(schema["properties"].is_object(), "{}", tool.name);
+        }
         assert!(tools.iter().all(|tool| !tool.description.is_empty()));
     }
 

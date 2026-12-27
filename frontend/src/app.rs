@@ -661,92 +661,45 @@ pub fn App() -> impl IntoView {
             let _ = chat.send(active.get_untracked(), text, files);
         }
     });
+    let steering = RwSignal::new(None::<u64>);
+    let waiting = StoredValue::new(std::collections::HashMap::<String, Vec<QueuedMessage>>::new());
     let queue_nudge = RwSignal::new(0_u64);
+    let checking = StoredValue::new(false);
     Effect::new(move |_| {
+        let _ = queue_nudge.get();
         if chat.generating.get()
             || chat.loading.get()
             || chat.compacting.get()
             || chat.stopping.get()
+            || steering.get().is_some()
+            || checking.get_value()
         {
             return;
         }
-        let _ = queue_nudge.get();
-        let Some(session) = active.get() else {
+        let Some(session) = active.get() else { return };
+        let Some(id) = chat.queued.with(|list| list.first().map(|item| item.id)) else {
             return;
         };
-        let Some(message) = chat.queued.with(|list| list.first().cloned()) else {
-            return;
-        };
-        let id = message.id;
+        checking.set_value(true);
         spawn_local(async move {
-            if ipc::turn_running(&session).await.unwrap_or(false) {
-                leptos::prelude::set_timeout(
-                    move || queue_nudge.update(|tick| *tick += 1),
-                    std::time::Duration::from_millis(400),
-                );
-                return;
-            }
-            if chat.generating.get_untracked()
-                || chat.loading.get_untracked()
-                || chat.compacting.get_untracked()
+            let ready = matches!(ipc::turn_running(&session).await, Ok(false));
+            checking.set_value(false);
+            if ready
+                && active.get_untracked().as_ref() == Some(&session)
+                && chat.session.get_value().as_ref() == Some(&session)
+                && steering.get_untracked().is_none()
+                && let Some(message) = chat
+                    .queued
+                    .with_untracked(|list| list.first().filter(|item| item.id == id).cloned())
+                && chat.send(Some(session), message.text, message.attachments)
             {
-                leptos::prelude::set_timeout(
-                    move || queue_nudge.update(|tick| *tick += 1),
-                    std::time::Duration::from_millis(400),
-                );
+                chat.remove_queued(id);
                 return;
             }
-            if chat.send(Some(session), message.text, message.attachments) {
-                chat.remove_queued(id);
-            }
-        });
-    });
-    let steering = StoredValue::new(false);
-    let steer_nudge = RwSignal::new(0_u64);
-    Effect::new(move |_| {
-        let _ = steer_nudge.get();
-        if !chat.generating.get()
-            || chat.loading.get()
-            || chat.stopping.get()
-            || steering.get_value()
-        {
-            return;
-        }
-        let Some(session) = active.get() else {
-            return;
-        };
-        let Some(message) = chat.queued.with(|list| list.first().cloned()) else {
-            return;
-        };
-        if !message.attachments.is_empty() {
-            return;
-        }
-        steering.set_value(true);
-        spawn_local(async move {
-            let result = ipc::steer_prompt(&session, &message.text).await;
-            steering.set_value(false);
-            match result {
-                Ok(()) => {
-                    let still_queued = chat
-                        .queued
-                        .with(|list| list.iter().any(|queued| queued.id == message.id));
-                    if still_queued {
-                        chat.remove_queued(message.id);
-                        chat.announcements.say(
-                            "Message steered into the current response.",
-                            Urgency::Lifecycle,
-                        );
-                    }
-                }
-                Err(_) => {
-                    if chat.generating.get_untracked() {
-                        leptos::prelude::set_timeout(
-                            move || steer_nudge.update(|tick| *tick += 1),
-                            std::time::Duration::from_millis(400),
-                        );
-                    }
-                }
-            }
+            leptos::prelude::set_timeout(
+                move || queue_nudge.update(|tick| *tick += 1),
+                std::time::Duration::from_millis(if ready { 50 } else { 500 }),
+            );
         });
     });
     let draft_key = StoredValue::new(String::new());
@@ -1016,6 +969,15 @@ pub fn App() -> impl IntoView {
                     if let Some(previous) = previous {
                         chat.stop(previous);
                     }
+                    if let Some(previous) = chat.session.get_value()
+                        && !chat.queued.with_untracked(Vec::is_empty)
+                    {
+                        waiting.update_value(|map| {
+                            chat.queued.update(|items| {
+                                map.insert(previous, std::mem::take(items));
+                            });
+                        });
+                    }
                     chat.leave();
                     session_project.set(None);
                     missing.set(None);
@@ -1033,6 +995,11 @@ pub fn App() -> impl IntoView {
                                 session_project.set(view.project.clone());
                                 hydrate(chat, &view.messages);
                                 chat.session.set_value(Some(id.clone()));
+                                waiting.update_value(|map| {
+                                    if let Some(items) = map.remove(&id) {
+                                        chat.queued.set(items);
+                                    }
+                                });
                                 chat.usage.set(view.usage);
                                 chat.inbox.set(
                                     view.inbox
@@ -1614,7 +1581,7 @@ pub fn App() -> impl IntoView {
                                         let accepted = chat.queue(text, attachments);
                                         if accepted {
                                             chat.announcements.say(
-                                                "Message queued for the current response.",
+                                                "Message queued for the next turn.",
                                                 Urgency::Lifecycle,
                                             );
                                             focus_input();
@@ -1638,16 +1605,22 @@ pub fn App() -> impl IntoView {
                                             );
                                             return;
                                         }
-                                        if steering.get_value() {
+                                        if steering.get_untracked().is_some() || !chat.generating.get_untracked() {
                                             return;
                                         }
-                                        steering.set_value(true);
+                                        steering.set(Some(id));
                                         spawn_local(async move {
                                             let result = ipc::steer_prompt(&session, &message.text).await;
-                                            steering.set_value(false);
+                                            steering.set(None);
                                             match result {
                                                 Ok(()) => {
+                                                    if active.get_untracked().as_ref() != Some(&session) {
+                                                        waiting.update_value(|map| {if let Some(items) = map.get_mut(&session) {items.retain(|item|item.id!=id);}});
+                                                        return;
+                                                    }
                                                     chat.remove_queued(id);
+                                                    let entry = Entry::User {id:chat.allocate_id(),stamp:Stamp::now(),text:message.text,attachments:Vec::new()};
+                                                    chat.entries.update(|items|items.push(entry));
                                                     chat.announcements.say(
                                                         "Message steered into the current response.",
                                                         Urgency::Lifecycle,
@@ -1662,7 +1635,7 @@ pub fn App() -> impl IntoView {
                                                         ),
                                                         Urgency::Terminal,
                                                     );
-                                                    steer_nudge.update(|tick| *tick += 1);
+
                                                 }
                                             }
                                         });
@@ -1675,6 +1648,7 @@ pub fn App() -> impl IntoView {
                                         focus_input();
                                     })
                                     on_remove_queued=Callback::new(move |id: u64| chat.remove_queued(id))
+                                    steering=steering
                                     queued=chat.queued
                                     on_stop=Callback::new(move |()| stop())
                                     draft=draft

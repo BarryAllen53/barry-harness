@@ -15,12 +15,28 @@ pub struct Approvals {
     questions: PendingQuestions,
     allowed: Mutex<HashMap<String, HashSet<String>>>,
     rules: Mutex<Vec<String>>,
+    custom: Mutex<Vec<String>>,
     hook: Mutex<Option<String>>,
 }
 
 type PendingQuestions = Mutex<HashMap<(String, String), oneshot::Sender<Option<Vec<Vec<String>>>>>>;
 
 impl Approvals {
+    pub fn configure(&self, settings: &bh_config::Settings) {
+        self.set_policy(&settings.tool_rules, &settings.tool_hook);
+        self.custom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&settings.custom_tool_rules);
+    }
+
+    pub fn custom_rules(&self) -> Vec<String> {
+        self.custom
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_policy(&self, rules: &[String], hook: &str) {
         *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = rules.to_vec();
         let hook = hook.trim();

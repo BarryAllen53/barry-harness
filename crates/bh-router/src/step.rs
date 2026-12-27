@@ -77,7 +77,23 @@ impl ToolAccess {
 fn permits_read_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file"
+        "context_pack"
+            | "find_similar_code"
+            | "change_impact"
+            | "affected_tests"
+            | "dependency_graph"
+            | "dead_code_scan"
+            | "duplicate_code_scan"
+            | "ast_search"
+            | "trace_data_flow"
+            | "api_contract_check"
+            | "coverage_diff"
+            | "benchmark_compare"
+            | "diagnostics_diff"
+            | "review_changes"
+            | "verify_findings"
+            | "tool_search"
+            | "read_file"
             | "list_dir"
             | "glob"
             | "grep"
@@ -117,7 +133,14 @@ fn permits_read_tool(name: &str) -> bool {
 fn permits_write_tool(name: &str) -> bool {
     matches!(
         name,
-        "write_file" | "edit_file" | "multi_edit" | "run_shell"
+        "write_file"
+            | "edit_file"
+            | "multi_edit"
+            | "run_shell"
+            | "ast_replace"
+            | "trace_execution"
+            | "regression_check"
+            | "verify_completion"
     )
 }
 

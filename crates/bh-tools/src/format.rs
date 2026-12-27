@@ -159,7 +159,7 @@ pub(crate) fn touched_files(context: &ToolContext<'_>, name: &str, args: &Value)
     }
     let mut files = Vec::new();
     match name {
-        "write_file" | "edit_file" | "multi_edit" => {
+        "ast_replace" | "write_file" | "edit_file" | "multi_edit" => {
             if let Some(raw) = args.get("path").and_then(Value::as_str)
                 && let Ok(path) = crate::guard::resolve(context.root, raw)
             {

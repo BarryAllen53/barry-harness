@@ -406,6 +406,285 @@ pub async fn semantic(context: &ToolContext<'_>, args: &Value) -> Result<String,
     Ok(output)
 }
 
+pub(crate) fn analyze(
+    name: &str,
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<String, ToolError> {
+    use serde_json::json;
+    let (sources, omitted) = scan(context.root, &context.cancel, None)?;
+    let mut results = Vec::new();
+    let mut budget = args["budget"].as_u64().unwrap_or(2400).clamp(256, 8000) * 4;
+    let mut truncated = false;
+    let mut add = |row: Value| {
+        let cost = row.to_string().len() as u64 + 1;
+        if cost > budget || results.len() >= 200 {
+            truncated = true;
+            false
+        } else {
+            budget -= cost;
+            results.push(row);
+            true
+        }
+    };
+    let scope = match name {
+        "dependency_graph" | "affected_tests" | "change_impact" => {
+            walk_dependents(name, args, context, &sources, &mut add)?
+        }
+        "context_pack" | "find_similar_code" => rank_context(args, context, &sources, &mut add)?,
+        "dead_code_scan" | "duplicate_code_scan" => {
+            scan_repetition(name, context, &sources, &mut add)?
+        }
+        _ => return Err(error("Unknown analysis tool.")),
+    };
+    Ok(
+        json!({"scope":scope,"omitted":omitted,"truncated":truncated,"results":results})
+            .to_string(),
+    )
+}
+
+fn is_test(source: &Source) -> bool {
+    let path = source.path.to_lowercase();
+    path.split(['/', '\\', '.', '_', '-'])
+        .any(|s| matches!(s, "test" | "tests" | "spec" | "specs"))
+        || source
+            .declarations
+            .iter()
+            .any(|d| d.0.starts_with("test_") || d.0.starts_with("Test"))
+}
+
+fn walk_dependents(
+    name: &str,
+    args: &Value,
+    context: &ToolContext<'_>,
+    sources: &[Source],
+    add: &mut impl FnMut(Value) -> bool,
+) -> Result<&'static str, ToolError> {
+    use serde_json::json;
+
+    let requested = args["path"]
+        .as_str()
+        .map(|p| crate::guard::resolve(context.root, p).map(|path| relative(context.root, &path)))
+        .transpose()?;
+    let start = requested
+        .as_ref()
+        .map(|path| {
+            sources
+                .iter()
+                .position(|s| &s.path == path)
+                .ok_or_else(|| error("Source file not found in the project map."))
+        })
+        .transpose()?;
+    if start.is_none() && name != "dependency_graph" {
+        return Err(error("A source path is required."));
+    }
+    let mut queue = VecDeque::new();
+    if let Some(i) = start {
+        queue.push_back((i, 0));
+    } else {
+        queue.extend((0..sources.len()).map(|i| (i, 0)));
+    }
+    let mut seen = BTreeSet::new();
+    while let Some((i, distance)) = queue.pop_front() {
+        check(&context.cancel)?;
+        if !seen.insert(i) {
+            continue;
+        }
+        let source = &sources[i];
+        if name != "dependency_graph" {
+            queue.extend(source.users.iter().map(|j| (*j, distance + 1)));
+        }
+        let test = is_test(source);
+        if name == "affected_tests" && !test {
+            continue;
+        }
+        let paths = |set: &BTreeSet<usize>| {
+            set.iter()
+                .take(25)
+                .map(|i| &sources[*i].path)
+                .collect::<Vec<_>>()
+        };
+        if !add(
+            json!({"path":source.path,"distance":distance,"test_candidate":test,"imports":paths(&source.imports),"dependents":paths(&source.users),"dependent_count":source.users.len()}),
+        ) {
+            break;
+        }
+    }
+    Ok("Lexical dependency estimates. Dynamic references and test discovery may be incomplete.")
+}
+
+fn rank_context(
+    args: &Value,
+    context: &ToolContext<'_>,
+    sources: &[Source],
+    add: &mut impl FnMut(Value) -> bool,
+) -> Result<&'static str, ToolError> {
+    use serde_json::json;
+
+    let query = crate::string_arg(args, "query")?.to_lowercase();
+    let words = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() > 1)
+        .take(32)
+        .collect::<BTreeSet<_>>();
+    if words.is_empty() {
+        return Err(error("Provide a symbol or task description."));
+    }
+    let mut scores = Vec::new();
+    for source in sources {
+        check(&context.cancel)?;
+        let signatures = source
+            .declarations
+            .iter()
+            .map(|d| d.2.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let path = source.path.to_lowercase();
+        scores.push(
+            words
+                .iter()
+                .map(|word| {
+                    usize::from(path.contains(word)) * 3
+                        + usize::from(signatures.contains(word)) * 2
+                })
+                .sum::<usize>(),
+        );
+    }
+    let mut ranked = sources
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let neighbor = s
+                .users
+                .iter()
+                .chain(&s.imports)
+                .map(|j| scores[*j])
+                .max()
+                .unwrap_or(0);
+            (
+                std::cmp::Reverse(scores[i] * 5 + neighbor),
+                std::cmp::Reverse(s.users.len()),
+                i,
+            )
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_unstable();
+    for (std::cmp::Reverse(score), _, i) in ranked {
+        if score == 0 {
+            break;
+        }
+        let source = &sources[i];
+        let mut signatures = source.declarations.iter().collect::<Vec<_>>();
+        signatures.sort_by_cached_key(|d| {
+            let text = d.2.to_lowercase();
+            std::cmp::Reverse(words.iter().filter(|w| text.contains(**w)).count())
+        });
+        let signatures = signatures
+            .into_iter()
+            .take(6)
+            .map(|d| json!([d.1, d.2]))
+            .collect::<Vec<_>>();
+        if !add(
+            json!({"path":source.path,"rank":score,"test_candidate":is_test(source),"signatures":signatures}),
+        ) {
+            break;
+        }
+    }
+    Ok("Task and neighbor ranked declarations. Budget uses four bytes per token.")
+}
+
+fn scan_repetition(
+    name: &str,
+    context: &ToolContext<'_>,
+    sources: &[Source],
+    add: &mut impl FnMut(Value) -> bool,
+) -> Result<&'static str, ToolError> {
+    use serde_json::json;
+
+    let mut counts = HashMap::<String, usize>::new();
+    let mut blocks = HashMap::<[u8; 32], (&str, usize)>::new();
+    let mut remaining = 100_000;
+    'files: for source in sources {
+        check(&context.cancel)?;
+        let path = crate::guard::resolve(context.root, &source.path)?;
+        crate::ignore_file::refuse(context.root, &path)?;
+        if !path.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if name == "dead_code_scan" {
+            for word in body
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .filter(|word| !word.is_empty() && word.len() <= 256)
+            {
+                if counts.len() >= 250_000 {
+                    return Err(error(
+                        "Identifier budget exceeded. Narrow the project scope.",
+                    ));
+                }
+                *counts.entry(word.to_owned()).or_default() += 1;
+            }
+        } else {
+            let lines = body
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty())
+                .collect::<Vec<_>>();
+            let mut skip = 0;
+            for chunk in lines.windows(6) {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                if remaining == 0 {
+                    let _ = add(json!({"scan_limit_reached":true}));
+                    break 'files;
+                }
+                remaining -= 1;
+                let text = chunk
+                    .iter()
+                    .map(|(_, l)| l.trim())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if text.len() < 100 {
+                    continue;
+                }
+                let digest = crate::content_digest(&text);
+                let line = chunk[0].0 + 1;
+                if let Some(&(other, first)) = blocks.get(&digest) {
+                    if (other != source.path || line >= first + 6)
+                        && !add(json!({"path":source.path,"line":line,"matches":[other,first]}))
+                    {
+                        break 'files;
+                    }
+                    skip = 5;
+                } else {
+                    blocks.insert(digest, (&source.path, line));
+                }
+            }
+        }
+    }
+    if name == "dead_code_scan" {
+        'sources: for source in sources {
+            if source.entry || is_test(source) {
+                continue;
+            }
+            for (symbol, line, signature) in &source.declarations {
+                if counts.get(symbol) == Some(&1)
+                    && !add(json!({"path":source.path,"line":line,"declaration":signature}))
+                {
+                    break 'sources;
+                }
+            }
+        }
+    }
+    Ok(
+        "Candidates only. Single-use names and matching six-line blocks are not proof of dead or redundant code.",
+    )
+}
 #[cfg(test)]
 mod tests {
     #[test]

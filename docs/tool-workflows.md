@@ -182,3 +182,17 @@ Set `BARRY_API_TOKEN` to a random secret of 32 to 256 printable ASCII characters
 | DELETE /sessions/{id} | Release an idle session |
 
 The API uses the configured provider. Native project tools are restricted to file inspection, search and file edits. Plan mode excludes edits. Keep the stream open while approving changes. The server limits sessions to 32, accepts one active turn per session and cancels turns after 15 minutes. Save the transcript before deleting a session or stopping the process.
+
+## Coding and verification
+
+Use `context_pack` for task-ranked declarations and `find_similar_code` for related signatures. The optional budget estimates four bytes per token. Inspect actual source before editing. `dependency_graph`, `change_impact` and `affected_tests` infer cross-file references from unique declarations. Dynamic calls, duplicate names and inline tests may require manual inspection. `dead_code_scan` and `duplicate_code_scan` return candidates, never deletion instructions.
+
+`ast_search` locates named syntax nodes by kind in Rust, Python, JavaScript, TypeScript and TSX. After reading the file, pass the exact node text, one-based line, kind, path and replacement to `ast_replace`. Use dry_run to check the edit first. `trace_data_flow` follows candidate assignments, calls and returns in one file. `trace_execution` runs a Python file under the Python line tracer. It executes the script, including its side effects.
+
+Use `review_changes` with an optional base revision and path to inspect tracked Git changes. Pass the last reviewed commit as the base to narrow a repeat review. Review untracked files separately. `verify_findings` compares exact line evidence to current files. `api_contract_check` compares two OpenAPI 3 JSON files. `diagnostics_diff` compares two sets of diagnostic lines. `coverage_diff` matches changed lines against an LCOV report. `benchmark_compare` compares two series of durations in milliseconds.
+
+`regression_check` runs the project tests and compares detected failures with optional baseline failure names. `verify_completion` runs the configured lint and test plans. An unavailable check or failing command is not a pass. Verify the original request separately.
+
+For supported source edits, Barry samples up to 16 paths per batch and reads files up to 512 KiB each. A root turn can run two review rounds. On connections with isolated requests, each round sends a bounded excerpt to the selected model. A second perspective checks larger or sensitive changes. A verifier evaluates candidate findings against the excerpt and Barry checks returned line evidence against the local file. This can use up to six extra model requests per turn and incur charges. Reviewers have no tools. On other connections, inspect changes directly.
+
+In recognized projects, successful edits can also trigger up to two automatic project checks per turn through the regular tool permission flow. Checks can execute project scripts. Block `verify_completion` to prevent automatic project checks. Results go back to the coding agent for correction and retesting. Source edits made through external commands are outside this automatic path.

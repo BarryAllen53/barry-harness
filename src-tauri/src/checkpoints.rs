@@ -93,7 +93,7 @@ pub fn tool_paths(name: &str, arguments: &str) -> Vec<String> {
             .flatten()
             .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
             .collect(),
-        "write_file" | "edit_file" | "multi_edit" | "notebook_edit" => args
+        "ast_replace" | "write_file" | "edit_file" | "multi_edit" | "notebook_edit" => args
             .get("path")
             .and_then(Value::as_str)
             .map(str::to_owned)

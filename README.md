@@ -45,11 +45,16 @@ Google account sign-in needs [additional setup](docs/google-sign-in.md) and a Go
 
 Choose a project folder when you want Barry to read or change files. Removing a project from the list does not delete its files.
 
-The **Permissions** menu controls tool use:
+While Barry is responding, press Enter to queue another message. Messages remain visible and send in order when the conversation is idle. Choose **Steer** to send a text-only message into the current response. If that response ends before the agent receives it, the message stays queued. Queues are kept in memory per conversation while Barry is open.
 
-- **Ask first** asks before actions that need approval. Some read-only actions can run without asking.
-- **Allow tools** lets Barry edit files, run commands and use other available tools without asking each time. Security review stays active. A high-risk action can still require one-time approval.
-- **No tools** prevents tool use.
+The **Permissions** menu controls tool use.
+
+- **Default** asks before actions that need approval. Some read-only actions can run without asking.
+- **Custom** blocks unmatched tools. Add rules in **Settings > Tools and safety > Custom permissions**, save, then choose **Custom**. Select Allow, Ask every time or Deny. For example, allow `run_shell` with the command `git status` and allow `read_file` with `src/*`. Leave the pattern empty to cover the entire tool. Use exact commands where possible. Patterns match supplied text and cannot constrain a script or its child processes. The local API disables tools in Custom mode.
+- **Full Access** lets Barry edit files, run commands and use other available tools without asking each time. Security review stays active. A high-risk action can still require one-time approval. Confirm the warning to enable this mode. To restore a dismissed warning, enable it in **Settings > Tools and safety**.
+- **No Tools** prevents tool use.
+
+Global deny and ask rules still apply in Custom mode. Deny wins over Ask, and Ask wins over Allow. Changing the toolbar mode applies to new turns.
 
 Security review checks tool actions locally, including background commands and nested calls. When a tool result contains suspicious instructions, Barry can assess the risk while the next response is in progress. It can also check a proposed action before execution. These checks use the selected model in separate requests without tools. They may include a shortened operator request, an excerpt or an action target, and can incur provider charges. Barry limits these requests to six per agent turn. Connections without isolated requests use local checks and confirmation.
 

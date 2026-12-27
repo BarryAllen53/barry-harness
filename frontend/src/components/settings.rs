@@ -242,7 +242,13 @@ pub fn SettingsView(
     on_close: Callback<()>,
     close_requested: RwSignal<bool>,
 ) -> impl IntoView {
-    let tab = RwSignal::new(Tab::Providers);
+    let tab = RwSignal::new(
+        if settings.with_untracked(|s| s.as_ref().is_some_and(|s| s.permission_mode == "custom")) {
+            Tab::Tools
+        } else {
+            Tab::Providers
+        },
+    );
     let tab_buttons = [NodeRef::<Button>::new(); 11];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
@@ -584,8 +590,9 @@ pub fn SettingsView(
                 </div>
 
                 <div role="tabpanel" id="settings-panel-tools" aria-labelledby="settings-tab-tools" hidden=move || tab.get() != Tab::Tools>
+                    <CustomPermissions draft=draft/>
                     <fieldset class="settings-group">
-                        <legend>"Tool rules and hooks"</legend>
+                        <legend>"Global tool rules and hooks"</legend>
                         <label class="field">
                             <span>"Tool rules (one per line)"</span>
                             <textarea
@@ -2923,4 +2930,98 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
             <button type="button" class="button button-quiet" on:click=move |_|draft.update(|s|s.dictation=bh_types::ipc::DictationSettings::default())>"Reset dictation settings"</button>
         </fieldset>
     }
+}
+fn custom_rule(action: &str, tool: &str, target: &str) -> Result<String, &'static str> {
+    let name = tool.trim();
+    let pattern = target.trim();
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('?')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '*' | '?'))
+    {
+        return Err("Enter a valid tool name or tool name pattern.");
+    }
+    if pattern.len() > 1024 || pattern.contains(['\n', '\r']) {
+        return Err("Use a single pattern up to 1,024 characters.");
+    }
+    let prefix = match action {
+        "allow" => "",
+        "ask" => "?",
+        "deny" => "!",
+        _ => return Err("Choose a rule action."),
+    };
+    if action == "allow" && name.contains(['*', '?']) {
+        return Err("Use an exact tool name for an allow rule.");
+    }
+    Ok(if pattern.is_empty() {
+        format!("{prefix}{name}")
+    } else {
+        format!("{prefix}{name}({pattern})")
+    })
+}
+
+#[component]
+fn CustomPermissions(draft: RwSignal<ipc::Settings>) -> impl IntoView {
+    let action = RwSignal::new("allow".to_owned());
+    let tool = RwSignal::new(String::new());
+    let target = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    view! {
+        <fieldset class="settings-group">
+            <legend>"Custom permissions"</legend>
+            <p class="settings-note">"Choose Custom in the conversation toolbar to use this list. Unlisted tools are blocked. Deny takes precedence over Ask, then Allow. Security checks and global restrictions still apply."</p>
+            <label class="field"><span>"Action"</span>
+                <select prop:value=move ||action.get() on:change=move |ev|action.set(event_target_value(&ev))>
+                    <option value="allow">"Allow"</option>
+                    <option value="ask">"Ask every time"</option>
+                    <option value="deny">"Deny"</option>
+                </select>
+            </label>
+            <label class="field"><span>"Tool name"</span>
+                <input type="text" list="permission-tools" placeholder="run_shell" autocomplete="off" prop:value=move ||tool.get() on:input=move |ev|tool.set(event_target_value(&ev))/>
+                <datalist id="permission-tools">
+                    {["read_file","read_many_files","glob","grep","list_dir","tool_search","write_file","edit_file","multi_edit","apply_patch","ast_replace","run_shell","project_check","verify_completion","regression_check","git_status","git_diff","git_push","web_search","web_fetch","browser_open","delegate"].into_iter().map(|name|view!{<option value=name></option>}).collect_view()}
+                </datalist>
+            </label>
+            <label class="field"><span>"Command, path or URL pattern (optional)"</span>
+                <input type="text" placeholder="git status" autocomplete="off" prop:value=move ||target.get() on:input=move |ev|target.set(event_target_value(&ev))/>
+            </label>
+            <p class="settings-note">"A blank pattern covers the entire tool. Use * for any text or ? for one character. Prefer exact commands. Patterns match the supplied text and do not sandbox a process. A script can perform other actions."</p>
+            <button type="button" class="button button-quiet" on:click=move |_|{
+                match custom_rule(&action.get_untracked(),&tool.get_untracked(),&target.get_untracked()){
+                    Ok(rule)=>{
+                        draft.update(|s|{if !s.custom_tool_rules.contains(&rule){s.custom_tool_rules.push(rule);}});
+                        error.set(None);
+                        tool.set(String::new());
+                        target.set(String::new());
+                    },
+                    Err(reason)=>error.set(Some(reason.into())),
+                }
+            }>"Add rule"</button>
+            <div role="alert">{move ||error.get()}</div>
+            <Show when=move ||draft.with(|s|s.custom_tool_rules.is_empty())><p>"No rules. Custom blocks all tools."</p></Show>
+            <For each=move ||draft.get().custom_tool_rules key=|rule|rule.clone() let:rule>
+                {let label=if let Some(body)=rule.strip_prefix('!'){format!("Deny {body}")}else if let Some(body)=rule.strip_prefix('?'){format!("Ask {body}")}else{format!("Allow {rule}")};
+                 view!{<div class="permission-rule"><code>{label.clone()}</code><button type="button" class="button button-quiet" aria-label=format!("Remove {label}") on:click=move |_|draft.update(|s|s.custom_tool_rules.retain(|r|r!=&rule))>"Remove"</button></div>}}
+            </For>
+            <label><input type="checkbox" prop:checked=move ||draft.with(|s|!s.skip_full_access_warning) on:change=move |ev| { let hidden = event_target_checked(&ev); draft.update(|s| s.skip_full_access_warning = !hidden) }/>" Show a warning before enabling Full Access"</label>
+        </fieldset>
+    }
+}
+
+#[test]
+fn custom_rules_encode_explicit_grants_and_refuse_extra_lines() {
+    assert_eq!(
+        custom_rule("allow", "run_shell", "git status").unwrap(),
+        "run_shell(git status)"
+    );
+    assert_eq!(
+        custom_rule("ask", "edit_file", "src/*").unwrap(),
+        "?edit_file(src/*)"
+    );
+    assert_eq!(custom_rule("deny", "mcp__*", "").unwrap(), "!mcp__*");
+    assert!(custom_rule("allow", "*", "").is_err());
+    assert!(custom_rule("allow", "run_shell", "git status\nwrite_file").is_err());
 }

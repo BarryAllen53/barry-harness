@@ -32,6 +32,21 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
             note: Some(arguments.chars().take(4096).collect()),
             ..ToolPreview::default()
         },
+        "ast_replace" => ToolPreview {
+            title: "Replace a syntax node".to_owned(),
+            path: args["path"].as_str().map(str::to_owned),
+            diff: Some(format!(
+                "Line {}\n- {}\n+ {}",
+                args["line"], args["text"], args["replacement"]
+            )),
+            ..ToolPreview::default()
+        },
+        "trace_execution" | "verify_completion" | "regression_check" => ToolPreview {
+            title: name.replace('_', " "),
+            path: args["path"].as_str().map(str::to_owned),
+            note: Some("Runs project code with the current command sandbox settings.".to_owned()),
+            ..ToolPreview::default()
+        },
         "write_file" => write(&args, root),
         "edit_file" => edit(&args, root),
         "multi_edit" => multi_edit(&args, root),

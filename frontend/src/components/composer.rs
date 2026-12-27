@@ -76,6 +76,7 @@ pub fn Composer(
     on_edit_queued: Callback<u64>,
     on_remove_queued: Callback<u64>,
     queued: RwSignal<Vec<QueuedMessage>>,
+    steering: RwSignal<Option<u64>>,
     on_stop: Callback<()>,
     draft: RwSignal<String>,
     files: RwSignal<Vec<Attachment>>,
@@ -286,7 +287,7 @@ pub fn Composer(
                                     <button
                                         type="button"
                                         class="button button-quiet"
-                                        disabled=!can_steer
+                                        disabled=move || !can_steer || !generating.get() || steering.get().is_some()
                                         title=steer_title
                                         on:click=move |_| steer_queued.run(id)
                                     >
@@ -296,6 +297,7 @@ pub fn Composer(
                                     <button
                                         type="button"
                                         class="button button-quiet"
+                                        disabled=move || steering.get()==Some(id)
                                         on:click=move |_| on_edit_queued.run(id)
                                     >
                                         "Edit"
@@ -303,6 +305,7 @@ pub fn Composer(
                                     <button
                                         type="button"
                                         class="button button-quiet"
+                                        disabled=move || steering.get()==Some(id)
                                         on:click=move |_| on_remove_queued.run(id)
                                     >
                                         "Remove"
@@ -411,8 +414,8 @@ pub fn Composer(
                                     aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
                                 >
                                     <Icon name=IconName::Send />
-                                    <span>"Steer"</span>
-                                    <span class="visually-hidden">" message into the current response"</span>
+                                    <span>"Queue"</span>
+                                    <span class="visually-hidden">" message for the next turn"</span>
                                 </button>
                             </div>
                         }
@@ -469,7 +472,7 @@ pub fn Composer(
                 <p class="composer-hint" id="composer-hint">
                     {move || {
                         if generating.get() {
-                            "Enter to steer this message into the current response. Shift+Enter for a new line."
+                            "Enter to queue for the next turn. Choose Steer to send queued text to the current response. Shift+Enter for a new line."
                         } else {
                             "Type / for commands. Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
                         }

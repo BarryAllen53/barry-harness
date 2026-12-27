@@ -316,11 +316,12 @@ pub(crate) fn prepare_request(
         blocks: vec![ContentBlock::Text(TextBlock { text: prompt })],
     };
     messages.push(user.clone());
-    let permission = if settings.permission_mode == "deny" || !caps.tools {
-        PermissionMode::Deny
-    } else {
-        PermissionMode::Ask
-    };
+    let permission =
+        if matches!(settings.permission_mode.as_str(), "deny" | "custom") || !caps.tools {
+            PermissionMode::Deny
+        } else {
+            PermissionMode::Ask
+        };
     let tools = bh_tools::builtins()
         .into_iter()
         .filter(|tool| {

@@ -4,8 +4,14 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## [Unreleased]
 
+### Added
+
+- Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
+- Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
+
 ### Fixed
 
+- Keep follow-up messages visible until their turn. Steer now waits for receipt by the running agent and preserves the queued message if the response closes first.
 - Show the agent every permitted tool name on large catalogs, prioritize requested and recently used tools, and load matching schemas without exceeding the native tool budget when switching providers or searching repeatedly.
 - Count cached reads and writes once in prompt totals across Chat Completions and Responses. Keep earlier counts when Gemini or Chat Completions streams send partial usage updates. Both usage panels now distinguish partial hits from 0% and 100%.
 - Reuse stable Anthropic system instructions while reserving space for the current conversation tail and retaining the previous prefix on long turns.

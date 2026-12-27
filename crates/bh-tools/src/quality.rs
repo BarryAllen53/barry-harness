@@ -841,6 +841,79 @@ $rows=for($n=0;$n -lt $count;$n++){
     Ok(body.to_owned())
 }
 
+pub(crate) async fn verification(
+    name: &str,
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<String, ToolError> {
+    if name == "trace_execution" {
+        let path = game_path(context, &string_arg(args, "path")?)?;
+        if path.extension().is_none_or(|ext| ext != "py") {
+            return Err(input_error("Runtime tracing requires a Python script."));
+        }
+        let script = path
+            .to_str()
+            .ok_or_else(|| input_error("Python requires a Unicode script path."))?;
+        return execute(
+            context,
+            &cmd(&["python", "-I", "-m", "trace", "--trace", script]),
+            None,
+        )
+        .await;
+    }
+    let mut evidence = Vec::new();
+    let mut passed = true;
+    for kind in [Kind::Lint, Kind::Test] {
+        if name == "regression_check" && kind == Kind::Lint {
+            continue;
+        }
+        let plan = plan(kind, context.root)?;
+        if plan.argv.iter().any(|a| a == "--if-present")
+            && let Ok(manifest) = std::fs::read_to_string(context.root.join("package.json"))
+        {
+            let package: Value =
+                serde_json::from_str(&manifest).map_err(|e| input_error(e.to_string()))?;
+            if package["scripts"][kind_name(kind)]
+                .as_str()
+                .is_none_or(|v| v.trim().is_empty())
+            {
+                return Err(input_error(format!(
+                    "Missing npm {} script.",
+                    kind_name(kind)
+                )));
+            }
+        }
+        let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
+        let empty = kind == Kind::Test
+            && (result.output.contains("no tests ran")
+                || result.output.contains("No tests found")
+                || (result.output.contains("running 0 tests")
+                    && !result.output.lines().any(|l| {
+                        l.starts_with("running ")
+                            && !l.starts_with("running 0 ")
+                            && l.contains(" test")
+                    })));
+        passed &= result.code == 0 && !empty;
+        let detected = failure_names(&result.output);
+        let baseline = args["baseline_failures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let new_failures = detected
+            .iter()
+            .filter(|f| !baseline.contains(f.as_str()))
+            .collect::<Vec<_>>();
+        evidence.push(serde_json::json!({"check":kind_name(kind),"exit_code":result.code,"empty_suite":empty,"failure_candidates":new_failures,"output":result.output}));
+    }
+    let report=serde_json::json!({"checks_passed":passed,"evidence":evidence,"scope":"Executed checks only. Confirm the requested behavior separately."}).to_string();
+    if passed {
+        Ok(report)
+    } else {
+        Err(ToolError::new(ErrorCode::ToolFailed, report))
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};

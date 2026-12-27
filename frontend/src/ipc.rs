@@ -725,6 +725,10 @@ pub struct Settings {
     pub theme: String,
     pub permission_mode: String,
     #[serde(default)]
+    pub skip_full_access_warning: bool,
+    #[serde(default)]
+    pub custom_tool_rules: Vec<String>,
+    #[serde(default)]
     pub trio: TrioSettings,
     #[serde(default)]
     pub shell: String,
@@ -1188,6 +1192,8 @@ impl Default for Settings {
             keep_powershell_collapsed: false,
             theme: "system".to_owned(),
             permission_mode: "ask".to_owned(),
+            skip_full_access_warning: false,
+            custom_tool_rules: Vec::new(),
             trio: TrioSettings::default(),
             shell: "auto".to_owned(),
             elevated_shell: false,

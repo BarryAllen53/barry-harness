@@ -494,6 +494,30 @@ fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {
     }
 }
 
+pub(crate) async fn review(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let base = safe_name(args["base"].as_str().unwrap_or("HEAD"), "base revision")?;
+    let mut command = vec![
+        "diff".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "--no-color".into(),
+        "--relative".into(),
+        "--unified=5".into(),
+        base,
+        "--".into(),
+    ];
+    if let Some(raw) = args["path"].as_str() {
+        let path = resolve(context.root, raw)?;
+        crate::ignore_file::refuse(context.root, &path)?;
+        command.push(format!(":(literal){}", pathspec(context, raw)?));
+    } else {
+        command.push(".".into());
+    }
+    let diff = execute(context, &command).await?;
+    Ok(format!(
+        "Review tracked changes against the selected base. Untracked files are excluded. Verify each issue against the current source and tests.\n{diff}"
+    ))
+}
 #[cfg(test)]
 mod tests {
     use std::path::Path;

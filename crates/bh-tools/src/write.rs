@@ -276,7 +276,11 @@ pub(crate) fn atomic_write(path: &Path, text: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn store_edit(context: &ToolContext<'_>, path: &Path, edited: &str) -> Result<(), ToolError> {
+pub(crate) fn store_edit(
+    context: &ToolContext<'_>,
+    path: &Path,
+    edited: &str,
+) -> Result<(), ToolError> {
     crate::syntax::check(path, edited)?;
     atomic_write(path, edited)?;
     note_write(context.scope, path, edited);
