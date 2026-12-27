@@ -12,6 +12,8 @@ The main changes in each version are listed below. For the latest download, visi
 - Get a Windows notification when Barry waits for permission to run an action. Turn it on or off under Settings > Notifications, together with the reply, question and failure notifications.
 - Choose how context compaction works in Settings > Context: turn automatic compaction on or off, pick the share of the model window kept free before compacting, and set how much recent conversation stays word for word beside the summary. The existing token cap moved into the same tab.
 - When a request is rejected as too long, older context is compacted once and the request is retried automatically. The summary request itself is trimmed to the model window, and a repeated compaction updates the existing summary instead of starting over with a fuller handoff that also records the objective and requirements.
+- Tool descriptions now say which job each tool is for, which tool to prefer and when not to use it, so the agent picks the right tool instead of guessing from the name. The system prompt also includes a short "choose the tool by job" guide.
+- Parameter descriptions on tools are kept exactly as written in the request instead of being stripped when short, and `tool_search` accepts task words such as "run tests", "search web" or "take screenshot" as well as exact tool names.
 
 ### Fixed
 

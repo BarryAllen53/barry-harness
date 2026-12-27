@@ -310,8 +310,7 @@ pub async fn run(
             .map(|message| &mut message.blocks),
     );
     sanitize_images(&mut request.messages, true);
-    let mut catalog = std::mem::take(&mut request.tools);
-    slim_tools(&mut catalog);
+    let catalog = std::mem::take(&mut request.tools);
     let mut native_tools = NativeTools::new(&catalog, &request.messages);
     if !agent.text_tools {
         native_tools.apply(&mut request);
@@ -2781,46 +2780,6 @@ fn cap_with_spill(text: &str, saved: Option<&std::path::Path>) -> String {
     )
 }
 
-fn slim_schema(schema: &str) -> Option<Box<serde_json::value::RawValue>> {
-    fn walk(value: &mut serde_json::Value) {
-        let Some(properties) = value
-            .get_mut("properties")
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            return;
-        };
-        for property in properties.values_mut() {
-            if let Some(object) = property.as_object_mut()
-                && object
-                    .get("description")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|text| {
-                        text.len() <= 60
-                            && !text.contains("efault")
-                            && !text.chars().any(|c| c.is_ascii_digit())
-                    })
-            {
-                object.remove("description");
-            }
-            walk(property);
-            if let Some(items) = property.get_mut("items") {
-                walk(items);
-            }
-        }
-    }
-    let mut value: serde_json::Value = serde_json::from_str(schema).ok()?;
-    walk(&mut value);
-    serde_json::value::RawValue::from_string(value.to_string()).ok()
-}
-
-fn slim_tools(tools: &mut [bh_types::ToolSpec]) {
-    for tool in tools {
-        if let Some(slim) = slim_schema(tool.input_schema.get()) {
-            tool.input_schema = slim;
-        }
-    }
-}
-
 pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> ContentBlock {
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
@@ -2876,16 +2835,19 @@ fn result_parts(
 
 #[cfg(test)]
 mod result_cap_tests {
-    use super::{cap_result_text, cap_with_spill, slim_schema};
+    use super::{cap_result_text, cap_with_spill};
 
     #[test]
-    fn obvious_parameter_descriptions_are_dropped_and_useful_ones_kept() {
-        let schema = r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"limit":{"type":"integer","description":"Lines to read, 1 to 2000. Defaults to 400."}},"required":["path"]}"#;
-        let slim = slim_schema(schema).unwrap();
-        let value: serde_json::Value = serde_json::from_str(slim.get()).unwrap();
-        assert!(value["properties"]["path"].get("description").is_none());
-        assert!(value["properties"]["limit"].get("description").is_some());
-        assert_eq!(value["required"][0], "path");
+    fn builtin_parameter_descriptions_reach_the_provider() {
+        let tool = bh_tools::builtins()
+            .into_iter()
+            .find(|tool| tool.name == "read_file")
+            .unwrap();
+        assert!(
+            tool.input_schema
+                .get()
+                .contains("Path relative to the project root")
+        );
     }
 
     #[test]

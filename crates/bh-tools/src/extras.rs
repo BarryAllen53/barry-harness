@@ -417,6 +417,14 @@ pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String
         .join("\n---\n"))
 }
 
+fn term_matches(haystack: &str, term: &str) -> bool {
+    if haystack.contains(term) {
+        return true;
+    }
+    let stripped = term.strip_suffix('s').filter(|stem| stem.len() >= 3);
+    stripped.is_some_and(|stem| haystack.contains(stem))
+}
+
 pub fn matching_tools<'a>(
     catalog: &'a [bh_types::ToolSpec],
     query: &str,
@@ -433,7 +441,7 @@ pub fn matching_tools<'a>(
             let description = tool.description.to_lowercase();
             if !terms
                 .iter()
-                .all(|term| name.contains(term) || description.contains(term))
+                .all(|term| term_matches(&name, term) || term_matches(&description, term))
             {
                 return None;
             }
@@ -441,7 +449,10 @@ pub fn matching_tools<'a>(
                 (
                     name != query,
                     !name.starts_with(&query),
-                    terms.iter().filter(|term| !name.contains(**term)).count(),
+                    terms
+                        .iter()
+                        .filter(|term| !term_matches(&name, term))
+                        .count(),
                     &tool.name,
                 ),
                 tool,
@@ -1201,5 +1212,26 @@ mod tests {
                 .starts_with("web_search:")
         );
         assert!(super::matching_tools(&catalog, "  ").is_empty());
+    }
+
+    #[test]
+    fn tool_search_matches_task_words() {
+        let catalog = crate::builtins();
+        let names = |query: &str| {
+            super::matching_tools(&catalog, query)
+                .into_iter()
+                .map(|tool| tool.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(names("run tests").contains(&"test_run".to_owned()));
+        assert!(names("run project checks").contains(&"project_check".to_owned()));
+        assert!(names("take a screenshot").contains(&"screenshot".to_owned()));
+        assert!(
+            names("search web")
+                .iter()
+                .any(|name| name.starts_with("web_search"))
+        );
+        let text = tool_search(&serde_json::json!({"query":"git push"}), &catalog).unwrap();
+        assert!(text.contains("git_push"), "{text}");
     }
 }

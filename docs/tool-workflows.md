@@ -1,6 +1,10 @@
 # Tool workflows and new commands
 
-Use `tool_search` to find commands available to the current agent. Native requests include all schemas for catalogs of up to 128 tools. For larger catalogs with search enabled, the agent sees the full list of permitted names and up to 128 schemas. Requested and recently used tools have priority. Use an exact name with `tool_search` to load a missing schema on the next model request. Search results can displace lower-priority schemas without removing their names from the list. The active role, platform and permission settings determine which calls can run.
+Use `tool_search` to find commands available to the current agent. Native requests include all schemas for catalogs of up to 128 tools. For larger catalogs with search enabled, the agent sees the full list of permitted names and up to 128 schemas. Requested and recently used tools have priority. Use an exact name with `tool_search` to load a missing schema on the next model request, or ask with task words such as "run tests", "search web" or "take screenshot". Search results can displace lower-priority schemas without removing their names from the list. The active role, platform and permission settings determine which calls can run.
+
+## Choosing a tool
+
+Every tool description says which job it is for. In short: reading uses `read_file`, `read_many_files`, `read_external`, `read_document`, `view_media` or `play_media`; finding uses `grep`, `glob`, `list_dir`, `tree`, `codebase_search`, `context_pack`, `repo_map`, `find_similar_code` or the `lsp_` tools; editing uses `edit_file`, `multi_edit`, `apply_patch`, `ast_replace` or `edit_symbol`; verifying uses `diagnostics`, `test_run`, `project_check`, `regression_check` or `verify_completion`. The browser tools, desktop tools, background tasks and git tools each cover their own area. Use `run_shell`, `execute` or `code_mode` only when no dedicated tool does the job.
 
 ## Reviewing changes
 
