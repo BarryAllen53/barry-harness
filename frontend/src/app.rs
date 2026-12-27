@@ -371,6 +371,7 @@ impl Chat {
             let mut plan_ready = false;
             let mut plan_requested = false;
             let asked_before = current.view.questions().len();
+            let approval_before = approval_count(&current.view);
             for (frame, received_ms) in frames {
                 Terminal::receive(self.terminal, frame);
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
@@ -422,9 +423,11 @@ impl Chat {
                 plan_ready,
                 plan_requested,
                 new_question(&current.view, asked_before),
+                new_approval(&current.view, approval_before),
             )
         });
-        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested, asked)) = applied
+        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested, asked, approval)) =
+            applied
         else {
             return;
         };
@@ -441,6 +444,9 @@ impl Chat {
             self.throughput.set(throughput);
             if let Some(asked) = asked {
                 self.alert(alerts::Kind::Question, &asked);
+            }
+            if let Some(approval) = approval {
+                self.alert(alerts::Kind::Approval, &approval);
             }
             if !spoken.is_empty() {
                 self.announcements
@@ -530,6 +536,25 @@ fn new_question(view: &TurnView, asked_before: usize) -> Option<String> {
         .last()
         .and_then(|card| card.questions.first())
         .map(|prompt| prompt.question.clone())
+}
+
+fn approval_count(view: &TurnView) -> usize {
+    view.approvals().len()
+}
+
+/// Describes the newest permission request that arrived since `before` was counted.
+fn new_approval(view: &TurnView, before: usize) -> Option<String> {
+    let cards = view.approvals();
+    if cards.len() <= before {
+        return None;
+    }
+    let card = cards.last()?;
+    let title = card.preview.title.trim();
+    Some(if title.is_empty() {
+        format!("{} needs your approval.", card.name)
+    } else {
+        title.to_owned()
+    })
 }
 
 fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String {

@@ -2436,6 +2436,17 @@ pub fn SettingsView(
                             <label class="field field-inline">
                                 <input
                                     type="checkbox"
+                                    prop:checked=move || draft.get().notifications.on_approval
+                                    on:change=move |event| {
+                                        let value = event_target_checked(&event);
+                                        draft.update(|current| current.notifications.on_approval = value);
+                                    }
+                                />
+                                <span>"When a permission is requested"</span>
+                            </label>
+                            <label class="field field-inline">
+                                <input
+                                    type="checkbox"
                                     prop:checked=move || draft.get().notifications.on_error
                                     on:change=move |event| {
                                         let value = event_target_checked(&event);

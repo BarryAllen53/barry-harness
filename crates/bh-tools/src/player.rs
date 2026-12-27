@@ -44,7 +44,8 @@ pub struct Source {
 
 /// Reads the arguments of `play_media`.
 ///
-/// `root` is the project folder. Without one only absolute local paths and web addresses are
+/// `root` is the project folder, used for relative paths. A full path plays in every directory,
+/// inside or outside the project. Without a project folder only full paths and web addresses are
 /// accepted, because a relative path has nothing to resolve against.
 pub fn source(arguments: &str, root: Option<&Path>) -> Result<Source, ToolError> {
     let args: Value = serde_json::from_str(arguments)
@@ -55,14 +56,25 @@ pub fn source(arguments: &str, root: Option<&Path>) -> Result<Source, ToolError>
     let path = text(&args, "path")?;
     let url = text(&args, "url")?;
     let kind = text(&args, "kind")?;
-    match (path, url) {
+    let start = seconds(&args, "start")?;
+    let end = seconds(&args, "end")?;
+    if let Some(end) = end
+        && end <= start.unwrap_or(0.0)
+    {
+        return Err(invalid("end must be later than start, both in seconds"));
+    }
+    let mut found = match (path, url) {
         (Some(path), None) => local(&path, kind.as_deref(), root),
         (None, Some(url)) => remote(&url, kind.as_deref()),
         (Some(_), Some(_)) => Err(invalid("give either path or url, not both")),
         (None, None) => Err(invalid(
             "give a path to a local audio or video file, or an http or https url to play",
         )),
+    }?;
+    if start.is_some() || end.is_some() {
+        found.src = timed(&found.src, start, end);
     }
+    Ok(found)
 }
 
 /// Result text for the tool. The media itself stays in the transcript; the model only learns
@@ -71,8 +83,10 @@ pub fn outcome(arguments: &str, root: Option<&Path>) -> ToolOutcome {
     match source(arguments, root) {
         Ok(source) => ToolOutcome {
             content: format!(
-                "The transcript now shows a {} player for \"{}\". The user starts it with play. You cannot hear or see this media; use view_media or audio_transcribe if you need its content.",
-                source.kind, source.title
+                "The transcript now shows a {} player for \"{}\".{} The user starts it with play. You cannot hear or see this media; use view_media or audio_transcribe if you need its content.",
+                source.kind,
+                source.title,
+                positioned(&source.src)
             ),
             is_error: false,
             media: Vec::new(),
@@ -105,14 +119,14 @@ pub fn preview(arguments: &str, root: Option<&Path>) -> ToolPreview {
 }
 
 fn local(raw: &str, kind: Option<&str>, root: Option<&Path>) -> Result<Source, ToolError> {
-    let path = match root {
-        Some(root) => resolve(root, raw)?,
-        None if Path::new(raw).is_absolute() => external(raw)?,
-        None => {
-            return Err(invalid(
-                "open a project folder to play a file by its project path, or give the full path of the file",
-            ));
-        }
+    let path = if Path::new(raw).is_absolute() {
+        external(raw)?
+    } else if let Some(root) = root {
+        resolve(root, raw)?
+    } else {
+        return Err(invalid(
+            "open a project folder to play a file by its project path, or give the full path of the file",
+        ));
     };
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
@@ -273,6 +287,54 @@ fn text(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
     }
 }
 
+/// Reads an optional position given in seconds. A number, or text holding one, is accepted.
+fn seconds(args: &Value, key: &str) -> Result<Option<f64>, ToolError> {
+    let value = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .ok_or_else(|| invalid(format!("{key} must be a number of seconds")))?,
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| invalid(format!("{key} must be a number of seconds")))?,
+        Some(_) => return Err(invalid(format!("{key} must be a number of seconds"))),
+    };
+    if !value.is_finite() || value < 0.0 {
+        return Err(invalid(format!("{key} must be zero or more seconds")));
+    }
+    Ok(Some(value))
+}
+
+/// Adds the media fragment that opens the player at `start` and stops it at `end`.
+fn timed(src: &str, start: Option<f64>, end: Option<f64>) -> String {
+    let base = src.split('#').next().unwrap_or(src);
+    let from = whole(start.unwrap_or(0.0));
+    match end {
+        Some(end) => format!("{base}#t={from},{}", whole(end)),
+        None => format!("{base}#t={from}"),
+    }
+}
+
+fn whole(seconds: f64) -> String {
+    if seconds.fract().abs() < f64::EPSILON {
+        format!("{seconds:.0}")
+    } else {
+        format!("{seconds:.3}")
+    }
+}
+
+/// Sentence fragment for the tool result when the player opens at a chosen position.
+fn positioned(src: &str) -> String {
+    let Some((_, span)) = src.rsplit_once("#t=") else {
+        return String::new();
+    };
+    let Some((start, rest)) = span.split_once(',') else {
+        return format!(" It opens at {span} seconds.");
+    };
+    format!(" It opens at {start} seconds and stops at {rest} seconds.")
+}
+
 fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::ToolInvalidInput, message)
 }
@@ -386,7 +448,7 @@ pub fn byte_range(len: u64, value: &str) -> Option<(u64, u64)> {
 mod tests {
     use std::path::Path;
 
-    use super::{SCHEME, byte_range, local_src, preview, resolve_query, source};
+    use super::{SCHEME, byte_range, local_src, positioned, preview, resolve_query, source};
 
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
         let path = dir.join(name);
@@ -440,11 +502,68 @@ mod tests {
     }
 
     #[test]
-    fn files_outside_the_project_and_missing_files_are_refused() {
+    fn a_relative_path_stays_in_the_project_but_a_full_path_plays_from_anywhere() {
         let dir = tempfile::tempdir().unwrap();
         assert!(source(r#"{"path":"../outside.mp3"}"#, Some(dir.path())).is_err());
         assert!(source(r#"{"path":"missing.mp3"}"#, Some(dir.path())).is_err());
         assert!(source(r#"{"path":"voice.mp3"}"#, None).is_err());
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = file(
+            elsewhere.path(),
+            "talk.mp3",
+            b"ID3\x04\x00\x00\x00\x00\x00\x00",
+        );
+        let args = serde_json::json!({ "path": path.display().to_string() }).to_string();
+        let found = source(&args, Some(dir.path())).unwrap();
+        assert_eq!(found.kind, "audio");
+        assert_eq!(found.path.unwrap(), path.clone());
+        assert_eq!(found.src, local_src(&path));
+    }
+
+    #[test]
+    fn a_start_and_end_position_becomes_a_media_fragment() {
+        let found = source(r#"{"url":"https://example.com/show.mp4","start":90}"#, None).unwrap();
+        assert_eq!(found.src, "https://example.com/show.mp4#t=90");
+
+        let span = source(
+            r#"{"url":"https://example.com/show.mp4#x=1","start":90.5,"end":120}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(span.src, "https://example.com/show.mp4#t=90.500,120");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = file(dir.path(), "voice.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x00");
+        let args = serde_json::json!({
+            "path": path.display().to_string(),
+            "start": 0.0,
+            "end": 5
+        })
+        .to_string();
+        let local = source(&args, None).unwrap();
+        assert_eq!(local.src, format!("{}#t=0,5", local_src(&path)));
+        assert!(positioned(&local.src).contains("stops at 5"));
+    }
+
+    #[test]
+    fn a_position_must_be_seconds_and_end_must_follow_start() {
+        for bad in [
+            r#"{"url":"https://example.com/a.mp3","start":-1}"#,
+            r#"{"url":"https://example.com/a.mp3","start":"soon"}"#,
+            r#"{"url":"https://example.com/a.mp3","start":true}"#,
+            r#"{"url":"https://example.com/a.mp3","start":30,"end":30}"#,
+        ] {
+            assert!(source(bad, None).is_err(), "{bad}");
+        }
+        assert!(
+            source(
+                r#"{"url":"https://example.com/a.mp3","start":"12.5"}"#,
+                None
+            )
+            .is_ok()
+        );
+        assert!(source(r#"{"url":"https://example.com/a.mp3","end":10}"#, None).is_ok());
     }
 
     #[test]

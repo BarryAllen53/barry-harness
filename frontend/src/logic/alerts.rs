@@ -5,6 +5,7 @@ pub enum Kind {
     Reply,
     Question,
     Error,
+    Approval,
 }
 
 impl Kind {
@@ -13,6 +14,7 @@ impl Kind {
             Self::Reply => "Reply ready",
             Self::Question => "Barry has a question",
             Self::Error => "A turn failed",
+            Self::Approval => "Barry needs permission",
         }
     }
 
@@ -21,6 +23,7 @@ impl Kind {
             Self::Reply => settings.on_reply,
             Self::Question => settings.on_question,
             Self::Error => settings.on_error,
+            Self::Approval => settings.on_approval,
         }
     }
 }
@@ -105,6 +108,19 @@ mod tests {
         off.enabled = false;
         assert_eq!(alert(Kind::Error, &off, false, "broke"), None);
         assert_eq!(alert(Kind::Question, &off, false, "which one?"), None);
+    }
+
+    #[test]
+    fn a_permission_request_notifies_unless_its_switch_is_off() {
+        let shown = alert(Kind::Approval, &settings(), false, "Run a command")
+            .expect("a permission request notifies when nobody is watching");
+        assert_eq!(shown.title, "Barry needs permission");
+        assert_eq!(shown.body, "Run a command");
+
+        let mut quiet = settings();
+        quiet.on_approval = false;
+        assert_eq!(alert(Kind::Approval, &quiet, false, "Run a command"), None);
+        assert!(alert(Kind::Reply, &quiet, false, "done").is_some());
     }
 
     #[test]
