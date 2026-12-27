@@ -367,13 +367,13 @@ mod tests {
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
-        path
+        crate::guard::plain(&path.canonicalize().unwrap())
     }
 
     #[test]
     fn a_local_audio_file_gets_a_player_url() {
         let dir = tempfile::tempdir().unwrap();
-        file(dir.path(), "voice.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x00");
+        let path = file(dir.path(), "voice.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x00");
         let found = source(r#"{"path":"voice.mp3"}"#, Some(dir.path())).unwrap();
         assert_eq!(found.kind, "audio");
         assert_eq!(found.title, "voice.mp3");
@@ -385,7 +385,7 @@ mod tests {
                     .src
                     .starts_with(&format!("{SCHEME}://localhost/media?path="))
         );
-        assert_eq!(found.path.unwrap(), dir.path().join("voice.mp3"));
+        assert_eq!(found.path.unwrap(), path);
     }
 
     #[test]
