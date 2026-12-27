@@ -1883,6 +1883,10 @@ pub fn listen_terminal(
     listen_payload("powershell-event", handler)
 }
 
+pub fn listen_tasks_changed(handler: impl Fn(String) + 'static) -> Option<Listener> {
+    listen_payload("tasks-changed", handler)
+}
+
 pub fn listen_task_finished(handler: impl Fn(FinishedTask) + 'static) -> Option<Listener> {
     listen_payload("task-finished", handler)
 }

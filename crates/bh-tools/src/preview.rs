@@ -59,6 +59,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "multi_edit" => multi_edit(&args, root),
         "run_shell" | "task_background" => shell(&args),
         "project_check" => check(&args, root),
+        "test_run" if args["filter"].is_null() => check(&serde_json::json!({"kind":"test"}), root),
         "deps_update" => update(root),
         "apply_patch" => patch(&args),
         "plan_ready" => plan(&args),

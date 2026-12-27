@@ -1,15 +1,20 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use bh_provider::SecretRedactor;
+use bh_tools::Stream;
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::commands::AppState;
 
@@ -57,6 +62,7 @@ pub struct FinishedTask {
 type TerminalHook = Arc<dyn Fn(&str, bh_types::ipc::UiEvent) + Send + Sync>;
 
 type FinishedHook = Arc<dyn Fn(FinishedTask) + Send + Sync>;
+type ListHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Retention {
@@ -77,7 +83,9 @@ struct Task {
     read_offset: usize,
     cancel: CancellationToken,
     retention: Retention,
-    input: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    input: Option<tokio::sync::mpsc::Sender<String>>,
+    stdout: SecretRedactor,
+    stderr: SecretRedactor,
 }
 
 struct Label {
@@ -97,6 +105,41 @@ impl Task {
             started_ms: self.started_ms,
         }
     }
+    fn append(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.output.push_str(text);
+        self.revision = self.revision.wrapping_add(1);
+        if self.output.len() > OUTPUT_CAP {
+            let mut cut = self.output.len() - OUTPUT_CAP;
+            while cut < self.output.len() && !self.output.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.output.drain(..cut);
+            self.dropped = self.dropped.saturating_add(cut);
+            self.read_offset = self.read_offset.saturating_sub(cut);
+        }
+    }
+
+    fn flush(&mut self) -> [(Stream, String); 2] {
+        let held = [
+            (Stream::Stdout, self.stdout.finish()),
+            (Stream::Stderr, self.stderr.finish()),
+        ];
+        for (_, text) in &held {
+            self.append(text);
+        }
+        held
+    }
+
+    fn halt(&mut self) {
+        self.cancel.cancel();
+        self.input = None;
+        self.state = TaskState::Stopped;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     fn finished(&self) -> bool {
         self.state != TaskState::Running
     }
@@ -191,10 +234,14 @@ pub struct Registry {
     path: Option<PathBuf>,
     tasks: Mutex<Records>,
     cleared: Mutex<Cleared>,
+    deleted: Mutex<BTreeSet<String>>,
+    closing: AtomicBool,
+    workers: TaskTracker,
     next: Mutex<u64>,
     changed: tokio::sync::Notify,
     finished: Mutex<Option<FinishedHook>>,
     terminal: std::sync::OnceLock<TerminalHook>,
+    list_hook: std::sync::OnceLock<ListHook>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -241,6 +288,8 @@ impl Registry {
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
                             input: None,
+                            stdout: SecretRedactor::default(),
+                            stderr: SecretRedactor::default(),
                         },
                     ),
                 );
@@ -249,11 +298,8 @@ impl Registry {
         Self {
             path: Some(path),
             tasks: Mutex::new(tasks),
-            cleared: Mutex::new(BTreeMap::new()),
             next: Mutex::new(highest),
-            changed: tokio::sync::Notify::new(),
-            finished: Mutex::new(None),
-            terminal: std::sync::OnceLock::new(),
+            ..Self::default()
         }
     }
 
@@ -269,6 +315,9 @@ impl Registry {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let mut sessions: BTreeMap<String, Vec<TaskView>> = BTreeMap::new();
         for (id, (owner, task)) in tasks.iter() {
+            if task.retention == Retention::Transient {
+                continue;
+            }
             sessions
                 .entry(owner.clone())
                 .or_default()
@@ -308,11 +357,16 @@ impl Registry {
         description: Option<&str>,
     ) -> (String, CancellationToken) {
         let label = Label {
-            command: command.to_owned(),
+            command: bh_provider::redact_secrets(command),
             description: description
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
-                .map(|text| text.chars().take(DESCRIPTION_LIMIT).collect()),
+                .map(|text| {
+                    bh_provider::redact_secrets(text)
+                        .chars()
+                        .take(DESCRIPTION_LIMIT)
+                        .collect()
+                }),
         };
         self.start(
             session,
@@ -324,6 +378,40 @@ impl Registry {
 
     pub fn on_terminal(&self, hook: TerminalHook) {
         self.terminal.get_or_init(|| hook);
+    }
+
+    pub fn on_list_change(&self, hook: ListHook) {
+        self.list_hook.get_or_init(|| hook);
+    }
+
+    fn refresh(&self, session: &str) {
+        if let Some(hook) = self.list_hook.get() {
+            hook(session);
+        }
+    }
+
+    pub fn promote_suite(&self, id: &str, command: String) -> bool {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((session, task)) = tasks.get(id) else {
+            return false;
+        };
+        if task.finished() || task.retention != Retention::Transient {
+            return false;
+        }
+        let session = session.clone();
+        release_unread_over_cap(
+            &mut tasks,
+            &mut self.cleared.lock().unwrap_or_else(PoisonError::into_inner),
+            &session,
+        );
+        let task = &mut tasks.get_mut(id).expect("running tasks are retained").1;
+        task.description = Some("Run the project test suite".to_owned());
+        task.command = Some(bh_provider::redact_secrets(&command));
+        task.retention = Retention::UntilRead;
+        drop(tasks);
+        self.persist();
+        self.refresh(&session);
+        true
     }
 
     pub fn terminal(&self, session: &str, event: bh_types::ipc::UiEvent) {
@@ -344,6 +432,17 @@ impl Registry {
         label: Option<Label>,
     ) -> (String, CancellationToken) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let cancel = CancellationToken::new();
+        let refused = self.closing.load(Ordering::Acquire)
+            || self
+                .deleted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(session);
+        if refused {
+            cancel.cancel();
+            return (self.next_id(&tasks), cancel);
+        }
         let mut cleared = self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
         if retention == Retention::UntilRead {
             release_unread_over_cap(&mut tasks, &mut cleared, session);
@@ -355,10 +454,7 @@ impl Registry {
             remember_cleared(&mut cleared, &owner, reusable);
         }
         drop(cleared);
-        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
-        *next += 1;
-        let id = format!("task-{next}");
-        let cancel = CancellationToken::new();
+        let id = self.next_id(&tasks);
         let persist = retention != Retention::Transient;
         tasks.insert(
             id.clone(),
@@ -377,14 +473,96 @@ impl Registry {
                     cancel: cancel.clone(),
                     retention,
                     input: None,
+                    stdout: SecretRedactor::default(),
+                    stderr: SecretRedactor::default(),
                 },
             ),
         );
         drop(tasks);
         if persist {
             self.persist();
+            self.refresh(session);
         }
         (id, cancel)
+    }
+
+    fn next_id(&self, tasks: &Records) -> String {
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            *next = next.wrapping_add(1).max(1);
+            let id = format!("task-{next}");
+            if !tasks.contains_key(&id) {
+                return id;
+            }
+        }
+    }
+
+    pub fn spawn(
+        &self,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        self.workers.spawn(work)
+    }
+
+    pub async fn shutdown(&self, limit: Duration) {
+        let mut sessions = BTreeSet::new();
+        {
+            let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+            self.closing.store(true, Ordering::Release);
+            for (owner, task) in tasks.values_mut() {
+                if !task.finished() {
+                    task.halt();
+                    sessions.insert(owner.clone());
+                }
+            }
+        }
+        if !sessions.is_empty() {
+            self.persist();
+            self.changed.notify_waiters();
+            for session in &sessions {
+                self.refresh(session);
+            }
+        }
+        self.workers.close();
+        if tokio::time::timeout(limit, self.workers.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!("some background commands did not stop in time");
+        }
+    }
+
+    pub fn resume(&self) {
+        self.workers.reopen();
+        self.closing.store(false, Ordering::Release);
+    }
+
+    pub fn stream(&self, id: &str, stream: Stream, text: &str) -> String {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, task)) = tasks.get_mut(id) else {
+            return String::new();
+        };
+        let text = match stream {
+            Stream::Stdout => task.stdout.push(text),
+            Stream::Stderr => task.stderr.push(text),
+        };
+        task.append(&text);
+        drop(tasks);
+        self.changed.notify_waiters();
+        text
+    }
+
+    pub fn flush(&self, id: &str) -> Vec<(Stream, String)> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, task)) = tasks.get_mut(id) else {
+            return Vec::new();
+        };
+        let held = task.flush();
+        drop(tasks);
+        self.changed.notify_waiters();
+        held.into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .collect()
     }
 
     pub fn output(&self, id: &str, text: &str) {
@@ -392,32 +570,27 @@ impl Registry {
         let Some((_, task)) = tasks.get_mut(id) else {
             return;
         };
-        task.output.push_str(text);
-        task.revision = task.revision.wrapping_add(1);
-        if task.output.len() > OUTPUT_CAP {
-            let mut cut = task.output.len() - OUTPUT_CAP;
-            while cut < task.output.len() && !task.output.is_char_boundary(cut) {
-                cut += 1;
-            }
-            task.output.drain(..cut);
-            task.dropped = task.dropped.saturating_add(cut);
-            task.read_offset = task.read_offset.saturating_sub(cut);
-        }
+        task.append(&bh_provider::redact_secrets(text));
         drop(tasks);
         self.changed.notify_waiters();
     }
 
     pub fn exit(&self, id: &str, code: Option<i32>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut persist = false;
+        let mut persist = None;
         let mut finished = None;
+        if let Some((_, task)) = tasks.get_mut(id) {
+            task.flush();
+        }
         if let Some((owner, task)) = tasks.get_mut(id)
             && task.state == TaskState::Running
         {
             task.input = None;
             task.state = TaskState::Exited { code };
             task.revision = task.revision.wrapping_add(1);
-            persist = task.retention != Retention::Transient;
+            if task.retention != Retention::Transient {
+                persist = Some(owner.clone());
+            }
             if task.retention == Retention::UntilRead && task.command.is_some() {
                 finished = Some(FinishedTask {
                     session: owner.clone(),
@@ -430,8 +603,9 @@ impl Registry {
             }
         }
         drop(tasks);
-        if persist {
+        if let Some(session) = persist {
             self.persist();
+            self.refresh(&session);
         }
         self.changed.notify_waiters();
         if let Some(finished) = finished {
@@ -458,14 +632,12 @@ impl Registry {
         if owner != session || task.state != TaskState::Running {
             return false;
         }
-        task.cancel.cancel();
-        task.input = None;
-        task.state = TaskState::Stopped;
-        task.revision = task.revision.wrapping_add(1);
+        task.halt();
         let persist = task.retention != Retention::Transient;
         drop(tasks);
         if persist {
             self.persist();
+            self.refresh(session);
         }
         self.changed.notify_waiters();
         true
@@ -550,7 +722,7 @@ impl Registry {
         }
     }
 
-    pub fn attach_input(&self, id: &str, sender: tokio::sync::mpsc::UnboundedSender<String>) {
+    pub fn attach_input(&self, id: &str, sender: tokio::sync::mpsc::Sender<String>) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, task)) = tasks.get_mut(id)
             && task.state == TaskState::Running
@@ -559,11 +731,7 @@ impl Registry {
         }
     }
 
-    pub fn input(
-        &self,
-        session: &str,
-        id: &str,
-    ) -> Option<tokio::sync::mpsc::UnboundedSender<String>> {
+    pub fn input(&self, session: &str, id: &str) -> Option<tokio::sync::mpsc::Sender<String>> {
         let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks
             .get(id)
@@ -688,15 +856,32 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
+    pub fn restore_session(&self, session: &str) {
+        self.deleted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
     pub fn forget_session(&self, session: &str) {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        tasks.retain(|_, (owner, _)| owner != session);
+        self.deleted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.to_owned());
+        tasks.retain(|_, (owner, task)| {
+            if owner == session {
+                task.cancel.cancel();
+                return false;
+            }
+            true
+        });
         self.cleared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(session);
         drop(tasks);
+        self.changed.notify_waiters();
         self.persist();
     }
 }
@@ -728,7 +913,7 @@ mod tests {
 
     use super::{
         DESCRIPTION_LIMIT, MAX_CLEARED_PER_SESSION, MAX_UNREAD_PER_SESSION, RETAINED_RECORDS,
-        ReadMiss, Registry, TaskState, sequence,
+        ReadMiss, Registry, Stream, TaskState, sequence,
     };
 
     fn announcements(
@@ -1006,11 +1191,111 @@ mod tests {
     }
 
     #[test]
+    fn promotion_is_single_use_and_deleted_sessions_cancel_live_work() {
+        let registry = Registry::default();
+        let (id, token) = registry.begin_transient("a", "test_run");
+        let (_, other) = registry.begin_background("b", "other", None);
+        assert!(registry.promote_suite(&id, "cargo test".into()));
+        assert!(!registry.promote_suite(&id, "second".into()));
+        registry.forget_session("a");
+        assert!(token.is_cancelled());
+        assert!(!other.is_cancelled());
+        assert_eq!(registry.list("a").len(), 0);
+    }
+
+    #[test]
+    fn a_deleted_session_cannot_start_work_until_it_is_restored() {
+        let registry = Registry::default();
+        registry.forget_session("a");
+        let (id, token) = registry.begin_background("a", "cargo build", None);
+        assert!(token.is_cancelled());
+        assert_eq!(registry.list("a").len(), 0);
+        assert_eq!(registry.read("a", &id, 0), Err(ReadMiss::Unknown));
+        assert!(!registry.begin("b", "other").1.is_cancelled());
+        registry.restore_session("a");
+        assert!(!registry.begin("a", "again").1.is_cancelled());
+        assert_eq!(registry.list("a").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_running_work_and_waits_for_its_cleanup() {
+        let registry = Arc::new(Registry::default());
+        let seen = announcements(&registry);
+        let (id, token) = registry.begin_background("a", "cargo build", None);
+        let (done, _) = registry.begin_background("a", "cargo fmt", None);
+        registry.exit(&done, Some(0));
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = Arc::clone(&registry);
+        let mark = Arc::clone(&cleaned);
+        let running = id.clone();
+        registry.spawn(async move {
+            token.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            mark.store(true, std::sync::atomic::Ordering::Release);
+            worker.exit(&running, None);
+        });
+        registry.shutdown(Duration::from_secs(5)).await;
+        assert!(cleaned.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(registry.status("a", &id), Some(TaskState::Stopped));
+        assert_eq!(
+            registry.status("a", &done),
+            Some(TaskState::Exited { code: Some(0) })
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(registry.begin("a", "late").1.is_cancelled());
+        registry.resume();
+        assert!(!registry.begin("a", "later").1.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn every_reader_sees_redacted_output_even_when_streams_interleave() {
+        let registry = Registry::default();
+        let seen = announcements(&registry);
+        let (id, _) = registry.begin_background("a", "deploy", None);
+        let tail = "a1B2".repeat(10);
+        let (first, second) = tail.split_at(12);
+        let mut live = registry.stream(&id, Stream::Stdout, &format!("key ghp_{first}"));
+        live.push_str(&registry.stream(&id, Stream::Stderr, "warning\n"));
+        live.push_str(&registry.stream(&id, Stream::Stdout, &format!("{second}\nready gh")));
+        for (_, text) in registry.flush(&id) {
+            live.push_str(&text);
+        }
+        registry.output(&id, &format!("note sk-{tail}\n"));
+        let matched = registry
+            .monitor("a", &id, "ready", Duration::ZERO)
+            .await
+            .unwrap();
+        let delta = registry.read_delta("a", &id).unwrap().text;
+        let full = registry.read("a", &id, 0).unwrap();
+        registry.exit(&id, Some(0));
+        let notice = seen.lock().unwrap()[0].tail.clone();
+        for text in [&live, &matched, &delta, &full, &notice] {
+            assert!(!text.contains(first) && !text.contains(second), "{text}");
+            assert!(text.contains("[REDACTED]"), "{text}");
+            assert!(text.contains("warning"), "{text}");
+        }
+        assert!(live.ends_with("ready gh"), "{live}");
+    }
+
+    #[test]
+    fn concurrent_starts_persist_unique_records_without_transient_tools() {
+        let path = crate::test_dir::TestDir::new("bh-task-race");
+        let registry = Registry::new(path.to_path_buf());
+        registry.begin_transient("a", "read_file");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| registry.begin_background("a", "build", None));
+            }
+        });
+        assert_eq!(Registry::new(path.to_path_buf()).list("a").len(), 8);
+    }
+
+    #[test]
     fn stopping_a_task_cancels_it_once() {
         let registry = Registry::default();
         let (id, cancel) = registry.begin("s-1", "cargo test");
         assert!(!cancel.is_cancelled());
-        let (sender, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, _rx) = tokio::sync::mpsc::channel(1);
         registry.attach_input(&id, sender.clone());
         assert!(registry.input("s-1", &id).is_some());
         assert!(registry.stop("s-1", &id));

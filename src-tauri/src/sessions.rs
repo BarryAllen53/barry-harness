@@ -154,6 +154,7 @@ pub async fn session_purge(state: State<'_, AppState>, id: String) -> Result<boo
         ));
     }
     store.purge(&id, stamp).map_err(|e| store_error(&e))?;
+    state.tasks().forget_session(&id);
     crate::checkpoints::forget_session(&id);
     state.messages().forget_session(&id);
     Ok(true)
@@ -166,6 +167,7 @@ pub async fn session_restore(
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
     let store = open(&state)?;
     store.restore(&id).map_err(|error| store_error(&error))?;
+    state.tasks().restore_session(&id);
     list(&store, u32::try_from(LIST_LIMIT).unwrap_or(200))
 }
 
@@ -174,8 +176,14 @@ pub async fn session_delete(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    if state.session_running(&id) {
+        return Err(invalid(
+            "Stop the response before deleting this conversation.",
+        ));
+    }
     let store = open(&state)?;
     let sessions = delete(&store, &id)?;
+    state.tasks().forget_session(&id);
     bh_tools::forget_shells(&id).await;
     bh_tools::reset_session(&id);
     crate::context_compaction::forget_summary(&id);

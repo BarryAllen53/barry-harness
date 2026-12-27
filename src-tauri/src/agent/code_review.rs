@@ -352,13 +352,13 @@ fn collect_evidence(
     let mut evidence = String::new();
 
     let mut changed = false;
-    let mut checked = false;
+    let mut check_attempted = false;
     for ((_, call), result) in calls.iter().zip(results) {
         if matches!(
             call.name.as_str(),
             "verify_completion" | "regression_check" | "test_run" | "project_check"
         ) {
-            checked = true;
+            check_attempted = true;
         }
         if !success(result) {
             continue;
@@ -376,7 +376,7 @@ fn collect_evidence(
                 }
 
                 changed = true;
-                checked = false;
+                check_attempted = false;
             }
         }
     }
@@ -385,7 +385,7 @@ fn collect_evidence(
             "\n[Evidence reached the size budget; later changed lines are not included.]",
         );
     }
-    (evidence, changed, checked)
+    (evidence, changed, check_attempted)
 }
 
 impl ReviewLoop {
@@ -408,7 +408,7 @@ impl ReviewLoop {
         {
             return;
         }
-        let (evidence, changed, checked) = collect_evidence(root, calls, results, before);
+        let (evidence, changed, check_attempted) = collect_evidence(root, calls, results, before);
         if evidence.is_empty() {
             return;
         }
@@ -425,7 +425,7 @@ impl ReviewLoop {
             "Automatic review budget reached. Inspect remaining changes manually.".to_owned()
         };
         if changed
-            && !checked
+            && !check_attempted
             && !self.denied
             && self.checks < MAX_ROUNDS
             && !agent.cancel.is_cancelled()

@@ -18,6 +18,11 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Long test runs now continue in the background, so you can keep chatting while they finish. The Tasks panel updates as soon as a task starts, ends or is stopped.
+- Background tasks stay available to the agent when many tools are installed.
+- Closing Barry, installing an update or deleting a conversation now stops its background tasks. Stopping a task also works when commands run in the sandbox.
+- Hide recognized API keys in background task output and finish notices.
+- PowerShell commands that fail are no longer reported as successful.
 - Show the full message of a failed tool call wherever the app reads an error as text.
 - Long lines in search results now say how many characters the line has and which read_file call shows the rest of it.
 - Say plainly that a search result does not count as reading a file, when an edit asks for the file to be read first.

@@ -155,7 +155,7 @@ fn configured(root: &Path, kind: Kind) -> Result<Option<Configured>, ToolError> 
 
 fn configured_argv(entry: &Value, kind: Kind) -> Result<Vec<String>, ToolError> {
     match entry {
-        Value::String(command) => Ok(shell_command(command)),
+        Value::String(command) if !command.trim().is_empty() => Ok(shell_command(command)),
         Value::Array(items) => {
             let mut argv = Vec::with_capacity(items.len());
             for item in items {
@@ -167,7 +167,7 @@ fn configured_argv(entry: &Value, kind: Kind) -> Result<Vec<String>, ToolError> 
                 })?;
                 argv.push(part.to_owned());
             }
-            if argv.is_empty() {
+            if argv.first().is_none_or(|program| program.trim().is_empty()) {
                 return Err(ToolError::new(
                     ErrorCode::ToolInvalidInput,
                     format!(
@@ -272,10 +272,23 @@ pub fn plan(kind: Kind, root: &Path) -> Result<Plan, ToolError> {
             cwd,
         });
     }
-    Ok(Plan {
-        argv: argv(kind, root)?,
-        cwd: None,
-    })
+    let argv = argv(kind, root)?;
+    if argv.iter().any(|arg| arg == "--if-present") {
+        let manifest = std::fs::read_to_string(root.join("package.json"))
+            .map_err(|e| input_error(e.to_string()))?;
+        let package: Value =
+            serde_json::from_str(&manifest).map_err(|e| input_error(e.to_string()))?;
+        if package["scripts"][kind_name(kind)]
+            .as_str()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            return Err(input_error(format!(
+                "Missing npm {} script.",
+                kind_name(kind)
+            )));
+        }
+    }
+    Ok(Plan { argv, cwd: None })
 }
 
 pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
@@ -868,21 +881,6 @@ pub(crate) async fn verification(
             continue;
         }
         let plan = plan(kind, context.root)?;
-        if plan.argv.iter().any(|a| a == "--if-present")
-            && let Ok(manifest) = std::fs::read_to_string(context.root.join("package.json"))
-        {
-            let package: Value =
-                serde_json::from_str(&manifest).map_err(|e| input_error(e.to_string()))?;
-            if package["scripts"][kind_name(kind)]
-                .as_str()
-                .is_none_or(|v| v.trim().is_empty())
-            {
-                return Err(input_error(format!(
-                    "Missing npm {} script.",
-                    kind_name(kind)
-                )));
-            }
-        }
         let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
         let empty = kind == Kind::Test
             && (result.output.contains("no tests ran")
@@ -1089,6 +1087,13 @@ mod tests {
     fn a_node_project_maps_its_scripts() {
         let root = scratch();
         std::fs::write(root.join("package.json"), "{}").unwrap();
+        assert!(super::plan(Kind::Test, &root).is_err());
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"node test.js"}}"#,
+        )
+        .unwrap();
+        assert!(super::plan(Kind::Test, &root).is_ok());
         assert_eq!(
             argv(Kind::Lint, &root).unwrap(),
             ["npm", "run", "lint", "--if-present"]

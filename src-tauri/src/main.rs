@@ -151,6 +151,12 @@ fn main() -> ExitCode {
                 }
             }));
             let task_handle = app.handle().clone();
+            tasks.on_list_change(Arc::new(move |session| {
+                if let Err(error) = task_handle.emit("tasks-changed", session) {
+                    tracing::warn!(%error, "the task list update was not delivered");
+                }
+            }));
+            let task_handle = app.handle().clone();
             tasks.on_finished(Arc::new(move |finished: tasks::FinishedTask| {
                 let note = messaging::task_note(&finished);
                 if let Some(store) = &history
@@ -281,8 +287,10 @@ fn main() -> ExitCode {
     match result {
         Ok(app) => {
             let mut guard = Some(logging);
-            app.run(move |_, event| {
+            app.run(move |handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
+                    let tasks = handle.state::<AppState>().tasks();
+                    tauri::async_runtime::block_on(tasks.shutdown(commands::CLOSE_WAIT));
                     drop(guard.take());
                 }
             });

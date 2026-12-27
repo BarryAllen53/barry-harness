@@ -1,6 +1,6 @@
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::ipc::{TaskState, TaskView, task_stop, tasks_list};
+use crate::ipc::{TaskState, TaskView, task_stop};
 
 fn label(state: TaskState) -> &'static str {
     match state {
@@ -28,18 +28,6 @@ fn elapsed(started_ms: u64, now: u64) -> String {
     } else {
         format!("{}h {}m", seconds / 3_600, (seconds % 3_600) / 60)
     }
-}
-
-fn refresh(tasks: RwSignal<Vec<TaskView>>, session: RwSignal<Option<String>>) {
-    spawn_local(async move {
-        let Some(id) = session.get_untracked() else {
-            tasks.set(Vec::new());
-            return;
-        };
-        if let Ok(list) = tasks_list(&id).await {
-            tasks.set(list);
-        }
-    });
 }
 
 #[component]
@@ -75,7 +63,6 @@ pub fn TasksPanel(
                 return;
             };
             let _ = task_stop(&session_id, &id).await;
-            refresh(tasks, session);
         });
     };
     view! {

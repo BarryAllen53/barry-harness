@@ -121,22 +121,38 @@ fn spawn(spec: &Spec, piped_stdin: bool) -> Result<Child, ToolError> {
         })
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn run(
     spec: &Spec,
     cancel: &CancellationToken,
+    sink: impl FnMut(Stream, &str),
+    input: Option<mpsc::Receiver<String>>,
+) -> Result<(Finished, Output), ToolError> {
+    run_with_start(spec, cancel, sink, input, &mut None).await
+}
+
+#[allow(clippy::too_many_lines)]
+pub async fn run_with_start(
+    spec: &Spec,
+    cancel: &CancellationToken,
     mut sink: impl FnMut(Stream, &str),
-    input: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
+    input: Option<mpsc::Receiver<String>>,
+    ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(Finished, Output), ToolError> {
     let started = Instant::now();
+    if cancel.is_cancelled() {
+        return Ok((Finished::Cancelled, Output::default()));
+    }
     if crate::sandbox::enabled() {
-        let (finished, output, text) = crate::sandbox::run(spec, cancel).await?;
+        let (finished, output, text) = crate::sandbox::run(spec, cancel, ready).await?;
         if !text.is_empty() {
             sink(Stream::Stdout, &text);
         }
         return Ok((finished, output));
     }
     let mut child = spawn(spec, input.is_some())?;
+    if let Some(ready) = ready.take() {
+        ready.send(()).ok();
+    }
     let mut writer = None;
     if let Some(mut input) = input
         && let Some(mut stdin) = child.stdin.take()
@@ -180,7 +196,7 @@ pub async fn run(
         spec.deadline
     };
     let mut waited = Box::pin(tokio::time::sleep(deadline));
-    let finished = loop {
+    let mut finished = loop {
         tokio::select! {
             biased;
             () = cancel.cancelled() => break Finished::Cancelled,
@@ -207,10 +223,12 @@ pub async fn run(
             biased;
             status = child.wait() => status.ok().and_then(|status| status.code()),
             () = cancel.cancelled() => {
+                finished = Finished::Cancelled;
                 kill_tree(&mut child).await;
                 child.wait().await.ok().and_then(|status| status.code())
             }
             () = &mut waited => {
+                finished = Finished::TimedOut;
                 kill_tree(&mut child).await;
                 child.wait().await.ok().and_then(|status| status.code())
             }
@@ -371,6 +389,30 @@ mod tests {
         let mut decoder = Decoder::default();
         let out = decoder.push(b"a\xffb");
         assert_eq!(out.concat(), "a\u{fffd}b");
+    }
+
+    #[tokio::test]
+    async fn pre_cancelled_commands_never_spawn() {
+        let spec = Spec::new(
+            "missing-program-bh-test",
+            std::env::temp_dir(),
+            Duration::ZERO,
+        );
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let (status, _) = run(&spec, &cancel, |_, _| {}, None).await.unwrap();
+        assert_eq!(status, Finished::Cancelled);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_pipes_do_not_hide_a_timeout() {
+        let mut spec = Spec::new("sh", std::env::temp_dir(), Duration::from_millis(200));
+        spec.args = vec!["-c".into(), "exec 1>&- 2>&-; exec sleep 10".into()];
+        let (status, _) = run(&spec, &CancellationToken::new(), |_, _| {}, None)
+            .await
+            .unwrap();
+        assert_eq!(status, Finished::TimedOut);
     }
 
     #[cfg(windows)]

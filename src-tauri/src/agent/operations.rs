@@ -701,7 +701,8 @@ async fn monitor(agent: &Agent<'_>, url: &str) -> Result<String, String> {
     };
     let (id, cancel) = tasks.begin_background(agent.session, url, Some("WebSocket monitor"));
     let task = id.clone();
-    tokio::spawn(async move {
+    let runner = tasks.clone();
+    runner.spawn(async move {
         let deadline = tokio::time::sleep(Duration::from_mins(30));
         tokio::pin!(deadline);
         let mut total = 0usize;

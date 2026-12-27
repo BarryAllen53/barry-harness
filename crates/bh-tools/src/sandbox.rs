@@ -42,6 +42,7 @@ mod windows {
     pub async fn run(
         spec: &Spec,
         cancel: &CancellationToken,
+        ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<(Finished, Output, String), ToolError> {
         let started = Instant::now();
         let folder = std::env::temp_dir().join("BarryHarness").join("sandbox");
@@ -70,7 +71,7 @@ mod windows {
             spec.deadline
         };
         let mut bytes = vec![0xEF_u8, 0xBB, 0xBF];
-        bytes.extend(script_body(spec, &stdout, &stderr, &code, deadline).as_bytes());
+        bytes.extend(script_body(spec, &script, &stdout, &stderr, &code, deadline).as_bytes());
         std::fs::write(&script, bytes).map_err(|error| {
             ToolError::new(
                 ErrorCode::ToolFailed,
@@ -130,6 +131,9 @@ mod windows {
             return Ok((finished, empty(started), String::new()));
         }
 
+        if let Some(ready) = ready.take() {
+            ready.send(()).ok();
+        }
         let left = deadline.saturating_sub(started.elapsed()) + GRACE;
         let mut give_up = Box::pin(sleep(left));
         let reported = |path: &Path| -> Option<String> {
@@ -267,6 +271,7 @@ mod windows {
 
     fn script_body(
         spec: &Spec,
+        script: &Path,
         stdout: &Path,
         stderr: &Path,
         code: &Path,
@@ -286,7 +291,13 @@ mod windows {
              try {{\r\n\
              $p = Start-Process -FilePath {program} -WorkingDirectory {cwd}{list} -NoNewWindow -PassThru -RedirectStandardOutput {out} -RedirectStandardError {err}\r\n\
              $null = $p.Handle\r\n\
-             if ($p.WaitForExit({millis})) {{ $exit = [string]$p.ExitCode }} else {{ try {{ $p.Kill() }} catch {{}}; $exit = '{mark}' }}\r\n\
+             $limit = [DateTime]::UtcNow.AddMilliseconds({millis})\r\n\
+             $exit = $null\r\n\
+             while ($null -eq $exit) {{\r\n\
+             if ($p.WaitForExit(200)) {{ $exit = [string]$p.ExitCode }}\r\n\
+             elseif (-not [IO.File]::Exists({script})) {{ & taskkill /PID $p.Id /T /F | Out-Null; $null = $p.WaitForExit(5000); Remove-Item -LiteralPath {out}, {err} -ErrorAction SilentlyContinue; exit }}\r\n\
+             elseif ([DateTime]::UtcNow -ge $limit) {{ & taskkill /PID $p.Id /T /F | Out-Null; $exit = '{mark}' }}\r\n\
+             }}\r\n\
              }} catch {{\r\n\
              [IO.File]::WriteAllText({err}, [string]$_)\r\n\
              $exit = '1'\r\n\
@@ -294,6 +305,7 @@ mod windows {
              [IO.File]::WriteAllText({exit}, [string]$exit)\r\n",
             program = ps_quote(&spec.program),
             cwd = ps_quote(&spec.cwd.to_string_lossy()),
+            script = ps_quote(&script.to_string_lossy()),
             mark = TIMEOUT_MARK,
         )
     }
@@ -350,6 +362,7 @@ mod windows {
             let spec = spec("pwsh", &["-Command", "Write-Output 'it''s'"]);
             let body = script_body(
                 &spec,
+                Path::new("C:\\t\\a.ps1"),
                 Path::new("C:\\t\\a.out"),
                 Path::new("C:\\t\\a.err"),
                 Path::new("C:\\t\\a.code"),
@@ -360,7 +373,8 @@ mod windows {
             assert!(body.contains("-ArgumentList '-Command \"Write-Output ''it''''s''\"'"));
             assert!(body.contains("-RedirectStandardOutput 'C:\\t\\a.out'"));
             assert!(body.contains("-RedirectStandardError 'C:\\t\\a.err'"));
-            assert!(body.contains("$p.WaitForExit(4500)"));
+            assert!(body.contains("AddMilliseconds(4500)"));
+            assert!(body.contains("-not [IO.File]::Exists('C:\\t\\a.ps1')"));
             assert!(body.contains("$null = $p.Handle"));
             assert!(body.contains("$exit = 'timeout'"));
             assert!(body.contains("[IO.File]::WriteAllText('C:\\t\\a.code', [string]$exit)"));
@@ -370,6 +384,7 @@ mod windows {
         fn a_program_without_arguments_leaves_the_list_out() {
             let body = script_body(
                 &spec("cmd", &[]),
+                Path::new("C:\\t\\a.ps1"),
                 Path::new("C:\\t\\a.out"),
                 Path::new("C:\\t\\a.err"),
                 Path::new("C:\\t\\a.code"),
@@ -421,10 +436,13 @@ mod windows {
                 limit: 4096,
                 env: Vec::new(),
             };
-            let (finished, output, text) =
-                super::run(&spec, &tokio_util::sync::CancellationToken::new())
-                    .await
-                    .unwrap();
+            let (finished, output, text) = super::run(
+                &spec,
+                &tokio_util::sync::CancellationToken::new(),
+                &mut None,
+            )
+            .await
+            .unwrap();
             assert_eq!(finished, crate::supervise::Finished::Exited);
             assert_eq!(output.code, Some(0));
             assert!(text.contains("sandbox works"), "{text:?}");
@@ -445,9 +463,13 @@ mod windows {
                 limit: 4096,
                 env: Vec::new(),
             };
-            let (_, output, _) = super::run(&spec, &tokio_util::sync::CancellationToken::new())
-                .await
-                .unwrap();
+            let (_, output, _) = super::run(
+                &spec,
+                &tokio_util::sync::CancellationToken::new(),
+                &mut None,
+            )
+            .await
+            .unwrap();
             assert_eq!(output.code, Some(7));
             std::fs::remove_dir_all(&folder).ok();
         }
@@ -465,10 +487,55 @@ mod windows {
                 limit: 4096,
                 env: Vec::new(),
             };
-            let (finished, _, _) = super::run(&spec, &tokio_util::sync::CancellationToken::new())
-                .await
-                .unwrap();
+            let (finished, _, _) = super::run(
+                &spec,
+                &tokio_util::sync::CancellationToken::new(),
+                &mut None,
+            )
+            .await
+            .unwrap();
             assert_eq!(finished, crate::supervise::Finished::TimedOut);
+            std::fs::remove_dir_all(&folder).ok();
+        }
+
+        #[cfg(windows)]
+        #[tokio::test]
+        #[ignore = "the restricted launch needs an interactive Windows session"]
+        async fn cancelling_a_restricted_command_stops_its_process_tree() {
+            let folder = folder("cancel");
+            let beat = folder.join("beat.txt");
+            let spec = Spec {
+                program: "cmd".to_owned(),
+                args: vec![
+                    "/C".to_owned(),
+                    "for /L %i in (1,1,60) do @(echo %i>>beat.txt & ping -n 2 127.0.0.1 >nul)"
+                        .to_owned(),
+                ],
+                cwd: folder.clone(),
+                deadline: Duration::from_secs(60),
+                limit: 4096,
+                env: Vec::new(),
+            };
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let stop = cancel.clone();
+            let started = beat.clone();
+            let watch = tokio::spawn(async move {
+                for _ in 0..200 {
+                    if started.exists() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                stop.cancel();
+            });
+            let (finished, _, _) = super::run(&spec, &cancel, &mut None).await.unwrap();
+            watch.await.unwrap();
+            assert_eq!(finished, crate::supervise::Finished::Cancelled);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let settled = std::fs::read(&beat).unwrap();
+            assert_ne!(settled, b"");
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(std::fs::read(&beat).unwrap(), settled);
             std::fs::remove_dir_all(&folder).ok();
         }
 
@@ -484,10 +551,13 @@ mod windows {
                 limit: 4096,
                 env: Vec::new(),
             };
-            let (finished, output, text) =
-                super::run(&spec, &tokio_util::sync::CancellationToken::new())
-                    .await
-                    .unwrap();
+            let (finished, output, text) = super::run(
+                &spec,
+                &tokio_util::sync::CancellationToken::new(),
+                &mut None,
+            )
+            .await
+            .unwrap();
             assert_eq!(finished, crate::supervise::Finished::Exited);
             assert_eq!(output.code, Some(1));
             assert!(
@@ -506,15 +576,16 @@ pub(crate) use windows::run as run_restricted;
 pub async fn run(
     spec: &crate::supervise::Spec,
     cancel: &tokio_util::sync::CancellationToken,
+    ready: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(crate::supervise::Finished, crate::supervise::Output, String), crate::guard::ToolError>
 {
     #[cfg(windows)]
     {
-        run_restricted(spec, cancel).await
+        run_restricted(spec, cancel, ready).await
     }
     #[cfg(not(windows))]
     {
-        let _ = (spec, cancel);
+        let _ = (spec, cancel, ready);
         Err(crate::guard::ToolError::new(
             bh_types::ErrorCode::ToolFailed,
             "the command sandbox is only available on Windows",
@@ -543,6 +614,7 @@ mod tests {
             .block_on(super::run(
                 &spec,
                 &tokio_util::sync::CancellationToken::new(),
+                &mut None,
             ));
         assert!(result.is_err());
     }

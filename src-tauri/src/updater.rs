@@ -385,8 +385,10 @@ async fn download_and_install(
         state.set_installing(false);
         return Err(turn_running());
     }
+    state.tasks().shutdown(crate::commands::CLOSE_WAIT).await;
     tracing::info!(version = %release.version, "installing the update");
     release.install(&bytes).map_err(|error| {
+        state.tasks().resume();
         state.set_installing(false);
         failure(&error, "install")
     })

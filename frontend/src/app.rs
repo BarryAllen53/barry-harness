@@ -183,13 +183,20 @@ impl Chat {
         if self.session.get_value().as_deref() != Some(session) || self.wake_blocked.get_value() {
             return false;
         }
-        if self.generating.get_untracked() {
-            self.pending
-                .set_value(Some((session.to_owned(), note, prompt)));
+        if self.generating.get_untracked() || self.compacting.get_untracked() {
+            self.pending.update_value(|pending| {
+                if let Some((owner, notes, _)) = pending
+                    && owner == session
+                {
+                    notes.push('\n');
+                    notes.push_str(&note);
+                } else {
+                    *pending = Some((session.to_owned(), note, prompt));
+                }
+            });
             return false;
         }
         if self.loading.get_untracked()
-            || self.compacting.get_untracked()
             || self.stopping.get_untracked()
             || self.restored.get_untracked().is_some()
         {
@@ -508,6 +515,8 @@ impl Chat {
         self.restored.set(None);
         self.session.set_value(None);
         self.pending.set_value(None);
+        self.wake_blocked.set_value(false);
+        self.wakes.set_value(0);
     }
 
     fn stop(self, session: String) {
@@ -919,16 +928,27 @@ pub fn App() -> impl IntoView {
                 .update(|terminal| terminal.apply(&event, true));
         }
     }));
+    let task_loads = StoredValue::new(0_u64);
+    let refresh_tasks = move |session: String| {
+        if active.get_untracked().as_deref() != Some(session.as_str()) {
+            return;
+        }
+        task_loads.update_value(|load| *load += 1);
+        let load = task_loads.get_value();
+        spawn_local(async move {
+            if let Ok(list) = ipc::tasks_list(&session).await
+                && task_loads.try_get_value() == Some(load)
+                && active.get_untracked().as_deref() == Some(session.as_str())
+            {
+                tasks.set(list);
+            }
+        });
+    };
+    StoredValue::new_local(ipc::listen_tasks_changed(refresh_tasks));
     StoredValue::new_local(ipc::listen_task_finished(move |task: ipc::FinishedTask| {
         if active.get_untracked().as_deref() != Some(task.session.as_str()) {
             return;
         }
-        let session = task.session.clone();
-        spawn_local(async move {
-            if let Ok(list) = ipc::tasks_list(&session).await {
-                tasks.set(list);
-            }
-        });
         chat.wake(
             &task.session,
             finished_note(&task),
@@ -938,24 +958,21 @@ pub fn App() -> impl IntoView {
     let loads = StoredValue::new(0_u64);
     let list_loads = StoredValue::new(0_u64);
     Effect::new(move |_| {
+        let session = active.get();
         if !chat.generating.get() {
-            let session = active.get();
             list_loads.update_value(|load| *load += 1);
             let load = list_loads.get_value();
-            spawn_local(async move {
-                if let Some(session) = session {
+            if let Some(session) = session {
+                refresh_tasks(session.clone());
+                spawn_local(async move {
                     if let Ok(list) = ipc::todos_list(&session).await
                         && list_loads.try_get_value() == Some(load)
+                        && active.get_untracked().as_deref() == Some(session.as_str())
                     {
                         todos.set(list);
                     }
-                    if let Ok(list) = ipc::tasks_list(&session).await
-                        && list_loads.try_get_value() == Some(load)
-                    {
-                        tasks.set(list);
-                    }
-                }
-            });
+                });
+            }
         }
     });
     Effect::new(move || {
@@ -1003,6 +1020,8 @@ pub fn App() -> impl IntoView {
                         });
                     }
                     chat.leave();
+                    tasks.set(Vec::new());
+                    todos.set(Vec::new());
                     session_project.set(None);
                     missing.set(None);
                     loads.update_value(|load| *load += 1);
@@ -1175,6 +1194,7 @@ pub fn App() -> impl IntoView {
                 }
             }
             compacting.set(false);
+            chat.drain();
         });
     });
     let run_action = Callback::new(move |action: &'static str| {

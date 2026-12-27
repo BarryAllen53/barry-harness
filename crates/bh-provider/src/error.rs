@@ -255,6 +255,76 @@ pub fn redact_secrets(text: &str) -> String {
     output
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Carry {
+    #[default]
+    Boundary,
+    Word,
+    Secret,
+}
+
+#[derive(Debug, Default)]
+pub struct SecretRedactor {
+    pending: String,
+    carry: Carry,
+}
+
+impl SecretRedactor {
+    pub fn push(&mut self, text: &str) -> String {
+        let mut buffer = std::mem::take(&mut self.pending);
+        buffer.push_str(text);
+        let mut output = String::with_capacity(buffer.len());
+        let mut rest = buffer.as_str();
+        if self.carry != Carry::Boundary {
+            let (run, after) = rest.split_at(secret_tail_len(rest));
+            if self.carry == Carry::Word {
+                output.push_str(run);
+            }
+            if after.is_empty() {
+                return output;
+            }
+            rest = after;
+        }
+        let (settled, last) = rest.split_at(open_token_start(rest));
+        output.push_str(&redact_secrets(settled));
+        self.carry = Carry::Boundary;
+        if last.is_empty() {
+            return output;
+        }
+        if SECRET_PREFIXES.iter().any(|(prefix, min_tail)| {
+            last.strip_prefix(prefix)
+                .is_some_and(|tail| tail.len() >= *min_tail)
+        }) {
+            output.push_str(REDACTED);
+            self.carry = Carry::Secret;
+        } else if SECRET_PREFIXES
+            .iter()
+            .any(|(prefix, _)| prefix.starts_with(last) || last.starts_with(prefix))
+        {
+            last.clone_into(&mut self.pending);
+        } else {
+            output.push_str(last);
+            self.carry = Carry::Word;
+        }
+        output
+    }
+
+    pub fn finish(&mut self) -> String {
+        self.carry = Carry::Boundary;
+        redact_secrets(&std::mem::take(&mut self.pending))
+    }
+}
+
+fn open_token_start(text: &str) -> usize {
+    let start = text.trim_end_matches(is_secret_character).len();
+    SECRET_PREFIXES
+        .iter()
+        .filter(|(prefix, _)| !prefix.ends_with(is_secret_character))
+        .filter_map(|(prefix, _)| text[..start].strip_suffix(prefix))
+        .find(|before| !before.ends_with(is_secret_character))
+        .map_or(start, str::len)
+}
+
 fn find_secret_start(text: &str) -> Option<(usize, &'static str)> {
     SECRET_PREFIXES
         .iter()
@@ -301,12 +371,42 @@ pub fn parse_retry_after(value: &str) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::ProviderError;
+    use super::{ProviderError, SecretRedactor, redact_secrets};
 
     fn transport(message: &str) -> ProviderError {
         ProviderError::Transport {
             message: message.to_owned(),
         }
+    }
+
+    #[test]
+    fn streamed_secrets_are_hidden_wherever_the_chunks_split() {
+        let tail = "a1B2".repeat(10);
+        for prefix in ["sk-", "ghp_", "ya29.", "AKIA"] {
+            let text = format!("héllo task-5 key={prefix}{tail} then task-6 ok");
+            let expected = redact_secrets(&text);
+            assert!(!expected.contains(&tail));
+            for size in 1..=text.chars().count() {
+                let mut redactor = SecretRedactor::default();
+                let characters: Vec<char> = text.chars().collect();
+                let mut seen = String::new();
+                for chunk in characters.chunks(size) {
+                    seen.push_str(&redactor.push(&chunk.iter().collect::<String>()));
+                }
+                seen.push_str(&redactor.finish());
+                assert_eq!(seen, expected, "{prefix} in chunks of {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_text_without_secrets_is_not_held_back() {
+        let mut redactor = SecretRedactor::default();
+        assert_eq!(redactor.push("server ready"), "server ready");
+        assert_eq!(redactor.push("\ngh"), "\n");
+        assert_eq!(redactor.push("ost"), "ghost");
+        assert_eq!(redactor.push(" s"), " ");
+        assert_eq!(redactor.finish(), "s");
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub use format::configure as configure_format;
 pub use format::set_enabled as set_auto_format;
 pub use git::linked_checkout;
 pub use guard::resolve as resolve_project_path;
-pub use sandbox::set_enabled as set_sandbox;
+pub use sandbox::{enabled as sandbox_enabled, set_enabled as set_sandbox};
 
 pub async fn public_socket_addresses(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
     let https = url
@@ -562,17 +562,13 @@ pub fn is_read_only(name: &str) -> bool {
             | "computer_read"
             | "view_media"
             | "play_media"
-            | "diagnostics"
             | "list_dir"
             | "glob"
             | "grep"
-            | "project_check"
             | "question"
             | "todo_write"
             | "task_output"
-            | "task_stop"
             | "task_wait"
-            | "task_input"
             | "conversation_search"
             | "conversation_read"
             | "semantic_search"
@@ -845,8 +841,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "test_run",
-            "Run the project test plan. Optionally filter Rust or Python tests by name. Return timing and detected failures. Use it while iterating on tests; project_check runs every configured check including lint and format, and verify_completion records the evidence before work is reported done.",
-            r#"{"type":"object","properties":{"filter":{"type":"string"}},"required":[],"additionalProperties":false}"#,
+            "Run the project test plan. Full suites can continue as a background task after three seconds. A task ID means tests are still pending. Wait for completion before reporting success. Filtered Rust and Python tests run in the foreground.",
+            r#"{"type":"object","properties":{"filter":{"type":"string"},"background":{"type":"boolean","description":"Allow long full suites to continue in the background. Defaults to true. Set false when you need the result inline."}},"required":[],"additionalProperties":false}"#,
         ),
         (
             "test_coverage",
@@ -1462,7 +1458,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "project_check",
             "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Gradle uses the wrapper's test and lint tasks; NVGT uses nvgt/run_tests.bat, .ps1 or .sh. A project can override any check in .barry/checks.json with a command string or an argv array. Missing tools are reported instead of guessed. Use verify_completion before reporting work done, diagnostics for one file's compile or lint output, and test_run for tests only.",
-            r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."}},"required":["kind"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."},"background":{"type":"boolean","description":"Allow the test check to continue in the background after three seconds. Defaults to true. Other checks always wait."}},"required":["kind"],"additionalProperties":false}"#,
         ),
         (
             "deps_update",
@@ -2000,7 +1996,7 @@ pub fn refuse_before_approval(
     }
     let value: Value = serde_json::from_str(arguments).ok()?;
     let command = value.get("command")?.as_str()?;
-    shell_reads::refusal(command, root, shell.resolve())
+    shell_reads::refusal(command, root, shell.for_command(command))
 }
 
 pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolPreview {

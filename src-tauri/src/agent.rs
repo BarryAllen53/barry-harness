@@ -1,3 +1,4 @@
+mod background;
 mod code_mode;
 mod code_review;
 mod operations;
@@ -610,6 +611,13 @@ pub async fn run(
         retry_text = false;
         retried_empty = false;
         let uses = tool_calls(&outcome.blocks);
+        if !valid_call_ids(&uses) {
+            return stopped(
+                agent,
+                messages,
+                "The provider returned a blank or duplicate tool call ID. No tools from that response ran.",
+            );
+        }
         let assistant = Message {
             role: Role::Assistant,
             blocks: outcome.blocks,
@@ -1464,7 +1472,7 @@ async fn execute_call(
             true,
         ));
     }
-    if rule == Some(RuleVerdict::Ask)
+    if (call.name == "task_stop" || rule == Some(RuleVerdict::Ask))
         && matches!(
             call.name.as_str(),
             "delegate"
@@ -1892,13 +1900,10 @@ impl<S: FrameSink> bh_tools::OutputSink for ToolOutput<'_, S> {
     }
 
     fn output(&self, stream: bh_tools::Stream, text: &str) {
-        let stream = match stream {
-            bh_tools::Stream::Stdout => ToolStream::Stdout,
-            bh_tools::Stream::Stderr => ToolStream::Stderr,
-        };
         if let (Some(tasks), Some(task)) = (self.tasks, self.task) {
-            tasks.output(task, text);
+            tasks.stream(task, stream, text);
         }
+        let stream = tool_stream(stream);
         let _ = emit(
             self.sink,
             UiEvent::ToolOutput {
@@ -2097,7 +2102,11 @@ async fn run_tool_unhooked(
         );
     }
     if call.name == "task_background" {
-        return start_background(agent, call, root);
+        return start_background(agent, call, root).await;
+    }
+    if let Some((tasks, command)) = background::suite(agent, call, root, catalog) {
+        return background::run_suite(agent, call, root, tasks, command, Duration::from_secs(3))
+            .await;
     }
     let task = agent
         .tasks
@@ -2545,7 +2554,12 @@ async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Re
     })
 }
 
-fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_tools::ToolOutcome {
+#[allow(clippy::too_many_lines)]
+async fn start_background(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+) -> bh_tools::ToolOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     let command = args
         .get("command")
@@ -2559,10 +2573,22 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             media: Vec::new(),
         };
     }
-    let timeout = args
-        .get("timeout_ms")
-        .and_then(serde_json::Value::as_u64)
-        .map_or(0, |value| value.clamp(1_000, 600_000));
+    let timeout = match args.get("timeout_ms") {
+        None | Some(serde_json::Value::Null) => 0,
+        Some(value) => {
+            let Some(ms) = value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())
+            else {
+                return bh_tools::ToolOutcome {
+                    content: "timeout_ms must be a non-negative integer".into(),
+                    is_error: true,
+                    media: Vec::new(),
+                };
+            };
+            ms.clamp(1_000, 600_000)
+        }
+    };
     let Some(tasks) = agent.tasks.clone() else {
         return bh_tools::ToolOutcome {
             content: "no task list is available in this window".to_owned(),
@@ -2576,9 +2602,11 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
         .map(str::trim)
         .filter(|text| !text.is_empty());
     let (id, cancel) = tasks.begin_background(agent.session, &command, description);
-    let (input_sender, input_receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
-    tasks.attach_input(&id, input_sender);
-    let shell = agent.shell.resolve();
+    let (input_sender, input_receiver) = tokio::sync::mpsc::channel::<String>(16);
+    if !bh_tools::sandbox_enabled() {
+        tasks.attach_input(&id, input_sender);
+    }
+    let shell = agent.shell.for_command(&command);
     let script = match shell.write_script(&command, &id) {
         Ok(path) => path,
         Err(error) => {
@@ -2616,20 +2644,40 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
             session,
             UiEvent::PowerShellStarted {
                 call_id: id.clone(),
-                command: command.chars().take(8192).collect(),
+                command: bh_provider::redact_secrets(&command)
+                    .chars()
+                    .take(8192)
+                    .collect(),
             },
         );
     }
-    tokio::spawn(run_background(
-        tasks,
+    let (ready, launched) = tokio::sync::oneshot::channel();
+    let worker = tasks.spawn(run_background(
+        tasks.clone(),
         id.clone(),
         terminal,
         spec,
         cancel,
-        input_receiver,
+        (input_receiver, ready),
         script,
     ));
+    if launched.await.is_err() {
+        let _ = worker.await;
+        tasks.demote(&id);
+        tasks.exit(&id, Some(1));
+        let reason = tasks
+            .read_for_model(agent.session, &id, 4096)
+            .unwrap_or_default();
+        return bh_tools::ToolOutcome {
+            content: format!("{id} did not start. {reason}"),
+            is_error: true,
+            media: Vec::new(),
+        };
+    }
+    started_background(&id)
+}
 
+fn started_background(id: &str) -> bh_tools::ToolOutcome {
     bh_tools::ToolOutcome {
         content: format!(
             "started {id}. The command keeps running after this reply; you will be woken with its result when it lands, so end the turn now instead of waiting or polling. Read it early with task_output, or stop it with task_stop, only if you need to."
@@ -2639,39 +2687,55 @@ fn start_background(agent: &Agent<'_>, call: &ToolUseBlock, root: &Path) -> bh_t
     }
 }
 
+fn tool_stream(stream: bh_tools::Stream) -> ToolStream {
+    match stream {
+        bh_tools::Stream::Stdout => ToolStream::Stdout,
+        bh_tools::Stream::Stderr => ToolStream::Stderr,
+    }
+}
+
 async fn run_background(
     runner: Arc<crate::tasks::Registry>,
     task_id: String,
     terminal: Option<String>,
     spec: bh_tools::supervise::Spec,
     cancel: CancellationToken,
-    input_receiver: tokio::sync::mpsc::UnboundedReceiver<String>,
+    channels: (
+        tokio::sync::mpsc::Receiver<String>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
     script: std::path::PathBuf,
 ) {
     let started = std::time::Instant::now();
-    let outcome = bh_tools::supervise::run(
+    let mut ready = Some(channels.1);
+    let show = |stream, text: String| {
+        if let Some(session) = terminal.as_deref()
+            && !text.is_empty()
+        {
+            runner.terminal(
+                session,
+                UiEvent::ToolOutput {
+                    call_id: task_id.clone(),
+                    stream: tool_stream(stream),
+                    text,
+                },
+            );
+        }
+    };
+    let outcome = bh_tools::supervise::run_with_start(
         &spec,
         &cancel,
-        |stream, text| {
-            runner.output(&task_id, text);
-            if let Some(session) = terminal.as_deref() {
-                let stream = match stream {
-                    bh_tools::Stream::Stdout => ToolStream::Stdout,
-                    bh_tools::Stream::Stderr => ToolStream::Stderr,
-                };
-                runner.terminal(
-                    session,
-                    UiEvent::ToolOutput {
-                        call_id: task_id.clone(),
-                        stream,
-                        text: text.to_owned(),
-                    },
-                );
-            }
-        },
-        Some(input_receiver),
+        |stream, text| show(stream, runner.stream(&task_id, stream, text)),
+        Some(channels.0),
+        &mut ready,
     )
     .await;
+    for (stream, text) in runner.flush(&task_id) {
+        show(stream, text);
+    }
+    if ready.is_some() {
+        runner.demote(&task_id);
+    }
     std::fs::remove_file(&script).ok();
     let truncated = outcome.as_ref().is_ok_and(|(_, output)| output.truncated);
     let (code, note): (Option<i32>, Option<String>) = match outcome {
@@ -2685,18 +2749,12 @@ async fn run_background(
         }
         Err(error) => (Some(1), Some(error.message)),
     };
+    if truncated {
+        runner.output(&task_id, "\n[command output truncated]\n");
+    }
     if let Some(note) = note {
         runner.output(&task_id, &format!("{note}\n"));
-        if let Some(session) = terminal.as_deref() {
-            runner.terminal(
-                session,
-                UiEvent::ToolOutput {
-                    call_id: task_id.clone(),
-                    stream: ToolStream::Stderr,
-                    text: note,
-                },
-            );
-        }
+        show(bh_tools::Stream::Stderr, note);
     }
     if let Some(session) = terminal.as_deref() {
         runner.terminal(
@@ -2900,7 +2958,7 @@ fn task_delta_text(task: &str, delta: &crate::tasks::TaskDelta) -> String {
     } else {
         text.push_str(&delta.text);
         if delta.state != crate::tasks::TaskState::Running {
-            write!(text, "\n[task {task} is no longer running]")
+            write!(text, "\n[task {task} {}]", task_state_label(delta.state))
                 .expect("a string write cannot fail");
         }
     }
@@ -3025,6 +3083,15 @@ impl<'a> NativeTools<'a> {
             "edit_file",
             "apply_patch",
             "run_shell",
+            "task_background",
+            "task_list",
+            "task_wait",
+            "task_output",
+            "task_stop",
+            "task_input",
+            "task_monitor",
+            "test_run",
+            "project_check",
             "glob",
             "grep",
             "list_dir",
@@ -3345,6 +3412,14 @@ fn take_text_calls(
         }
     }
     Some(calls)
+}
+
+fn valid_call_ids(calls: &[(u32, ToolUseBlock)]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    calls.iter().all(|(_, call)| {
+        let id = call.call_id.as_str();
+        !id.trim().is_empty() && seen.insert(id)
+    })
 }
 
 fn tool_calls(blocks: &[ContentBlock]) -> Vec<(u32, ToolUseBlock)> {
@@ -3753,7 +3828,14 @@ async fn task_call(
                     if newline {
                         payload.push('\n');
                     }
-                    if sender.send(payload).is_ok() {
+                    if payload.len() > 65_536 {
+                        bh_tools::ToolOutcome {
+                            content: "Task input cannot exceed 65536 bytes including the newline."
+                                .into(),
+                            is_error: true,
+                            media: Vec::new(),
+                        }
+                    } else if sender.try_send(payload).is_ok() {
                         bh_tools::ToolOutcome {
                             content: format!(
                                 "wrote {} characters to the standard input of task {task}",
@@ -3764,7 +3846,7 @@ async fn task_call(
                         }
                     } else {
                         bh_tools::ToolOutcome {
-                            content: format!("task {task} is no longer accepting input"),
+                            content: format!("task {task} is closed or its input queue is full"),
                             is_error: true,
                             media: Vec::new(),
                         }
@@ -3818,13 +3900,13 @@ async fn task_call(
                 if call.name == "task_output" || call.name == "task_wait" {
                     if full {
                         match tasks.read_for_model(agent.session, task, tail) {
-                            Ok(text) if !text.is_empty() => bh_tools::ToolOutcome {
-                                content: text,
-                                is_error: false,
-                                media: Vec::new(),
-                            },
-                            Ok(_) => bh_tools::ToolOutcome {
-                                content: "that task has no output yet".to_owned(),
+                            Ok(text) => bh_tools::ToolOutcome {
+                                content: match tasks.status(agent.session, task) {
+                                    Some(state) => {
+                                        format!("{text}\n[task {task} {}]", task_state_label(state))
+                                    }
+                                    None => text,
+                                },
                                 is_error: false,
                                 media: Vec::new(),
                             },
@@ -5000,7 +5082,18 @@ mod tests {
         assert!(!index.contains("git_push"));
         assert!(catalog.iter().all(|tool| index.contains(&tool.name)));
         tools.apply(&mut request);
-        for name in ["tool_search", "mcp__docs__find_158", "mcp__docs__find_159"] {
+        for name in [
+            "tool_search",
+            "mcp__docs__find_158",
+            "mcp__docs__find_159",
+            "task_background",
+            "task_list",
+            "task_wait",
+            "task_output",
+            "task_stop",
+            "test_run",
+            "project_check",
+        ] {
             assert!(request.tools.iter().any(|tool| tool.name == name));
         }
         for id in 0..160 {
@@ -7270,6 +7363,103 @@ mod tests {
             text_tools: false,
             run: None,
         }
+    }
+
+    #[test]
+    fn duplicate_provider_ids_do_not_share_approvals_or_run_twice() {
+        let mut calls = vec![
+            (0, rule_call("read_file", "{}")),
+            (1, rule_call("task_background", "{}")),
+        ];
+        assert!(!super::valid_call_ids(&calls));
+        calls[1].1.call_id = ToolCallId::new(" ".to_owned());
+        assert!(!super::valid_call_ids(&calls));
+        calls[1].1.call_id = ToolCallId::new("distinct".to_owned());
+        assert!(super::valid_call_ids(&calls));
+    }
+
+    #[tokio::test]
+    async fn failed_background_launch_is_a_tool_error_without_a_wake() {
+        let approvals = Approvals::default();
+        let mut agent = security_agent(&approvals);
+        let tasks = std::sync::Arc::new(crate::tasks::Registry::default());
+        tasks.on_finished(std::sync::Arc::new(|_| panic!("unexpected completion")));
+        agent.tasks = Some(tasks.clone());
+        let dir = crate::test_dir::TestDir::new("bh-missing-workdir");
+        let call = rule_call("task_background", r#"{"command":"echo hello"}"#);
+        let outcome = super::start_background(&agent, &call, &dir).await;
+        assert!(outcome.is_error, "{}", outcome.content);
+        assert!(outcome.content.contains("did not start"));
+        assert_eq!(
+            tasks.list(agent.session)[0].state,
+            crate::tasks::TaskState::Exited { code: Some(1) }
+        );
+    }
+
+    #[tokio::test]
+    async fn full_suites_promote_once_and_respect_foreground_and_permission_rules() {
+        let approvals = Approvals::default();
+        let mut agent = security_agent(&approvals);
+        let registry = std::sync::Arc::new(crate::tasks::Registry::default());
+        agent.tasks = Some(registry.clone());
+        let temp = crate::test_dir::TestDir::new("bh-suite");
+        let root = temp.parent().unwrap();
+        std::fs::create_dir(root.join(".barry")).unwrap();
+        let command = if cfg!(windows) {
+            vec!["cmd", "/D", "/C", "echo suite-failure & exit /b 7"]
+        } else {
+            vec!["sh", "-c", "echo suite-failure; exit 7"]
+        };
+        std::fs::write(
+            root.join(".barry/checks.json"),
+            serde_json::json!({"test":command}).to_string(),
+        )
+        .unwrap();
+        let catalog = super::tools_for(true);
+        let eligible = |call: &_| super::background::suite(&agent, call, root, &catalog);
+        let call = rule_call("test_run", "{}");
+        assert!(eligible(&rule_call("test_run", r#"{"filter":"small"}"#)).is_none());
+        assert!(eligible(&rule_call("test_run", r#"{"background":false}"#)).is_none());
+        assert!(eligible(&rule_call("project_check", r#"{"kind":"lint"}"#)).is_none());
+        assert!(eligible(&rule_call("project_check", r#"{"kind":"test"}"#)).is_some());
+        assert!(super::background::suite(&agent, &call, root, &[]).is_none());
+        let (tasks, label) = eligible(&call).unwrap();
+        let outcome = super::background::run_suite(
+            &agent,
+            &call,
+            root,
+            tasks,
+            label,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let task = registry.list(agent.session).pop().unwrap();
+        assert!(
+            outcome.content.starts_with("started task-"),
+            "{}",
+            outcome.content
+        );
+        agent.cancel.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while registry.status(agent.session, &task.id) == Some(crate::tasks::TaskState::Running)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            registry.status(agent.session, &task.id),
+            Some(crate::tasks::TaskState::Exited { code: Some(7) })
+        );
+        assert!(
+            registry
+                .read(agent.session, &task.id, 0)
+                .unwrap()
+                .contains("suite-failure")
+        );
+        approvals.set_policy(&rules(&["!task_background"]), "");
+        assert!(eligible(&call).is_none());
     }
 
     #[tokio::test]

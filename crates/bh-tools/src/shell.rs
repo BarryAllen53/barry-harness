@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    io::Write as _,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, PoisonError,
@@ -69,11 +70,13 @@ fn remember_directory(session: &str, root: &Path, text: &mut String) {
 
 fn with_directory(shell: Shell, command: &str) -> String {
     match shell {
-        Shell::Cmd => format!("{command} & echo {CWD_MARKER}%CD%"),
-        Shell::Bash => format!("{command}; printf '\\n{CWD_MARKER}%s\\n' \"$PWD\""),
+        Shell::Cmd => command.to_owned(),
+        Shell::Bash => format!(
+            "{command}\n__bh_status=$?; printf '\\n{CWD_MARKER}%s\\n' \"$PWD\"; exit \"$__bh_status\""
+        ),
         Shell::PowerShell | Shell::Pwsh | Shell::Auto => {
             format!(
-                "try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}; {command}; Write-Output \"{CWD_MARKER}$((Get-Location).ProviderPath)\""
+                "try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}\n$global:LASTEXITCODE = $null\n{command}\n$__bh_ok = $?\nWrite-Output \"{CWD_MARKER}$((Get-Location).ProviderPath)\"\nif (-not $__bh_ok) {{ if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; exit 1 }}"
             )
         }
     }
@@ -89,6 +92,11 @@ pub enum Shell {
 }
 
 impl Shell {
+    #[must_use]
+    pub fn for_command(self, command: &str) -> Self {
+        shell_for(self, command)
+    }
+
     pub fn parse(value: &str) -> Self {
         match value {
             "powershell" => Self::PowerShell,
@@ -166,6 +174,16 @@ impl Shell {
 
     pub fn write_script(self, command: &str, name: &str) -> Result<PathBuf, ToolError> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                "invalid background script name",
+            ));
+        }
         let command = crate::attribution::shell_command(command)?;
         let directory = std::env::temp_dir().join("BarryHarness").join("scripts");
         std::fs::create_dir_all(&directory).map_err(|error| {
@@ -186,17 +204,26 @@ impl Shell {
         ));
         let body = match self {
             Self::PowerShell | Self::Pwsh | Self::Auto => format!(
-                "\u{feff}try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}\n{command}\n"
+                "\u{feff}try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}\n$global:LASTEXITCODE = $null\n{command}\nif (-not $?) {{ if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; exit 1 }}\n"
             ),
             Self::Cmd => format!("@echo off\r\nchcp 65001 >nul\r\n{command}\r\n"),
             Self::Bash => format!("#!/usr/bin/env bash\n{command}\n"),
         };
-        std::fs::write(&path, body).map_err(|error| {
-            ToolError::new(
-                ErrorCode::ToolFailed,
-                format!("the background script cannot be written: {error}"),
-            )
-        })?;
+        std::fs::File::create_new(&path)
+            .and_then(|mut file| {
+                let result = file.write_all(body.as_bytes());
+                if result.is_err() {
+                    drop(file);
+                    std::fs::remove_file(&path).ok();
+                }
+                result
+            })
+            .map_err(|error| {
+                ToolError::new(
+                    ErrorCode::ToolFailed,
+                    format!("the background script cannot be written: {error}"),
+                )
+            })?;
         Ok(path)
     }
 
@@ -479,7 +506,11 @@ fn graphify_budget(command: &str) -> Option<usize> {
             break;
         }
     }
-    budget.map(|value| (value * 4).clamp(200, crate::truncate::MAX_CHARS))
+    budget.map(|value| {
+        value
+            .saturating_mul(4)
+            .clamp(200, crate::truncate::MAX_CHARS)
+    })
 }
 
 #[cfg(test)]
@@ -563,6 +594,39 @@ mod tests {
         assert_eq!(program, "pwsh");
         assert!(args.contains(&"-File".to_owned()));
         std::fs::remove_file(path).ok();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_reports_native_errors_in_both_shell_modes() {
+        let shell = if crate::which("pwsh") {
+            Shell::Pwsh
+        } else {
+            Shell::PowerShell
+        };
+        let command = "cmd /D /C exit 7";
+        let script = shell.write_script(command, "native-error").unwrap();
+        for (program, args) in [
+            shell.script_program_args(&script),
+            shell.program_and_args(&super::with_directory(shell, command)),
+        ] {
+            let mut spec = crate::supervise::Spec::new(
+                program,
+                std::env::temp_dir(),
+                std::time::Duration::from_secs(30),
+            );
+            spec.args = args;
+            let (_, result) = crate::supervise::run(
+                &spec,
+                &tokio_util::sync::CancellationToken::new(),
+                |_, _| {},
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.code, Some(7));
+        }
+        std::fs::remove_file(script).unwrap();
     }
 
     #[test]
