@@ -1,6 +1,6 @@
 # Tool workflows and new commands
 
-Use `tool_search` to find commands available to the current agent. In a large catalog, search by exact name to load the matching schema for the next model request. The active role, platform and permission settings determine which calls can run.
+Use `tool_search` to find commands available to the current agent. Native requests include all schemas for catalogs of up to 128 tools. For larger catalogs with search enabled, the agent sees the full list of permitted names and up to 128 schemas. Requested and recently used tools have priority. Use an exact name with `tool_search` to load a missing schema on the next model request. Search results can displace lower-priority schemas without removing their names from the list. The active role, platform and permission settings determine which calls can run.
 
 ## Reviewing changes
 

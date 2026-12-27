@@ -6,6 +6,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Show the agent every permitted tool name on large catalogs, prioritize requested and recently used tools, and load matching schemas without exceeding the native tool budget when switching providers or searching repeatedly.
 - Count cached reads and writes once in prompt totals across Chat Completions and Responses. Keep earlier counts when Gemini or Chat Completions streams send partial usage updates. Both usage panels now distinguish partial hits from 0% and 100%.
 - Reuse stable Anthropic system instructions while reserving space for the current conversation tail and retaining the previous prefix on long turns.
 - Enable automatic prompt caching on Vercel AI Gateway when compatible provider cache hints are enabled.

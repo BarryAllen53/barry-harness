@@ -18,7 +18,7 @@ pub struct Parsed {
 }
 
 pub const INSTRUCTION_PREFIX: &str =
-    "Tools are not available on this route, so call them through text.";
+    "The following tools are available through text calls on this route.";
 
 pub fn instructions(tools: &[bh_types::ToolSpec]) -> String {
     let mut text = String::from(INSTRUCTION_PREFIX);

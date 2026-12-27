@@ -283,22 +283,9 @@ pub async fn run(
     sanitize_images(&mut request.messages, true);
     let mut catalog = std::mem::take(&mut request.tools);
     slim_tools(&mut catalog);
+    let mut native_tools = NativeTools::new(&catalog, &request.messages);
     if !agent.text_tools {
-        request.tools.clone_from(&catalog);
-        if catalog.len() > 80 && catalog.iter().any(|tool| tool.name == "tool_search") {
-            request.tools.retain(|tool| {
-                ![
-                    "git_",
-                    "gh_",
-                    "lsp_",
-                    "browser_",
-                    "computer_",
-                    bh_ext::mcp::TOOL_PREFIX,
-                ]
-                .iter()
-                .any(|prefix| tool.name.starts_with(prefix))
-            });
-        }
+        native_tools.apply(&mut request);
     }
     let _scope = ScopeGuard(
         agent.conversation_scope().to_owned(),
@@ -352,6 +339,11 @@ pub async fn run(
         let agent = &active;
         let vision = provider.capabilities(&request.model).vision_input;
         let mut iteration = request.clone();
+        if !agent.text_tools
+            && let Some(index) = &native_tools.index
+        {
+            iteration.system.segments.push(index.clone());
+        }
         iteration
             .messages
             .extend(messages[context_start..].iter().cloned());
@@ -530,7 +522,7 @@ pub async fn run(
             reported_input = None;
             let next_text_tools = configure_fallback_tools(
                 &mut request,
-                &catalog,
+                &native_tools,
                 next.provider.capabilities(&model).tools,
                 agent.project.is_some(),
             );
@@ -742,21 +734,14 @@ pub async fn run(
             for ((_, call), step) in group.iter().zip(steps) {
                 if call.name == "tool_search"
                     && !agent.text_tools
-                    && !malformed.contains(&call.call_id)
-                    && request.tools.iter().any(|tool| tool.name == "tool_search")
+                    && native_tools.index.is_some()
+                    && matches!(&step, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error)
                     && let Ok(args) =
                         serde_json::from_str::<serde_json::Value>(call.arguments.as_str())
                     && let Some(query) = args["query"].as_str()
                 {
-                    for tool in bh_tools::matching_tools(available, query) {
-                        if !request
-                            .tools
-                            .iter()
-                            .any(|existing| existing.name == tool.name)
-                        {
-                            request.tools.push(tool.clone());
-                        }
-                    }
+                    native_tools.load(query);
+                    native_tools.apply(&mut request);
                 }
                 match step {
                     CallOutcome::Result(block) => results.push(block),
@@ -2750,9 +2735,143 @@ fn excerpt(text: &str, limit: usize) -> String {
     kept
 }
 
+const NATIVE_TOOL_LIMIT: usize = 128;
+
+struct NativeTools<'a> {
+    catalog: &'a [ToolSpec],
+    priority: Vec<&'a str>,
+    index: Option<bh_types::SystemSegment>,
+}
+
+impl<'a> NativeTools<'a> {
+    fn new(catalog: &'a [ToolSpec], messages: &[Message]) -> Self {
+        let mut tools = Self {
+            catalog,
+            priority: Vec::new(),
+            index: None,
+        };
+        if catalog.len() <= NATIVE_TOOL_LIMIT
+            || !catalog.iter().any(|tool| tool.name == "tool_search")
+        {
+            return tools;
+        }
+        let names = catalog
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>();
+        tools.index = Some(bh_types::SystemSegment {
+            stability: bh_types::Stability::Session,
+            text: format!(
+                "Available tool names (including tools whose schemas are loaded on demand): {}. Prefer the dedicated tool for the task. If its schema is missing, call tool_search with its exact name, then use it in the next request. Check this list before reporting a missing capability or using a workaround.",
+                names.join(", ")
+            ),
+        });
+        let requested = messages
+            .iter()
+            .rev()
+            .filter(|message| message.role == Role::User)
+            .flat_map(|message| &message.blocks)
+            .find_map(|block| match block {
+                ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let words = requested
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .map(str::to_ascii_lowercase)
+            .collect::<std::collections::HashSet<_>>();
+        let mut ranked = names;
+        ranked.sort_by_key(|name| {
+            if words.contains(*name) {
+                0
+            } else if name
+                .split('_')
+                .any(|part| part.len() >= 3 && words.contains(part))
+            {
+                1
+            } else if name.starts_with(bh_ext::mcp::TOOL_PREFIX) {
+                3
+            } else {
+                2
+            }
+        });
+        for call in messages
+            .iter()
+            .rev()
+            .flat_map(|message| message.blocks.iter().rev())
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse(call) => Some(call),
+                _ => None,
+            })
+            .take(32)
+        {
+            if let Some(tool) = catalog.iter().find(|tool| tool.name == call.name) {
+                tools.priority.push(&tool.name);
+            }
+        }
+        tools.priority.extend(ranked);
+        tools
+    }
+
+    fn load(&mut self, query: &str) {
+        let found = bh_tools::matching_tools(self.catalog, query);
+        self.priority
+            .retain(|name| !found.iter().any(|tool| tool.name == *name));
+        self.priority
+            .splice(..0, found.into_iter().map(|tool| tool.name.as_str()));
+    }
+
+    fn apply(&self, request: &mut ProviderRequest) {
+        request.tools.clear();
+        if self.index.is_none() {
+            request.tools.extend_from_slice(self.catalog);
+            return;
+        }
+        let mut selected = std::collections::HashSet::from([
+            "tool_search",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "apply_patch",
+            "run_shell",
+            "glob",
+            "grep",
+            "list_dir",
+            "question",
+            "request_permissions",
+            "plan_ready",
+            "delegate",
+            "skill",
+            "web_search",
+            "web_fetch",
+            "code_mode",
+            "git_status",
+            "git_diff",
+            "browser_open",
+            "browser_read",
+            "screenshot",
+            "computer_read",
+            "lsp_definition",
+        ]);
+        selected.retain(|name| self.catalog.iter().any(|tool| tool.name == *name));
+        for name in &self.priority {
+            if selected.len() == NATIVE_TOOL_LIMIT {
+                break;
+            }
+            selected.insert(*name);
+        }
+        request.tools.extend(
+            self.catalog
+                .iter()
+                .filter(|tool| selected.contains(tool.name.as_str()))
+                .cloned(),
+        );
+    }
+}
+
 fn configure_fallback_tools(
     request: &mut ProviderRequest,
-    catalog: &[ToolSpec],
+    tools: &NativeTools<'_>,
     native: bool,
     project: bool,
 ) -> bool {
@@ -2763,10 +2882,10 @@ fn configure_fallback_tools(
     });
     request.tools.clear();
     if native {
-        request.tools.extend_from_slice(catalog);
-    } else if project && !catalog.is_empty() {
+        tools.apply(request);
+    } else if project && !tools.catalog.is_empty() {
         request.system.segments.push(bh_types::SystemSegment {
-            text: crate::tool_text::instructions(catalog),
+            text: crate::tool_text::instructions(tools.catalog),
             stability: bh_types::Stability::Static,
         });
         return true;
@@ -4566,9 +4685,90 @@ mod tests {
     }
 
     #[test]
+    fn native_catalog_preserves_every_family_below_the_limit() {
+        let mut catalog = super::tools_for(true);
+        catalog.truncate(90);
+        for name in [
+            "tool_search",
+            "mcp__docs__find",
+            "git_status",
+            "gh_pr_list",
+            "browser_open",
+            "computer_read",
+            "lsp_definition",
+        ] {
+            if !catalog.iter().any(|tool| tool.name == name) {
+                catalog.push(super::spec(name, "available", "{}"));
+            }
+        }
+        let mut request = request();
+        let tools = super::NativeTools::new(&catalog, &[]);
+        tools.apply(&mut request);
+        assert!(tools.index.is_none());
+        assert_eq!(
+            request.tools.iter().map(|t| &t.name).collect::<Vec<_>>(),
+            catalog.iter().map(|t| &t.name).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn large_catalog_exposes_permitted_names_and_rotates_schemas_without_overflow() {
+        let mut catalog = super::tools_for(true);
+        catalog.retain(|tool| tool.name != "git_push");
+        for id in 0..160 {
+            catalog.push(super::spec(
+                &format!("mcp__docs__find_{id}"),
+                "lookup",
+                "{}",
+            ));
+        }
+        catalog.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut request = request();
+        request.messages.push(bh_types::Message {
+            role: bh_types::Role::Assistant,
+            origin: None,
+            blocks: vec![ContentBlock::ToolUse(rule_call(
+                "mcp__docs__find_158",
+                "{}",
+            ))],
+        });
+        request.messages.push(bh_types::Message {
+            role: bh_types::Role::User,
+            origin: None,
+            blocks: vec![ContentBlock::Text(TextBlock {
+                text: "Use mcp__docs__find_159.".into(),
+            })],
+        });
+        let mut tools = super::NativeTools::new(&catalog, &request.messages);
+        let index = &tools.index.as_ref().unwrap().text;
+        assert!(!index.contains("git_push"));
+        assert!(catalog.iter().all(|tool| index.contains(&tool.name)));
+        tools.apply(&mut request);
+        for name in ["tool_search", "mcp__docs__find_158", "mcp__docs__find_159"] {
+            assert!(request.tools.iter().any(|tool| tool.name == name));
+        }
+        for id in 0..160 {
+            let name = format!("mcp__docs__find_{id}");
+            tools.load(&name);
+            tools.apply(&mut request);
+            assert_eq!(request.tools.len(), super::NATIVE_TOOL_LIMIT);
+            assert!(
+                request
+                    .tools
+                    .windows(2)
+                    .all(|pair| pair[0].name < pair[1].name)
+            );
+            assert!(request.tools.iter().any(|tool| tool.name == name));
+            assert!(request.tools.iter().any(|tool| tool.name == "tool_search"));
+            assert!(!request.tools.iter().any(|tool| tool.name == "git_push"));
+        }
+    }
+
+    #[test]
     fn fallback_rebuilds_the_tool_protocol_without_duplicating_instructions() {
         let mut request = request();
-        let tools = bh_tools::builtins();
+        let catalog = bh_tools::builtins();
+        let tools = super::NativeTools::new(&catalog, &[]);
         let segments = request.system.segments.len();
         for _ in 0..2 {
             assert!(super::configure_fallback_tools(
@@ -4586,7 +4786,7 @@ mod tests {
             true,
             true
         ));
-        assert_eq!(request.tools.len(), tools.len());
+        assert_eq!(request.tools.len(), super::NATIVE_TOOL_LIMIT);
         assert_eq!(request.system.segments.len(), segments);
     }
 
