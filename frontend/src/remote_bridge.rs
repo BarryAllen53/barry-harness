@@ -3,8 +3,6 @@ use wasm_bindgen_futures::JsFuture;
 
 const BOOT_SCRIPT: &str = include_str!("remote_boot.js");
 
-/// Installs the browser bridge when this page is served by the remote server,
-/// asking for a sign-in first. Returns once the interface can mount.
 pub async fn prepare() {
     let Some(window) = web_sys::window() else {
         return;
