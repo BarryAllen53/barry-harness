@@ -1926,6 +1926,10 @@ pub fn listen_extensions_changed(handler: impl Fn() + 'static) -> Option<Listene
     listen_event("extensions-changed", move |_| handler())
 }
 
+pub fn listen_settings_changed(handler: impl Fn() + 'static) -> Option<Listener> {
+    listen_event("settings-changed", move |_| handler())
+}
+
 pub fn listen_sessions_changed(handler: impl Fn() + 'static) -> Option<Listener> {
     listen_event("sessions-changed", move |_| handler())
 }

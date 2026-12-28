@@ -679,6 +679,10 @@ impl Manager {
             Kind::Http(h) => h.events.recent(limit),
         })
     }
+    pub async fn retry(&self, id: &str) {
+        self.inner.lock().await.failed.remove(id);
+    }
+
     pub async fn status(&self, specs: &[McpServerSpec]) -> Vec<ServerStatus> {
         let inner = self.inner.lock().await;
         specs

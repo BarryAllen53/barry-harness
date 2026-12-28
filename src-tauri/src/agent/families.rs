@@ -5,9 +5,15 @@ use serde_json::{Value, json};
 
 const ROUTES: &[(&str, &str, &str)] = &[
     ("agent_manage", "cancel", "agent_cancel"),
+    ("agent_manage", "delete", "agent_delete"),
     ("agent_manage", "list", "agent_list"),
     ("agent_manage", "models", "list_agent_models"),
     ("agent_manage", "result", "agent_result"),
+    ("agent_manage", "save", "agent_save"),
+    ("agent_manage", "set_model", "agent_model_set"),
+    ("app_settings", "models", "model_search"),
+    ("app_settings", "read", "settings_read"),
+    ("app_settings", "update", "settings_update"),
     ("audio_capture", "record_system", "audio_record_system"),
     ("audio_capture", "transcribe", "audio_transcribe"),
     ("audio_inspect", "analyze", "audio_analyze"),
@@ -154,6 +160,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("mcp_catalog", "resource_list", "list_mcp_resources"),
     ("mcp_catalog", "resource_read", "read_mcp_resource"),
     ("mcp_connection", "events", "mcp_events"),
+    ("mcp_connection", "remove", "mcp_server_remove"),
+    ("mcp_connection", "save", "mcp_server_save"),
     ("mcp_connection", "wait", "mcp_wait"),
     ("media", "play", "play_media"),
     ("media", "play_audio", "audio_play"),
@@ -165,6 +173,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("plugin", "install", "plugin_install"),
     ("plugin", "list", "plugin_list"),
     ("plugin", "registry_search", "mcp_registry_search"),
+    ("plugin", "remove", "plugin_remove"),
     ("plugin", "search", "plugin_search"),
     ("plugin", "skill_search", "skill_search"),
     ("process", "list", "process_list"),
@@ -258,7 +267,8 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
         }
     }
     let hint = match tool.name.as_str() {
-        "agent_manage" => "child agents",
+        "agent_manage" => "child agents: create, change, choose their models",
+        "app_settings" => "change Barry's own settings and default model",
         "automation" => "scheduled prompts",
         "benchmark" => "runtime measurements",
         "browser_session" => "isolated or signed-in tabs",
@@ -282,10 +292,10 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
         "lsp_hierarchy" => "callers and inheritance",
         "lsp_inspect" => "language server",
         "lsp_edit" => "language-aware edits",
-        "mcp_connection" => "server events",
+        "mcp_connection" => "add, connect, change or remove an MCP server",
         "media" => "image, video or sound",
         "memory" => "persistent notes",
-        "plugin" => "extensions and skills",
+        "plugin" => "install or remove plugins and skills",
         "runtime_info" => "current session",
         "session_manage" => "conversation and project",
         "terminal" => "interactive programs, menus and REPLs",
@@ -581,8 +591,8 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 236);
-        assert_eq!(projected.len(), 92);
+        assert_eq!(catalog.len(), 245);
+        assert_eq!(projected.len(), 93);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
         for &(group, action, name) in ROUTES {

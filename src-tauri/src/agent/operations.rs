@@ -1,6 +1,6 @@
 use super::{
     Agent, CallOutcome, FrameSink, ToolDecision, ToolPreview, ToolSpec, ToolUseBlock, UiEvent,
-    decide, emit, excerpt, result, spec,
+    app_config, decide, emit, excerpt, result, spec,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -28,7 +28,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "list_agent_models",
-        "Show configured model routes for each child role.",
+        "Show every child agent, built-in and custom, with its configured model. Change one with agent_model_set.",
         "",
     ),
     (
@@ -63,12 +63,12 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "suggest_extensions",
-        "Ask which skills, connectors or plugins the user wants. Review only. Does not install anything.",
+        "Ask which skills, connectors or plugins the user wants when they have not named one. It only asks. When they name one, connect it with mcp_server_save or plugin_install instead.",
         "suggestions",
     ),
     (
         "mcp_registry_search",
-        "Search the public MCP server directory. Results are untrusted and are never installed automatically.",
+        "Search the public MCP server directory. Each result shows the package or address to use with mcp_server_save. Results are untrusted.",
         "query",
     ),
     (
@@ -149,7 +149,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) fn known(name: &str) -> bool {
-    ACTIONS.iter().any(|a| a.0 == name)
+    ACTIONS.iter().any(|a| a.0 == name) || app_config::known(name)
 }
 pub(super) fn boundary(name: &str) -> bool {
     matches!(
@@ -161,6 +161,7 @@ pub(super) fn specs() -> impl Iterator<Item = ToolSpec> {
     ACTIONS
         .iter()
         .map(|&(name, description, fields)| build_spec(name, description, fields))
+        .chain(app_config::specs())
 }
 
 fn build_spec(name: &str, description: &str, fields: &str) -> ToolSpec {
@@ -277,30 +278,6 @@ async fn desktop(
     }
 }
 
-fn model_routes(agent: &Agent<'_>) -> Result<String, String> {
-    let settings = &agent
-        .run
-        .and_then(|r| r.delegates.as_ref())
-        .ok_or("Delegation unavailable.")?
-        .settings;
-    let mut routes = Vec::new();
-    for role in [
-        "researcher",
-        "architect",
-        "implementer",
-        "reviewer",
-        "tester",
-    ] {
-        let target = settings.trio.agents.target(role)?;
-        let (provider, model) = target.map_or((&settings.provider, &settings.model), |t| {
-            (&t.provider, &t.model)
-        });
-        routes
-            .push(json!({"role":role,"provider":provider,"model":model,"effort":settings.effort}));
-    }
-    Ok(json!(routes).to_string())
-}
-
 async fn search_extensions(agent: &Agent<'_>, name: &str, args: &Value) -> Result<String, String> {
     let q = text(args, "query")?.to_lowercase();
     let host = agent.extensions.ok_or("Extensions unavailable.")?;
@@ -337,15 +314,18 @@ async fn search_extensions(agent: &Agent<'_>, name: &str, args: &Value) -> Resul
 
 async fn connections(agent: &Agent<'_>, name: &str, args: &Value) -> Result<String, String> {
     let host = agent.extensions.ok_or("Extensions unavailable.")?;
-    let configured = agent.run.map_or(&[][..], |r| r.servers.as_slice());
-    let servers = host.servers(agent.project, configured);
+    let configured = match app_config::control(agent) {
+        Ok(app) => app.settings()?.mcp_servers,
+        Err(_) => agent.run.map_or_else(Vec::new, |r| r.servers.clone()),
+    };
+    let servers = host.servers(agent.project, &configured);
     let q = args["query"].as_str().unwrap_or_default().to_lowercase();
     let until = tokio::time::Instant::now()
         + Duration::from_secs(args["seconds"].as_u64().unwrap_or(30).clamp(1, 120));
     loop {
         let status = host.mcp().status(&servers).await;
         if name == "connector_list" {
-            let entries=status.iter().filter(|s|s.id.to_lowercase().contains(&q)||s.name.to_lowercase().contains(&q)).map(|s|json!({"id":s.id,"name":s.name,"enabled":s.enabled,"running":s.running,"tools":s.tools})).collect::<Vec<_>>();
+            let entries=status.iter().filter(|s|s.id.to_lowercase().contains(&q)||s.name.to_lowercase().contains(&q)).map(|s|json!({"id":s.id,"name":s.name,"enabled":s.enabled,"running":s.running,"tools":s.tools,"error":s.error})).collect::<Vec<_>>();
             return Ok(json!(entries).to_string());
         }
         let server = text(args, "server")?;
@@ -453,7 +433,7 @@ async fn perform(
             store.changed();
             Ok(title.into())
         }
-        "list_agent_models" => model_routes(agent),
+        "list_agent_models" => app_config::routes(agent),
         "plugin_search" | "skill_search" => search_extensions(agent, &call.name, &args).await,
         "mcp_events" => Ok(json!(
             agent
@@ -522,10 +502,22 @@ pub(super) async fn execute(
         };
         return super::question_call(agent, index, &request, sink).await;
     }
-    let mut preview = ToolPreview {
-        title: call.name.replace('_', " "),
-        note: Some(excerpt(call.arguments.as_str(), 5000)),
-        ..ToolPreview::default()
+    let planned = if app_config::known(&call.name) {
+        Some(app_config::plan(agent, call).await)
+    } else {
+        None
+    };
+    let mut preview = match &planned {
+        Some(Ok(plan)) => plan.preview.clone(),
+        Some(Err(_)) => ToolPreview {
+            title: call.name.replace('_', " "),
+            ..ToolPreview::default()
+        },
+        None => ToolPreview {
+            title: call.name.replace('_', " "),
+            note: Some(excerpt(call.arguments.as_str(), 5000)),
+            ..ToolPreview::default()
+        },
     };
     let call_id = call.call_id.as_str().to_owned();
     if !emit(
@@ -539,17 +531,24 @@ pub(super) async fn execute(
     ) {
         return CallOutcome::Stopped;
     }
-    let Some(decision) = decide(agent, call, &preview, sink).await else {
-        return CallOutcome::Stopped;
-    };
-    let response = if matches!(decision, ToolDecision::Deny) {
-        Err("Operation denied.".into())
-    } else if let Some(hook) = agent.approvals.hook()
-        && let Err(error) = super::run_tool_hook(agent, call, &hook).await
-    {
-        Err(error)
-    } else {
-        perform(agent, call, sink, catalog).await
+    let response = match planned {
+        Some(Err(error)) => Err(error),
+        planned => {
+            let Some(decision) = decide(agent, call, &preview, sink).await else {
+                return CallOutcome::Stopped;
+            };
+            if matches!(decision, ToolDecision::Deny) {
+                Err("Operation denied.".into())
+            } else if let Some(hook) = agent.approvals.hook()
+                && let Err(error) = super::run_tool_hook(agent, call, &hook).await
+            {
+                Err(error)
+            } else if let Some(Ok(plan)) = planned {
+                app_config::apply(agent, plan.act).await
+            } else {
+                perform(agent, call, sink, catalog).await
+            }
+        }
     };
     let ok = response.is_ok();
     let body = response.unwrap_or_else(|e| e);
@@ -602,9 +601,28 @@ async fn registry(query: &str) -> Result<String, String> {
     let data: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let items=data["servers"].as_array().ok_or("Missing server list.")?.iter().map(|entry|{
  let server=&entry["server"];
- json!({"name":server["name"],"description":server["description"],"version":server["version"],"repository":server["repository"]["url"]})
+ json!({"name":server["name"],"description":server["description"],"version":server["version"],"repository":server["repository"]["url"],"packages":packages(&server["packages"]),"remotes":server["remotes"]})
  }).collect::<Vec<_>>();
     Ok(json!(items).to_string())
+}
+
+fn packages(listed: &Value) -> Vec<Value> {
+    listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|package| {
+            json!({
+                "registry": package["registryType"],
+                "package": package["identifier"],
+                "version": package["version"],
+                "runtime": package["runtimeHint"],
+                "transport": package["transport"]["type"],
+                "arguments": package["packageArguments"],
+                "environment": package["environmentVariables"],
+            })
+        })
+        .collect()
 }
 
 async fn deliver(agent: &Agent<'_>, operation: &str, args: &Value) -> Result<String, String> {

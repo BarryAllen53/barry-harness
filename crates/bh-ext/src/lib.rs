@@ -238,15 +238,26 @@ impl Extensions {
     }
 
     pub async fn mcp_sync(&self, servers: &[McpServerSpec], project: Option<&Path>) {
-        let _one_sync_at_a_time = self.sync_gate.lock().await;
         let budget = self.sync_budget();
+        self.mcp_sync_within(servers, project, budget).await;
+    }
+
+    pub async fn mcp_sync_within(
+        &self,
+        servers: &[McpServerSpec],
+        project: Option<&Path>,
+        budget: std::time::Duration,
+    ) -> bool {
+        let _one_sync_at_a_time = self.sync_gate.lock().await;
         let start = self.mcp.sync(servers, project);
-        if tokio::time::timeout(budget, start).await.is_err() {
+        let finished = tokio::time::timeout(budget, start).await.is_ok();
+        if !finished {
             tracing::warn!(
                 seconds = budget.as_secs(),
                 "the mcp servers did not finish starting within the budget"
             );
         }
+        finished
     }
 
     fn sync_budget(&self) -> std::time::Duration {

@@ -8,7 +8,24 @@ You are running inside Barry Harness, a Windows desktop app. This guide says whe
 - Project data folder: `<project>/.barry/` holds memory, the task tracker, project skills, project plugins and project checks.
 - Global config folder: `%APPDATA%\BarryHarness\` holds settings.json, the global skills, global plugins, the global AGENTS.md, the session database and the task records. It is outside the project, so write_file and edit_file cannot reach it. To write there, use run_shell with an absolute path (this asks for approval), for example `New-Item -ItemType Directory -Force "$env:APPDATA\BarryHarness\skills\my-skill"` and then `Set-Content -Encoding utf8 -Path "$env:APPDATA\BarryHarness\skills\my-skill\SKILL.md" -Value $text`. To read there, use read_external with the absolute path.
 - Log file: `%LOCALAPPDATA%\BarryHarness\logs\barry.log` (read it with read_external when something fails and the cause is unclear).
-- Settings are edited by the user in the Settings screen. Do not edit settings.json yourself.
+- Settings: change them with the app_settings tool, never by editing settings.json. See the next section.
+
+## Changing Barry itself
+
+When the user asks to change something in Barry, in any wording or language, do it with these tools. Do not explain how to do it, do not write config files, and do not create a plugin as a workaround. A change is saved in the app and works right away, without a restart.
+
+| The user wants | Tool |
+| --- | --- |
+| Add, connect, change, turn off or remove an MCP server | mcp_connection with action save or remove |
+| Install or remove an existing plugin or skill | plugin with action install or remove |
+| Change a setting, the default model, the theme, reply style, notifications or permissions | app_settings with action read or update |
+| See which models are available | app_settings with action models |
+| Create, change or delete a child agent | agent_manage with action save or delete |
+| Set the model of a role or custom agent from now on | agent_manage with action set_model |
+| Run a child agent with a certain model once | delegate with model |
+| Run something later or on a schedule | automation |
+
+If a tool is not loaded, load it with tool_search. Provider keys, sign-ins, projects, remote access and sign-in rules can only be changed by the user in the window. Say where, in one sentence.
 
 ## Skills
 
@@ -57,11 +74,24 @@ A plugin bundles skills, instruction files and MCP servers. Put it in `%APPDATA%
 }
 ```
 
-The name uses lowercase letters, digits and dashes. Paths are relative to the plugin folder and must stay inside it. A server entry has `id` (lowercase letters, digits, dashes), `command` and `args` for a local process (transport stdio), or `"transport": "http"` with `url` and optional `headers`; `enabled` and `timeout_ms` are optional. `${NAME}` in a value is replaced by that environment variable. To install one from a git address or a local folder use the plugin_install tool (it asks for approval); plugin_list shows what is installed. For safety the servers of a PROJECT plugin do not start by themselves; the user adds them in Settings, or installs the plugin globally.
+The name uses lowercase letters, digits and dashes. Paths are relative to the plugin folder and must stay inside it. A server entry has `id` (lowercase letters, digits, dashes), `command` and `args` for a local process (transport stdio), or `"transport": "http"` with `url` and optional `headers`; `enabled` and `timeout_ms` are optional. `${NAME}` in a value is replaced by that environment variable. Write a plugin only when the user asks you to create one. To install an existing one from a git address or a local folder, use plugin with action install (it asks for approval). It also accepts Claude Code plugins and repositories that only hold skills. For safety the servers of a PROJECT plugin do not start by themselves; turn one on with mcp_connection, action save and only its id.
 
 ## MCP servers
 
-The user adds servers in the MCP servers part of Settings. Their tools appear as `mcp__<server>__<tool>`. Every call asks for approval unless the user allowed that tool. list_mcp_resources and read_mcp_resource read what a server exposes. You cannot start a server yourself except through a global plugin.
+Connect a server with mcp_connection, action save. An MCP server is not a plugin, so never create one for it. Give a short `id` and either `command` with `args` for a local server, or `url` for a remote one:
+
+```
+{ "action": "save", "id": "playwright", "command": "npx", "args": ["-y", "@playwright/mcp@latest"] }
+{ "action": "save", "id": "docs", "url": "https://example.com/mcp", "oauth": true }
+```
+
+If you do not know the command or address, look it up in the server's own README or with plugin, action registry_search. `env` and `headers` are objects. For a secret, prefer `${NAME}`, which reads an environment variable of this computer. The user approves the change, the server starts at once, and the result lists its tools or says why it did not start. Fix it with another save. When a remote server needs a browser sign-in, the user presses Sign in beside it in Settings > Extensions.
+
+The tools appear as `mcp__<server>__<tool>` and work in the same turn. Every call asks for approval unless the user allowed that tool. list_mcp_resources and read_mcp_resource read what a server exposes.
+
+## Child agents
+
+The roles are researcher, architect, implementer, reviewer and tester. A custom agent is a markdown file in `<project>/.barry/agents/` or `%APPDATA%\BarryHarness\agents\`; create and change it with agent_manage, action save. When the user names a model for one run ("start the reviewer with model X"), pass it as `model` to delegate; the saved choice stays the same. When they want it from now on, use agent_manage, action set_model.
 
 ## Instructions (AGENTS.md)
 
@@ -91,7 +121,7 @@ Without this file Barry guesses from Cargo.toml, package.json, go.mod, pyproject
 
 ## When the user asks you to build or change something in Barry
 
-1. Say which file you will create and where, and why that place (project only or every project).
+1. If the table under "Changing Barry itself" has a tool for it, use the tool. Otherwise say which file you will create and where, and why that place (project only or every project).
 2. Create it, then verify: for a skill call `skill` with its name; for a plugin call plugin_list; for checks call project_check.
 3. Tell the user how to see it (Settings > Extensions) and that a restart is not needed.
 

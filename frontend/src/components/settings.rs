@@ -357,8 +357,10 @@ pub fn SettingsView(
         });
     };
     StoredValue::new_local(ipc::listen_extensions_changed(move || {
-        if tab.try_get_untracked() == Some(Tab::Extensions) {
-            refresh_extensions();
+        match tab.try_get_untracked() {
+            Some(Tab::Extensions) => refresh_extensions(),
+            Some(Tab::Agents) => refresh_custom_agents(),
+            _ => {}
         }
     }));
     let refresh_learnings = move || {

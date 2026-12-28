@@ -26,7 +26,7 @@ use bh_types::ipc::ErrorEnvelope;
 
 const REBIND_ATTEMPTS: u32 = 20;
 const REBIND_WAIT: Duration = Duration::from_millis(50);
-const EVENT_NAMES: [&str; 10] = [
+const EVENT_NAMES: [&str; 11] = [
     "agent-message",
     "powershell-event",
     "sessions-changed",
@@ -36,6 +36,7 @@ const EVENT_NAMES: [&str; 10] = [
     "update-progress",
     "models-changed",
     "extensions-changed",
+    "settings-changed",
     "menu",
 ];
 

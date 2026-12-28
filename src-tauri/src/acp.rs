@@ -216,10 +216,14 @@ fn offered(name: &str) -> bool {
             | "submit_and_exit"
             | "report_findings"
             | "connector_list"
+            | "model_search"
+            | "plugin_remove"
             | "play_media"
     ) && ![
         "task_",
         "automation_",
+        "mcp_server_",
+        "settings_",
         "session_",
         "conversation_",
         "agent_",

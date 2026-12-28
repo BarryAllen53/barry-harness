@@ -166,9 +166,71 @@ pub fn parse(text: &str) -> Result<Option<CustomAgent>, String> {
     }))
 }
 
-fn read_folder(folder: &Path, into: &mut Vec<CustomAgent>) {
+pub fn render(agent: &CustomAgent) -> Result<String, String> {
+    let mut text = format!(
+        "---\nname: {}\ndescription: {}\nrole: {}\n",
+        agent.name,
+        agent.description,
+        agent.base.name()
+    );
+    if let Some(tools) = &agent.tools {
+        let list = if tools.is_empty() {
+            "none".to_owned()
+        } else {
+            tools.join(", ")
+        };
+        text.push_str("tools: ");
+        text.push_str(&list);
+        text.push('\n');
+    }
+    if let Some(model) = &agent.model {
+        text.push_str("model: ");
+        if let Some(provider) = &agent.provider {
+            text.push_str(provider);
+            text.push('/');
+        }
+        text.push_str(model);
+        text.push('\n');
+    }
+    if let Some(steps) = agent.steps {
+        text.push_str("steps: ");
+        text.push_str(&steps.to_string());
+        text.push('\n');
+    }
+    text.push_str("---\n");
+    text.push_str(agent.prompt.trim());
+    text.push('\n');
+    match parse(&text)? {
+        Some(read) if read == *agent => Ok(text),
+        _ => Err(
+            "The agent cannot be saved because a field has text that would be read differently. Keep the description on one line without quotes at its ends."
+                .to_owned(),
+        ),
+    }
+}
+
+pub fn locate(project: Option<&Path>, name: &str) -> Option<(PathBuf, CustomAgent)> {
+    locate_with(project, global_folder().as_deref(), name)
+}
+
+fn locate_with(
+    project: Option<&Path>,
+    global: Option<&Path>,
+    name: &str,
+) -> Option<(PathBuf, CustomAgent)> {
+    let folders = [project.map(project_folder), global.map(Path::to_path_buf)];
+    folders.into_iter().flatten().find_map(|folder| {
+        agent_files(&folder).into_iter().rev().find_map(|path| {
+            let text = fs::read_to_string(&path).ok()?;
+            let agent = parse(&text).ok()??;
+            (agent.name == name).then_some((path, agent))
+        })
+    })
+}
+
+fn agent_files(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(folder) else {
-        return;
+        return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -181,7 +243,12 @@ fn read_folder(folder: &Path, into: &mut Vec<CustomAgent>) {
         })
         .collect();
     paths.sort();
-    for path in paths.into_iter().take(MAX_FILES) {
+    paths.truncate(MAX_FILES);
+    paths
+}
+
+fn read_folder(folder: &Path, into: &mut Vec<CustomAgent>) {
+    for path in agent_files(folder) {
         let Ok(bytes) = fs::read(&path) else {
             tracing::warn!(path = %path.display(), "a custom agent file could not be read");
             continue;
@@ -260,6 +327,28 @@ mod tests {
         format!(
             "---\nname: {name}\ndescription: Checks {name}\ntools: {tools}\nrole: {role}\n---\nYou are {name}. Be careful.\n"
         )
+    }
+
+    #[test]
+    fn a_rendered_agent_reads_back_the_same() {
+        let mut agent = CustomAgent {
+            name: "checker".to_owned(),
+            description: "Checks: things, twice".to_owned(),
+            prompt: "Look closely.\n\n---\nThen report.".to_owned(),
+            tools: Some(vec!["read_file".to_owned(), "grep".to_owned()]),
+            provider: Some("openai".to_owned()),
+            model: Some("vendor/model:free".to_owned()),
+            base: AgentRole::Reviewer,
+            steps: Some(9),
+        };
+        assert_eq!(parse(&render(&agent).unwrap()).unwrap().unwrap(), agent);
+        agent.tools = None;
+        agent.provider = None;
+        agent.model = None;
+        agent.steps = None;
+        assert_eq!(parse(&render(&agent).unwrap()).unwrap().unwrap(), agent);
+        agent.description = "two\nlines: here".to_owned();
+        assert!(render(&agent).is_err());
     }
 
     #[test]

@@ -401,7 +401,7 @@ pub async fn sync_for_turn(
     }
 }
 
-fn notify_changes(app: &tauri::AppHandle) {
+pub(crate) fn notify_changes(app: &tauri::AppHandle) {
     if let Err(error) = app.emit(EXTENSIONS_CHANGED, ()) {
         tracing::warn!(%error, "the extensions change could not be announced");
     }

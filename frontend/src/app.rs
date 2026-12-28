@@ -795,16 +795,20 @@ pub fn App() -> impl IntoView {
         }
         chat.entries.with(|entries| collect(entries))
     });
-    spawn_local(async move {
-        match ipc::settings_get().await {
-            Ok(loaded) => {
-                apply_font_scale(loaded.font_scale);
-                projects.set(loaded.projects.clone());
-                settings.set(Some(loaded));
+    let load_settings = move || {
+        spawn_local(async move {
+            match ipc::settings_get().await {
+                Ok(loaded) => {
+                    apply_font_scale(loaded.font_scale);
+                    projects.set(loaded.projects.clone());
+                    settings.set(Some(loaded));
+                }
+                Err(error) => settings_error.set(Some(error.message)),
             }
-            Err(error) => settings_error.set(Some(error.message)),
-        }
-    });
+        });
+    };
+    load_settings();
+    StoredValue::new_local(ipc::listen_settings_changed(load_settings));
     Effect::new(move |_| {
         if let Some(current) = settings.get() {
             chat.notifications.set_value(current.notifications);

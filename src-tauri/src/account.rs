@@ -83,6 +83,15 @@ pub fn settings_revision(state: State<'_, AppState>) -> u64 {
 pub fn settings_set(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    settings: Settings,
+    base: Option<u64>,
+) -> Result<Settings, ErrorEnvelope> {
+    save_settings(&app, &state, settings, base).map(public_settings)
+}
+
+pub(crate) fn save_settings(
+    app: &tauri::AppHandle,
+    state: &AppState,
     mut settings: Settings,
     base: Option<u64>,
 ) -> Result<Settings, ErrorEnvelope> {
@@ -117,9 +126,9 @@ pub fn settings_set(
         crate::audit::record("settings_saved", serde_json::json!({ "keys": keys }));
     }
     if before.remote != saved.remote {
-        crate::remote::apply(&app);
+        crate::remote::apply(app);
     }
-    Ok(public_settings(saved))
+    Ok(saved)
 }
 
 fn public_settings(mut settings: Settings) -> Settings {

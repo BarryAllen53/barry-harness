@@ -728,7 +728,10 @@ fn spawn_refresh(app: &AppHandle, target: Target, source: Source, claim: Claim) 
     });
 }
 
-async fn collect(app: &AppHandle, state: &AppState) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
+pub(crate) async fn collect(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     let active = active_off_thread(app).await?;
     let registry = &state.catalog().registry;
     for (target, source) in &active {

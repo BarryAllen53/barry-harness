@@ -734,7 +734,8 @@ impl Settings {
         self
     }
 
-    fn defines_provider(&self, id: &str) -> bool {
+    #[must_use]
+    pub fn defines_provider(&self, id: &str) -> bool {
         BUILT_IN_PROVIDERS.contains(&id)
             || self.custom_providers.iter().any(|spec| spec.id == id)
             || self.enabled_providers.iter().any(|enabled| enabled == id)

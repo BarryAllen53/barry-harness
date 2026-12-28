@@ -91,6 +91,7 @@ pub struct StoredChild {
     pub agent: Option<String>,
     pub history: Vec<Message>,
     pub worktree: Option<String>,
+    pub model: Option<(String, String)>,
 }
 
 impl Default for Runtime {
@@ -111,6 +112,7 @@ impl Default for Runtime {
 struct Arguments {
     role: String,
     task: String,
+    model: Option<String>,
     worktree: Option<String>,
     timeout_seconds: Option<u64>,
 }
@@ -148,8 +150,8 @@ pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "delegate".to_owned(),
         origin: bh_types::ToolOrigin::Builtin,
-        description: "Run a child agent with its own context and the configured role model. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
-        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"worktree":{"type":"string","description":"Bind the child to the named checkout created by git_worktree_create. Continuations reuse it."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":7200},"role":{"type":"string","description":"Built-in role (researcher, architect, implementer, reviewer, tester) or the name of a custom agent defined in .barry/agents or the global agents folder. The role picks the configured model and tool limits."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
+        description: "Run a child agent with its own context. It uses the model configured for the role unless you pass model for this run. Only its final report returns. Children cannot delegate. Several delegate calls in one response run at the same time, so give each call one independent, self-contained task and issue them together when the tasks do not depend on each other. The child does not see this conversation, so put every fact it needs in the task. Do not split one task across calls. Verify each report before relying on it.".to_owned(),
+        input_schema: serde_json::value::RawValue::from_string(r#"{"type":"object","properties":{"worktree":{"type":"string","description":"Bind the child to the named checkout created by git_worktree_create. Continuations reuse it."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":7200},"model":{"type":"string","description":"Model for this child only, as provider/model or a model name. Give it only when the user names a model, and then always. It does not change the saved model; agent_model_set does."},"role":{"type":"string","description":"Built-in role (researcher, architect, implementer, reviewer, tester) or the name of a custom agent defined in .barry/agents or the global agents folder. The role picks the configured model and tool limits."},"task":{"type":"string","minLength":1,"description":"Self-contained task for the child; it cannot see this conversation."}},"required":["role","task"],"additionalProperties":false}"#.to_owned()).expect("the delegation schema is valid JSON"),
     }
 }
 
@@ -218,7 +220,8 @@ async fn perform(
         .project
         .filter(|path| path.is_dir())
         .ok_or("Open a readable project before starting an agent.")?;
-    let (role, custom, task, seed, worktree, timeout_seconds) = if call.name == "delegate_continue"
+    let (role, custom, task, seed, worktree, timeout_seconds, model) = if call.name
+        == "delegate_continue"
     {
         let arguments: ContinueArguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "delegate_continue needs a run_id and a task.")?;
@@ -243,11 +246,21 @@ async fn perform(
             Some(stored.history),
             stored.worktree,
             None,
+            stored.model,
         )
     } else {
         let arguments: Arguments = serde_json::from_str(call.arguments.as_str())
             .map_err(|_| "The delegate tool needs a supported role and task.")?;
         let (role, custom) = resolve_role(project, &arguments.role)?;
+        let model = match arguments.model.as_deref().map(str::trim) {
+            None | Some("" | "default") => None,
+            Some(raw) => Some(match &context.app {
+                Some(app) => agent::resolve_model(app.as_ref(), raw).await?,
+                None => bh_config::fallback_target(raw)
+                    .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
+                    .ok_or("Write the model as provider/model.")?,
+            }),
+        };
         (
             role,
             custom,
@@ -255,6 +268,7 @@ async fn perform(
             None,
             arguments.worktree,
             arguments.timeout_seconds,
+            model,
         )
     };
     let agent_name = custom
@@ -272,6 +286,9 @@ async fn perform(
         return Err("timeout_seconds must be between 1 and 7200".into());
     }
     let mut settings = runtime.settings.clone();
+    if let Some(app) = &context.app {
+        settings.trio.agents.models = app.settings()?.trio.agents.models;
+    }
     if let Some(target) = settings
         .trio
         .agents
@@ -290,6 +307,10 @@ async fn perform(
         if let Some(model) = &agent.model {
             settings.model = model.clone();
         }
+    }
+    if let Some((provider, name)) = &model {
+        settings.provider.clone_from(provider);
+        settings.model.clone_from(name);
     }
     let start = context.claim_start(role)?;
     let tasks = parent
@@ -357,6 +378,7 @@ async fn perform(
             &task,
             seed,
             settings.clone(),
+            model.clone(),
             cancel.clone(),
             custom.as_ref(),
             &child_sink,
@@ -475,6 +497,7 @@ impl Runtime {
         task: &str,
         seed: Option<Vec<Message>>,
         settings: Settings,
+        model: Option<(String, String)>,
         cancel: CancellationToken,
         custom: Option<&CustomAgent>,
         sink: &RunSink<'_>,
@@ -615,6 +638,7 @@ impl Runtime {
                             role,
                             agent: custom.map(|agent| agent.name.clone()),
                             history: history.clone(),
+                            model: model.clone(),
                         },
                     );
                 return Ok(AgentRun {

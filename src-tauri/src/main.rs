@@ -5,6 +5,7 @@ mod acp;
 mod agent;
 #[cfg(test)]
 mod app_commands;
+mod app_control;
 mod approvals;
 mod attachments;
 mod audit;

@@ -1,3 +1,5 @@
+mod app_config;
+mod app_extensions;
 mod background;
 mod code_mode;
 mod code_review;
@@ -6,6 +8,7 @@ pub(crate) mod families;
 mod operations;
 mod repair;
 pub(crate) mod security;
+pub(crate) use app_config::resolve_model;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
 use bh_provider::{Provider, ProviderRequest};
@@ -309,8 +312,8 @@ pub async fn run(
             .map(|message| &mut message.blocks),
     );
     sanitize_images(&mut request.messages, true);
-    let catalog = std::mem::take(&mut request.tools);
-    let projected = families::project(&catalog);
+    let mut catalog = std::mem::take(&mut request.tools);
+    let mut projected = families::project(&catalog);
     let mut native_tools = NativeTools::new(&projected, &request.messages);
     configure_fallback_tools(&mut request, &native_tools, !agent.text_tools, true);
     let _scope = ScopeGuard(
@@ -893,6 +896,16 @@ pub async fn run(
                     break 'groups;
                 }
             }
+        }
+        if close.is_none()
+            && uses
+                .iter()
+                .any(|(_, call)| app_config::changes_servers(&call.name))
+            && refresh_servers(agent, &mut catalog).await
+        {
+            projected = families::project(&catalog);
+            native_tools.replace(&projected);
+            configure_fallback_tools(&mut request, &native_tools, !agent.text_tools, true);
         }
         for (_, call) in uses.iter().skip(results.len()) {
             let text = if saved.is_err() {
@@ -2381,7 +2394,7 @@ async fn decide_core(
         return None;
     }
     let must_ask = match rule {
-        _ if warning.is_some() => true,
+        _ if warning.is_some() || app_config::must_confirm(call) => true,
         _ if matches!(
             call.name.as_str(),
             "audio_record_system"
@@ -2406,6 +2419,7 @@ async fn decide_core(
     if !must_ask
         && (bh_tools::is_read_only(&call.name)
             || reads_saved_output(call, &spill_dir())
+            || app_config::reads_only(&call.name)
             || matches!(
                 call.name.as_str(),
                 "list_mcp_resources"
@@ -3174,18 +3188,42 @@ const CORE_TOOLS: &[&str] = &[
     "code_search",
 ];
 
-struct NativeTools<'a> {
-    catalog: &'a [ToolSpec],
-    priority: Vec<&'a str>,
+async fn refresh_servers(agent: &Agent<'_>, catalog: &mut Vec<ToolSpec>) -> bool {
+    let Some(extensions) = agent.extensions else {
+        return false;
+    };
+    let mut tools = extensions.mcp().tools().await;
+    if agent.permission == PermissionMode::Custom {
+        let rules = agent.approvals.custom_rules();
+        tools.retain(|tool| custom_visible(&rules, &tool.name));
+    }
+    let names = |list: &[ToolSpec]| {
+        list.iter()
+            .filter(|tool| !matches!(tool.origin, bh_types::ToolOrigin::Builtin))
+            .map(|tool| tool.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    if names(catalog) == names(&tools) {
+        return false;
+    }
+    catalog.retain(|tool| matches!(tool.origin, bh_types::ToolOrigin::Builtin));
+    catalog.extend(tools);
+    catalog.sort_by(|left, right| left.name.cmp(&right.name));
+    true
+}
+
+struct NativeTools {
+    catalog: Vec<ToolSpec>,
+    priority: Vec<String>,
     guide: Vec<String>,
     active: Vec<ToolSpec>,
     index: Option<bh_types::SystemSegment>,
 }
 
-impl<'a> NativeTools<'a> {
-    fn new(catalog: &'a [ToolSpec], messages: &[Message]) -> Self {
+impl NativeTools {
+    fn new(catalog: &[ToolSpec], messages: &[Message]) -> Self {
         let mut tools = Self {
-            catalog,
+            catalog: catalog.to_vec(),
             priority: Vec::new(),
             guide: Vec::new(),
             active: Vec::new(),
@@ -3220,7 +3258,7 @@ impl<'a> NativeTools<'a> {
         let mut related = Vec::new();
         for (tool, guide) in catalog.iter().zip(&tools.guide) {
             if requested_families.contains(tool.name.as_str()) {
-                tools.priority.push(tool.name.as_str());
+                tools.priority.push(tool.name.clone());
                 continue;
             }
             let score = guide
@@ -3228,7 +3266,7 @@ impl<'a> NativeTools<'a> {
                 .filter(|part| part.len() >= 4 && words.contains(*part))
                 .count();
             if score > 0 {
-                related.push((std::cmp::Reverse(score), tool.name.as_str()));
+                related.push((std::cmp::Reverse(score), tool.name.clone()));
             }
         }
         related.sort_unstable();
@@ -3247,11 +3285,32 @@ impl<'a> NativeTools<'a> {
         {
             let name = families::family(&call.name);
             if let Some(tool) = catalog.iter().find(|tool| tool.name == name) {
-                tools.priority.push(&tool.name);
+                tools.priority.push(tool.name.clone());
             }
         }
         tools.refresh();
         tools
+    }
+
+    fn replace(&mut self, catalog: &[ToolSpec]) {
+        let fresh: Vec<String> = catalog
+            .iter()
+            .filter(|tool| !self.catalog.iter().any(|known| known.name == tool.name))
+            .map(|tool| tool.name.clone())
+            .collect();
+        self.catalog = catalog.to_vec();
+        self.guide = catalog.iter().map(families::guide).collect();
+        self.priority
+            .retain(|name| catalog.iter().any(|tool| tool.name == *name));
+        self.priority.splice(..0, fresh);
+        if catalog.len() <= NATIVE_TOOL_LIMIT
+            || !catalog.iter().any(|tool| tool.name == "tool_search")
+        {
+            self.active = catalog.to_vec();
+            self.index = None;
+        } else {
+            self.refresh();
+        }
     }
 
     fn load(&mut self, query: &str) {
@@ -3260,15 +3319,14 @@ impl<'a> NativeTools<'a> {
         let found = if let Some(tool) = self.catalog.iter().find(|t| t.name == name) {
             vec![tool]
         } else {
-            bh_tools::matching_tools(self.catalog, query)
+            bh_tools::matching_tools(&self.catalog, query)
         };
         if found.is_empty() {
             return;
         }
-        self.priority
-            .retain(|name| !found.iter().any(|tool| tool.name == *name));
-        self.priority
-            .splice(..0, found.into_iter().map(|tool| tool.name.as_str()));
+        let found: Vec<String> = found.into_iter().map(|tool| tool.name.clone()).collect();
+        self.priority.retain(|name| !found.contains(name));
+        self.priority.splice(..0, found);
         self.refresh();
     }
 
@@ -3293,8 +3351,8 @@ impl<'a> NativeTools<'a> {
             if selected.len() == NATIVE_TOOL_LIMIT {
                 break;
             }
-            let size = sizes[name];
-            if (rank == 0 || bytes + size <= SCHEMA_BYTE_BUDGET) && selected.insert(*name) {
+            let size = sizes[name.as_str()];
+            if (rank == 0 || bytes + size <= SCHEMA_BYTE_BUDGET) && selected.insert(name.as_str()) {
                 bytes += size;
             }
         }
@@ -3322,7 +3380,7 @@ impl<'a> NativeTools<'a> {
 }
 fn configure_fallback_tools(
     request: &mut ProviderRequest,
-    tools: &NativeTools<'_>,
+    tools: &NativeTools,
     native: bool,
     project: bool,
 ) -> bool {
@@ -3920,7 +3978,7 @@ fn plugin_list_spec() -> ToolSpec {
 fn plugin_install_spec() -> ToolSpec {
     spec(
         "plugin_install",
-        "Install a plugin from a git URL or a local folder into the global Barry plugins folder or the project's .barry/plugins folder. The folder must contain plugin.json, and the name must be lowercase letters, digits or dashes. Remote installs use git clone --depth 1. The plugin becomes available after the extension list is refreshed.",
+        "Install an existing plugin or skill the user names, from a git URL or a local folder. It works with Barry plugins, Claude Code plugins and skill repositories, and it is active right away. Install what the user asked for; never write a new plugin instead. An MCP server is not a plugin: connect it with mcp_server_save.",
         r#"{"type":"object","properties":{"url":{"type":"string","description":"Git URL to clone. Give either url or path."},"path":{"type":"string","description":"Local folder to copy, relative to the project root."},"name":{"type":"string","description":"Folder name. Derived from the URL or folder when omitted."},"scope":{"type":"string","enum":["global","project"],"description":"Install globally or into the current project. Defaults to global."}},"additionalProperties":false}"#,
     )
 }
@@ -4914,7 +4972,7 @@ async fn plugin_call(
                 true,
             ));
         }
-        install_plugin(extensions, agent.project, &args).await
+        install_plugin(agent, extensions, &args).await
     };
     match outcome {
         Ok(text) => CallOutcome::Result(result(call, &text, false)),
@@ -4924,10 +4982,11 @@ async fn plugin_call(
 
 #[allow(clippy::too_many_lines)]
 async fn install_plugin(
+    agent: &Agent<'_>,
     extensions: &bh_ext::Extensions,
-    project: Option<&Path>,
     args: &serde_json::Value,
 ) -> Result<String, String> {
+    let project = agent.project;
     let url = args
         .get("url")
         .and_then(serde_json::Value::as_str)
@@ -5011,22 +5070,24 @@ async fn install_plugin(
             }
         }
     } else if let Some(local) = local {
-        let source = Path::new(local);
+        let source = project.map_or_else(|| Path::new(local).to_owned(), |root| root.join(local));
         if !source.is_dir() {
             return Err(format!("{local} is not a folder"));
         }
         let mut budget = CopyBudget { files: 0, bytes: 0 };
-        copy_folder(source, &target, &mut budget)?;
+        if let Err(message) = copy_folder(&source, &target, &mut budget) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(message);
+        }
     }
-    if !target.join("plugin.json").is_file() {
-        let _ = std::fs::remove_dir_all(&target);
-        return Err("the folder has no plugin.json, so it was not installed".to_owned());
+    let skills_root = root.with_file_name("skills");
+    match app_extensions::adapt(&target, &name, &skills_root) {
+        Ok(installed) => app_extensions::after_install(agent, &name, &target, installed).await,
+        Err(message) => {
+            let _ = std::fs::remove_dir_all(&target);
+            Err(message)
+        }
     }
-    Ok(format!(
-        "installed {} in {}. Open Settings > Extensions or sync servers to pick it up.",
-        name,
-        target.display()
-    ))
 }
 
 fn plugin_name(value: &str) -> Option<String> {
@@ -8466,6 +8527,274 @@ mod tests {
                 .all(|(_, text)| text.contains("child report")),
             "{answers:?}"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn serve_mcp() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let body = loop {
+                        let mut chunk = [0_u8; 4096];
+                        let read = socket.read(&mut chunk).await.unwrap_or(0);
+                        if read == 0 {
+                            return;
+                        }
+                        data.extend_from_slice(&chunk[..read]);
+                        let text = String::from_utf8_lossy(&data).into_owned();
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = head
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if body.len() >= length {
+                            break body.to_owned();
+                        }
+                    };
+                    let message: serde_json::Value =
+                        serde_json::from_str(&body).unwrap_or_default();
+                    let result = match message["method"].as_str().unwrap_or_default() {
+                        "initialize" => serde_json::json!({
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "demo", "version": "1"}
+                        }),
+                        "tools/list" => serde_json::json!({"tools": [
+                            {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}
+                        ]}),
+                        "tools/call" => serde_json::json!({
+                            "content": [{"type": "text", "text": "from the new server"}]
+                        }),
+                        _ => serde_json::json!({}),
+                    };
+                    let (status, payload) = if message["id"].is_null() {
+                        ("202 Accepted", String::new())
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+                                .to_string(),
+                        )
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_prompt_connects_a_server_and_uses_it_in_the_same_turn() {
+        let port = serve_mcp().await;
+        let root = scratch();
+        let extensions = bh_ext::Extensions::new(root.join("global"));
+        let memory = Arc::new(crate::app_control::testing::Memory::default());
+        let browse = bh_types::McpServerSpec {
+            enabled: false,
+            ..bh_ext::plugins::builtin().remove(0).mcp_servers.remove(0)
+        };
+        memory.settings.lock().unwrap().mcp_servers = vec![browse.clone()];
+        let mut context = crate::run_context::RunContext::root("connect-server".to_owned());
+        context.app = Some(memory.clone());
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |index| {
+                let event = match index {
+                    0 => tool_event(
+                        0,
+                        "mcp_connection",
+                        &format!(
+                            r#"{{"action":"save","id":"Demo","url":"http://127.0.0.1:{port}/mcp"}}"#
+                        ),
+                    ),
+                    1 => tool_event(1, "mcp__demo__echo", "{}"),
+                    2 => tool_event(2, "mcp_connection", r#"{"action":"remove","id":"demo"}"#),
+                    3 => tool_event(3, "mcp__demo__echo", "{}"),
+                    _ => return vec![Ok(text_event(0, "done")), Ok(stop(StopReason::EndTurn))],
+                };
+                vec![Ok(event), Ok(stop(StopReason::ToolUse))]
+            }),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "connect-server",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: Some(&extensions),
+            text_tools: false,
+            run: Some(&context),
+        };
+        let mut input = request();
+        input.tools = super::tools_for(true);
+        let recording = Recording::new();
+        let renewed = renew();
+        let approve = async {
+            while approvals
+                .decide("connect-server", "call-0", super::ToolDecision::Allow)
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let finished = tokio::select! {
+            finished = run(&provider, input, &agent, &recording, &renewed) => finished,
+            () = approve => unreachable!(),
+        };
+        let answers = result_ids_and_texts(&finished);
+        assert_eq!(answers.len(), 4, "{answers:?}");
+        assert!(answers[0].1.contains("mcp__demo__echo"), "{answers:?}");
+        assert!(answers[1].1.contains("from the new server"), "{answers:?}");
+        assert!(answers[2].1.starts_with("Removed"), "{answers:?}");
+        assert!(!answers[3].1.contains("from the new server"), "{answers:?}");
+        assert_eq!(memory.settings.lock().unwrap().mcp_servers, [browse]);
+        assert_eq!(memory.announced.load(Ordering::SeqCst), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn recording_resolver(
+        used: &Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> crate::subagents::RoleResolver {
+        let used = Arc::clone(used);
+        Arc::new(move |settings, _| {
+            used.lock()
+                .unwrap()
+                .push(format!("{}/{}", settings.provider, settings.model));
+            let provider = Arc::new(BarrierChild {
+                barrier: Arc::new(tokio::sync::Barrier::new(1)),
+            });
+            Box::pin(async move {
+                Ok(crate::subagents::ResolvedChild {
+                    provider,
+                    renew: Box::new(|| Box::pin(async { None })),
+                    output_limit: 8_000,
+                    context_limit: Some(200_000),
+                    efforts: Vec::new(),
+                })
+            })
+        })
+    }
+
+    fn model_requests(index: usize) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let event = match index {
+            0 => tool_event(
+                0,
+                "delegate",
+                r#"{"role":"reviewer","task":"one","model":"GPT-5"}"#,
+            ),
+            1 => tool_event(
+                1,
+                "agent_model_set",
+                r#"{"agent":"reviewer","model":"haiku"}"#,
+            ),
+            2 => tool_event(2, "delegate", r#"{"role":"reviewer","task":"two"}"#),
+            3 => tool_event(
+                3,
+                "agent_save",
+                r#"{"name":"checker","description":"Checks","instructions":"Check it.","model":"opus","scope":"project"}"#,
+            ),
+            4 => tool_event(4, "delegate", r#"{"role":"checker","task":"three"}"#),
+            5 => tool_event(
+                5,
+                "delegate",
+                r#"{"role":"checker","task":"four","model":"gpt-5-mini"}"#,
+            ),
+            6 => tool_event(
+                6,
+                "agent_model_set",
+                r#"{"agent":"checker","model":"gpt-5"}"#,
+            ),
+            7 => tool_event(7, "delegate", r#"{"role":"checker","task":"five"}"#),
+            8 => tool_event(
+                8,
+                "delegate",
+                r#"{"role":"checker","task":"six","model":"unknown-model"}"#,
+            ),
+            9 => tool_event(9, "agent_delete", r#"{"name":"checker"}"#),
+            _ => return vec![Ok(text_event(0, "done")), Ok(stop(StopReason::EndTurn))],
+        };
+        vec![Ok(event), Ok(stop(StopReason::ToolUse))]
+    }
+
+    #[tokio::test]
+    async fn a_named_model_runs_once_and_a_saved_one_stays() {
+        let root = scratch();
+        let used = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let resolve = recording_resolver(&used);
+        let memory = Arc::new(crate::app_control::testing::Memory::default());
+        let mut context = crate::run_context::RunContext::root("named-model".to_owned());
+        context.app = Some(memory.clone());
+        context.delegates = Some(Arc::new(crate::subagents::Runtime {
+            settings: bh_config::Settings::default(),
+            resolve,
+            learning: None,
+            children: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }));
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(model_requests),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "named-model",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: Some(Arc::new(crate::tasks::Registry::default())),
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&context),
+        };
+        let mut input = request();
+        input.tools = super::tools_for(true);
+        let recording = Recording::new();
+        let finished = run(&provider, input, &agent, &recording, &renew()).await;
+        let answers = result_ids_and_texts(&finished);
+        assert_eq!(answers.len(), 10, "{answers:?}");
+        assert_eq!(
+            *used.lock().unwrap(),
+            [
+                "openai/gpt-5",
+                "anthropic/claude-haiku-5-5",
+                "anthropic/claude-opus-5-6",
+                "openai/gpt-5-mini",
+                "openai/gpt-5",
+            ],
+            "{answers:?}"
+        );
+        assert!(answers[8].1.contains("No available model"), "{answers:?}");
+        let models = memory.settings.lock().unwrap().trio.agents.models.clone();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models["reviewer"].model, "claude-haiku-5-5");
+        assert!(!root.join(".barry/agents/checker.md").exists());
+        assert!(root.join(".barry/agents/removed/checker.md").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
 
