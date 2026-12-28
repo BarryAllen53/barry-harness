@@ -21,8 +21,114 @@ fn invalid(message: &str) -> ErrorEnvelope {
     errors::invalid_request(message, "remote")
 }
 
-fn desktop_only() -> ErrorEnvelope {
-    invalid("This feature is available only in the Barry desktop app.")
+const REMOTE_UNAVAILABLE: [(&str, &str); 25] = [
+    (
+        "send_prompt",
+        "Sending a prompt streams through the remote prompt endpoint instead.",
+    ),
+    (
+        "project_pick",
+        "The folder dialog is available only in the Barry desktop app. Add a project from the folder list instead.",
+    ),
+    (
+        "open_external",
+        "Opening a link is available only in the Barry desktop app.",
+    ),
+    (
+        "log_open_folder",
+        "Opening the log folder is available only in the Barry desktop app.",
+    ),
+    (
+        "custom_agents_list",
+        "Listing agent files is available only in the Barry desktop app.",
+    ),
+    (
+        "sign_in",
+        "Provider sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "sign_out",
+        "Signing out is available only in the Barry desktop app.",
+    ),
+    (
+        "mcp_oauth_status",
+        "MCP sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "mcp_oauth_sign_in",
+        "MCP sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "mcp_oauth_sign_out",
+        "MCP sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_status",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_live",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_sign_in",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_sign_in_wait",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_sign_in_code",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_sign_out",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "claude_install",
+        "Installing this sign-in helper is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_status",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_live",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_switch_workspace",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_cancel_switch",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_sign_in",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_sign_in_wait",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_sign_out",
+        "This account sign-in is available only in the Barry desktop app.",
+    ),
+    (
+        "codex_install",
+        "Installing this sign-in helper is available only in the Barry desktop app.",
+    ),
+];
+
+fn desktop_only(command: &str) -> ErrorEnvelope {
+    match REMOTE_UNAVAILABLE.iter().find(|(name, _)| *name == command) {
+        Some((_, message)) => invalid(message),
+        None => invalid("This feature is available only in the Barry desktop app."),
+    }
 }
 
 fn parse<T: DeserializeOwned>(value: Option<&Value>, field: &str) -> Result<T, ErrorEnvelope> {
@@ -382,7 +488,7 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
         "remote_revoke_sessions" => encode(remote::revoke_sessions(app)?),
         "remote_new_pairing" => encode(remote::new_pairing(app)?),
         "remote_clear_pairing" => encode(remote::clear_pairing(app)?),
-        _ => Err(desktop_only()),
+        _ => Err(desktop_only(command)),
     }
 }
 
@@ -395,7 +501,9 @@ pub fn stream_prompt(
     let prompt: String = parse(args.get("prompt"), "prompt")?;
     let attachments: Vec<Attachment> =
         parse_optional(args.get("attachments"), "attachments")?.unwrap_or_default();
-    let window = app.get_webview_window("main").ok_or_else(desktop_only)?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| desktop_only(""))?;
     let index = Arc::new(AtomicU64::new(0));
     let channel_index = Arc::clone(&index);
     let channel_sender = sender.clone();
@@ -434,4 +542,63 @@ pub fn stream_prompt(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REMOTE_UNAVAILABLE;
+    use crate::app_commands::APP_COMMANDS;
+
+    fn dispatched_commands() -> Vec<String> {
+        let source = include_str!("dispatch.rs");
+        let start = source
+            .find("match command {")
+            .expect("invoke matches the command");
+        let end = source[start..]
+            .find("_ => Err(desktop_only(command))")
+            .map(|offset| start + offset)
+            .expect("invoke falls back to desktop_only");
+        source[start..end]
+            .lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("        \"")?;
+                let (name, tail) = rest.split_once('"')?;
+                tail.trim_start()
+                    .starts_with("=>")
+                    .then(|| name.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_desktop_command_is_dispatched_or_listed_as_unavailable() {
+        let dispatched = dispatched_commands();
+        for command in APP_COMMANDS {
+            let handled = dispatched.iter().any(|name| name == command)
+                || REMOTE_UNAVAILABLE.iter().any(|(name, _)| *name == command);
+            assert!(
+                handled,
+                "{command} is neither dispatched nor listed in REMOTE_UNAVAILABLE"
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_commands_exist_and_are_not_dispatched() {
+        let dispatched = dispatched_commands();
+        for (command, message) in REMOTE_UNAVAILABLE {
+            assert!(
+                APP_COMMANDS.contains(&command),
+                "{command} is not a desktop command"
+            );
+            assert!(
+                message.ends_with('.'),
+                "{command} needs a full sentence message"
+            );
+            assert!(
+                !dispatched.iter().any(|name| name == command),
+                "{command} is dispatched and should not be in REMOTE_UNAVAILABLE"
+            );
+        }
+    }
 }
