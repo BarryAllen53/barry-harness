@@ -198,7 +198,6 @@ fn stop(app: &AppHandle) {
     }
 }
 
-/// Brings the running server in line with the saved remote settings.
 pub fn apply(app: &AppHandle) {
     let settings = current_settings(app).remote;
     sync_auth(app);
@@ -236,7 +235,6 @@ pub fn apply(app: &AppHandle) {
     server::spawn_server(app.clone(), address, manager.events.clone(), cancel);
 }
 
-/// Registers event forwarding and starts the server when remote access is enabled.
 pub fn initialize(app: &AppHandle) {
     let sender = manager(app).events.clone();
     for name in EVENT_NAMES {

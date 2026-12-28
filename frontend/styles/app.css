@@ -2799,7 +2799,6 @@ textarea {
 .permission-rule { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .permission-rule code { flex: 1; overflow-wrap: anywhere; }
 
-/* Remote access panel */
 .remote-status {
   margin: 0.25rem 0;
   font-weight: 600;
@@ -2833,7 +2832,6 @@ textarea {
   word-break: break-all;
 }
 
-/* Browser sign-in screen for remote access */
 .remote-login {
   position: fixed;
   inset: 0;

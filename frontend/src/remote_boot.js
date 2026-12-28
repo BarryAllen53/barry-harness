@@ -386,14 +386,12 @@
         await postJson("/api/remote/pair", { token: pairToken, remember: true });
         info.authenticated = true;
       } catch (error) {
-        /* the login screen below takes over */
       }
       try {
         params.delete("pair");
         var query = params.toString();
         history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
       } catch (error) {
-        /* ignore */
       }
     }
 
