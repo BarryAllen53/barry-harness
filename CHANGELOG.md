@@ -24,6 +24,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Remote access: the browser sign-in screen now closes after signing in, and the interface stays in English so automatic page translation can no longer freeze the chat title, project selector and session details.
 - Long test runs now continue in the background, so you can keep chatting while they finish. The Tasks panel updates as soon as a task starts, ends or is stopped.
 - Background tasks stay available to the agent when many tools are installed.
 - Closing Barry, installing an update or deleting a conversation now stops its background tasks. Stopping a task also works when commands run in the sandbox.

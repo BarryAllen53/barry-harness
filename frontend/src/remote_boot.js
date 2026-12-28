@@ -149,6 +149,7 @@
       card.appendChild(errorLine);
       card.appendChild(submit);
       overlay.appendChild(card);
+      overlays.push(overlay);
       document.body.appendChild(overlay);
 
       card.addEventListener("submit", async function (event) {
