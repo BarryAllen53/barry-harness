@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-clear-pairing"
+description = "Enables the remote_clear_pairing command without any pre-configured scope."
+commands.allow = ["remote_clear_pairing"]
+
+[[permission]]
+identifier = "deny-remote-clear-pairing"
+description = "Denies the remote_clear_pairing command without any pre-configured scope."
+commands.deny = ["remote_clear_pairing"]

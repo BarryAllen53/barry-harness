@@ -20,6 +20,7 @@ mod ipc;
 mod logic;
 #[cfg(feature = "preview")]
 mod preview;
+mod remote_bridge;
 mod router;
 
 fn watch_window_errors() {
@@ -67,5 +68,8 @@ fn main() {
         );
     }));
     watch_window_errors();
-    leptos::mount::mount_to_body(app::App);
+    wasm_bindgen_futures::spawn_local(async {
+        remote_bridge::prepare().await;
+        leptos::mount::mount_to_body(app::App);
+    });
 }

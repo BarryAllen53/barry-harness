@@ -803,6 +803,63 @@ pub struct Settings {
     pub disabled_providers: Vec<String>,
     #[serde(default)]
     pub mcp_servers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub remote: RemoteSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteSettings {
+    pub enabled: bool,
+    pub bind: String,
+    pub port: u16,
+    pub username: String,
+    pub password_hash: String,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: "localhost".to_owned(),
+            port: 4891,
+            username: "barry".to_owned(),
+            password_hash: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub bind: String,
+    pub port: u16,
+    pub username: String,
+    pub password_set: bool,
+    pub url: String,
+    #[serde(default)]
+    pub network_url: Option<String>,
+    pub session_count: usize,
+    pub pairing_ttl_secs: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingLink {
+    pub token: String,
+    pub url: String,
+    pub expires_in_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedPassword {
+    pub password: String,
+    pub status: RemoteStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1254,6 +1311,7 @@ impl Default for Settings {
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
             mcp_servers: Vec::new(),
+            remote: RemoteSettings::default(),
         }
     }
 }
@@ -1894,6 +1952,61 @@ pub fn listen_task_finished(handler: impl Fn(FinishedTask) + 'static) -> Option<
 
 pub async fn finish_close() -> Result<(), ErrorEnvelope> {
     invoke("finish_close", &()).await
+}
+
+pub async fn remote_status() -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value("remote_status", &()).await
+}
+
+pub async fn remote_set_enabled(enabled: bool) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value(
+        "remote_set_enabled",
+        &serde_json::json!({ "enabled": enabled }),
+    )
+    .await
+}
+
+pub async fn remote_set_bind(bind: String) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value("remote_set_bind", &serde_json::json!({ "bind": bind })).await
+}
+
+pub async fn remote_set_port(port: u16) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value("remote_set_port", &serde_json::json!({ "port": port })).await
+}
+
+pub async fn remote_set_username(username: String) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value(
+        "remote_set_username",
+        &serde_json::json!({ "username": username }),
+    )
+    .await
+}
+
+pub async fn remote_set_password(
+    password: Option<&str>,
+    generate: bool,
+) -> Result<GeneratedPassword, ErrorEnvelope> {
+    invoke_value(
+        "remote_set_password",
+        &serde_json::json!({ "password": password, "generate": generate }),
+    )
+    .await
+}
+
+pub async fn remote_generate_password() -> Result<GeneratedPassword, ErrorEnvelope> {
+    invoke_value("remote_generate_password", &()).await
+}
+
+pub async fn remote_revoke_sessions() -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value("remote_revoke_sessions", &()).await
+}
+
+pub async fn remote_new_pairing() -> Result<PairingLink, ErrorEnvelope> {
+    invoke_value("remote_new_pairing", &()).await
+}
+
+pub async fn remote_clear_pairing() -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value("remote_clear_pairing", &()).await
 }
 
 pub async fn notify(title: &str, body: &str, sound: bool) -> Result<(), ErrorEnvelope> {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-new-pairing"
+description = "Enables the remote_new_pairing command without any pre-configured scope."
+commands.allow = ["remote_new_pairing"]
+
+[[permission]]
+identifier = "deny-remote-new-pairing"
+description = "Denies the remote_new_pairing command without any pre-configured scope."
+commands.deny = ["remote_new_pairing"]

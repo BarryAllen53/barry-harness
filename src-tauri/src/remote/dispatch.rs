@@ -1,0 +1,417 @@
+#![allow(clippy::needless_pass_by_value)]
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+use bh_config::Settings;
+use bh_types::ipc::{Attachment, ErrorEnvelope};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager as _};
+
+use crate::{
+    account, catalog, commands, commands::AppState, errors, extensions, learning, logging,
+    providers, remote,
+};
+
+fn invalid(message: &str) -> ErrorEnvelope {
+    errors::invalid_request(message, "remote")
+}
+
+fn desktop_only() -> ErrorEnvelope {
+    invalid("This feature is available only in the Barry desktop app.")
+}
+
+fn parse<T: DeserializeOwned>(value: Option<&Value>, field: &str) -> Result<T, ErrorEnvelope> {
+    let value = value.ok_or_else(|| invalid(&format!("Missing field {field}.")))?;
+    serde_json::from_value(value.clone())
+        .map_err(|error| invalid(&format!("The field {field} is invalid: {error}")))
+}
+
+fn parse_optional<T: DeserializeOwned>(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<T>, ErrorEnvelope> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| invalid(&format!("The field {field} is invalid: {error}"))),
+    }
+}
+
+fn encode<T: Serialize>(value: T) -> Result<Value, ErrorEnvelope> {
+    serde_json::to_value(value).map_err(|error| errors::internal(&error.to_string()))
+}
+
+#[allow(clippy::too_many_lines)]
+pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value, ErrorEnvelope> {
+    let state = app.state::<AppState>();
+    match command {
+        "settings_get" => encode(account::settings_get(state)?),
+        "settings_revision" => encode(account::settings_revision(state)),
+        "settings_set" => {
+            let settings: Settings = parse(args.get("settings"), "settings")?;
+            let base: Option<u64> = parse_optional(args.get("base"), "base")?;
+            encode(account::settings_set(app.clone(), state, settings, base)?)
+        }
+        "session_new" => {
+            let project: Option<String> = parse_optional(args.get("project"), "project")?;
+            encode(crate::sessions::session_new(state, project).await?)
+        }
+        "session_load" => {
+            encode(crate::sessions::session_load(state, parse(args.get("id"), "id")?).await?)
+        }
+        "session_list" => encode(crate::sessions::session_list(state).await?),
+        "session_deleted_list" => encode(crate::sessions::session_deleted_list(state).await?),
+        "session_restore" => {
+            encode(crate::sessions::session_restore(state, parse(args.get("id"), "id")?).await?)
+        }
+        "session_delete" => {
+            encode(crate::sessions::session_delete(state, parse(args.get("id"), "id")?).await?)
+        }
+        "session_rename" => encode(
+            crate::sessions::session_rename(
+                state,
+                parse(args.get("id"), "id")?,
+                parse(args.get("title"), "title")?,
+            )
+            .await?,
+        ),
+        "session_set_project" => encode(
+            crate::sessions::session_set_project(
+                state,
+                parse(args.get("id"), "id")?,
+                parse_optional(args.get("project"), "project")?,
+            )
+            .await?,
+        ),
+        "session_meter_set" => {
+            crate::sessions::session_meter_set(
+                state,
+                parse(args.get("session"), "session")?,
+                parse_optional(args.get("usage"), "usage")?,
+                parse_optional(args.get("throughput"), "throughput")?,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "session_question_clear" => {
+            crate::sessions::session_question_clear(state, parse(args.get("session"), "session")?)
+                .await?;
+            Ok(Value::Null)
+        }
+        "session_purge" => Err(invalid(
+            "Permanent deletion is available only in the Barry desktop app. Move the conversation to the trash instead.",
+        )),
+        "session_fork" => encode(
+            crate::sessions::session_fork(
+                state,
+                parse(args.get("id"), "id")?,
+                parse_optional(args.get("index"), "index")?,
+            )
+            .await?,
+        ),
+        "session_export" => {
+            encode(crate::sessions::session_export(state, parse(args.get("id"), "id")?).await?)
+        }
+        "rewind_list" => encode(
+            crate::sessions::rewind_list(state, parse(args.get("session"), "session")?).await?,
+        ),
+        "rewind_apply" => encode(
+            crate::sessions::rewind_apply(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("index"), "index")?,
+                parse(args.get("mode"), "mode")?,
+            )
+            .await?,
+        ),
+        "cancel_turn" => {
+            commands::cancel_turn(state, parse(args.get("session"), "session")?);
+            Ok(Value::Null)
+        }
+        "steer_prompt" => {
+            commands::steer_prompt(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("prompt"), "prompt")?,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "turn_running" => encode(commands::turn_running(
+            state,
+            parse(args.get("session"), "session")?,
+        )),
+        "compact_session" => encode(
+            commands::compact_session(app.clone(), state, parse(args.get("session"), "session")?)
+                .await?,
+        ),
+        "tool_decide" => {
+            commands::tool_decide(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("callId"), "callId")?,
+                parse(args.get("decision"), "decision")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "question_answer" => {
+            commands::question_answer(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("callId"), "callId")?,
+                parse(args.get("answers"), "answers")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "question_dismiss" => {
+            commands::question_dismiss(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("callId"), "callId")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "slash_list" => encode(crate::slash::slash_list(
+            state,
+            parse(args.get("session"), "session")?,
+        )),
+        "models_list" => encode(catalog::models_list(app.clone(), state).await?),
+        "models_refresh" => encode(
+            catalog::models_refresh(
+                app.clone(),
+                state,
+                parse_optional(args.get("provider"), "provider")?,
+            )
+            .await?,
+        ),
+        "providers_list" => encode(providers::providers_list(state)),
+        "provider_status" => encode(catalog::provider_status(app.clone(), state).await?),
+        "custom_provider_save" => encode(providers::custom_provider_save(
+            state,
+            parse(args.get("spec"), "spec")?,
+        )?),
+        "custom_provider_delete" => encode(providers::custom_provider_delete(
+            state,
+            parse(args.get("id"), "id")?,
+        )?),
+        "provider_enable" => encode(providers::provider_enable(
+            state,
+            parse(args.get("id"), "id")?,
+            parse(args.get("enabled"), "enabled")?,
+        )?),
+        "credential_state" => encode(account::credential_state(state)?),
+        "credential_set" => encode(account::credential_set(
+            state,
+            parse(args.get("provider"), "provider")?,
+            parse(args.get("apiKey"), "apiKey")?,
+        )?),
+        "credential_delete" => encode(account::credential_delete(
+            state,
+            parse(args.get("provider"), "provider")?,
+        )?),
+        "extensions_get" => encode(
+            extensions::extensions_get(state, parse_optional(args.get("project"), "project")?)
+                .await?,
+        ),
+        "mcp_sync" => encode(extensions::mcp_sync(state).await?),
+        "catalog_list" => encode(extensions::catalog_list(state)),
+        "catalog_install" => encode(
+            extensions::catalog_install(state, app.clone(), parse(args.get("id"), "id")?).await?,
+        ),
+        "catalog_remove" => encode(extensions::catalog_remove(
+            state,
+            app.clone(),
+            parse(args.get("id"), "id")?,
+        )?),
+        "todos_list" => encode(crate::todos::todos_list(
+            state,
+            parse(args.get("session"), "session")?,
+        )),
+        "tasks_list" => encode(crate::tasks::tasks_list(
+            state,
+            parse(args.get("session"), "session")?,
+        )),
+        "task_output" => encode(crate::tasks::task_output(
+            state,
+            parse(args.get("session"), "session")?,
+            parse(args.get("id"), "id")?,
+            parse(args.get("tail"), "tail")?,
+        )),
+        "task_stop" => encode(crate::tasks::task_stop(
+            state,
+            parse(args.get("session"), "session")?,
+            parse(args.get("id"), "id")?,
+        )),
+        "learning_list" => encode(learning::learning_list(
+            state,
+            parse(args.get("project"), "project")?,
+        )?),
+        "learning_decide" => encode(learning::learning_decide(
+            state,
+            parse(args.get("project"), "project")?,
+            parse(args.get("id"), "id")?,
+            parse(args.get("status"), "status")?,
+        )?),
+        "trio_get" => encode(crate::trio::trio_get(state)),
+        "trio_set" => encode(crate::trio::trio_set(
+            state,
+            parse(args.get("trio"), "trio")?,
+        )?),
+        "projects_list" => encode(catalog::projects_list(state)),
+        "project_remove" => encode(catalog::project_remove(
+            state,
+            parse(args.get("id"), "id")?,
+        )?),
+        "project_rename" => encode(catalog::project_rename(
+            state,
+            parse(args.get("id"), "id")?,
+            parse(args.get("name"), "name")?,
+        )?),
+        "workspace_overview" => encode(
+            crate::workspace::workspace_overview(state, parse(args.get("session"), "session")?)
+                .await?,
+        ),
+        "workspace_diff" => encode(
+            crate::workspace::workspace_diff(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("path"), "path")?,
+            )
+            .await?,
+        ),
+        "workspace_checkout" => encode(
+            crate::workspace::workspace_checkout(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("branch"), "branch")?,
+            )
+            .await?,
+        ),
+        "logs_recent" => encode(
+            logging::logs_recent(parse(args.get("limit"), "limit")?)
+                .await
+                .map_err(|message| invalid(&message))?,
+        ),
+        "logs_info" => encode(logging::logs_info()),
+        "logs_clear" => encode(logging::logs_clear().map_err(|message| invalid(&message))?),
+        "log_frontend" => {
+            logging::log_frontend(
+                parse(args.get("level"), "level")?,
+                parse(args.get("message"), "message")?,
+            );
+            Ok(Value::Null)
+        }
+        "notify" => {
+            crate::notifications::notify(
+                app.clone(),
+                parse(args.get("title"), "title")?,
+                parse(args.get("body"), "body")?,
+                parse(args.get("sound"), "sound")?,
+            );
+            Ok(Value::Null)
+        }
+        "sso_status" => encode(crate::sso::sso_status()),
+        "sso_sign_out" => encode(crate::sso::sso_sign_out()?),
+        "sso_sign_in" => encode(crate::sso::sso_sign_in(state).await?),
+        "update_status" => {
+            let updates = app.state::<crate::updater::Updates>();
+            encode(crate::updater::update_status(app.clone(), updates))
+        }
+        "update_check" => {
+            let updates = app.state::<crate::updater::Updates>();
+            encode(crate::updater::update_check(app.clone(), updates).await?)
+        }
+        "update_install" => {
+            let updates = app.state::<crate::updater::Updates>();
+            crate::updater::update_install(app.clone(), state, updates).await?;
+            Ok(Value::Null)
+        }
+        "close_guard_ready" => {
+            commands::close_guard_ready(state);
+            Ok(Value::Null)
+        }
+        "finish_close" => Err(invalid(
+            "The desktop window can only be closed from the desktop app.",
+        )),
+        "workflow" => {
+            let flows = app.state::<crate::workflows::Workflows>();
+            encode(
+                crate::workflows::workflow(
+                    state,
+                    flows,
+                    parse(args.get("session"), "session")?,
+                    parse(args.get("line"), "line")?,
+                )
+                .await?,
+            )
+        }
+        "remote_status" => encode(remote::status(app)),
+        "remote_set_enabled" => encode(remote::set_enabled(
+            app,
+            parse(args.get("enabled"), "enabled")?,
+        )?),
+        "remote_set_bind" => encode(remote::set_bind(app, parse(args.get("bind"), "bind")?)?),
+        "remote_set_port" => encode(remote::set_port(app, parse(args.get("port"), "port")?)?),
+        "remote_set_username" => encode(remote::set_username(
+            app,
+            parse(args.get("username"), "username")?,
+        )?),
+        "remote_set_password" => encode(remote::set_password(
+            app,
+            parse_optional(args.get("password"), "password")?,
+            args.get("generate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )?),
+        "remote_generate_password" => encode(remote::generate_password_for(app)?),
+        "remote_revoke_sessions" => encode(remote::revoke_sessions(app)?),
+        "remote_new_pairing" => encode(remote::new_pairing(app)?),
+        "remote_clear_pairing" => encode(remote::clear_pairing(app)?),
+        _ => Err(desktop_only()),
+    }
+}
+
+pub fn stream_prompt(
+    app: &AppHandle,
+    args: Value,
+    sender: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<(), ErrorEnvelope> {
+    let session: String = parse(args.get("session"), "session")?;
+    let prompt: String = parse(args.get("prompt"), "prompt")?;
+    let attachments: Vec<Attachment> =
+        parse_optional(args.get("attachments"), "attachments")?.unwrap_or_default();
+    let window = app.get_webview_window("main").ok_or_else(desktop_only)?;
+    let index = Arc::new(AtomicU64::new(0));
+    let channel_index = Arc::clone(&index);
+    let channel_sender = sender.clone();
+    let channel = Channel::new(move |body: InvokeResponseBody| {
+        if let InvokeResponseBody::Json(json) = body {
+            let message = serde_json::from_str::<Value>(&json).unwrap_or(Value::Null);
+            let position = channel_index.fetch_add(1, Ordering::SeqCst);
+            let _ = channel_sender.send(format!(
+                "{}\n",
+                json!({ "index": position, "message": message, "end": false })
+            ));
+        }
+        Ok(())
+    });
+    let app = app.clone();
+    tokio::spawn(async move {
+        let state = app.state::<AppState>();
+        let outcome =
+            commands::send_prompt(window, state, session, prompt, attachments, channel).await;
+        let position = index.fetch_add(1, Ordering::SeqCst);
+        let line = match outcome {
+            Ok(()) => json!({ "index": position, "end": true }),
+            Err(error) => json!({ "index": position, "end": true, "error": error }),
+        };
+        let _ = sender.send(format!("{line}\n"));
+    });
+    Ok(())
+}

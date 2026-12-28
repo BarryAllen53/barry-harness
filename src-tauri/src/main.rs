@@ -40,6 +40,7 @@ mod navigation;
 mod notifications;
 mod privacy;
 mod providers;
+mod remote;
 mod run_context;
 mod session;
 mod sessions;
@@ -127,6 +128,7 @@ fn main() -> ExitCode {
         })
         .manage(workflows::Workflows::default())
         .manage(updater::Updates::default())
+        .manage(remote::RemoteManager::default())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main")
                 && let Err(error) = window.clear_all_browsing_data()
@@ -179,6 +181,7 @@ fn main() -> ExitCode {
             updater::spawn_startup_check(app.handle().clone());
             extensions::spawn_first_run(app.handle().clone());
             extensions::spawn_launch_sync(app.handle().clone());
+            remote::initialize(app.handle());
             Ok(())
         })
         .menu(menu::build)
@@ -203,6 +206,16 @@ fn main() -> ExitCode {
             sessions::rewind_apply,
             sessions::session_fork,
             sessions::session_export,
+            remote::remote_status,
+            remote::remote_set_enabled,
+            remote::remote_set_bind,
+            remote::remote_set_port,
+            remote::remote_set_username,
+            remote::remote_set_password,
+            remote::remote_generate_password,
+            remote::remote_revoke_sessions,
+            remote::remote_new_pairing,
+            remote::remote_clear_pairing,
             commands::close_guard_ready,
             commands::finish_close,
             commands::cancel_turn,

@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 94] = [
+pub const APP_COMMANDS: [&str; 104] = [
     "send_prompt",
     "steer_prompt",
     "compact_session",
@@ -93,6 +93,16 @@ pub const APP_COMMANDS: [&str; 94] = [
     "session_fork",
     "session_export",
     "turn_running",
+    "remote_status",
+    "remote_set_enabled",
+    "remote_set_bind",
+    "remote_set_port",
+    "remote_set_username",
+    "remote_set_password",
+    "remote_generate_password",
+    "remote_revoke_sessions",
+    "remote_new_pairing",
+    "remote_clear_pairing",
 ];
 
 #[cfg(test)]

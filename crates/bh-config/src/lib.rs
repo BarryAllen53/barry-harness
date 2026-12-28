@@ -185,8 +185,104 @@ pub struct Settings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub mcp_servers: Vec<McpServerSpec>,
+    #[serde(default)]
+    pub remote: RemoteSettings,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+pub const REMOTE_PORT_DEFAULT: u16 = 4891;
+pub const REMOTE_BIND_LOCALHOST: &str = "localhost";
+pub const REMOTE_BIND_NETWORK: &str = "network";
+pub const REMOTE_USERNAME_DEFAULT: &str = "barry";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteSettings {
+    pub enabled: bool,
+    pub bind: String,
+    pub port: u16,
+    pub username: String,
+    pub password_hash: String,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: REMOTE_BIND_LOCALHOST.to_owned(),
+            port: REMOTE_PORT_DEFAULT,
+            username: REMOTE_USERNAME_DEFAULT.to_owned(),
+            password_hash: String::new(),
+        }
+    }
+}
+
+impl RemoteSettings {
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        if !matches!(
+            self.bind.as_str(),
+            REMOTE_BIND_LOCALHOST | REMOTE_BIND_NETWORK
+        ) {
+            REMOTE_BIND_LOCALHOST.clone_into(&mut self.bind);
+        }
+        if self.port < 1024 {
+            self.port = REMOTE_PORT_DEFAULT;
+        }
+        let username: String = self
+            .username
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(64)
+            .collect();
+        self.username = if username.is_empty() {
+            REMOTE_USERNAME_DEFAULT.to_owned()
+        } else {
+            username
+        };
+        let password_hash = self.password_hash.trim().to_owned();
+        self.password_hash = password_hash;
+        if !valid_password_hash(&self.password_hash) {
+            self.password_hash = String::new();
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn password_set(&self) -> bool {
+        valid_password_hash(&self.password_hash)
+    }
+
+    #[must_use]
+    pub fn listen_address(&self) -> &'static str {
+        if self.bind == REMOTE_BIND_NETWORK {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+    }
+}
+
+#[must_use]
+pub fn valid_password_hash(value: &str) -> bool {
+    let mut parts = value.split('$');
+    let (Some(scheme), Some(iterations), Some(salt), Some(hash), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    scheme == "pbkdf2-sha256"
+        && iterations
+            .parse::<u32>()
+            .is_ok_and(|count| (100_000..=2_000_000).contains(&count))
+        && salt.len() >= 16
+        && hash.len() >= 32
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,6 +624,7 @@ impl Default for Settings {
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
             mcp_servers: Vec::new(),
+            remote: RemoteSettings::default(),
             extra: serde_json::Map::new(),
         }
     }
@@ -624,6 +721,7 @@ impl Settings {
             .join(" ");
         self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
         self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
+        self.remote = self.remote.sanitized();
         let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
         for (index, reason) in refused {
             tracing::warn!(index, %reason, "dropping an mcp server entry");

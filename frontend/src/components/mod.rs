@@ -8,6 +8,7 @@ pub mod marketplace;
 pub mod model_picker;
 pub mod projects;
 pub mod question;
+pub mod remote;
 pub mod rewind;
 pub mod services;
 pub mod session_list;

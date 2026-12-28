@@ -71,7 +71,7 @@ async fn store_tokens(
 
 #[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Settings, ErrorEnvelope> {
-    state.readable_settings()
+    state.readable_settings().map(public_settings)
 }
 
 #[tauri::command(async)]
@@ -81,12 +81,22 @@ pub fn settings_revision(state: State<'_, AppState>) -> u64 {
 
 #[tauri::command(async)]
 pub fn settings_set(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     mut settings: Settings,
     base: Option<u64>,
 ) -> Result<Settings, ErrorEnvelope> {
     providers::adopt(&mut settings);
     let before = state.settings();
+    if settings.remote.password_hash.is_empty() {
+        settings
+            .remote
+            .password_hash
+            .clone_from(&before.remote.password_hash);
+    }
+    if settings.remote.enabled && !settings.remote.password_set() {
+        settings.remote.enabled = false;
+    }
     match base {
         Some(base) => state.replace_settings_at(base, settings)?,
         None => state.replace_settings(settings)?,
@@ -106,7 +116,15 @@ pub fn settings_set(
     if !keys.is_empty() {
         crate::audit::record("settings_saved", serde_json::json!({ "keys": keys }));
     }
-    Ok(saved)
+    if before.remote != saved.remote {
+        crate::remote::apply(&app);
+    }
+    Ok(public_settings(saved))
+}
+
+fn public_settings(mut settings: Settings) -> Settings {
+    settings.remote.password_hash.clear();
+    settings
 }
 
 fn changed_settings_keys(before: &Settings, after: &Settings) -> Vec<String> {

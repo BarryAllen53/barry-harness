@@ -64,11 +64,12 @@ enum Tab {
     Appearance,
     Dictation,
     Notifications,
+    Remote,
     Logs,
     About,
 }
 
-const TABS: [(Tab, &str, &str); 12] = [
+const TABS: [(Tab, &str, &str); 13] = [
     (Tab::Providers, "providers", "Providers"),
     (Tab::Instructions, "instructions", "Instructions"),
     (Tab::Context, "context", "Context"),
@@ -79,12 +80,13 @@ const TABS: [(Tab, &str, &str); 12] = [
     (Tab::Appearance, "appearance", "Appearance"),
     (Tab::Dictation, "dictation", "Dictation"),
     (Tab::Notifications, "notifications", "Notifications"),
+    (Tab::Remote, "remote", "Remote"),
     (Tab::Logs, "logs", "Logs"),
     (Tab::About, "about", "About"),
 ];
 
 #[component]
-fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 12]) -> impl IntoView {
+fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 13]) -> impl IntoView {
     let on_keydown = move |event: ev::KeyboardEvent| {
         let current = tab.get_untracked();
         let index = TABS
@@ -251,7 +253,7 @@ pub fn SettingsView(
             Tab::Providers
         },
     );
-    let tab_buttons = [NodeRef::<Button>::new(); 12];
+    let tab_buttons = [NodeRef::<Button>::new(); 13];
     let message = RwSignal::new(None::<String>);
     let log_entries = RwSignal::new(Vec::<ipc::LogEntry>::new());
     let log_info = RwSignal::new(None::<ipc::LogInfo>);
@@ -2599,6 +2601,11 @@ pub fn SettingsView(
                     </fieldset>
                 </div>
 
+                <div role="tabpanel" id="settings-panel-remote" aria-labelledby="settings-tab-remote" hidden=move || tab.get() != Tab::Remote>
+                    <Show when=move || tab.get() == Tab::Remote>
+                        <crate::components::remote::RemotePanel />
+                    </Show>
+                </div>
                 <div role="tabpanel" id="settings-panel-logs" aria-labelledby="settings-tab-logs" hidden=move || tab.get() != Tab::Logs>
                     <fieldset class="settings-group">
                         <legend>"What Barry writes to the log"</legend>

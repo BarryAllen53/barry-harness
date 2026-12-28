@@ -24,11 +24,12 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build.workspace = true
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 rand.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 rquickjs = "0.15.0"
 base64.workspace = true
+ring.workspace = true
 bh-anthropic.workspace = true
 bh-antigravity.workspace = true
 bh-claude-cli.workspace = true

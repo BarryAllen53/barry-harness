@@ -2798,3 +2798,143 @@ textarea {
 .access-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-2); margin-block-start: var(--space-4); }
 .permission-rule { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .permission-rule code { flex: 1; overflow-wrap: anywhere; }
+
+/* Remote access panel */
+.remote-status {
+  margin: 0.25rem 0;
+  font-weight: 600;
+}
+
+.remote-warning {
+  margin: 0.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.remote-ok {
+  margin: 0.25rem 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.remote-secret {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+/* Browser sign-in screen for remote access */
+.remote-login {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: var(--color-bg);
+  color: var(--color-text);
+  overflow-y: auto;
+}
+
+.remote-login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(24rem, 100%);
+  padding: 1.5rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  box-shadow: 0 0.5rem 2rem rgb(21 20 15 / 0.12);
+}
+
+.remote-login-title {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+.remote-login-lead {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.95rem;
+}
+
+.remote-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.remote-login-field input {
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 1rem;
+}
+
+.remote-login-remember {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.remote-login-error {
+  min-height: 1.25rem;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 0.9rem;
+}
+
+.remote-login-submit {
+  min-height: 2.75rem;
+  border: none;
+  border-radius: 0.5rem;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.remote-login-submit:hover {
+  background: var(--color-accent-hover);
+}
+
+.remote-login-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 40rem) {
+  .remote-login-card {
+    padding: 1.25rem 1rem;
+  }
+
+  .remote-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .remote-actions .button {
+    width: 100%;
+  }
+}

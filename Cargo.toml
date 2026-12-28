@@ -51,6 +51,7 @@ must_use_candidate = "allow"
 
 [workspace.dependencies]
 base64 = "0.23.1"
+ring = "0.17.14"
 bh-anthropic = { path = "crates/bh-anthropic" }
 bh-antigravity = { path = "crates/bh-antigravity" }
 bh-auth = { path = "crates/bh-auth" }

@@ -15,7 +15,7 @@ use bh_types::{
         ToolDecision,
     },
 };
-use tauri::{Emitter, Manager, Window, ipc::Channel};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, ipc::Channel};
 use tracing::Instrument;
 
 use crate::{
@@ -604,7 +604,7 @@ pub(crate) async fn turn_tools(
 
 #[tauri::command]
 pub async fn send_prompt(
-    window: Window,
+    window: WebviewWindow,
     state: tauri::State<'_, AppState>,
     session: String,
     prompt: String,
@@ -625,7 +625,7 @@ pub async fn send_prompt(
 
 #[allow(clippy::too_many_lines)]
 async fn start_turn(
-    window: Window,
+    window: WebviewWindow,
     state: tauri::State<'_, AppState>,
     session: String,
     prompt: String,
@@ -783,7 +783,10 @@ async fn start_turn(
         store: Arc::clone(store),
         session: session.clone(),
         title: typed.chars().take(60).collect(),
-        notify: Some(session_changes(window.clone(), session.clone())),
+        notify: Some(session_changes(
+            window.app_handle().clone(),
+            session.clone(),
+        )),
         keep_history: !crate::privacy::zero_data_retention(),
     });
     let first_exchange = store
@@ -1265,7 +1268,7 @@ pub fn turn_running(state: tauri::State<'_, AppState>, session: String) -> bool 
     state.conversations.is_running(&session)
 }
 
-fn session_changes(window: Window, session: String) -> Arc<dyn Fn() + Send + Sync> {
+fn session_changes(app: AppHandle, session: String) -> Arc<dyn Fn() + Send + Sync> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     let last = Arc::new(AtomicU64::new(0));
@@ -1279,7 +1282,7 @@ fn session_changes(window: Window, session: String) -> Arc<dyn Fn() + Send + Syn
             return;
         }
         last.store(now, Ordering::Relaxed);
-        let _ = window.emit("sessions-changed", session.clone());
+        let _ = app.emit("sessions-changed", session.clone());
     })
 }
 

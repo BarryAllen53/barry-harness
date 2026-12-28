@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-revoke-sessions"
+description = "Enables the remote_revoke_sessions command without any pre-configured scope."
+commands.allow = ["remote_revoke_sessions"]
+
+[[permission]]
+identifier = "deny-remote-revoke-sessions"
+description = "Denies the remote_revoke_sessions command without any pre-configured scope."
+commands.deny = ["remote_revoke_sessions"]
