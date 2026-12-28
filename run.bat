@@ -28,6 +28,13 @@ if errorlevel 1 (
   exit /b 1
 )
 
+echo Building the speech program...
+pushd speech
+cargo build --release
+popd
+if not exist target\debug mkdir target\debug
+copy /y target\speech\release\barry-speech.exe target\debug\ >nul
+
 echo Building the desktop app...
 cargo build -p bh-app
 if errorlevel 1 (

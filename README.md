@@ -123,4 +123,4 @@ The app is created at `target\release\barry.exe`. See [CONTRIBUTING.md](CONTRIBU
 - See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) if you'd like to contribute.
 - See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-Barry Harness is available under the [MIT License](LICENSE).
+Barry Harness is available under the [MIT License](LICENSE). The separate `barry-speech` program in the [speech](speech) folder is available under the [GPL-3.0](speech/LICENSE).

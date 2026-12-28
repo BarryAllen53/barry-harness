@@ -214,6 +214,7 @@ pub struct BackgroundJob {
 #[derive(Deserialize)]
 pub struct WorkflowReply {
     pub ready: Option<bool>,
+    pub installable: Option<bool>,
     #[serde(default)]
     pub devices: Vec<(String, String)>,
     pub message: Option<String>,

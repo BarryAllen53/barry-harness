@@ -230,6 +230,10 @@ pub async fn listen(
     transcribe: bool,
 ) -> Result<String, ToolError> {
     let path = input(context, args, "path", true)?;
+    #[cfg(windows)]
+    if transcribe && let Some(text) = crate::dictation::transcribe_file(context, &path).await? {
+        return Ok(crate::truncate::middle(&text));
+    }
     let mut transcript = None;
     let (program, command) = if transcribe {
         let home = std::env::var_os("USERPROFILE")
@@ -238,7 +242,7 @@ pub async fn listen(
         let model = std::path::PathBuf::from(home).join(".cache/whisper/base.pt");
         if !model.is_file() {
             return Err(invalid(
-                "install the local base speech model before transcribing",
+                "install the spoken language in Settings > Dictation, or the local Whisper base model, before transcribing",
             ));
         }
         let temp = tempfile::tempdir().map_err(|e| invalid(e.to_string()))?;

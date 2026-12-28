@@ -39,7 +39,7 @@ Use `accessibility` to inspect roles and names up to depth 12. Use `network` for
 
 Set `BARRY_EMBED_MODEL` to an installed model served at `http://127.0.0.1:11434/api/embed`. The service receives project declarations and query text. Language tools require a compatible server for the source language.
 
-Install FFmpeg and FFprobe for media processing and FFplay for playback. Local transcription requires the Whisper command and its cached base model. Windows playback capture can include sounds from other applications. Check the destination and duration before approving it.
+Install FFmpeg and FFprobe for media processing and FFplay for playback. Local transcription uses the languages installed in Settings > Dictation. For other languages it requires the Whisper command and its cached base model. Windows playback capture can include sounds from other applications. Check the destination and duration before approving it.
 
 ## Schedules and notifications
 
@@ -115,7 +115,7 @@ Required inputs appear in bold. Use the runtime schema for accepted values and n
 | `audio_normalize` | **path**, **output** | Normalize audio to -16 LUFS with a -1.5 dB true peak target. Use a new output file in an existing project directory. Requires FFmpeg. |
 | `audio_play` | **path** | Play a local WAV, MP3, FLAC or OGG file with FFplay without changing the system volume. |
 | `audio_record_system` | **output**, **seconds** | Record the default Windows playback device for 1 to 60 seconds to a new project WAV file. Captures all audible applications. Requires explicit approval. |
-| `audio_transcribe` | **path** | Transcribe a project recording locally with the installed Whisper CLI and a cached base model. No cloud service is used. |
+| `audio_transcribe` | **path** | Transcribe a project recording locally. Uses the TinyASR languages installed in Settings > Dictation, otherwise the Whisper CLI with its cached base model. Needs FFmpeg. No cloud service is used. |
 | `audio_trim` | **path**, **output**, **start**, **duration** | Extract an audio interval in seconds. Use a new output file in an existing project directory. Requires FFmpeg. |
 | `benchmark_run` | runs, baseline_ms | Repeat the configured project test command and report wall-clock durations and median. Optionally compare to baseline_ms. |
 | `bgt_compile` | **path**, debug | Compile a project BGT script on Windows. Set debug for debug mode. |
@@ -187,7 +187,7 @@ Use `/batch request` to propose 2 to 12 tasks. Check that they can start indepen
 
 Use `/watch src/main.rs` to watch one project file up to 1 MiB. Save a new standalone comment starting with `//`, `#`, `--` or `;` and ending in `AI!`. Barry checks the file while the current conversation and draft are idle. Review and send the proposed text. Existing comments are ignored. Switching conversations or using `/watch off` stops the watch.
 
-On Windows x64, open **Settings > Dictation** to install the multilingual Large-v3 Turbo model and CPU runtime. Setup downloads about 575 MB and verifies both files before use. Select the microphone, automatic language detection or a single language, punctuation, hesitation filtering, vocabulary hints, recording duration, CPU threads and beam size. Save the settings. Select the microphone beside the message box or type `/voice` to record. Select Stop dictation or repeat the command to finish. Temporary audio is removed after processing. Check the draft before sending. Short phrases and mixed languages can be misrecognized.
+On Windows x64, open **Settings > Dictation** and choose your spoken language to install its speech files. TinyASR recognizes 70 languages and downloads about 40 MB for each language pack. Whisper Large-v3 Turbo covers the other 29 languages and downloads about 585 MB. If Whisper is already installed, it keeps working until you install the TinyASR pack for your language. Every file is verified before use. Automatic detection chooses among the installed TinyASR languages, so choose a Whisper language by name. Select the microphone, punctuation, hesitation filtering, vocabulary hints, recording duration, CPU threads and beam size. Save the settings. Select the microphone beside the message box or type `/voice` to record. Select Stop dictation or repeat the command to finish. Temporary audio is removed after processing. Check the draft before sending. Short phrases and mixed languages can be misrecognized.
 
 ## Local API
 

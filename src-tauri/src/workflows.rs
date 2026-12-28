@@ -569,11 +569,21 @@ async fn voice(
     arg: &str,
     settings: bh_types::ipc::DictationSettings,
 ) -> Result<Value, String> {
-    if matches!(arg, "devices" | "setup" | "status") {
-        let ready = bh_tools::speech_ready(arg == "setup")
-            .await
-            .map_err(|e| e.message)?;
-        let devices = if arg == "devices" {
+    let (action, language) = arg.split_once(' ').unwrap_or((arg, &settings.language));
+    if matches!(action, "devices" | "setup" | "status") {
+        if !bh_types::ipc::DICTATION_LANGUAGES
+            .iter()
+            .any(|(code, _)| *code == language)
+        {
+            return Err("Choose a supported dictation language.".into());
+        }
+        let status = if action == "setup" {
+            bh_tools::speech_install(language).await
+        } else {
+            bh_tools::speech_status(language).await
+        }
+        .map_err(|e| e.message)?;
+        let devices = if action == "devices" {
             tokio::task::spawn_blocking(bh_tools::microphones)
                 .await
                 .map_err(|e| e.to_string())?
@@ -581,7 +591,12 @@ async fn voice(
         } else {
             Vec::new()
         };
-        return Ok(json!({"ready":ready,"devices":devices}));
+        return Ok(json!({
+            "ready":status.ready,
+            "installable":status.installable,
+            "message":status.message,
+            "devices":devices
+        }));
     }
     let stop = {
         let mut mic = flows

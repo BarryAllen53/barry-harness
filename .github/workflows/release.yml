@@ -64,11 +64,20 @@ jobs:
             throw "The tag is $version but tauri.conf.json is $configured and Cargo.toml is $workspace"
           }
 
+      - name: Build the speech program
+        shell: pwsh
+        working-directory: speech
+        run: |
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path ../src-tauri/binaries -Force | Out-Null
+          Copy-Item ../target/speech/release/barry-speech.exe ../src-tauri/binaries/barry-speech-x86_64-pc-windows-msvc.exe
+
       - name: Build the desktop app and installer
         env:
           TRUNK_BUILD_LOCKED: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: cargo tauri build --bundles nsis -- --locked
+        run: cargo tauri build --bundles nsis --config src-tauri/tauri.bundle.conf.json -- --locked
 
       - name: Package
         id: package
@@ -81,6 +90,8 @@ jobs:
           $staging = Join-Path $env:RUNNER_TEMP $name
           New-Item -ItemType Directory -Path $staging | Out-Null
           Copy-Item target/release/barry.exe, LICENSE, README.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md -Destination $staging
+          Copy-Item target/speech/release/barry-speech.exe -Destination $staging
+          Copy-Item speech/LICENSE -Destination (Join-Path $staging "barry-speech-license.txt")
           New-Item -ItemType Directory -Path (Join-Path $staging "docs") | Out-Null
           Copy-Item docs/google-sign-in.md -Destination (Join-Path $staging "docs")
           Copy-Item docs/design -Destination (Join-Path $staging "docs/design") -Recurse
