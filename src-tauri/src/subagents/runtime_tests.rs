@@ -254,6 +254,11 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
     );
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 2);
+    let permitted: Vec<_> = crate::agent::tools_for(true)
+        .into_iter()
+        .filter(|tool| bh_router::AgentRole::Reviewer.permits_tool(&tool.name))
+        .collect();
+    let expected = crate::agent::families::project(&permitted);
     for request in requests.iter() {
         assert_eq!(request.messages.len(), 1);
         assert!(
@@ -266,12 +271,11 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
                 .iter()
                 .any(|segment| segment.text.contains("PARENT_ONLY_PRIVATE_CONTEXT"))
         );
-        assert!(
-            request
-                .tools
-                .iter()
-                .all(|tool| bh_router::AgentRole::Reviewer.permits_tool(&tool.name))
-        );
+        assert!(request.tools.iter().all(|tool| {
+            expected.iter().any(|allowed| {
+                allowed.name == tool.name && allowed.input_schema.get() == tool.input_schema.get()
+            })
+        }));
         assert_eq!(request.max_output_tokens, 16_000);
     }
     assert_eq!(tasks.list("session-models").len(), 2);

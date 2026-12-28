@@ -81,7 +81,7 @@ pub fn record_turn(settings: &Settings, project: Option<&Path>, messages: &[bh_t
                     };
                     if (call.name == "run_shell" && test_command(call))
                         || matches!(
-                            call.name.as_str(),
+                            crate::agent::families::operation_name(call),
                             "test_run" | "test_flaky" | "test_coverage"
                         )
                     {

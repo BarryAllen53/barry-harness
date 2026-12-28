@@ -70,6 +70,18 @@ fn prepare(
         .iter()
         .map(|request| {
             let name = request["name"].as_str().ok_or("missing tool name")?;
+            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() {
+                return Err("args must be an object".into());
+            }
+            let mut call = ToolUseBlock {
+                provider_item_id: None,
+                call_id: ToolCallId::new(format!("{prefix}-nested-{}", *count + 1)),
+                name: name.into(),
+                arguments: JsonText::new(args.to_string()).map_err(|e| e.to_string())?,
+            };
+            super::families::resolve(&mut call, catalog)?;
+            let name = call.name.as_str();
             if !catalog.iter().any(|tool| tool.name == name)
                 || super::operations::known(name)
                 || (workflow && !matches!(name, "delegate" | "delegate_continue"))
@@ -89,17 +101,8 @@ fn prepare(
             if parallel && !super::runs_in_parallel(name) {
                 return Err(format!("{name} requires a separate call"));
             }
-            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-            if !args.is_object() {
-                return Err("args must be an object".into());
-            }
             *count += 1;
-            Ok(ToolUseBlock {
-                call_id: ToolCallId::new(format!("{prefix}-nested-{count}")),
-                name: name.into(),
-                arguments: JsonText::new(args.to_string()).map_err(|e| e.to_string())?,
-                provider_item_id: None,
-            })
+            Ok(call)
         })
         .collect()
 }

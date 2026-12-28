@@ -6,6 +6,9 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Barry now presents 229 built-in operations as 90 model tools. The 52 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
+- Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.
+
 - Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
 - Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
 - Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.

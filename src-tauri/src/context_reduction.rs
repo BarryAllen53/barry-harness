@@ -18,15 +18,13 @@ pub fn deduplicate_tool_results(messages: &mut [Message], text_tools: bool) -> u
         for (block_index, block) in message.blocks.iter_mut().enumerate() {
             match block {
                 ContentBlock::ToolUse(call) if message.role == Role::Assistant => {
-                    if matches!(
-                        call.name.as_str(),
-                        "read_file" | "list_dir" | "glob" | "grep"
-                    ) {
+                    let name = crate::agent::families::operation_name(call);
+                    if matches!(name, "read_file" | "list_dir" | "glob" | "grep") {
                         calls.insert(
                             call.call_id.as_str().to_owned(),
                             (
-                                call.name.clone(),
-                                normalized_arguments(&call.name, call.arguments.as_str()),
+                                name.to_owned(),
+                                normalized_arguments(name, call.arguments.as_str()),
                             ),
                         );
                     } else {
@@ -119,12 +117,10 @@ fn rewrite(messages: &mut [Message], text_tools: bool, pass: Pass) -> usize {
         for block in &mut message.blocks {
             match block {
                 ContentBlock::ToolUse(call) if message.role == Role::Assistant => {
+                    let name = crate::agent::families::operation_name(call);
                     calls.insert(
                         call.call_id.as_str().to_owned(),
-                        (
-                            call.name.clone(),
-                            describe(&call.name, call.arguments.as_str()),
-                        ),
+                        (name.to_owned(), describe(name, call.arguments.as_str())),
                     );
                 }
                 ContentBlock::ToolResult(result) if message.role == Role::User => {

@@ -537,19 +537,8 @@ impl Runtime {
                 stability: Stability::Session,
             });
         }
-        if !capabilities.tools {
-            system.segments.push(SystemSegment {
-                text: crate::tool_text::instructions(&tools),
-                stability: Stability::Static,
-            });
-        }
         let requested_effort = crate::commands::parse_effort(&settings.effort);
         let effort = requested_effort.clamp_to(&resolved.efforts);
-        let tools = if capabilities.tools {
-            tools
-        } else {
-            Vec::new()
-        };
         let max_output_tokens = resolved.output_limit.min(capabilities.max_output_tokens);
         let mut current_system = system;
         let mut current_tools = tools;

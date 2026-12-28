@@ -1,10 +1,89 @@
 # Tool workflows and new commands
 
-Use `tool_search` to find commands available to the current agent. Native requests include all schemas for catalogs of up to 128 tools. For larger catalogs with search enabled, the agent sees the full list of permitted names and up to 128 schemas. Requested and recently used tools have priority. Use an exact name with `tool_search` to load a missing schema on the next model request, or ask with task words such as "run tests", "search web" or "take screenshot". Search results can displace lower-priority schemas without removing their names from the list. The active role, platform and permission settings determine which calls can run.
+When more than 40 tools are available and search is enabled, Barry sends the core schemas and selects additional tools by the current request and recent calls. Native and text-only routes use the same selection. A compact guide lists the remaining tools, permitted actions and inner commands. For example, `git_sync(fetch,pull)` means the agent can fetch or pull. A restricted action such as push is omitted.
+
+Use `tool_search` with an exact group name or original operation ID to load its schema for the next request. Keyword searches prioritize matching tools. The guide skips schemas already in the request and updates after searches. Each request carries up to 40 schemas, with a soft 24 KiB budget for descriptions and input schemas. Core tools and the first priority match can exceed the byte budget. Smaller catalogs and sessions without tool search keep all permitted schemas.
+
+## Grouped tools
+
+The static catalog contains 52 groups and 38 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
+
+Pass `action` alongside the parameters for that action. For example, call `lsp_symbol` with the following arguments.
+
+```json
+{"action":"definition","path":"src/main.rs","line":24,"column":12}
+```
+
+If the original operation already has an `action` parameter, use `sub_action` for it. For example, these arguments to `browser_session` list tabs in the attached browser.
+
+```json
+{"action":"attach","sub_action":"list"}
+```
+
+Use the original ID in permission rules, approval requests, custom agent allowlists and headless tool lists. For example, `github_pr` with `action` set to `view` uses `gh_pr_view`. Granting this operation leaves `gh_pr_merge` subject to its own rules. Existing scripts and conversations can still use the original IDs referenced throughout this guide. Code Mode accepts either form under its existing restrictions.
+
+### Action reference
+
+This table lists the full built-in set. The schema for the current session lists the actions available to that agent.
+
+| Group | Actions |
+| --- | --- |
+| `agent_manage` | `cancel`, `list`, `models`, `result` |
+| `audio_capture` | `record_system`, `transcribe` |
+| `audio_inspect` | `analyze`, `compare`, `metadata` |
+| `audio_transform` | `convert`, `normalize`, `trim` |
+| `automation` | `create`, `delete`, `list`, `update` |
+| `benchmark` | `compare`, `run` |
+| `browser_inspect` | `read`, `screenshot` |
+| `browser_interact` | `click`, `evaluate`, `fill` |
+| `browser_session` | `attach`, `open` |
+| `checkpoint` | `create`, `diff`, `list`, `restore_file` |
+| `code_analysis` | `affected_tests`, `change_impact`, `dead_code_scan`, `dependency_graph`, `duplicate_code_scan`, `repo_map` |
+| `code_metrics` | `coverage_diff`, `diagnostics_diff` |
+| `code_review` | `api_contract_check`, `regression_check`, `review_changes`, `verify_completion`, `verify_findings` |
+| `code_search` | `codebase`, `semantic`, `similar` |
+| `code_trace` | `data_flow`, `execution` |
+| `computer_access` | `accessibility`, `speech_viewer`, `tab_order` |
+| `computer_input` | `click`, `focus`, `key`, `scroll`, `type`, `wait` |
+| `computer_inspect` | `read`, `screenshot`, `windows` |
+| `conversation` | `read`, `search` |
+| `delivery` | `onboarding`, `publish`, `save` |
+| `directory` | `list`, `tree` |
+| `file_inspect` | `compare`, `hash`, `info`, `json` |
+| `game` | `build_bgt`, `build_nvgt`, `launch`, `run_nvgt` |
+| `git_changes` | `diff`, `stat` |
+| `git_inspect` | `blame`, `branches`, `log`, `remote`, `show`, `stash_list`, `status`, `tags`, `worktrees` |
+| `git_sync` | `fetch`, `pull`, `push` |
+| `git_workspace` | `checkout`, `init`, `stash` |
+| `git_worktree` | `create`, `diff`, `enter`, `exit`, `merge`, `remove` |
+| `github_actions` | `run_list`, `run_rerun`, `run_view`, `workflow_list`, `workflow_run` |
+| `github_issue` | `create`, `list` |
+| `github_pr` | `checks`, `comment`, `create`, `list`, `merge`, `review`, `thread_resolve`, `view` |
+| `github_release` | `create`, `list` |
+| `github_repo` | `status`, `view` |
+| `github_schedule` | `delete`, `get`, `save` |
+| `image_transform` | `compare`, `convert`, `crop`, `resize` |
+| `lsp_edit` | `apply_edits`, `format`, `rename` |
+| `lsp_hierarchy` | `call_hierarchy`, `type_hierarchy` |
+| `lsp_inspect` | `code_actions`, `diagnostics`, `document_symbols`, `project_diagnostics`, `status`, `workspace_symbols` |
+| `lsp_symbol` | `declaration`, `definition`, `hover`, `implementation`, `references`, `signature_help`, `type_definition` |
+| `mcp_catalog` | `prompt_get`, `prompt_list`, `resource_list`, `resource_read` |
+| `mcp_connection` | `events`, `wait` |
+| `media` | `play`, `play_audio`, `view` |
+| `memory` | `read`, `search`, `write` |
+| `plugin` | `connectors`, `install`, `list`, `registry_search`, `search`, `skill_search` |
+| `process` | `list`, `stats` |
+| `runtime_info` | `context`, `notifications`, `time` |
+| `session_manage` | `context`, `move`, `new_context`, `projects`, `rename` |
+| `task_manage` | `input`, `list`, `monitor`, `output`, `stop`, `wait` |
+| `test` | `coverage`, `discover`, `flaky`, `run` |
+| `tracker` | `add_dependency`, `create`, `delete`, `get`, `read`, `update`, `visualize`, `write` |
+| `web_page` | `compare`, `fetch` |
+| `web_query` | `search`, `search_many` |
 
 ## Choosing a tool
 
-Every tool description says which job it is for. In short: reading uses `read_file`, `read_many_files`, `read_external`, `read_document`, `view_media` or `play_media`; finding uses `grep`, `glob`, `list_dir`, `tree`, `codebase_search`, `context_pack`, `repo_map`, `find_similar_code` or the `lsp_` tools; editing uses `edit_file`, `multi_edit`, `apply_patch`, `ast_replace` or `edit_symbol`; verifying uses `diagnostics`, `test_run`, `project_check`, `regression_check` or `verify_completion`. The browser tools, desktop tools, background tasks and git tools each cover their own area. Use `run_shell`, `execute` or `code_mode` only when no dedicated tool does the job.
+Use `read_file`, `read_many_files`, `read_external`, `read_document` or `media` to inspect content. Use `grep`, `glob`, `directory`, `code_search`, `context_pack`, `code_analysis` and `lsp_symbol` to locate code. Edit with `edit_file`, `multi_edit`, `apply_patch`, `ast_replace` or `edit_symbol`. Verify changes with `lsp_inspect`, `test`, `project_check` or `code_review`. Prefer dedicated operations over shell commands.
 
 ## Commit attribution
 
