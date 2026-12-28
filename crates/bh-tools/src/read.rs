@@ -24,24 +24,33 @@ pub fn read(
     let path = resolve(context.root, &string_arg(args, "path")?)?;
     crate::ignore_file::refuse(context.root, &path)?;
     let name = relative(context.root, &path);
-    read_path(context, &path, &name, args, track_ranges)
+    read_path(
+        context,
+        Some(context.root),
+        &path,
+        &name,
+        args,
+        track_ranges,
+    )
 }
 
 pub fn read_external(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let raw = string_arg(args, "path")?;
     let path = crate::guard::external(&raw)?;
     let name = path.display().to_string();
-    read_path(context, &path, &name, args, true)
+    read_path(context, None, &path, &name, args, true)
 }
 
 fn read_path(
     context: &ToolContext<'_>,
+    root: Option<&Path>,
     path: &Path,
     name: &str,
     args: &Value,
     track_ranges: bool,
 ) -> Result<String, ToolError> {
-    let metadata = std::fs::metadata(path).map_err(|error| read_failure(name, path, &error))?;
+    let metadata =
+        std::fs::metadata(path).map_err(|error| read_failure(root, name, path, &error))?;
     if !metadata.is_file() {
         return Err(ToolError::new(
             ErrorCode::InvalidRequest,
@@ -54,7 +63,7 @@ fn read_path(
             format!("{name} is larger than 10 MB"),
         ));
     }
-    let bytes = std::fs::read(path).map_err(|error| read_failure(name, path, &error))?;
+    let bytes = std::fs::read(path).map_err(|error| read_failure(root, name, path, &error))?;
     let text = String::from_utf8(bytes).map_err(|_| {
         ToolError::new(
             ErrorCode::ToolInvalidInput,
@@ -130,9 +139,13 @@ fn read_path(
     }
 }
 
-fn read_failure(name: &str, path: &Path, error: &std::io::Error) -> ToolError {
+fn read_failure(root: Option<&Path>, name: &str, path: &Path, error: &std::io::Error) -> ToolError {
     let message = match error.kind() {
-        std::io::ErrorKind::NotFound => format!("{name} was not found (tried {})", path.display()),
+        std::io::ErrorKind::NotFound => format!(
+            "{name} was not found (tried {}){}",
+            path.display(),
+            crate::suggest::missing_file(root, path)
+        ),
         std::io::ErrorKind::PermissionDenied => format!(
             "{name} cannot be read because permission was denied (tried {})",
             path.display()

@@ -154,7 +154,12 @@ async fn run(sse: bool) {
     let tools = manager.tools().await;
     assert!(tools.iter().any(|tool| tool.name == "mcp__remote__echo"));
     let outcome = manager
-        .call("mcp__remote__echo", &json!({}), &CancellationToken::new())
+        .call(
+            "mcp__remote__echo",
+            &json!({}),
+            &CancellationToken::new(),
+            None,
+        )
         .await
         .expect("the tool is known")
         .expect("the call works");
@@ -170,4 +175,130 @@ async fn a_json_response_is_read() {
 #[tokio::test]
 async fn an_event_stream_response_is_read() {
     run(true).await;
+}
+
+fn reply(status: &str, extra: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+async fn serve_sessions() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let session = Arc::new(AtomicUsize::new(0));
+    let answers = tokio::sync::broadcast::Sender::<Value>::new(4);
+    let shared = Arc::clone(&session);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let session = Arc::clone(&shared);
+            let answers = answers.clone();
+            tokio::spawn(async move {
+                let (headers, body) = read_request(&mut socket).await;
+                let message: Value = serde_json::from_str(&body).unwrap();
+                let id = message["id"].clone();
+                let headers = headers.to_ascii_lowercase();
+                let current = format!("mcp-session-id: s{}\r\n", session.load(Ordering::SeqCst));
+                let method = message["method"].as_str().unwrap_or_default();
+                if method == "initialize" {
+                    let next = session.fetch_add(1, Ordering::SeqCst) + 1;
+                    let body = json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18"}});
+                    let extra = format!("mcp-session-id: s{next}\r\n");
+                    let text = reply("200 OK", &extra, &body.to_string());
+                    let _ = socket.write_all(text.as_bytes()).await;
+                    return;
+                }
+                if !headers.contains(&current) {
+                    let _ = socket
+                        .write_all(reply("404 Not Found", "", "").as_bytes())
+                        .await;
+                    return;
+                }
+                assert!(
+                    headers.contains("mcp-protocol-version: 2025-06-18"),
+                    "{headers}"
+                );
+                if method.is_empty() || message.get("id").is_none() {
+                    let _ = answers.send(message);
+                    let _ = socket
+                        .write_all(reply("202 Accepted", "", "").as_bytes())
+                        .await;
+                    return;
+                }
+                if method == "tools/list" {
+                    let body = json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "ask"}, {"name": "broken"}]}});
+                    let _ = socket
+                        .write_all(reply("200 OK", "", &body.to_string()).as_bytes())
+                        .await;
+                    return;
+                }
+                if message["params"]["name"] == "broken" {
+                    let text = reply("503 Service Unavailable", "", r#"{"detail":"busy"}"#);
+                    let _ = socket.write_all(text.as_bytes()).await;
+                    return;
+                }
+                let mut incoming = answers.subscribe();
+                let question = json!({"jsonrpc": "2.0", "id": 7, "method": "elicitation/create", "params": {"message": "Go?"}});
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {question}\n\n"
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                let answer = loop {
+                    let answer = incoming.recv().await.unwrap();
+                    if answer["id"] == 7 {
+                        break answer;
+                    }
+                };
+                let result = json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": answer["result"].to_string()}]}});
+                let _ = socket
+                    .write_all(format!("data: {result}\n\n").as_bytes())
+                    .await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+        }
+    });
+    (port, session)
+}
+
+#[tokio::test]
+async fn a_streamed_question_is_answered_and_a_lost_session_is_renewed() {
+    let (port, session) = serve_sessions().await;
+    let manager = Manager::new();
+    assert_eq!(manager.sync(&[spec(port)], None).await.started, 1);
+    let cancel = CancellationToken::new();
+    let arguments = json!({});
+    for expected in ["first", "second"] {
+        let (asker, mut incoming) = tokio::sync::mpsc::unbounded_channel::<bh_ext::mcp::Question>();
+        let user = async {
+            let question = incoming.recv().await.expect("the server asks");
+            assert_eq!(question.params["message"], "Go?");
+            question
+                .reply
+                .send(json!({"action": "accept", "content": {"word": expected}}))
+                .unwrap();
+        };
+        let work = manager.call("mcp__remote__ask", &arguments, &cancel, Some(asker));
+        let (outcome, ()) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(work, user) })
+                .await
+                .expect("the answer does not wait for the stream to end");
+        let text = outcome.unwrap().unwrap().text;
+        assert!(text.contains(expected), "{text}");
+        session.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+    }
+    session.fetch_sub(10, std::sync::atomic::Ordering::SeqCst);
+    let refused = manager
+        .call("mcp__remote__broken", &arguments, &cancel, None)
+        .await
+        .unwrap()
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(refused.contains("503"), "{refused}");
+    assert!(refused.contains("busy"), "{refused}");
 }

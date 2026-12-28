@@ -236,6 +236,7 @@ async fn send(
         }
         settings.model = model;
     }
+    crate::apply_tool_settings(&settings);
     let provider = tokio::time::timeout(
         Duration::from_secs(60),
         providers::resolve(&s.app, &settings, &id),
@@ -258,7 +259,7 @@ async fn send(
             session: &id,
             project: Some(&s.root),
             permission,
-            shell: bh_tools::Shell::Auto,
+            shell: bh_tools::Shell::parse(&settings.shell),
             review: None,
             approvals: s.app.approvals(),
             cancel: cancel.clone(),

@@ -490,7 +490,7 @@ async fn inspect(state: &AppState, id: &str) -> Result<String, String> {
     let project = commands::project_context(state, id);
     let root = project.root();
     let (tools, _, system) = commands::turn_tools(
-        state,
+        &commands::Host::window(state),
         &settings,
         &project,
         root.as_deref(),

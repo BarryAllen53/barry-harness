@@ -532,7 +532,7 @@ fn outline(value: &Value) -> String {
     if lines.is_empty() {
         "no symbols reported".to_owned()
     } else {
-        crate::truncate::middle(&lines.join("\n"))
+        lines.join("\n")
     }
 }
 

@@ -113,7 +113,7 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    let body = String::from_utf8_lossy(&bytes);
+    let body = decode(&content_type, &bytes);
     let format = args["format"].as_str().unwrap_or("text");
     let text = if format == "pdf" {
         if truncated || !bytes.starts_with(b"%PDF-") {
@@ -217,6 +217,28 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
     })
 }
 
+fn charset_label(text: &str) -> Option<&str> {
+    let at = text.to_ascii_lowercase().find("charset=")? + "charset=".len();
+    let label = text[at..].trim_start_matches(['"', '\'', ' ']);
+    let end = label
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')))
+        .unwrap_or(label.len());
+    Some(&label[..end])
+}
+
+fn decode<'a>(content_type: &str, bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let declared = charset_label(content_type).or_else(|| {
+        is_html(content_type, &head)
+            .then(|| charset_label(&head))
+            .flatten()
+    });
+    let encoding = declared
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0
+}
+
 fn content_type_if_any(content_type: &str) -> String {
     let kind = content_type.split(';').next().unwrap_or_default().trim();
     if kind.is_empty() {
@@ -304,11 +326,26 @@ fn public_ip(address: IpAddr) -> bool {
                 || address.is_unspecified()
                 || address.is_broadcast()
                 || address.is_multicast()
-                || address.octets()[0] == 100 && (64..128).contains(&address.octets()[1]))
+                || address.octets()[0] == 100 && (64..128).contains(&address.octets()[1])
+                || address.octets()[0] == 198 && matches!(address.octets()[1], 18 | 19)
+                || address.octets()[..3] == [192, 0, 0]
+                || address.octets()[0] == 0
+                || address.octets()[0] >= 240)
         }
         IpAddr::V6(address) => {
             if let Some(mapped) = address.to_ipv4_mapped() {
                 return public_ip(IpAddr::V4(mapped));
+            }
+            let segments = address.segments();
+            if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || segments[0] == 0x2002 {
+                let [high, low] = if segments[0] == 0x2002 {
+                    [segments[1], segments[2]]
+                } else {
+                    [segments[6], segments[7]]
+                };
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                return public_ip(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)));
             }
             !(address.is_loopback()
                 || address.is_unspecified()
@@ -568,5 +605,33 @@ mod tests {
             super::links(&base, html).unwrap(),
             "https://example.org/path/next\nhttps://example.org/x?a=b&c=d"
         );
+    }
+
+    #[test]
+    fn a_page_is_read_in_the_encoding_it_names() {
+        let turkish = b"<html><meta charset=\"windows-1254\"><p>\xdeeker \xe7ay</p>";
+        assert!(super::decode("text/html", turkish).contains("Şeker çay"));
+        let bare = b"\xdeeker";
+        assert_eq!(
+            super::decode("text/plain; charset=iso-8859-9", bare),
+            "Şeker"
+        );
+        assert_eq!(super::decode("text/html", "çay".as_bytes()), "çay");
+    }
+
+    #[test]
+    fn reserved_and_translated_addresses_are_not_public() {
+        for address in [
+            "0.1.2.3",
+            "198.18.0.1",
+            "240.0.0.1",
+            "192.0.0.8",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::",
+        ] {
+            assert!(!super::public_ip(address.parse().unwrap()), "{address}");
+        }
+        assert!(super::public_ip("64:ff9b::808:808".parse().unwrap()));
+        assert!(super::public_ip("8.8.8.8".parse().unwrap()));
     }
 }

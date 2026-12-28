@@ -60,7 +60,7 @@ pub fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String
         let selected = value
             .pointer(&pointer)
             .ok_or_else(|| invalid("JSON pointer not found"))?;
-        return Ok(crate::truncate::middle(&selected.to_string()));
+        return Ok(selected.to_string());
     }
     let mut other = if name == "file_compare" {
         Some(File::open(checked("other")?).map_err(failed)?)

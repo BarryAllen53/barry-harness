@@ -233,10 +233,14 @@ async fn execute(
             return None;
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes()).await;
-    }
-    match tokio::time::timeout(handler.timeout, child.wait_with_output()).await {
+    let stdin = child.stdin.take();
+    let feed = async {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+    };
+    let finished = async { tokio::join!(child.wait_with_output(), feed).0 };
+    match tokio::time::timeout(handler.timeout, finished).await {
         Ok(Ok(output)) => Some(Finished {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

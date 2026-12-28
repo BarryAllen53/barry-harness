@@ -6,7 +6,7 @@ Use `tool_search` with an exact group name or original operation ID to load its 
 
 ## Grouped tools
 
-The static catalog contains 52 groups and 38 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
+The static catalog contains 53 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
 
 Pass `action` alongside the parameters for that action. For example, call `lsp_symbol` with the following arguments.
 
@@ -76,6 +76,7 @@ This table lists the full built-in set. The schema for the current session lists
 | `runtime_info` | `context`, `notifications`, `time` |
 | `session_manage` | `context`, `move`, `new_context`, `projects`, `rename` |
 | `task_manage` | `input`, `list`, `monitor`, `output`, `stop`, `wait` |
+| `terminal` | `close`, `list`, `open`, `read`, `resize`, `send` |
 | `test` | `coverage`, `discover`, `flaky`, `run` |
 | `tracker` | `add_dependency`, `create`, `delete`, `get`, `read`, `update`, `visualize`, `write` |
 | `web_page` | `compare`, `fetch` |
@@ -84,6 +85,44 @@ This table lists the full built-in set. The schema for the current session lists
 ## Choosing a tool
 
 Use `read_file`, `read_many_files`, `read_external`, `read_document` or `media` to inspect content. Use `grep`, `glob`, `directory`, `code_search`, `context_pack`, `code_analysis` and `lsp_symbol` to locate code. Edit with `edit_file`, `multi_edit`, `apply_patch`, `ast_replace` or `edit_symbol`. Verify changes with `lsp_inspect`, `test`, `project_check` or `code_review`. Prefer dedicated operations over shell commands.
+
+## Names and input from other agents
+
+Barry accepts common tool names from other coding agents when the matching tool is available in the session. For example, `Bash` runs `run_shell`, `Read` runs `read_file` and `Edit` runs `edit_file`. Field names such as `file_path`, `filePath` and `cmd` are matched to the tool's own fields. Numbers, true or false values and lists sent as text are converted when the schema leaves no doubt. Permission rules and approvals always use the resolved name.
+
+If `edit_file` cannot find `old_string` exactly, Barry looks for one place where only trailing spaces, curly quotes, long dashes or non-breaking spaces differ. Indentation must still match. When there is no such place, the error lists the closest lines.
+
+## Interactive terminal
+
+`run_shell` suits commands that finish on their own. Use `terminal` for programs that wait for input, such as installers, menus and interactive consoles.
+
+1. Call `open` with the command.
+2. Call `send` with text or keys. Set `wait_for` to a word you expect on the screen, or `wait_ms` to a delay.
+3. Call `read` to see the screen again, and `close` when you are done.
+
+A conversation can keep up to eight terminals open. They close with the conversation or with Barry. `terminal_open` and `terminal_send` follow the permission rules and approvals for commands. Terminals are refused while the command sandbox is on.
+
+## Generating video
+
+`generate_video` turns a prompt into a short clip. Add `first_frame` to start from a project image, and `last_frame` to end on another one. The images are sent to the provider. It uses the Gemini API with an API key, or a provider with an OpenRouter compatible video endpoint. OpenAI is not supported.
+
+Each video needs approval because it costs money. The work continues in the background and the file is saved in `.barry/videos` unless you choose a path.
+
+## Limits in a turn
+
+- When the same tool calls fail in the same way three times in a row, the model is told to change its approach. The turn stops at the sixth time.
+- A reply cut off by the output limit continues automatically up to two times in a row.
+- A custom agent can set `steps` in its header, from 1 to 1000. On the last step it gets no tools and is asked for a report.
+
+```markdown
+---
+name: quick-look
+description: Take a short look at one area
+role: researcher
+steps: 12
+---
+Answer with file names and line numbers.
+```
 
 ## Commit attribution
 
@@ -282,6 +321,16 @@ Set `BARRY_API_TOKEN` to a random secret of 32 to 256 printable ASCII characters
 | DELETE /sessions/{id} | Release an idle session |
 
 The API uses the configured provider. Native project tools are restricted to file inspection, search and file edits. Plan mode excludes edits. Keep the stream open while approving changes. The server limits sessions to 32, accepts one active turn per session and cancels turns after 15 minutes. Save the transcript before deleting a session or stopping the process.
+
+## Editor connection
+
+`barry acp` connects Barry to code editors that support the [Agent Client Protocol](https://agentclientprotocol.com). In the editor's agent settings, add a custom agent with the full path of the Barry program as the command and `acp` as its argument. The editor starts and stops it.
+
+Barry uses the provider, model and permission mode from its own settings. To use another model in the editor, add `--model provider/model` to the arguments. Editors that support modes can switch between Ask first, Your rules, Do not ask, Plan only and Chat only during a conversation.
+
+The editor shows replies, reasoning, tool calls, file changes and the task list, and asks for permission when Barry needs it. Text files and images can be attached. MCP servers configured in the editor are added to the ones in Barry, except servers that use the older SSE transport.
+
+Conversations started in an editor stay in memory. They end when the editor closes the connection and do not appear in the Barry window. Background tasks, schedules, delegated agents, video generation and questions with choices are available only in the Barry window.
 
 ## Coding and verification
 

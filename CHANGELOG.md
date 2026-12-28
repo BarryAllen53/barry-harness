@@ -7,13 +7,24 @@ The main changes in each version are listed below. For the latest download, visi
 ### Added
 
 - Remote access lets you open Barry Harness in a browser on this computer, your phone or another device on the same network. Turn it on under Settings > Remote, pick a user name and a password (or generate a strong one), and choose whether only this computer or the whole local network can connect. You can also create a one-time pairing link that expires after five minutes, see and sign out signed-in browsers, and change the port. Passwords are stored only as a strong hash, sign-in attempts are rate limited, and changing the password or user name signs out every browser. Everything that works in the desktop window works in the browser, including adding a project by browsing the folders on the computer; only the native folder dialog and delete confirmations fall back to the desktop window.
-- Barry now presents 229 built-in operations as 90 model tools. The 52 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
+- Barry now presents 236 built-in operations as 92 model tools. The 53 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
 - Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.
 
 - Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
 - Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
 - Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
 - Show an audio or video player inside the conversation. Ask Barry to play a local recording or clip, a web address, or a chosen part of it by giving a start and end time, and the reply includes a player the user starts at that point. The player appears between the paragraphs where it fits the reply, not only at the end. Files from any folder on the computer play while Full Access is on, and local files stay on the computer.
+- Barry now recovers from more small mistakes the model makes. Tool names and field names used by other coding agents are understood, numbers and lists sent as text are converted, and a wrong tool name gets a suggestion.
+- When a file is not found, Barry suggests similar names, the same file elsewhere in the project or the nearest existing folder.
+- When an edit does not match, the error now shows the closest lines, or says that the change is already in the file. Differences in trailing spaces and curly quotes no longer stop an edit.
+- Long replies that reach the model's output limit now continue on their own, up to two times in a row.
+- Custom agents accept a `steps` value that limits how many rounds they can work before they report back.
+- Barry can work in an interactive terminal: it starts a program, reads the screen, types and presses keys. Use it for installers that ask questions, menus and interactive consoles. Opening a terminal and typing into it follow the same permission rules as shell commands. The terminal is not available while the command sandbox is on.
+- Use Barry inside code editors that support the Agent Client Protocol. Set `barry acp` as the agent command and your editor shows the replies, tool calls, file changes, task list and permission questions. See [editor connection](docs/tool-workflows.md#editor-connection).
+- Ask Barry to make a short video from a description, or from a picture in the project. It works with a Gemini API key, or with OpenRouter and similar providers that offer video models. Barry asks first because videos cost money, makes the video in the background and tells you when it is saved.
+- MCP servers can ask you a question while one of their tools is running. The question appears in the conversation, and the time you take to answer does not count against the tool's time limit.
+- Browsers signed in to remote access stay signed in when Barry restarts. Changing the user name or password still signs out every browser.
+- Tools that an MCP server adds or removes while it is running show up on your next message, without a restart.
 - Dictation is much faster in 70 languages, including Turkish and English, and needs a download of about 40 MB instead of 585 MB. Choose your language in Settings > Dictation to install it. Whisper still covers the other 29 languages, and an existing Whisper setup keeps working until you switch.
 - Transcribing a recording now uses the languages you installed for dictation, so Whisper is no longer needed for them.
 - Get a Windows notification when Barry waits for permission to run an action. Turn it on or off under Settings > Notifications, together with the reply, question and failure notifications.
@@ -25,6 +36,19 @@ The main changes in each version are listed below. For the latest download, visi
 ### Fixed
 
 - Remote access: the browser sign-in screen now closes after signing in, and the interface stays in English so automatic page translation can no longer freeze the chat title, project selector and session details.
+- The end of a long command output is no longer lost, so the error at the bottom reaches the agent. Very long output keeps its start and its end, and the saved copy can be read without another approval.
+- A command that runs out of time or is stopped now takes the programs it started down with it.
+- Background tasks keep reporting output after the first 1 MB.
+- Barry warns the model when the same tool call keeps failing the same way, and stops the turn after six attempts.
+- Remote access no longer serves files from outside the app folder, counts every sign-in attempt even when many arrive at once, and closes open pages when a browser is signed out or remote access is turned off.
+- An MCP server on the web that restarts or forgets the session is connected again on its own instead of failing until Barry restarts.
+- Lists of MCP resources and prompts that span several pages are now read to the end.
+- Patches keep the line endings of lines they do not touch, add new lines at the end of the file when no position is given, and no longer trip over blank lines between files.
+- Web pages in older encodings such as Windows-1254 show Turkish and other accented letters correctly.
+- More reserved network addresses are blocked for web tools.
+- A scheduled prompt whose project was removed no longer runs without a project, and a repeating one always waits at least a minute.
+- Generating a picture no longer waits forever when the provider stops answering, and it can be stopped.
+- Settings > Remote now says when the port could not be opened instead of showing the server as running.
 - Long test runs now continue in the background, so you can keep chatting while they finish. The Tasks panel updates as soon as a task starts, ends or is stopped.
 - Background tasks stay available to the agent when many tools are installed.
 - Closing Barry, installing an update or deleting a conversation now stops its background tasks. Stopping a task also works when commands run in the sandbox.

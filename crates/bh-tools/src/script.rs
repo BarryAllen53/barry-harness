@@ -105,6 +105,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     };
     let status = tokio::select! {
         () = context.cancel.cancelled() => {
+            crate::supervise::kill_tree(&mut child).await;
             return Err(ToolError::new(
                 bh_types::ErrorCode::Cancelled,
                 "the script was cancelled",
@@ -112,6 +113,9 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
         }
         result = tokio::time::timeout(Duration::from_millis(timeout), finished) => result,
     };
+    if status.is_err() {
+        crate::supervise::kill_tree(&mut child).await;
+    }
     let stdout = String::from_utf8_lossy(&stdout);
     let stderr = String::from_utf8_lossy(&stderr);
     let mut text = String::new();

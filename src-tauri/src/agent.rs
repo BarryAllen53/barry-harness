@@ -1,8 +1,10 @@
 mod background;
 mod code_mode;
 mod code_review;
+mod elicit;
 pub(crate) mod families;
 mod operations;
+mod repair;
 pub(crate) mod security;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
 
@@ -36,6 +38,14 @@ const TURN_ENDED_UNSTARTED_CALL: &str =
     "The turn ended before this tool call could run, so it was not executed.";
 const EMPTY_RESPONSE: &str = "Barry did not send an answer. Press Try again.";
 const MAX_PARALLEL_CALLS: usize = 8;
+const MAX_CONTINUATIONS: u8 = 2;
+const REPEAT_WARNING: u8 = 3;
+const REPEAT_LIMIT: u8 = 6;
+const CONTINUE_REPLY: &str = "Your last reply reached the output length limit. Continue exactly where it stopped without repeating it. Split large file content over several smaller tool calls.";
+const LAST_STEP: &str = "This is the last step you have. Do not call tools. Report what you finished, what is left and what you found.";
+const STEPS_USED: &str = "The agent used all of its steps before it could write a report.";
+const REPEATED_CALL: &str = "This exact call has now failed the same way several times in a row. Repeating it will not help. Change the arguments, use another tool, or tell the user what is blocking you.";
+const REPEATED_STOP: &str = "Barry stopped because the same tool call kept failing the same way. Say how to continue, or press Try again.";
 
 pub type Renew = Box<dyn Fn() -> BoxFuture<'static, Option<Arc<dyn Provider>>> + Send + Sync>;
 
@@ -322,6 +332,8 @@ pub async fn run(
     let mut warmed = false;
     let mut retried_empty = false;
     let mut overflow_recoveries = 0_u8;
+    let mut continuations = 0_u8;
+    let mut repeats = Repeats::default();
     let mut force_compaction = false;
     let mut reported_input = crate::context_compaction::cached_reported(agent.conversation_scope());
     let mut compacted = crate::context_compaction::cached_summary(agent.conversation_scope()).map(
@@ -364,6 +376,16 @@ pub async fn run(
         iteration
             .messages
             .extend(messages[context_start..].iter().cloned());
+        if agent
+            .run
+            .is_some_and(crate::run_context::RunContext::on_last_step)
+        {
+            iteration.tools.clear();
+            iteration.system.segments.push(bh_types::SystemSegment {
+                stability: bh_types::Stability::Session,
+                text: LAST_STEP.to_owned(),
+            });
+        }
         if retry_text {
             let text = "No tools ran. Resend the intended calls using complete tool run blocks, each with a name, a JSON arguments object and a closing fence.";
             iteration.messages.push(Message {
@@ -611,6 +633,7 @@ pub async fn run(
                 "The provider returned a blank or duplicate tool call ID. No tools from that response ran.",
             );
         }
+        let has_output = !has_no_answer(&outcome.blocks);
         let assistant = Message {
             role: Role::Assistant,
             blocks: outcome.blocks,
@@ -715,16 +738,53 @@ pub async fn run(
                 }
                 messages.push(message);
             }
+            if matches!(
+                outcome.close,
+                CloseReason::Completed {
+                    stop_reason: StopReason::MaxTokens
+                }
+            ) && continuations < MAX_CONTINUATIONS
+                && has_output
+                && agent
+                    .run
+                    .is_none_or(|run| run.role.is_none() && !run.on_last_step())
+                && !agent.cancel.is_cancelled()
+            {
+                continuations += 1;
+                tracing::info!(
+                    correlation_id = agent.correlation,
+                    continuations,
+                    "the reply reached the output limit, continuing it"
+                );
+                let message = Message {
+                    role: Role::User,
+                    origin: None,
+                    blocks: vec![ContentBlock::Text(TextBlock {
+                        text: CONTINUE_REPLY.to_owned(),
+                    })],
+                };
+                if record(agent, &message).is_err() {
+                    return stopped(
+                        agent,
+                        messages,
+                        "The conversation could not be saved. Check your storage before continuing.",
+                    );
+                }
+                messages.push(message);
+                continue;
+            }
             return AgentRun {
                 messages,
                 close: outcome.close,
             };
         }
+        continuations = 0;
         let refresh_at = tokio::time::Instant::now() + Duration::from_secs(270);
         let mut results = Vec::with_capacity(uses.len());
         let mut persisted = 0;
         let mut saved = Ok(());
         let mut close = None;
+        let mut repeated = 0;
         let malformed = &outcome.malformed;
         let available = catalog.as_slice();
         let invalid = &invalid;
@@ -814,6 +874,7 @@ pub async fn run(
                 break 'groups;
             }
             if results.len() == uses.len() {
+                repeated = repeats.observe(&uses, &mut results);
                 Box::pin(quality.feedback(
                     agent,
                     provider,
@@ -892,6 +953,15 @@ pub async fn run(
         }
         if let Some(close) = close {
             return AgentRun { messages, close };
+        }
+        if repeated >= REPEAT_LIMIT {
+            return stopped(agent, messages, REPEATED_STOP);
+        }
+        if agent
+            .run
+            .is_some_and(crate::run_context::RunContext::on_last_step)
+        {
+            return stopped(agent, messages, STEPS_USED);
         }
         if let Some((name, args)) = transition {
             match name {
@@ -1519,6 +1589,49 @@ async fn execute_call(
     outcome
 }
 
+#[derive(Default)]
+struct Repeats {
+    last: Vec<(String, String, String)>,
+    count: u8,
+}
+
+impl Repeats {
+    fn observe(&mut self, uses: &[(u32, ToolUseBlock)], results: &mut [ContentBlock]) -> u8 {
+        let mut failed = Vec::with_capacity(uses.len());
+        for ((_, call), block) in uses.iter().zip(results.iter()) {
+            if let ContentBlock::ToolResult(result) = block
+                && result.is_error
+            {
+                let text = result
+                    .content
+                    .iter()
+                    .filter_map(|part| match part {
+                        bh_types::ToolResultPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                failed.push((call.name.clone(), call.arguments.as_str().to_owned(), text));
+            }
+        }
+        if failed.is_empty() || failed.len() != uses.len() {
+            *self = Self::default();
+            return 0;
+        }
+        if failed == self.last {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.last = failed;
+            self.count = 1;
+        }
+        if self.count >= REPEAT_WARNING
+            && let Some(ContentBlock::ToolResult(result)) = results.last_mut()
+        {
+            result.content.push(text_part(REPEATED_CALL.to_owned()));
+        }
+        self.count
+    }
+}
+
 fn search_tools(call: &ToolUseBlock, catalog: &[ToolSpec]) -> CallOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     if let Some(query) = args["query"].as_str() {
@@ -1628,8 +1741,8 @@ async fn dispatch_call(
     if call.name == "plugin_list" || call.name == "plugin_install" {
         return plugin_call(agent, index, call, sink).await;
     }
-    if call.name == "generate_image" {
-        return image_call(agent, index, call, sink).await;
+    if matches!(call.name.as_str(), "generate_image" | "generate_video") {
+        return media_call(agent, index, call, sink).await;
     }
     if call.name == "play_media" {
         return player_call(agent, index, call, sink).await;
@@ -1652,11 +1765,7 @@ async fn builtin_call(
     catalog: &[ToolSpec],
 ) -> CallOutcome {
     if !bh_tools::is_builtin(&call.name) {
-        return CallOutcome::Result(result(
-            call,
-            &format!("there is no tool named {}", call.name),
-            true,
-        ));
+        return CallOutcome::Result(result(call, &repair::unknown(&call.name, catalog), true));
     }
     let Some(root) = agent.project else {
         return CallOutcome::Result(result(
@@ -2296,6 +2405,7 @@ async fn decide_core(
     };
     if !must_ask
         && (bh_tools::is_read_only(&call.name)
+            || reads_saved_output(call, &spill_dir())
             || matches!(
                 call.name.as_str(),
                 "list_mcp_resources"
@@ -2456,7 +2566,10 @@ fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
         {
             continue;
         }
-        let command = matches!(call.name.as_str(), "run_shell" | "task_background");
+        let command = matches!(
+            call.name.as_str(),
+            "run_shell" | "task_background" | "terminal_open"
+        );
         let matched = pattern.as_deref().is_none_or(|pattern| {
             if pattern.is_empty() || target.is_empty() {
                 return kind != RuleVerdict::Allow;
@@ -2498,9 +2611,9 @@ fn rule_verdict(rules: &[String], call: &ToolUseBlock) -> Option<RuleVerdict> {
 fn rule_target(call: &ToolUseBlock) -> String {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     let keys: &[&str] = match call.name.as_str() {
-        "run_shell" | "task_background" => &["command"],
+        "run_shell" | "task_background" | "terminal_open" => &["command"],
         "web_fetch" | "browser_open" => &["url"],
-        "task_input" => &["text"],
+        "task_input" | "terminal_send" => &["text"],
         _ => &["path", "url", "pattern", "uri", "command"],
     };
     keys.iter()
@@ -2542,6 +2655,8 @@ fn emit(sink: &impl FrameSink, event: UiEvent) -> bool {
     .is_ok()
 }
 
+const TOOL_HOOK_TIMEOUT: Duration = Duration::from_secs(60);
+
 async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Result<(), String> {
     let (program, args) = agent
         .shell
@@ -2555,14 +2670,23 @@ async fn run_tool_hook(agent: &Agent<'_>, call: &ToolUseBlock, hook: &str) -> Re
         .args(args)
         .env("BH_TOOL", &call.name)
         .env("BH_TOOL_ARGS", call.arguments.as_str())
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::null());
     if let Some(project) = agent.project {
         command.current_dir(project);
     }
-    let output = command
-        .output()
-        .await
-        .map_err(|error| format!("the tool hook could not start: {error}"))?;
+    let output = tokio::select! {
+        () = agent.cancel.cancelled() => return Err("the turn was stopped".to_owned()),
+        output = tokio::time::timeout(TOOL_HOOK_TIMEOUT, command.output()) => output,
+    }
+    .map_err(|_| {
+        format!(
+            "the tool hook did not finish in {} seconds, so {} was not run",
+            TOOL_HOOK_TIMEOUT.as_secs(),
+            call.name
+        )
+    })?
+    .map_err(|error| format!("the tool hook could not start: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
@@ -2658,6 +2782,7 @@ async fn start_background(
     let mut spec =
         bh_tools::supervise::Spec::new(program, root.to_path_buf(), Duration::from_millis(timeout));
     spec.args = args;
+    spec.limit = usize::MAX;
     let terminal = matches!(shell, bh_tools::Shell::PowerShell | bh_tools::Shell::Pwsh)
         .then(|| agent.session.to_owned());
     if let Some(session) = terminal.as_deref() {
@@ -2825,6 +2950,22 @@ fn spill_result(text: &str) -> Option<std::path::PathBuf> {
     let path = dir.join(format!("tool_{nanos}.txt"));
     std::fs::write(&path, text).ok()?;
     Some(path)
+}
+
+fn reads_saved_output(call: &ToolUseBlock, folder: &Path) -> bool {
+    if call.name != "read_external" {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<serde_json::Value>(call.arguments.as_str()) else {
+        return false;
+    };
+    let (Some(Ok(path)), Ok(folder)) = (
+        args["path"].as_str().map(std::fs::canonicalize),
+        folder.canonicalize(),
+    ) else {
+        return false;
+    };
+    path.parent() == Some(folder.as_path())
 }
 
 pub(crate) fn cap_result_text(text: &str) -> String {
@@ -3584,7 +3725,7 @@ async fn extension_call(
     let (parts, is_error) = if decision == ToolDecision::Deny {
         (vec![text_part("the operator denied this tool call")], true)
     } else {
-        run_extension(agent, extensions, kind, call, &args).await
+        run_extension(agent, extensions, kind, call, &args, sink).await
     };
     let text = joined_text(&parts);
     log_tool(call, is_error, &text, started.elapsed());
@@ -3638,6 +3779,7 @@ async fn run_extension(
     kind: ExtensionKind,
     call: &ToolUseBlock,
     args: &serde_json::Value,
+    sink: &impl FrameSink,
 ) -> (Vec<bh_types::ToolResultPart>, bool) {
     match kind {
         ExtensionKind::Skill => {
@@ -3655,7 +3797,7 @@ async fn run_extension(
                 Err(message) => (vec![text_part(message)], true),
             }
         }
-        ExtensionKind::Mcp => match extensions.mcp().call(&call.name, args, &agent.cancel).await {
+        ExtensionKind::Mcp => match elicit::call(agent, extensions, call, args, sink).await {
             Some(Ok(rendered)) => {
                 let mut parts = Vec::new();
                 if !rendered.text.is_empty() {
@@ -3720,6 +3862,7 @@ pub fn tools_for(capabilities_tools: bool) -> Vec<ToolSpec> {
     tools.push(plugin_list_spec());
     tools.push(plugin_install_spec());
     tools.push(image_spec());
+    tools.push(video_spec());
     tools.extend(bh_tools::resources());
     tools
 }
@@ -3755,6 +3898,14 @@ fn image_spec() -> ToolSpec {
         "generate_image",
         "Generate a new picture from a text prompt with the configured OpenAI or Gemini image model and save it inside the project. The user sees an approval card first because generation costs money. Give a detailed prompt; set path to choose the file, otherwise the image goes to .barry/images. To edit, supply project images as references. The files will be sent to the selected provider. Use a new output path.",
         r#"{"type":"object","properties":{"images":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},"mask":{"type":"string","description":"Optional PNG edit mask for compatible models."},"transparent":{"type":"boolean"},"prompt":{"type":"string","description":"Detailed description of the picture."},"size":{"type":"string","description":"Image size such as 1024x1024, 1536x1024 or 1024x1536. Defaults to 1024x1024."},"model":{"type":"string","description":"Image model. Defaults to gpt-image-1 on OpenAI and gemini-2.5-flash-image on Gemini."},"path":{"type":"string","description":"Output path relative to the project root. Defaults to .barry/images/image-<time>.png."}},"required":["prompt"],"additionalProperties":false}"#,
+    )
+}
+
+fn video_spec() -> ToolSpec {
+    spec(
+        "generate_video",
+        "Generate a short video from a text prompt with the configured Gemini or OpenRouter compatible provider and save it inside the project. The user sees an approval card first because videos cost more than pictures. It runs in the background for a few minutes and wakes you when it lands. Give first_frame to animate a project image, and last_frame as well to move between two images; the files are sent to the provider.",
+        r#"{"type":"object","properties":{"prompt":{"type":"string","description":"What happens in the video, how it looks and how the camera moves."},"first_frame":{"type":"string","description":"Project image the video starts from."},"last_frame":{"type":"string","description":"Project image the video ends on. Needs first_frame."},"seconds":{"type":"integer","minimum":1,"maximum":60,"description":"Length. Veo accepts 4, 6 or 8."},"aspect_ratio":{"type":"string","enum":["16:9","9:16","1:1"]},"resolution":{"type":"string","enum":["480p","720p","1080p","4k"]},"model":{"type":"string","description":"Video model. Defaults to Veo 3.1."},"path":{"type":"string","description":"New output file relative to the project root. Defaults to .barry/videos/video-<time>.mp4."}},"required":["prompt"],"additionalProperties":false}"#,
     )
 }
 
@@ -4511,29 +4662,30 @@ async fn permissions_call(
     ))
 }
 
-async fn image_call(
+async fn media_call(
     agent: &Agent<'_>,
     index: u32,
     call: &ToolUseBlock,
     sink: &impl FrameSink,
 ) -> CallOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
-    let prompt = args
-        .get("prompt")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
+    let prompt = args["prompt"].as_str().unwrap_or_default().trim();
+    let video = (call.name == "generate_video").then(|| match agent.project {
+        Some(root) => crate::videos::Job::prepare(agent.session, root, &args),
+        None => Err("open a project before generating a video so the file has a home".to_owned()),
+    });
+    let title = match &video {
+        Some(Ok(job)) => job.summary(),
+        Some(Err(_)) => "Generate a video".to_owned(),
+        None if args.get("images").is_some() || args.get("mask").is_some() => format!(
+            "Send references {} and mask {} to the image provider for editing",
+            args["images"], args["mask"]
+        ),
+        None => "Generate an image".to_owned(),
+    };
     let preview = ToolPreview {
-        title: if args.get("images").is_some() || args.get("mask").is_some() {
-            format!(
-                "Send references {} and mask {} to the image provider for editing",
-                args["images"], args["mask"]
-            )
-        } else {
-            "Generate an image".to_owned()
-        },
-        note: (!prompt.is_empty()).then(|| excerpt(&prompt, 600)),
+        title,
+        note: (!prompt.is_empty()).then(|| excerpt(prompt, 600)),
         ..ToolPreview::default()
     };
     if !emit(
@@ -4547,30 +4699,72 @@ async fn image_call(
     ) {
         return CallOutcome::Stopped;
     }
-    if prompt.is_empty() {
-        return CallOutcome::Result(result(call, "prompt must describe the image", true));
-    }
-    let Some(root) = agent.project else {
-        return CallOutcome::Result(result(
-            call,
-            "open a project before generating an image so the file has a home",
-            true,
-        ));
+    let ready = match (&video, agent.project) {
+        (Some(Err(message)), _) => Err(message.clone()),
+        (None, _) if prompt.is_empty() => Err("prompt must describe the image".to_owned()),
+        (_, None) => {
+            Err("open a project before generating an image so the file has a home".to_owned())
+        }
+        (_, Some(root)) => Ok(root),
     };
-    let Some(decision) = decide(agent, call, &preview, sink).await else {
+    let outcome = match ready {
+        Err(message) => Err(message),
+        Ok(root) => {
+            let Some(decision) = decide(agent, call, &preview, sink).await else {
+                return CallOutcome::Stopped;
+            };
+            if decision == ToolDecision::AllowSession {
+                agent.approvals.allow(agent.allowance_scope(), &call.name);
+            }
+            match (decision, video) {
+                (ToolDecision::Deny, _) => Err("the operator denied the generation".to_owned()),
+                (_, Some(Ok(job))) => start_video(agent, job),
+                _ => tokio::select! {
+                    () = agent.cancel.cancelled() => return CallOutcome::Stopped,
+                    made = crate::images::generate(agent.session, root, &args) => made,
+                },
+            }
+        }
+    };
+    let ok = outcome.is_ok();
+    let text = outcome.unwrap_or_else(|error| error);
+    if !emit(
+        sink,
+        UiEvent::ToolResult {
+            call_id: call.call_id.as_str().to_owned(),
+            name: call.name.clone(),
+            ok,
+            preview: ToolPreview {
+                note: Some(excerpt(&text, 1200)),
+                ..preview
+            },
+        },
+    ) {
         return CallOutcome::Stopped;
-    };
-    if matches!(decision, ToolDecision::Deny) {
-        return CallOutcome::Result(result(
-            call,
-            "the operator denied the image generation",
-            true,
-        ));
     }
-    match crate::images::generate(agent.session, root, &args).await {
-        Ok(text) => CallOutcome::Result(result(call, &text, false)),
-        Err(message) => CallOutcome::Result(result(call, &message, true)),
-    }
+    CallOutcome::Result(result(call, &text, !ok))
+}
+
+fn start_video(agent: &Agent<'_>, job: crate::videos::Job) -> Result<String, String> {
+    let tasks = agent
+        .tasks
+        .clone()
+        .ok_or("no task list is available in this window")?;
+    let (id, cancel) =
+        tasks.begin_background(agent.session, "generate_video", Some(&job.summary()));
+    let runner = Arc::clone(&tasks);
+    let task = id.clone();
+    tasks.spawn(async move {
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => Err("The video was stopped.".to_owned()),
+            outcome = job.run(|text| runner.output(&task, text)) => outcome,
+        };
+        let code = i32::from(outcome.is_err());
+        let text = outcome.unwrap_or_else(|error| error);
+        runner.output(&task, &format!("{text}\n"));
+        runner.exit(&task, Some(code));
+    });
+    Ok(started_background(&id).content)
 }
 
 async fn player_call(
@@ -7127,7 +7321,7 @@ mod tests {
             ]
         })
         .await;
-        assert_eq!(calls, 1);
+        assert_eq!(calls, 3);
         assert!(matches!(
             run.close,
             CloseReason::Completed {
@@ -7140,7 +7334,95 @@ mod tests {
             &last.blocks[0],
             bh_types::ContentBlock::ToolResult(result) if result.is_error
         ));
-        assert_eq!(run.messages.len(), 2);
+        assert_eq!(run.messages.len(), 8);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_by_the_output_limit_is_continued() {
+        let (run, calls, root) = run_with(|index| {
+            let reason = if index == 0 {
+                bh_types::StopReason::MaxTokens
+            } else {
+                bh_types::StopReason::EndTurn
+            };
+            vec![text_event(0, "part"), stop(reason)]
+        })
+        .await;
+        assert_eq!(calls, 2);
+        assert_eq!(run.messages.len(), 3);
+        assert!(matches!(
+            run.close,
+            CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn
+            }
+        ));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn the_same_failing_call_is_warned_about_and_then_stopped() {
+        let (run, calls, root) = run_with(|_| {
+            vec![
+                tool_event(0, "read_file", r#"{"path":"gone.txt"}"#),
+                stop(bh_types::StopReason::ToolUse),
+            ]
+        })
+        .await;
+        assert_eq!(calls, usize::from(super::REPEAT_LIMIT));
+        assert_eq!(empty_turn_message(&run), Some(super::REPEATED_STOP));
+        let warned: Vec<bool> = run
+            .messages
+            .iter()
+            .filter(|message| message.role == bh_types::Role::User)
+            .map(|message| {
+                serde_json::to_string(&message.blocks)
+                    .unwrap()
+                    .contains("Repeating it will not help")
+            })
+            .collect();
+        assert_eq!(warned, [false, false, true, true, true, true]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_step_limit_ends_a_run_that_keeps_calling_tools() {
+        let scope = crate::run_context::RunContext::root("steps".into());
+        scope.set_step_limit(Some(2));
+        let (run, calls, root) = run_scoped(Some(&scope), |_| {
+            vec![
+                Ok(tool_event(0, "read_file", r#"{"path":"a.txt"}"#)),
+                Ok(stop(bh_types::StopReason::ToolUse)),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 2);
+        assert_eq!(empty_turn_message(&run), Some(super::STEPS_USED));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn only_saved_tool_output_can_be_read_without_asking() {
+        let root = scratch();
+        let folder = root.join("tool-output");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("tool_1.txt"), "x").unwrap();
+        std::fs::write(root.join("private.txt"), "x").unwrap();
+        let read = |name: &str, path: &std::path::Path| {
+            let args = serde_json::json!({ "path": path }).to_string();
+            super::reads_saved_output(
+                &bh_types::ToolUseBlock {
+                    call_id: bh_types::ToolCallId::new("c"),
+                    name: name.to_owned(),
+                    arguments: bh_types::JsonText::new(args).unwrap(),
+                    provider_item_id: None,
+                },
+                &folder,
+            )
+        };
+        assert!(read("read_external", &folder.join("tool_1.txt")));
+        assert!(!read("read_external", &folder.join("../private.txt")));
+        assert!(!read("write_file", &folder.join("tool_1.txt")));
         std::fs::remove_dir_all(root).ok();
     }
 

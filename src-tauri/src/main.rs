@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod acp;
 mod agent;
 #[cfg(test)]
 mod app_commands;
@@ -56,6 +57,7 @@ mod tool_text;
 mod trio;
 mod turn;
 mod updater;
+mod videos;
 mod warming;
 mod workflows;
 mod workspace;

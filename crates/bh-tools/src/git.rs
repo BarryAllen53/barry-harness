@@ -444,7 +444,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
             ));
         }
     };
-    let text = crate::truncate::middle(&captured.text);
+    let text = captured.text;
     let code = captured.code.unwrap_or(-1);
     if code != 0 && text.to_lowercase().contains("not a git repository") {
         return Err(ToolError::new(

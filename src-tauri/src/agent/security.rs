@@ -221,7 +221,12 @@ impl<'a> Review<'a> {
             }
             if matches!(
                 call.name.as_str(),
-                "read_file" | "read_many_files" | "run_shell" | "task_background"
+                "read_file"
+                    | "read_many_files"
+                    | "run_shell"
+                    | "task_background"
+                    | "terminal_open"
+                    | "terminal_send"
             ) && sensitive(&call.arguments.as_str().to_ascii_lowercase())
             {
                 self.monitor.sensitive.store(true, Ordering::Release);
@@ -523,15 +528,12 @@ impl Action {
     fn new(call: &ToolUseBlock) -> Self {
         let name = call.name.as_str();
         let args: Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
-        let shell = matches!(name, "run_shell" | "task_background" | "task_input");
+        let typed = matches!(name, "task_input" | "terminal_send");
+        let shell = typed || matches!(name, "run_shell" | "task_background" | "terminal_open");
         let target = if shell {
-            args[if name == "task_input" {
-                "text"
-            } else {
-                "command"
-            }]
-            .as_str()
-            .unwrap_or_default()
+            args[if typed { "text" } else { "command" }]
+                .as_str()
+                .unwrap_or_default()
         } else {
             ["path", "url", "uri", "query", "pattern", "command", "text"]
                 .iter()

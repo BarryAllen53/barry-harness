@@ -762,6 +762,9 @@ impl TurnView {
                 preview,
             } => {
                 let state = if ok { ToolState::Ok } else { ToolState::Failed };
+                let asked = format!("{call_id}:ask-");
+                self.questions
+                    .retain(|card| card.call_id != call_id && !card.call_id.starts_with(&asked));
                 self.note_tool_result(&call_id, &name, &preview, state);
             }
             UiEvent::ToolOutput {
@@ -1651,6 +1654,31 @@ mod tests {
         assert_eq!(view.questions()[0].call_id, "question-1");
         view.resolve_question("question-1");
         assert_eq!(view.questions(), Vec::new());
+    }
+
+    #[test]
+    fn a_finished_tool_takes_its_open_questions_away() {
+        let mut view = TurnView::default();
+        for call_id in ["c1:ask-1", "c1", "c10:ask-1"] {
+            view.apply(StreamFrame::Question {
+                call_id: call_id.to_owned(),
+                questions: Vec::new(),
+            });
+        }
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "c1".to_owned(),
+                name: "mcp__server__ask".to_owned(),
+                ok: true,
+                preview: preview("Ask"),
+            }],
+        });
+        let left: Vec<String> = view
+            .questions()
+            .into_iter()
+            .map(|card| card.call_id)
+            .collect();
+        assert_eq!(left, ["c10:ask-1"]);
     }
 
     #[test]

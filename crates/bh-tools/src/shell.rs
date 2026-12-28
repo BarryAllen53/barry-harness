@@ -441,11 +441,7 @@ pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, Tool
     if let Some(sink) = sink {
         sink.exit(output.code, output.duration, output.truncated);
     }
-    let mut text = crate::truncate::middle(&collected);
-    if output.truncated {
-        text.push_str("\n[the rest of the output was not kept]");
-    }
-    text = bound_graphify(&command, &text);
+    let text = bound_graphify(&command, &collected);
     match finished {
         crate::supervise::Finished::Cancelled => {
             return Err(ToolError::new(

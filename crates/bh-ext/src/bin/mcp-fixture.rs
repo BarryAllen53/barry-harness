@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 fn main() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
+    let mut grown = false;
+    let mut lines = stdin.lock().lines();
+    while let Some(line) = lines.next() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -28,6 +30,9 @@ fn main() -> std::io::Result<()> {
                 "serverInfo": {"name": "fixture", "version": "1.0.0"},
                 "instructions": "Call echo with a value and it comes back."
             })),
+            "tools/list" if grown => Some(json!({"tools": [
+                {"name": "later", "description": "Added while running", "inputSchema": {"type": "object"}}
+            ]})),
             "tools/list" => Some(json!({"tools": [
                 {
                     "name": "echo",
@@ -40,11 +45,29 @@ fn main() -> std::io::Result<()> {
                     "inputSchema": {"type": "object", "properties": {}}
                 },
                 {
+                    "name": "ask",
+                    "description": "Ask the user for a colour",
+                    "inputSchema": {"type": "object", "properties": {}}
+                },
+                {
                     "name": "screenshot",
                     "description": "Return a one pixel image",
                     "inputSchema": {"type": "object", "properties": {}}
                 }
             ]})),
+            "tools/call" if message["params"]["name"] == "ask" => {
+                let question = json!({"jsonrpc": "2.0", "id": "q-1", "method": "elicitation/create", "params": {
+                    "message": "Which colour?",
+                    "requestedSchema": {"type": "object", "properties": {"colour": {"type": "string"}}}
+                }});
+                writeln!(stdout, "{question}")?;
+                stdout.flush()?;
+                let answer = match lines.next() {
+                    Some(line) => serde_json::from_str::<Value>(&line?)?,
+                    None => return Ok(()),
+                };
+                Some(json!({"content": [{"type": "text", "text": answer["result"].to_string()}]}))
+            }
             "tools/call" => Some(call(&message)),
             "prompts/list" => Some(json!({"prompts": [
                 {
@@ -65,6 +88,14 @@ fn main() -> std::io::Result<()> {
             || json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}}),
             |result| json!({"jsonrpc": "2.0", "id": id, "result": result}),
         );
+        if message
+            .pointer("/params/arguments/value")
+            .is_some_and(|value| value == "grow")
+        {
+            grown = true;
+            let notice = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+            writeln!(stdout, "{notice}")?;
+        }
         writeln!(stdout, "{response}")?;
         stdout.flush()?;
     }

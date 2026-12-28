@@ -36,6 +36,7 @@ pub struct RunContext {
     pub tool_access: bh_router::ToolAccess,
     pub bus: Option<Arc<crate::messaging::AgentBus>>,
     pub fallback: Option<Arc<Fallback>>,
+    step_limit: AtomicUsize,
     iterations: AtomicUsize,
     calls: AtomicUsize,
     usage: Mutex<Vec<bh_types::ipc::RequestUsage>>,
@@ -62,6 +63,7 @@ impl RunContext {
             tool_access: bh_router::ToolAccess::Role,
             bus: None,
             fallback: None,
+            step_limit: AtomicUsize::new(0),
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
@@ -85,6 +87,15 @@ impl RunContext {
     pub fn set_context_limit(&self, limit: Option<u32>) {
         self.context_limit
             .store(limit.unwrap_or(0), Ordering::Release);
+    }
+
+    pub fn set_step_limit(&self, limit: Option<usize>) {
+        self.step_limit.store(limit.unwrap_or(0), Ordering::Release);
+    }
+
+    pub fn on_last_step(&self) -> bool {
+        let limit = self.step_limit.load(Ordering::Acquire);
+        limit > 0 && self.iterations.load(Ordering::Acquire) >= limit
     }
 
     pub fn note_iteration(&self) {
@@ -160,6 +171,7 @@ impl StartClaim<'_> {
             tool_access: self.parent.tool_access,
             bus: self.parent.bus.clone(),
             fallback: None,
+            step_limit: AtomicUsize::new(0),
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),

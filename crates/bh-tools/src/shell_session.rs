@@ -15,7 +15,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{OutputSink, guard::ToolError, shell::Shell, supervise::Stream};
+use crate::{
+    OutputSink,
+    guard::ToolError,
+    shell::Shell,
+    supervise::{Stream, Tail},
+};
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
@@ -175,7 +180,7 @@ impl Session {
             result = self.exchange(&script, &mut capture, sink) => Some(result),
         };
         let elapsed = started.elapsed();
-        let Capture { output, truncated } = capture;
+        let (output, truncated) = capture.finish();
         if let Some(Ok(code)) = result {
             return Outcome::Done {
                 code,
@@ -268,7 +273,7 @@ impl Session {
 
     async fn kill(&mut self) {
         self.alive = false;
-        let _ = self.child.kill().await;
+        crate::supervise::kill_tree(&mut self.child).await;
         let _ = self.child.wait().await;
     }
 }
@@ -326,27 +331,23 @@ fn report_outcome(
     match outcome {
         Outcome::Done {
             code,
-            mut output,
+            output,
             truncated,
             elapsed,
         } => {
             if let Some(sink) = sink {
                 sink.exit(Some(code), elapsed, truncated);
             }
-            if truncated {
-                output.push_str("\n[the rest of the output was not kept]");
-            }
-            let text = crate::truncate::middle(&output);
             if code == 0 {
-                Ok(if text.trim().is_empty() {
+                Ok(if output.trim().is_empty() {
                     "exit 0, no output".to_owned()
                 } else {
-                    format!("exit 0\n{text}")
+                    format!("exit 0\n{output}")
                 })
             } else {
                 Err(ToolError::new(
                     ErrorCode::ToolFailed,
-                    format!("exit {code}\n{text}"),
+                    format!("exit {code}\n{output}"),
                 ))
             }
         }
@@ -361,9 +362,8 @@ fn report_outcome(
             Err(ToolError::new(
                 ErrorCode::ToolTimeout,
                 format!(
-                    "the command ran longer than {} ms and the shell was restarted in its last working directory\n{}",
-                    timeout.as_millis(),
-                    crate::truncate::middle(&output)
+                    "the command ran longer than {} ms, so it was stopped with every process this shell had started; the shell was restarted in its last working directory\n{output}",
+                    timeout.as_millis()
                 ),
             ))
         }
@@ -377,10 +377,7 @@ fn report_outcome(
             }
             Err(ToolError::new(
                 ErrorCode::Cancelled,
-                format!(
-                    "the command was stopped\n{}",
-                    crate::truncate::middle(&output)
-                ),
+                format!("the command was stopped\n{output}"),
             ))
         }
         Outcome::Dead {
@@ -394,7 +391,7 @@ fn report_outcome(
             }
             Err(ToolError::new(
                 ErrorCode::ToolFailed,
-                format!("{message}\n{}", crate::truncate::middle(&output)),
+                format!("{message}\n{output}"),
             ))
         }
     }
@@ -492,17 +489,20 @@ async fn read_chunk(
 #[derive(Default)]
 struct Capture {
     output: String,
-    truncated: bool,
+    full: bool,
+    tail: Tail,
 }
 
 impl Capture {
     fn push(&mut self, stream: Stream, text: &str, sink: Option<&dyn OutputSink>) {
-        if self.truncated || text.is_empty() {
-            return;
-        }
-        let room = OUTPUT_LIMIT - self.output.len();
-        let end = text.floor_char_boundary(room.min(text.len()));
-        self.truncated = end < text.len();
+        let end = if self.full {
+            0
+        } else {
+            let room = OUTPUT_LIMIT.saturating_sub(self.output.len());
+            text.floor_char_boundary(room.min(text.len()))
+        };
+        self.full |= end < text.len();
+        self.tail.push(&text.as_bytes()[end..]);
         if end > 0 {
             let kept = &text[..end];
             self.output.push_str(kept);
@@ -510,6 +510,13 @@ impl Capture {
                 sink.output(stream, kept);
             }
         }
+    }
+
+    fn finish(self) -> (String, bool) {
+        let truncated = self.tail.dropped > 0;
+        let mut output = self.output;
+        output.push_str(&String::from_utf8_lossy(&self.tail.finish()));
+        (output, truncated)
     }
 }
 
@@ -559,18 +566,25 @@ mod tests {
     }
 
     #[test]
-    fn truncation_reports_only_dropped_bytes() {
+    fn a_very_long_output_keeps_its_start_and_its_end() {
         let mut capture = super::Capture::default();
         capture.push(
             super::Stream::Stdout,
             &"a".repeat(super::OUTPUT_LIMIT),
             None,
         );
-        assert!(!capture.truncated);
+        assert!(!capture.full);
         capture.output.pop();
         capture.push(super::Stream::Stdout, "\u{11f}", None);
-        assert!(capture.truncated);
-        assert_eq!(capture.output.len(), super::OUTPUT_LIMIT - 1);
+        assert!(capture.full);
+        capture.push(super::Stream::Stdout, &"\u{11f}".repeat(200_000), None);
+        capture.push(super::Stream::Stderr, "error: the build failed", None);
+        let (output, truncated) = capture.finish();
+        assert!(truncated);
+        assert!(output.starts_with("aaa"));
+        assert!(output.contains("bytes omitted from the middle"));
+        assert!(output.ends_with("error: the build failed"));
+        assert!(!output.contains('\u{fffd}'));
     }
 
     #[tokio::test]
@@ -619,40 +633,16 @@ mod tests {
     #[tokio::test]
     async fn the_shell_keeps_state_between_commands() {
         let root = std::env::temp_dir();
-        let cancel = CancellationToken::new();
-        let first = tokio::time::timeout(
-            Duration::from_secs(5),
-            run(
-                "persistent-shell-test",
-                &root,
-                Shell::Cmd,
-                "set BH_STATE=kept",
-                Duration::from_secs(3),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the first command did not return")
-        .unwrap();
+        let session = "persistent-shell-test";
+        let first = in_shell(session, &root, Shell::Cmd, "set BH_STATE=kept")
+            .await
+            .unwrap();
         assert_ne!(first, "");
-        let second = tokio::time::timeout(
-            Duration::from_secs(5),
-            run(
-                "persistent-shell-test",
-                &root,
-                Shell::Cmd,
-                "echo %BH_STATE%",
-                Duration::from_secs(3),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the second command did not return")
-        .unwrap();
+        let second = in_shell(session, &root, Shell::Cmd, "echo %BH_STATE%")
+            .await
+            .unwrap();
         assert!(second.contains("kept"), "{second}");
-        super::forget("persistent-shell-test").await;
+        super::forget(session).await;
     }
 
     #[cfg(windows)]
@@ -661,10 +651,20 @@ mod tests {
         root: &std::path::Path,
         command: &str,
     ) -> Result<String, String> {
+        in_shell(session, root, Shell::PowerShell, command).await
+    }
+
+    #[cfg(windows)]
+    async fn in_shell(
+        session: &str,
+        root: &std::path::Path,
+        shell: Shell,
+        command: &str,
+    ) -> Result<String, String> {
         run(
             session,
             root,
-            Shell::PowerShell,
+            shell,
             command,
             Duration::from_secs(20),
             &CancellationToken::new(),
@@ -746,22 +746,10 @@ mod tests {
         }
         let root = scratch("cwd");
         let session = "persistent-pwsh-cwd";
-        let cancel = CancellationToken::new();
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "cd sub; [IO.File]::ReadAllText('file.txt')",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the command did not return")
-        .unwrap();
+        let command = "cd sub; [IO.File]::ReadAllText('file.txt')";
+        let output = in_shell(session, &root, Shell::Pwsh, command)
+            .await
+            .unwrap();
         assert!(output.contains("inside"), "{output}");
         super::forget(session).await;
         std::fs::remove_dir_all(root).ok();
@@ -775,75 +763,33 @@ mod tests {
         }
         let root = scratch("timeout");
         let session = "persistent-pwsh-timeout-cwd";
-        let cancel = CancellationToken::new();
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "cd sub",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the cd did not return")
-        .unwrap();
-        let before = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "(Get-Location).ProviderPath",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the before location did not return")
-        .unwrap();
+        let location = "(Get-Location).ProviderPath";
+        in_shell(session, &root, Shell::Pwsh, "cd sub")
+            .await
+            .unwrap();
+        let before = in_shell(session, &root, Shell::Pwsh, location)
+            .await
+            .unwrap();
         assert!(
             before.trim().replace('\\', "/").ends_with("/sub"),
             "{before}"
         );
-        let timed_out = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "Start-Sleep -Seconds 5",
-                Duration::from_secs(1),
-                &cancel,
-                None,
-            ),
+        let timed_out = run(
+            session,
+            &root,
+            Shell::Pwsh,
+            "Start-Sleep -Seconds 60",
+            Duration::from_secs(1),
+            &CancellationToken::new(),
+            None,
         )
         .await
-        .expect("the timeout did not return");
-        assert!(timed_out.is_err());
-        let location = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "(Get-Location).ProviderPath",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the location did not return")
-        .unwrap();
-        assert!(
-            location.trim().replace('\\', "/").ends_with("/sub"),
-            "{location}"
-        );
+        .unwrap_err();
+        assert_eq!(timed_out.code, super::ErrorCode::ToolTimeout);
+        let after = in_shell(session, &root, Shell::Pwsh, location)
+            .await
+            .unwrap();
+        assert!(after.trim().replace('\\', "/").ends_with("/sub"), "{after}");
         super::forget(session).await;
         std::fs::remove_dir_all(root).ok();
     }
@@ -855,40 +801,44 @@ mod tests {
             return;
         }
         let root = std::env::temp_dir();
-        let cancel = CancellationToken::new();
         let session = "persistent-pwsh-test";
-        let first = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "$env:BH_STATE='kept'",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the first command did not return")
-        .unwrap();
+        let first = in_shell(session, &root, Shell::Pwsh, "$env:BH_STATE='kept'")
+            .await
+            .unwrap();
         assert_ne!(first, "");
-        let second = tokio::time::timeout(
-            Duration::from_secs(10),
-            run(
-                session,
-                &root,
-                Shell::Pwsh,
-                "Write-Output $env:BH_STATE",
-                Duration::from_secs(5),
-                &cancel,
-                None,
-            ),
-        )
-        .await
-        .expect("the second command did not return")
-        .unwrap();
+        let second = in_shell(session, &root, Shell::Pwsh, "Write-Output $env:BH_STATE")
+            .await
+            .unwrap();
         assert!(second.contains("kept"), "{second}");
         super::forget(session).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timed_out_command_stops_the_programs_it_started() {
+        let root = scratch("tree");
+        let session = "timeout-stops-tree";
+        let marker = root.join("survived.txt");
+        let command = format!(
+            "cmd /c \"ping -n 7 127.0.0.1 >nul && echo x> {}\"",
+            marker.display()
+        );
+        powershell(session, &root, "'warm'").await.unwrap();
+        let error = run(
+            session,
+            &root,
+            Shell::PowerShell,
+            &command,
+            Duration::from_secs(2),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, super::ErrorCode::ToolTimeout);
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert!(!marker.exists());
+        super::forget(session).await;
+        std::fs::remove_dir_all(root).ok();
     }
 }

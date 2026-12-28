@@ -477,7 +477,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
             ));
         }
     };
-    let text = crate::truncate::middle(&captured.text);
+    let text = captured.text;
     let code = captured.code.unwrap_or(-1);
     let head = format!("gh {}", argv.join(" "));
     let checks_query = argv.first().is_some_and(|part| part == "pr")

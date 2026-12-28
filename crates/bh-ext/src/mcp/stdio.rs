@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ExtError;
 
-use super::wire;
+use super::{ask::Questions, wire};
 
 const MAX_STDERR_TAIL: usize = 2_000;
 const CANCEL_NOTICE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -30,6 +30,7 @@ type Pending = Arc<Mutex<PendingInner>>;
 
 pub struct Stdio {
     pub(super) events: Arc<super::Events>,
+    pub(super) questions: Arc<Questions>,
     child: Child,
     stdin: Arc<AsyncMutex<ChildStdin>>,
     pending: Pending,
@@ -82,6 +83,8 @@ impl Stdio {
         let reader_pending = Arc::clone(&pending);
         let events = Arc::new(super::Events::default());
         let reader_events = Arc::clone(&events);
+        let questions: Arc<Questions> = Arc::default();
+        let reader_questions = Arc::clone(&questions);
         let reader_alive = Arc::clone(&alive);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -94,7 +97,7 @@ impl Stdio {
                         match serde_json::from_str::<Value>(&line) {
                             Ok(message) => {
                                 reader_events.capture(&message);
-                                handle(&message, &reader_pending, &reader_stdin).await;
+                                handle(message, &reader_pending, &reader_stdin, &reader_questions);
                             }
                             Err(error) => {
                                 tracing::warn!(%error, "an mcp server wrote a line that is not json");
@@ -141,6 +144,7 @@ impl Stdio {
 
         Ok(Self {
             events,
+            questions,
             child,
             stdin,
             pending,
@@ -205,9 +209,9 @@ impl Stdio {
             }
         };
         let bounded = async {
-            match tokio::time::timeout(timeout, attempt).await {
-                Ok(result) => result,
-                Err(_) => Err(ExtError::Timeout(format!(
+            tokio::select! {
+                result = attempt => result,
+                () = self.questions.expired(timeout) => Err(ExtError::Timeout(format!(
                     "{method} took longer than {} seconds",
                     timeout.as_secs()
                 ))),
@@ -226,7 +230,9 @@ impl Stdio {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&id);
         }
-        if matches!(outcome, Err(ExtError::Cancelled)) {
+        if matches!(outcome, Err(ExtError::Cancelled | ExtError::Timeout(_)))
+            && method != "initialize"
+        {
             let notice = wire::cancelled(id);
             let sent = write_line(&self.stdin, &notice);
             let _ = tokio::time::timeout(CANCEL_NOTICE_TIMEOUT, sent).await;
@@ -333,31 +339,30 @@ async fn write_line(stdin: &AsyncMutex<ChildStdin>, message: &Value) -> Result<(
         .map_err(|error| ExtError::Transport(format!("the server cannot be written to: {error}")))
 }
 
-async fn handle(message: &Value, pending: &Mutex<PendingInner>, stdin: &AsyncMutex<ChildStdin>) {
-    if let Some(method) = message.get("method").and_then(Value::as_str) {
-        if let Some(request_id) = message.get("id") {
-            let response = if method == "ping" {
-                json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
-            } else {
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {
-                        "code": -32601,
-                        "message": "this client only answers tool calls"
-                    }
-                })
-            };
-            let _ = write_line(stdin, &response).await;
+fn handle(
+    message: Value,
+    pending: &Mutex<PendingInner>,
+    stdin: &Arc<AsyncMutex<ChildStdin>>,
+    questions: &Arc<Questions>,
+) {
+    if message.get("method").is_some() {
+        if message.get("id").is_some() {
+            let questions = Arc::clone(questions);
+            let stdin = Arc::clone(stdin);
+            tokio::spawn(async move {
+                if let Some(response) = questions.respond(&message).await {
+                    let _ = write_line(&stdin, &response).await;
+                }
+            });
         } else {
-            tracing::debug!("an mcp server sent a notification");
+            questions.withdraw(&message);
         }
         return;
     }
     let Some(id) = message.get("id").and_then(Value::as_u64) else {
         return;
     };
-    let result = if let Some((code, message, data)) = wire::error_of(message) {
+    let result = if let Some((code, message, data)) = wire::error_of(&message) {
         Err(ExtError::Rpc {
             code,
             message,

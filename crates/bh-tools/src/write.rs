@@ -75,10 +75,7 @@ impl Replacement {
         let old = self.old.replace("\r\n", "\n");
         let count = normalized.matches(&old).count();
         if count == 0 {
-            return Err(ToolError::new(
-                ErrorCode::ToolInvalidInput,
-                format!("old_string was not found in {name}"),
-            ));
+            return self.apply_loosely(text, &normalized, &old, name);
         }
         if count > 1 && !self.replace_all {
             return Err(ToolError::new(
@@ -108,6 +105,32 @@ impl Replacement {
         }
         edited.push_str(source);
         Ok((edited, count))
+    }
+
+    fn apply_loosely(
+        &self,
+        text: &str,
+        normalized: &str,
+        old: &str,
+        name: &str,
+    ) -> Result<(String, usize), ToolError> {
+        let new = self.new.replace("\r\n", "\n");
+        let Some(found) = crate::loose_match::find(normalized, old, &new) else {
+            return Err(ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                crate::loose_match::explain(normalized, old, &new, name),
+            ));
+        };
+        let start = original_len(text, found.span.start);
+        let end = start + original_len(&text[start..], found.span.len());
+        let replaced = &text[start..end];
+        let endings = if replaced.contains('\n') {
+            replaced
+        } else {
+            text
+        };
+        let new = match_line_endings(endings, &found.new);
+        Ok((format!("{}{new}{}", &text[..start], &text[end..]), 1))
     }
 }
 
@@ -205,9 +228,14 @@ pub(crate) fn read_for_edit(
     name: &str,
 ) -> Result<String, ToolError> {
     let original = std::fs::read_to_string(path).map_err(|error| {
+        let hint = if error.kind() == std::io::ErrorKind::NotFound {
+            crate::suggest::missing_file(Some(context.root), path)
+        } else {
+            String::new()
+        };
         ToolError::new(
             ErrorCode::InvalidRequest,
-            format!("{name} cannot be read: {error}"),
+            format!("{name} cannot be read: {error}{hint}"),
         )
     })?;
     if !was_read(context.scope, path, &original) {

@@ -2,8 +2,9 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     num::NonZeroU32,
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
@@ -12,6 +13,7 @@ use ring::{
     digest, pbkdf2,
     rand::{SecureRandom as _, SystemRandom},
 };
+use serde::{Deserialize, Serialize};
 
 pub const SESSION_COOKIE: &str = "bh_remote";
 const PBKDF2_ITERATIONS: u32 = 600_000;
@@ -28,13 +30,22 @@ const PAIR_MAX_FAILURES: u32 = 10;
 pub struct Auth {
     username: String,
     password_hash: String,
-    sessions: Mutex<HashMap<String, Instant>>,
+    sessions: Mutex<Sessions>,
+    file: Option<PathBuf>,
     pairing: Mutex<HashMap<String, Instant>>,
     attempts: Mutex<HashMap<String, Attempts>>,
 }
 
+type Sessions = HashMap<String, u64>;
+
+#[derive(Default, Deserialize, Serialize)]
+struct Saved {
+    owner: String,
+    sessions: Sessions,
+}
+
 struct Attempts {
-    failures: u32,
+    count: u32,
     started: Instant,
 }
 
@@ -45,8 +56,48 @@ impl Auth {
             username,
             password_hash,
             sessions: Mutex::default(),
+            file: None,
             pairing: Mutex::default(),
             attempts: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_file(mut self, file: PathBuf) -> Self {
+        let mut saved = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+            .filter(|saved| self.password_set() && saved.owner == self.owner())
+            .unwrap_or_default();
+        let latest = unix_now() + SESSION_REMEMBER.as_secs();
+        saved.sessions.retain(|_, expires| *expires <= latest);
+        purge_expired(&mut saved.sessions);
+        self.sessions = Mutex::new(saved.sessions);
+        self.file = Some(file);
+        self
+    }
+
+    fn owner(&self) -> String {
+        hash_token(&format!("{}\n{}", self.username, self.password_hash))
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        purge_expired(&mut sessions);
+        sessions
+    }
+
+    fn save(&self, sessions: &Sessions) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let saved = Saved {
+            owner: self.owner(),
+            sessions: sessions.clone(),
+        };
+        if let Err(error) = write(file, &saved) {
+            tracing::warn!(%error, "the remote sign-ins could not be saved");
+            let _ = std::fs::remove_file(file);
         }
     }
 
@@ -81,13 +132,11 @@ impl Auth {
     }
 
     #[must_use]
-    #[allow(clippy::unnecessary_wraps)]
     pub fn create_session(&self, remember: bool) -> Option<(String, Duration)> {
-        let token = random_token();
+        let token = random_token()?;
         let duration = Self::session_duration(remember);
-        let expires = Instant::now() + duration;
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        purge_expired(&mut sessions);
+        let expires = unix_now() + duration.as_secs();
+        let mut sessions = self.sessions();
         if sessions.len() >= 64
             && let Some(oldest) = sessions
                 .iter()
@@ -97,6 +146,7 @@ impl Auth {
             sessions.remove(&oldest);
         }
         sessions.insert(hash_token(&token), expires);
+        self.save(&sessions);
         Some((token, duration))
     }
 
@@ -106,16 +156,12 @@ impl Auth {
             return false;
         }
         let key = hash_token(token);
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        purge_expired(&mut sessions);
-        sessions.contains_key(&key)
+        self.sessions().contains_key(&key)
     }
 
     #[must_use]
     pub fn session_count(&self) -> usize {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        purge_expired(&mut sessions);
-        sessions.len()
+        self.sessions().len()
     }
 
     pub fn revoke_session(&self, token: &str) {
@@ -123,17 +169,18 @@ impl Auth {
             return;
         }
         let key = hash_token(token);
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
+        let mut sessions = self.sessions();
+        if sessions.remove(&key).is_some() {
+            self.save(&sessions);
+        }
     }
 
     pub fn revoke_sessions(&self) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        {
+            let mut sessions = self.sessions();
+            sessions.clear();
+            self.save(&sessions);
+        }
         self.pairing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -149,7 +196,7 @@ impl Auth {
 
     #[must_use]
     pub fn create_pairing(&self) -> Option<String> {
-        let token = random_token();
+        let token = random_token()?;
         let expires = Instant::now() + PAIR_TTL;
         let mut pairing = self.pairing.lock().unwrap_or_else(PoisonError::into_inner);
         pairing.retain(|_, expires| *expires > Instant::now());
@@ -185,65 +232,70 @@ impl Auth {
         self.begin_attempt(&format!("pair:{ip}"), PAIR_MAX_FAILURES, PAIR_WINDOW)
     }
 
-    pub fn record_login_failure(&self, ip: IpAddr) {
-        self.record_failure(&format!("login:{ip}"));
-    }
-
-    pub fn record_pair_failure(&self, ip: IpAddr) {
-        self.record_failure(&format!("pair:{ip}"));
-    }
-
     pub fn clear_login(&self, ip: IpAddr) {
+        self.clear_attempts(&format!("login:{ip}"));
+    }
+
+    pub fn clear_pair(&self, ip: IpAddr) {
+        self.clear_attempts(&format!("pair:{ip}"));
+    }
+
+    fn clear_attempts(&self, key: &str) {
         self.attempts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&format!("login:{ip}"));
+            .remove(key);
     }
 
     fn begin_attempt(&self, key: &str, max: u32, window: Duration) -> Result<(), u64> {
-        let now = Instant::now();
-        let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(entry) = attempts.get(key) else {
-            return Ok(());
-        };
-        if now.duration_since(entry.started) >= window {
-            attempts.remove(key);
-            return Ok(());
-        }
-        if entry.failures >= max {
-            let remaining = window.saturating_sub(now.duration_since(entry.started));
-            return Err(remaining.as_secs().max(1));
-        }
-        Ok(())
-    }
-
-    fn record_failure(&self, key: &str) {
         let now = Instant::now();
         let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
         if attempts.len() > 1024 {
             attempts.retain(|_, entry| now.duration_since(entry.started) < LOGIN_WINDOW);
         }
         let entry = attempts.entry(key.to_owned()).or_insert(Attempts {
-            failures: 0,
+            count: 0,
             started: now,
         });
-        if now.duration_since(entry.started) >= LOGIN_WINDOW {
-            entry.failures = 0;
+        if now.duration_since(entry.started) >= window {
+            entry.count = 0;
             entry.started = now;
         }
-        entry.failures = entry.failures.saturating_add(1);
+        if entry.count >= max {
+            let remaining = window.saturating_sub(now.duration_since(entry.started));
+            return Err(remaining.as_secs().max(1));
+        }
+        entry.count += 1;
+        Ok(())
     }
 }
 
-fn purge_expired(sessions: &mut HashMap<String, Instant>) {
-    let now = Instant::now();
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn purge_expired(sessions: &mut Sessions) {
+    let now = unix_now();
     sessions.retain(|_, expires| *expires > now);
 }
 
-fn random_token() -> String {
+fn write(file: &Path, saved: &Saved) -> std::io::Result<()> {
+    let folder = file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the file has no folder"))?;
+    std::fs::create_dir_all(folder)?;
+    let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer(&mut staged, saved)?;
+    staged.persist(file)?;
+    Ok(())
+}
+
+fn random_token() -> Option<String> {
     let mut bytes = [0_u8; 32];
-    let _ = SystemRandom::new().fill(&mut bytes);
-    STANDARD_NO_PAD.encode(bytes)
+    SystemRandom::new().fill(&mut bytes).ok()?;
+    Some(STANDARD_NO_PAD.encode(bytes))
 }
 
 fn hash_token(token: &str) -> String {
@@ -434,7 +486,32 @@ mod tests {
     }
 
     #[test]
-    fn repeated_login_failures_are_limited_per_address() {
+    fn sign_ins_survive_a_restart_until_they_are_revoked_or_the_password_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("remote-sessions.json");
+        let hash = hash_password("Long-Enough-42!").unwrap();
+        let open = |name: &str, hash: &str| {
+            Auth::new(name.to_owned(), hash.to_owned()).with_file(file.clone())
+        };
+        let (kept, _) = open("barry", &hash).create_session(true).unwrap();
+        let auth = open("barry", &hash);
+        assert!(auth.session_valid(&kept));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(&kept));
+        assert!(!open("other", &hash).session_valid(&kept));
+        assert!(!open("barry", "changed").session_valid(&kept));
+        let (left, _) = auth.create_session(false).unwrap();
+        auth.revoke_session(&kept);
+        let auth = open("barry", &hash);
+        assert!(!auth.session_valid(&kept));
+        assert!(auth.session_valid(&left));
+        auth.revoke_sessions();
+        assert_eq!(open("barry", &hash).session_count(), 0);
+        std::fs::write(&file, "broken").unwrap();
+        assert_eq!(open("barry", &hash).session_count(), 0);
+    }
+
+    #[test]
+    fn sign_in_attempts_are_counted_before_the_password_is_checked() {
         let auth = Auth::new(
             "barry".to_owned(),
             hash_password("Long-Enough-42!").unwrap(),
@@ -442,9 +519,10 @@ mod tests {
         let ip = "127.0.0.1".parse().unwrap();
         for _ in 0..LOGIN_MAX_FAILURES {
             assert!(auth.begin_login(ip).is_ok());
-            auth.record_login_failure(ip);
         }
         assert!(auth.begin_login(ip).is_err());
+        auth.clear_login(ip);
+        assert!(auth.begin_login(ip).is_ok());
         assert!(auth.begin_login("10.0.0.2".parse().unwrap()).is_ok());
     }
 }

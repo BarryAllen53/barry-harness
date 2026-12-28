@@ -15,7 +15,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ExtError;
 
-use super::{http::Http, stdio::Stdio, wire};
+use super::{
+    ask::{Asker, Questions},
+    http::Http,
+    stdio::Stdio,
+    wire,
+};
 
 const MAX_NAME: usize = 64;
 const RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -32,6 +37,33 @@ struct Inner {
     running: HashMap<String, Running>,
     failed: HashMap<String, FailedConnection>,
     aliases: HashMap<String, (String, String)>,
+}
+
+impl Inner {
+    fn publish(&mut self, server: &str, tools: Vec<wire::ToolDef>) -> Vec<ToolSpec> {
+        self.aliases.retain(|_, (owner, _)| owner != server);
+        let mut taken: HashSet<String> = self.aliases.keys().cloned().collect();
+        let mut specs = Vec::new();
+        for tool in tools.into_iter().take(wire::MAX_TOOLS) {
+            let exposed = expose(server, &tool.name, &mut taken);
+            let schema = RawValue::from_string(tool.schema.to_string())
+                .expect("a json schema round trips through serde_json");
+            specs.push(ToolSpec {
+                name: exposed.clone(),
+                description: if tool.description.is_empty() {
+                    format!("{} from the {server} server", tool.name)
+                } else {
+                    tool.description
+                },
+                input_schema: schema,
+                origin: ToolOrigin::Mcp {
+                    server: server.to_owned(),
+                },
+            });
+            self.aliases.insert(exposed, (server.to_owned(), tool.name));
+        }
+        specs
+    }
 }
 
 struct FailedConnection {
@@ -63,8 +95,24 @@ impl Connection {
     }
 }
 
+impl Connection {
+    fn events(&self) -> &super::Events {
+        match &self.kind {
+            Kind::Stdio(stdio) => &stdio.events,
+            Kind::Http(http) => &http.events,
+        }
+    }
+
+    fn questions(&self) -> &Questions {
+        match &self.kind {
+            Kind::Stdio(stdio) => &stdio.questions,
+            Kind::Http(http) => &http.questions,
+        }
+    }
+}
+
 enum Kind {
-    Stdio(Stdio),
+    Stdio(Box<Stdio>),
     Http(Http),
 }
 
@@ -126,7 +174,7 @@ pub struct SyncReport {
 impl Connection {
     fn stdio(stdio: Stdio) -> Self {
         Self {
-            kind: Kind::Stdio(stdio),
+            kind: Kind::Stdio(Box::new(stdio)),
             modern: AtomicBool::new(false),
         }
     }
@@ -159,7 +207,7 @@ impl Connection {
         };
         match &self.kind {
             Kind::Stdio(stdio) => stdio.request(method, params, timeout).await,
-            Kind::Http(http) => http.request(method, params).await,
+            Kind::Http(http) => http.request(method, params, timeout, None).await,
         }
     }
 
@@ -181,14 +229,14 @@ impl Connection {
                     .request_cancellable(method, params, timeout, cancel)
                     .await
             }
-            Kind::Http(http) => http.request_cancellable(method, params, cancel).await,
+            Kind::Http(http) => http.request(method, params, timeout, Some(cancel)).await,
         }
     }
 
-    async fn notify(&self, message: Value) -> Result<(), ExtError> {
+    async fn notify(&self, message: Value, timeout: Duration) -> Result<(), ExtError> {
         match &self.kind {
             Kind::Stdio(stdio) => stdio.notify(message).await,
-            Kind::Http(http) => http.notify(&message).await,
+            Kind::Http(http) => http.notify(&message, timeout).await,
         }
     }
 }
@@ -243,6 +291,7 @@ impl Manager {
                 starting.push(spec.clone());
             }
         }
+        self.refresh_changed_tools().await;
         let mut connecting = tokio::task::JoinSet::new();
         for spec in starting {
             let owned_cwd = cwd.map(Path::to_path_buf);
@@ -261,26 +310,7 @@ impl Manager {
             }
             match connected {
                 Ok((connection, tools, instructions)) => {
-                    let mut taken: HashSet<String> = inner.aliases.keys().cloned().collect();
-                    let mut specs_for_server = Vec::new();
-                    for tool in tools.into_iter().take(wire::MAX_TOOLS) {
-                        let exposed = expose(&spec.id, &tool.name, &mut taken);
-                        let schema = RawValue::from_string(tool.schema.to_string())
-                            .expect("a json schema round trips through serde_json");
-                        specs_for_server.push(ToolSpec {
-                            name: exposed.clone(),
-                            description: if tool.description.is_empty() {
-                                format!("{} from the {} server", tool.name, spec.id)
-                            } else {
-                                tool.description
-                            },
-                            input_schema: schema,
-                            origin: ToolOrigin::Mcp {
-                                server: spec.id.clone(),
-                            },
-                        });
-                        inner.aliases.insert(exposed, (spec.id.clone(), tool.name));
-                    }
+                    let specs_for_server = inner.publish(&spec.id, tools);
                     inner.running.insert(
                         spec.id.clone(),
                         Running {
@@ -310,6 +340,56 @@ impl Manager {
             }
         }
         report
+    }
+
+    async fn refresh_changed_tools(&self) {
+        let changed: Vec<(String, Arc<Connection>, Duration)> = {
+            let inner = self.inner.lock().await;
+            inner
+                .running
+                .iter()
+                .filter(|(_, running)| running.client.events().take_tools_changed())
+                .map(|(id, running)| {
+                    (
+                        id.clone(),
+                        Arc::clone(&running.client),
+                        Duration::from_millis(running.spec.timeout_ms),
+                    )
+                })
+                .collect()
+        };
+        let mut listing = tokio::task::JoinSet::new();
+        for (id, client, timeout) in changed {
+            listing.spawn(async move {
+                let tools = list_tools(&client, timeout).await;
+                (id, client, tools)
+            });
+        }
+        while let Some(listed) = listing.join_next().await {
+            let Ok((id, client, tools)) = listed else {
+                continue;
+            };
+            let mut inner = self.inner.lock().await;
+            if !inner
+                .running
+                .get(&id)
+                .is_some_and(|running| Arc::ptr_eq(&running.client, &client))
+            {
+                continue;
+            }
+            match tools {
+                Ok(tools) => {
+                    let specs = inner.publish(&id, tools);
+                    if let Some(running) = inner.running.get_mut(&id) {
+                        running.tools = specs;
+                    }
+                }
+                Err(error) => {
+                    client.events().mark_tools_changed();
+                    tracing::warn!(server = %id, %error, "a changed tool list could not be read");
+                }
+            }
+        }
     }
 
     pub async fn instructions(&self) -> Vec<(String, String)> {
@@ -348,6 +428,7 @@ impl Manager {
         exposed: &str,
         arguments: &Value,
         cancel: &CancellationToken,
+        asker: Option<Asker>,
     ) -> Option<Result<wire::RenderedCall, ExtError>> {
         let (client, remote, timeout) = {
             let inner = self.inner.lock().await;
@@ -360,6 +441,7 @@ impl Manager {
             )
         };
         let params = json!({"name": remote, "arguments": arguments});
+        let _listening = asker.map(|asker| client.questions().listen(asker));
         let outcome = client
             .request_cancellable("tools/call", params, timeout, cancel)
             .await;
@@ -405,57 +487,30 @@ impl Manager {
         };
         let mut found = Vec::new();
         for (id, client, timeout) in targets {
-            if let Ok(result) = client.request("resources/list", json!({}), timeout).await {
-                for item in result
-                    .get("resources")
-                    .and_then(Value::as_array)
-                    .map_or(&[][..], Vec::as_slice)
-                {
-                    let Some(uri) = item.get("uri").and_then(Value::as_str) else {
+            for (method, list, key) in [
+                ("resources/list", "resources", "uri"),
+                (
+                    "resources/templates/list",
+                    "resourceTemplates",
+                    "uriTemplate",
+                ),
+            ] {
+                for item in pages(&client, method, list, timeout).await {
+                    let text = |field: &str| item[field].as_str().map(str::to_owned);
+                    let Some(uri) = text(key) else {
                         continue;
                     };
                     found.push(ResourceInfo {
                         server: id.clone(),
-                        uri: uri.to_owned(),
-                        name: item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or(uri)
-                            .to_owned(),
-                        title: item.get("title").and_then(Value::as_str).map(str::to_owned),
-                        mime: item
-                            .get("mimeType")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
+                        name: text("name").unwrap_or_else(|| uri.clone()),
+                        title: if key == "uriTemplate" {
+                            Some("template".to_owned())
+                        } else {
+                            text("title")
+                        },
+                        mime: text("mimeType"),
+                        uri,
                     });
-                }
-                if let Ok(result) = client
-                    .request("resources/templates/list", json!({}), timeout)
-                    .await
-                {
-                    for item in result
-                        .get("resourceTemplates")
-                        .and_then(Value::as_array)
-                        .map_or(&[][..], Vec::as_slice)
-                    {
-                        let Some(template) = item.get("uriTemplate").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        found.push(ResourceInfo {
-                            server: id.clone(),
-                            uri: template.to_owned(),
-                            name: item
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or(template)
-                                .to_owned(),
-                            title: Some("template".to_owned()),
-                            mime: item
-                                .get("mimeType")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                        });
-                    }
                 }
             }
         }
@@ -524,60 +579,30 @@ impl Manager {
         };
         let mut found = Vec::new();
         for (id, client, timeout) in targets {
-            let mut cursor: Option<String> = None;
-            for _ in 0..wire::MAX_PAGES {
-                let params = cursor
-                    .as_deref()
-                    .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
-                let Ok(result) = client.request("prompts/list", params, timeout).await else {
-                    break;
+            for item in pages(&client, "prompts/list", "prompts", timeout).await {
+                let text = |field: &str| item[field].as_str().map(str::to_owned);
+                let Some(name) = text("name") else {
+                    continue;
                 };
-                for item in result
-                    .get("prompts")
-                    .and_then(Value::as_array)
+                let arguments = item["arguments"]
+                    .as_array()
                     .map_or(&[][..], Vec::as_slice)
-                {
-                    let Some(name) = item.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let arguments = item
-                        .get("arguments")
-                        .and_then(Value::as_array)
-                        .map_or(&[][..], Vec::as_slice)
-                        .iter()
-                        .filter_map(|argument| {
-                            Some(PromptArgument {
-                                name: argument.get("name").and_then(Value::as_str)?.to_owned(),
-                                description: argument
-                                    .get("description")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                                required: argument
-                                    .get("required")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false),
-                            })
+                    .iter()
+                    .filter_map(|argument| {
+                        Some(PromptArgument {
+                            name: argument["name"].as_str()?.to_owned(),
+                            description: argument["description"].as_str().map(str::to_owned),
+                            required: argument["required"].as_bool().unwrap_or(false),
                         })
-                        .collect();
-                    found.push(PromptInfo {
-                        server: id.clone(),
-                        name: name.to_owned(),
-                        title: item.get("title").and_then(Value::as_str).map(str::to_owned),
-                        description: item
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        arguments,
-                    });
-                }
-                cursor = result
-                    .get("nextCursor")
-                    .and_then(Value::as_str)
-                    .filter(|cursor| !cursor.is_empty())
-                    .map(str::to_owned);
-                if cursor.is_none() {
-                    break;
-                }
+                    })
+                    .collect();
+                found.push(PromptInfo {
+                    server: id.clone(),
+                    name,
+                    title: text("title"),
+                    description: text("description"),
+                    arguments,
+                });
             }
         }
         found
@@ -717,7 +742,7 @@ async fn connect(
         .await
     {
         Ok(result) => {
-            connection.notify(wire::initialized()).await?;
+            connection.notify(wire::initialized(), timeout).await?;
             instructions_of(&result)
         }
         Err(error) if unsupported_version(&error) => {
@@ -757,6 +782,24 @@ fn unsupported_version(error: &ExtError) -> bool {
         } => wire::is_unsupported_version(*code, message, data.as_ref()),
         _ => false,
     }
+}
+
+async fn pages(client: &Connection, method: &str, list: &str, timeout: Duration) -> Vec<Value> {
+    let mut found = Vec::new();
+    let mut params = json!({});
+    for _ in 0..wire::MAX_PAGES {
+        let Ok(mut result) = client.request(method, params, timeout).await else {
+            break;
+        };
+        if let Value::Array(items) = result[list].take() {
+            found.extend(items);
+        }
+        match result["nextCursor"].as_str() {
+            Some(cursor) if !cursor.is_empty() => params = json!({"cursor": cursor}),
+            _ => break,
+        }
+    }
+    found
 }
 
 async fn list_tools(

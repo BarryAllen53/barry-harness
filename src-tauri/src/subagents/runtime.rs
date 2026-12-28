@@ -485,6 +485,7 @@ impl Runtime {
         };
         let role = context.role.ok_or("The child run has no role.")?;
         context.set_context_limit(resolved.context_limit);
+        context.set_step_limit(custom.and_then(|agent| agent.steps));
         let capabilities = resolved.provider.capabilities(&settings.model);
         let mut tools = agent::tools_for(true);
         if let Some(extensions) = parent.extensions {

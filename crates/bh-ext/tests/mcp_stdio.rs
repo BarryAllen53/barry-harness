@@ -37,6 +37,7 @@ async fn a_stdio_server_lists_and_runs_a_tool() {
             "mcp__fixture__echo",
             &json!({"value": "hi"}),
             &CancellationToken::new(),
+            None,
         )
         .await
         .expect("the tool is known")
@@ -51,7 +52,12 @@ async fn a_tool_error_comes_back_as_an_error_result() {
     let manager = Manager::new();
     manager.sync(&[fixture()], None).await;
     let outcome = manager
-        .call("mcp__fixture__fail", &json!({}), &CancellationToken::new())
+        .call(
+            "mcp__fixture__fail",
+            &json!({}),
+            &CancellationToken::new(),
+            None,
+        )
         .await
         .expect("the tool is known")
         .expect("the call works");
@@ -68,6 +74,7 @@ async fn an_image_result_keeps_the_image() {
             "mcp__fixture__screenshot",
             &json!({}),
             &CancellationToken::new(),
+            None,
         )
         .await
         .expect("the tool is known")
@@ -88,7 +95,8 @@ async fn an_unknown_tool_name_is_not_an_mcp_call() {
             .call(
                 "mcp__fixture__missing",
                 &json!({}),
-                &CancellationToken::new()
+                &CancellationToken::new(),
+                None
             )
             .await
             .is_none()
@@ -207,4 +215,58 @@ async fn a_batch_launcher_starts_the_server() {
         tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
     );
     std::fs::remove_dir_all(directory).ok();
+}
+
+#[tokio::test]
+async fn a_changed_tool_list_is_read_again_without_a_restart() {
+    let manager = Manager::new();
+    manager.sync(&[fixture()], None).await;
+    manager
+        .call(
+            "mcp__fixture__echo",
+            &json!({"value": "grow"}),
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+        .expect("the tool is known")
+        .expect("the call works");
+    let report = manager.sync(&[fixture()], None).await;
+    assert_eq!(report.started, 0);
+    let names: Vec<String> = manager
+        .tools()
+        .await
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(names, ["mcp__fixture__later"]);
+    assert!(!manager.knows("mcp__fixture__echo").await);
+}
+
+#[tokio::test]
+async fn a_server_can_ask_the_user_without_running_out_of_time() {
+    let manager = Manager::new();
+    let mut spec = fixture();
+    spec.timeout_ms = 1_500;
+    assert_eq!(manager.sync(&[spec], None).await.started, 1);
+    let (asker, mut incoming) = tokio::sync::mpsc::unbounded_channel::<bh_ext::mcp::Question>();
+    let user = async {
+        let question = incoming.recv().await.expect("the server asks");
+        assert_eq!(question.params["message"], "Which colour?");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let answer = json!({"action": "accept", "content": {"colour": "blue"}});
+        question.reply.send(answer).unwrap();
+    };
+    let cancel = CancellationToken::new();
+    let arguments = json!({});
+    let work = manager.call("mcp__fixture__ask", &arguments, &cancel, Some(asker));
+    let (outcome, ()) = tokio::join!(work, user);
+    let text = outcome.unwrap().unwrap().text;
+    assert!(text.contains("blue"), "{text}");
+    let silent = manager
+        .call("mcp__fixture__ask", &arguments, &cancel, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(silent.text.contains("cancel"), "{}", silent.text);
 }

@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::guard::ToolError;
 
 pub const DEFAULT_OUTPUT_LIMIT: usize = 1024 * 1024;
+const TAIL_LIMIT: usize = 256 * 1024;
 const READ_CHUNK: usize = 8 * 1024;
 const CHANNEL_DEPTH: usize = 64;
 
@@ -272,27 +273,60 @@ async fn read<R>(
     let mut reader = BufReader::new(stream);
     let mut buffer = vec![0_u8; READ_CHUNK];
     let mut sent = 0_usize;
+    let mut tail = Tail::default();
     loop {
-        let Ok(read) = reader.read(&mut buffer).await else {
-            return;
-        };
+        let read = reader.read(&mut buffer).await.unwrap_or(0);
         if read == 0 {
-            return;
+            break;
         }
         tally.count(tag, read);
-        let room = limit.saturating_sub(sent);
-        if room == 0 {
-            tally.truncated.store(true, Ordering::Relaxed);
-            continue;
-        }
-        let take = read.min(room);
-        if take < read {
+        let take = read.min(limit.saturating_sub(sent));
+        tail.push(&buffer[take..read]);
+        if tail.dropped > 0 {
             tally.truncated.store(true, Ordering::Relaxed);
         }
         sent += take;
-        if sender.send((tag, buffer[..take].to_vec())).await.is_err() {
+        if take > 0 && sender.send((tag, buffer[..take].to_vec())).await.is_err() {
             return;
         }
+    }
+    let rest = tail.finish();
+    if !rest.is_empty() {
+        let _ = sender.send((tag, rest)).await;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Tail {
+    bytes: std::collections::VecDeque<u8>,
+    pub(crate) dropped: usize,
+}
+
+impl Tail {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.bytes.extend(bytes);
+        let extra = self.bytes.len().saturating_sub(TAIL_LIMIT);
+        self.bytes.drain(..extra);
+        self.dropped += extra;
+    }
+
+    pub(crate) fn finish(self) -> Vec<u8> {
+        let mut bytes: Vec<u8> = self.bytes.into();
+        if self.dropped == 0 {
+            return bytes;
+        }
+        let partial = bytes
+            .iter()
+            .take_while(|byte| **byte & 0xc0 == 0x80)
+            .count();
+        bytes.drain(..partial);
+        let mut text = format!(
+            "\n[{} bytes omitted from the middle of the output]\n",
+            self.dropped + partial
+        )
+        .into_bytes();
+        text.append(&mut bytes);
+        text
     }
 }
 
@@ -495,15 +529,15 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_long_output_is_capped_and_reported_as_truncated() {
-        let mut spec = script("Write-Output ('x' * 4000)");
+    async fn a_long_output_keeps_its_end_and_is_reported_as_truncated() {
+        let mut spec = script("Write-Output ('x' * 400000); Write-Output 'the end'");
         spec.limit = 16;
-        let mut emitted = 0_usize;
+        let mut emitted = String::new();
         let (finished, output) = run(
             &spec,
             &CancellationToken::new(),
             |_, text| {
-                emitted += text.len();
+                emitted.push_str(text);
             },
             None,
         )
@@ -511,7 +545,13 @@ mod tests {
         .unwrap();
         assert_eq!(finished, Finished::Exited);
         assert!(output.truncated);
-        assert!(emitted <= 16, "emitted {emitted}");
+        assert!(
+            emitted.len() <= super::TAIL_LIMIT + 200,
+            "{}",
+            emitted.len()
+        );
+        assert!(emitted.contains("bytes omitted from the middle"));
+        assert!(emitted.trim_end().ends_with("the end"));
         assert!(output.stdout_bytes > 16);
     }
 

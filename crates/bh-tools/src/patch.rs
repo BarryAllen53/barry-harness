@@ -278,12 +278,15 @@ fn parse(patch: &str) -> Result<Vec<Operation>, String> {
         if let Some(path) = header(line, ADD) {
             index += 1;
             let mut content = Vec::new();
+            let mut separators = 0;
             while index < lines.len() && !is_header(lines[index].trim_start()) {
                 let value = lines[index];
                 if let Some(text) = value.strip_prefix('+') {
                     content.push(text.to_owned());
+                    separators = 0;
                 } else if value.is_empty() {
                     content.push(String::new());
+                    separators += 1;
                 } else {
                     return Err(format!(
                         "line {} of the added file {path} must start with +",
@@ -292,6 +295,7 @@ fn parse(patch: &str) -> Result<Vec<Operation>, String> {
                 }
                 index += 1;
             }
+            content.truncate(content.len() - separators);
             operations.push(Operation::Add {
                 path,
                 lines: content,
@@ -350,7 +354,16 @@ fn parse(patch: &str) -> Result<Vec<Operation>, String> {
                 hunk.lines.push((prefix, text.to_owned()));
                 index += 1;
             }
-            if let Some(hunk) = current.take() {
+            if let Some(mut hunk) = current.take() {
+                let mut end = index;
+                while lines[end - 1].is_empty()
+                    && hunk
+                        .lines
+                        .pop_if(|(prefix, text)| *prefix == ' ' && text.is_empty())
+                        .is_some()
+                {
+                    end -= 1;
+                }
                 hunks.push(hunk);
             }
             if hunks.is_empty() && move_to.is_none() {
@@ -398,16 +411,64 @@ fn join(lines: &[String]) -> String {
     lines.join("\n")
 }
 
+#[derive(Clone)]
+struct Line {
+    text: String,
+    ending: Option<&'static str>,
+}
+
+fn split_lines(content: &str) -> Vec<Line> {
+    content
+        .split_inclusive('\n')
+        .map(|raw| {
+            if let Some(text) = raw.strip_suffix("\r\n") {
+                Line {
+                    text: text.to_owned(),
+                    ending: Some("\r\n"),
+                }
+            } else if let Some(text) = raw.strip_suffix('\n') {
+                Line {
+                    text: text.to_owned(),
+                    ending: Some("\n"),
+                }
+            } else {
+                Line {
+                    text: raw.to_owned(),
+                    ending: None,
+                }
+            }
+        })
+        .chain(
+            (content.is_empty() || content.ends_with('\n')).then(|| Line {
+                text: String::new(),
+                ending: None,
+            }),
+        )
+        .collect()
+}
+
+fn join_lines(lines: &[Line], usual: &str) -> String {
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        out.push_str(&line.text);
+        if index + 1 < lines.len() {
+            out.push_str(line.ending.unwrap_or(usual));
+        }
+    }
+    out
+}
+
 fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
-    let separator = if content.contains("\r\n") {
+    let mut lines = split_lines(content);
+    let windows = lines
+        .iter()
+        .filter(|line| line.ending == Some("\r\n"))
+        .count();
+    let usual = if windows * 2 >= lines.len() && windows > 0 {
         "\r\n"
     } else {
         "\n"
     };
-    let mut lines: Vec<String> = content
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_owned())
-        .collect();
     let mut cursor = 0;
     for hunk in hunks {
         let old: Vec<&str> = hunk
@@ -416,13 +477,7 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
             .filter(|(prefix, _)| *prefix == ' ' || *prefix == '-')
             .map(|(_, text)| text.as_str())
             .collect();
-        let new: Vec<String> = hunk
-            .lines
-            .iter()
-            .filter(|(prefix, _)| *prefix == ' ' || *prefix == '+')
-            .map(|(_, text)| text.clone())
-            .collect();
-        if old.is_empty() && new.is_empty() {
+        if hunk.lines.is_empty() {
             return Err("a hunk has no lines".to_owned());
         }
         let mut start = cursor;
@@ -433,6 +488,10 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
                 start += 1;
             }
         }
+        if old.is_empty() && (hunk.at_eof || hunk.anchor.is_none()) {
+            start =
+                lines.len() - usize::from(lines.last().is_some_and(|line| line.text.is_empty()));
+        }
         let Some(position) = find(&lines, start, &old, hunk.at_eof) else {
             return Err(format!(
                 "the lines below the anchor {:?} were not found; read the file again and retry",
@@ -440,26 +499,43 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
             ));
         };
         let end = position + old.len();
+        let matched = lines[position..end].to_vec();
+        let mut kept = matched.into_iter();
+        let mut new = Vec::new();
+        for (prefix, text) in &hunk.lines {
+            match prefix {
+                '+' => new.push(Line {
+                    text: text.clone(),
+                    ending: None,
+                }),
+                '-' => {
+                    kept.next();
+                }
+                _ => new.extend(kept.next()),
+            }
+        }
         cursor = position + new.len();
         lines.splice(position..end, new);
     }
-    *content = lines.join(separator);
+    *content = join_lines(&lines, usual);
     Ok(())
 }
 
-fn find(lines: &[String], from: usize, wanted: &[&str], at_eof: bool) -> Option<usize> {
+fn find(lines: &[Line], from: usize, wanted: &[&str], at_eof: bool) -> Option<usize> {
+    if wanted.is_empty() {
+        return Some(from);
+    }
     if at_eof {
-        let end = lines.len() - usize::from(lines.last().is_some_and(String::is_empty));
-        let start = end.checked_sub(wanted.len())?;
-        return (start >= from
+        let end = lines.len() - usize::from(lines.last().is_some_and(|line| line.text.is_empty()));
+        if let Some(start) = end.checked_sub(wanted.len())
+            && start >= from
             && lines[start..end]
                 .iter()
                 .zip(wanted)
-                .all(|(a, b)| a.trim() == b.trim()))
-        .then_some(start);
-    }
-    if wanted.is_empty() {
-        return Some(from);
+                .all(|(line, want)| line.text.trim() == want.trim())
+        {
+            return Some(start);
+        }
     }
     let relaxed = |line: &str| line.trim().to_owned();
     for start in from..lines.len() {
@@ -469,7 +545,7 @@ fn find(lines: &[String], from: usize, wanted: &[&str], at_eof: bool) -> Option<
         let exact = wanted
             .iter()
             .zip(&lines[start..start + wanted.len()])
-            .all(|(want, line)| *want == line);
+            .all(|(want, line)| *want == line.text);
         if exact {
             return Some(start);
         }
@@ -481,7 +557,7 @@ fn find(lines: &[String], from: usize, wanted: &[&str], at_eof: bool) -> Option<
         let relaxed_match = wanted
             .iter()
             .zip(&lines[start..start + wanted.len()])
-            .all(|(want, line)| relaxed(want) == relaxed(line));
+            .all(|(want, line)| relaxed(want) == relaxed(&line.text));
         if relaxed_match {
             return Some(start);
         }
@@ -630,7 +706,7 @@ mod tests {
         for (original, body, expected) in [
             ("x\ny\nx\n", "@@\n-x\n+z\n*** End of File", "x\ny\nz\n"),
             ("x\nx\n", "@@\n-x\n+x\n+y\n@@\n-x\n+z", "x\ny\nz\n"),
-            ("a\nb\n", "@@\n+first\n@@\n+second", "first\nsecond\na\nb\n"),
+            ("a\nb\n", "@@\n+first\n@@\n+second", "a\nb\nfirst\nsecond\n"),
         ] {
             let patch = format!("*** Begin Patch\n*** Update File: f.txt\n{body}\n*** End Patch");
             assert_eq!(applied(original, hunks(update(&patch))), expected);
@@ -647,5 +723,40 @@ mod tests {
     fn a_missing_marker_is_refused() {
         assert!(parse("*** Update File: a\n@@\n-x\n+y\n*** End Patch\n").is_err());
         assert!(parse("*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n").is_err());
+    }
+
+    #[test]
+    fn a_blank_line_between_sections_is_not_part_of_the_change() {
+        let operations = update(
+            "*** Begin Patch\n*** Add File: new.txt\n+one\n+\n\n*** Update File: f.txt\n@@\n-b\n+B\n\n*** Delete File: old.txt\n*** End Patch\n",
+        );
+        let super::Operation::Add { lines, .. } = &operations[0] else {
+            panic!("the first section adds a file");
+        };
+        assert_eq!(lines, &["one", ""]);
+        assert_eq!(applied("a\nb\nc\n", hunks(operations)), "a\nB\nc\n");
+    }
+
+    #[test]
+    fn untouched_lines_keep_their_own_endings() {
+        let patch = "*** Begin Patch\n*** Update File: f.txt\n@@\n a\n-b\n+B\n*** End Patch\n";
+        assert_eq!(
+            applied("a\r\nb\r\nc\nd\r\n", hunks(update(patch))),
+            "a\r\nB\r\nc\nd\r\n"
+        );
+    }
+
+    #[test]
+    fn an_insertion_without_an_anchor_goes_to_the_end() {
+        let patch = "*** Begin Patch\n*** Update File: f.txt\n@@\n+last\n*** End Patch\n";
+        assert_eq!(applied("a\nb\n", hunks(update(patch))), "a\nb\nlast\n");
+        assert_eq!(applied("a\nb", hunks(update(patch))), "a\nb\nlast");
+    }
+
+    #[test]
+    fn a_wrong_end_of_file_mark_still_finds_the_lines() {
+        let patch =
+            "*** Begin Patch\n*** Update File: f.txt\n@@\n-a\n+A\n*** End of File\n*** End Patch\n";
+        assert_eq!(applied("a\nb\nc\n", hunks(update(patch))), "A\nb\nc\n");
     }
 }

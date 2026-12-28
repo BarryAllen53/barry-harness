@@ -183,6 +183,12 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("task_manage", "output", "task_output"),
     ("task_manage", "stop", "task_stop"),
     ("task_manage", "wait", "task_wait"),
+    ("terminal", "close", "terminal_close"),
+    ("terminal", "list", "terminal_list"),
+    ("terminal", "open", "terminal_open"),
+    ("terminal", "read", "terminal_read"),
+    ("terminal", "resize", "terminal_resize"),
+    ("terminal", "send", "terminal_send"),
     ("test", "coverage", "test_coverage"),
     ("test", "discover", "test_discover"),
     ("test", "flaky", "test_flaky"),
@@ -282,6 +288,7 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
         "plugin" => "extensions and skills",
         "runtime_info" => "current session",
         "session_manage" => "conversation and project",
+        "terminal" => "interactive programs, menus and REPLs",
         "tracker" => "persistent task dependencies",
         "web_page" => "public page content",
         "web_query" => "search the web",
@@ -441,10 +448,16 @@ fn group_spec(group: &str, entries: &[(&str, &ToolSpec)]) -> ToolSpec {
 
 pub(super) fn resolve(call: &mut ToolUseBlock, catalog: &[ToolSpec]) -> Result<(), String> {
     if !GROUPS.contains(call.name.as_str()) {
+        super::repair::call(call, catalog);
         return Ok(());
     }
     let mut args: Value =
         serde_json::from_str(call.arguments.as_str()).map_err(|e| e.to_string())?;
+    if let Value::String(text) = &args
+        && let Ok(inner) = serde_json::from_str(text)
+    {
+        args = inner;
+    }
     let fields = args.as_object_mut().ok_or("Expected an argument object.")?;
     let action = fields.remove("action").ok_or("Missing action.")?;
     let target =
@@ -457,6 +470,7 @@ pub(super) fn resolve(call: &mut ToolUseBlock, catalog: &[ToolSpec]) -> Result<(
         fields.insert("action".into(), inner);
     }
     let schema: Value = serde_json::from_str(spec.input_schema.get()).map_err(|e| e.to_string())?;
+    let args = super::repair::arguments(args, &schema, 0);
     validate(&schema, &args, &spec.name)?;
     call.arguments = JsonText::new(args.to_string()).map_err(|e| e.to_string())?;
     call.name.clone_from(&spec.name);
@@ -567,8 +581,8 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 229);
-        assert_eq!(projected.len(), 90);
+        assert_eq!(catalog.len(), 236);
+        assert_eq!(projected.len(), 92);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
         for &(group, action, name) in ROUTES {
@@ -626,7 +640,7 @@ mod tests {
             json!({}),
             json!({"action":"merge","number":1}),
             json!({"action":"view"}),
-            json!({"action":"view","number":"1"}),
+            json!({"action":"view","number":"first"}),
             json!({"action":"view","number":1,"body":"unexpected"}),
         ] {
             assert!(resolve(&mut call("github_pr", &args), &catalog).is_err());
@@ -634,5 +648,8 @@ mod tests {
         let mut request = call("github_pr", &json!({"action":"view","number":1}));
         resolve(&mut request, &catalog).unwrap();
         assert_eq!(request.name, "gh_pr_view");
+        let mut request = call("github_pr", &json!({"action":"view","number":"1"}));
+        resolve(&mut request, &catalog).unwrap();
+        assert_eq!(request.arguments.as_str(), r#"{"number":1}"#);
     }
 }

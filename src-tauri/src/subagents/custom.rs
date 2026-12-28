@@ -11,6 +11,7 @@ const MAX_PROMPT_CHARS: usize = 8000;
 const MAX_DESCRIPTION_CHARS: usize = 240;
 const MAX_TOOLS: usize = 24;
 const MAX_NAME_CHARS: usize = 32;
+const MAX_STEPS: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomAgent {
@@ -21,6 +22,7 @@ pub struct CustomAgent {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub base: AgentRole,
+    pub steps: Option<usize>,
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -97,6 +99,7 @@ pub fn parse(text: &str) -> Result<Option<CustomAgent>, String> {
     let mut tools = Ok(None);
     let mut model_text = String::new();
     let mut role_text = String::new();
+    let mut steps = None;
     for line in head.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -112,6 +115,17 @@ pub fn parse(text: &str) -> Result<Option<CustomAgent>, String> {
             "tools" => tools = parse_tools(&value),
             "model" => model_text = value,
             "role" => role_text = value,
+            "steps" => {
+                steps = Some(
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|steps| (1..=MAX_STEPS).contains(steps))
+                        .ok_or_else(|| {
+                            format!("steps must be a whole number from 1 to {MAX_STEPS}")
+                        })?,
+                );
+            }
             other => return Err(format!("unknown frontmatter key {other:?}")),
         }
     }
@@ -148,6 +162,7 @@ pub fn parse(text: &str) -> Result<Option<CustomAgent>, String> {
         provider,
         model,
         base,
+        steps,
     }))
 }
 
@@ -245,6 +260,17 @@ mod tests {
         format!(
             "---\nname: {name}\ndescription: Checks {name}\ntools: {tools}\nrole: {role}\n---\nYou are {name}. Be careful.\n"
         )
+    }
+
+    #[test]
+    fn a_step_limit_is_read_and_checked() {
+        let text = |steps: &str| {
+            format!("---\nname: quick\ndescription: Quick look\nsteps: {steps}\n---\nBe brief.\n")
+        };
+        assert_eq!(parse(&text("12")).unwrap().unwrap().steps, Some(12));
+        for wrong in ["0", "1001", "many"] {
+            assert!(parse(&text(wrong)).unwrap_err().contains("steps"));
+        }
     }
 
     #[test]

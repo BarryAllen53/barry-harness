@@ -48,6 +48,7 @@ mod guard;
 pub mod ignore_file;
 pub mod image_fit;
 mod inspect;
+mod loose_match;
 mod lsp;
 mod media;
 mod media_ops;
@@ -72,8 +73,10 @@ mod search;
 mod shell;
 mod shell_reads;
 mod shell_session;
+pub mod suggest;
 pub mod supervise;
 mod syntax;
+mod terminal;
 pub mod truncate;
 mod web;
 mod web_search;
@@ -146,7 +149,11 @@ pub fn delivery_path(root: &Path, raw: &str) -> Result<std::path::PathBuf, Strin
 }
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
-pub use shell_session::shutdown as shutdown_shells;
+
+pub fn shutdown_shells() {
+    shell_session::shutdown();
+    terminal::shutdown();
+}
 
 pub async fn forget_shells(session: &str) {
     shell::forget_directory(session);
@@ -271,6 +278,7 @@ pub fn checkpoint_text(
 pub fn reset_session(scope: &str) {
     browser::reset(scope);
     screen::cleanup_screenshots(scope);
+    terminal::forget(scope);
     forget_scope(scope);
     reads()
         .lock()
@@ -493,6 +501,12 @@ pub fn is_builtin(name: &str) -> bool {
             | "task_stop"
             | "task_wait"
             | "task_input"
+            | "terminal_open"
+            | "terminal_send"
+            | "terminal_read"
+            | "terminal_list"
+            | "terminal_resize"
+            | "terminal_close"
             | "todo_write"
             | "project_check"
             | "deps_update"
@@ -569,6 +583,10 @@ pub fn is_read_only(name: &str) -> bool {
             | "todo_write"
             | "task_output"
             | "task_wait"
+            | "terminal_read"
+            | "terminal_list"
+            | "terminal_resize"
+            | "terminal_close"
             | "conversation_search"
             | "conversation_read"
             | "semantic_search"
@@ -1156,7 +1174,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "apply_patch",
-            "Change one or more files with a patch. Use this instead of several edits when the change is easier to express as a diff. The patch must start with *** Begin Patch and end with *** End Patch. Each file section starts with *** Add File: <path>, *** Update File: <path> or *** Delete File: <path>. Added lines start with +. Update sections contain hunks: a line starting with @@ (optionally followed by an anchor such as a function signature), then lines that keep their place with a leading space, removed lines with -, added lines with +. *** Move to: <path> renames an updated file. *** End of File inside a hunk means the change must be at the end of the file. Read a file before updating it. All files are checked before anything is written. For one file, edit_file or multi_edit is simpler.",
+            "Change one or more files with a patch. Use this instead of several edits when the change is easier to express as a diff. The patch must start with *** Begin Patch and end with *** End Patch. Each file section starts with *** Add File: <path>, *** Update File: <path> or *** Delete File: <path>. Added lines start with +. Update sections contain hunks: a line starting with @@ (optionally followed by an anchor such as a function signature), then lines that keep their place with a leading space, removed lines with -, added lines with +. *** Move to: <path> renames an updated file. *** End of File inside a hunk means the change must be at the end of the file. A hunk with only added lines and no anchor goes to the end of the file. Read a file before updating it. All files are checked before anything is written. For one file, edit_file or multi_edit is simpler.",
             r#"{"type":"object","properties":{"dry_run":{"type":"boolean","description":"Validate without writing files."},"patch":{"type":"string","description":"The complete patch text, starting with *** Begin Patch."}},"required":["patch"],"additionalProperties":false}"#,
         ),
         (
@@ -1246,7 +1264,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "run_shell",
-            "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read file contents, search project text or list names (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. Default timeout is 300 seconds and the maximum is 600 seconds. A timed-out command restarts the shell in the last working directory. Do not start background processes; use task_background for those. In PowerShell, @{u} is parsed as a hashtable, so write HEAD..origin/main instead of HEAD..@{u}.",
+            "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read file contents, search project text or list names (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. Default timeout is 300 seconds and the maximum is 600 seconds. A timed-out command is stopped together with every process this shell started, and the shell restarts in the last working directory. Do not start background processes; use task_background for those. In PowerShell, @{u} is parsed as a hashtable, so write HEAD..origin/main instead of HEAD..@{u}.",
             r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 300000."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
@@ -1449,6 +1467,36 @@ pub fn builtins() -> Vec<ToolSpec> {
             "task_input",
             "Write text to the standard input of a background task this session started. Use it for programs that wait for a line, such as a REPL or a prompt. Set newline to false to send characters without pressing Enter.",
             r#"{"type":"object","properties":{"task":{"type":"string","description":"Task id from the task list."},"text":{"type":"string","description":"Text to send."},"newline":{"type":"boolean","description":"Add a line break after the text. Defaults to true."}},"required":["task","text"],"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_open",
+            "Open a real terminal in the project folder and return what its screen shows. Use it for programs that need one: menus and prompts you answer with keys, REPLs, debuggers, editors, installers, ssh. Give command to start a program, or leave it out for the user's shell. It stays open between calls until terminal_close. For a command that just runs and ends use run_shell, and for long work without questions use task_background.",
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"Program or command line to start. Leave out for a shell."},"columns":{"type":"integer","minimum":20,"maximum":400,"description":"Width. Defaults to 120."},"rows":{"type":"integer","minimum":5,"maximum":200,"description":"Height. Defaults to 30."},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"Longest time to wait."},"wait_for":{"type":"string","description":"Return as soon as this text is on the screen."}},"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_send",
+            "Type into an open terminal and return the screen after it settles. text is typed as it is, then keys are pressed in order, so add enter to run a line. Set wait_for when the answer takes longer.",
+            r#"{"type":"object","properties":{"terminal":{"type":"string","description":"Terminal id, such as term-1."},"text":{"type":"string","description":"Text to type."},"keys":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"Keys pressed after the text: enter, tab, escape, up, down, left, right, home, end, page_up, page_down, backspace, delete, space, f1 to f12, ctrl+c, alt+x."},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"Longest time to wait."},"wait_for":{"type":"string","description":"Return as soon as this text is on the screen."}},"required":["terminal"],"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_read",
+            "Return the current screen of an open terminal. Set lines to include output that has scrolled away.",
+            r#"{"type":"object","properties":{"terminal":{"type":"string","description":"Terminal id, such as term-1."},"lines":{"type":"integer","minimum":1,"maximum":2000,"description":"Last lines to return, with scrolled output."},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"Longest time to wait."},"wait_for":{"type":"string","description":"Return as soon as this text is on the screen."}},"required":["terminal"],"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_list",
+            "List the terminals this conversation opened and whether they still run.",
+            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_resize",
+            "Change the width or height of an open terminal, for programs whose layout does not fit.",
+            r#"{"type":"object","properties":{"terminal":{"type":"string","description":"Terminal id, such as term-1."},"columns":{"type":"integer","minimum":20,"maximum":400},"rows":{"type":"integer","minimum":5,"maximum":200}},"required":["terminal"],"additionalProperties":false}"#,
+        ),
+        (
+            "terminal_close",
+            "Close a terminal and stop everything running in it.",
+            r#"{"type":"object","properties":{"terminal":{"type":"string","description":"Terminal id, such as term-1."}},"required":["terminal"],"additionalProperties":false}"#,
         ),
         (
             "todo_write",
@@ -1773,6 +1821,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "notebook_edit" => notebook::run(context, &args),
         "diagnostics" => diagnostics(context, &args).await,
         "run_shell" => shell::run(context, &args).await,
+        other if other.starts_with("terminal_") => terminal::run(other, context, &args).await,
         "audio_metadata" | "audio_analyze" | "audio_compare" | "audio_trim" | "audio_normalize"
         | "audio_convert" | "image_resize" | "image_crop" | "image_convert" | "image_compare" => {
             media_ops::run(name, context, &args).await
@@ -1991,7 +2040,7 @@ pub fn refuse_before_approval(
     root: &Path,
     shell: Shell,
 ) -> Option<String> {
-    if name != "run_shell" && name != "task_background" {
+    if !matches!(name, "run_shell" | "task_background" | "terminal_open") {
         return None;
     }
     let value: Value = serde_json::from_str(arguments).ok()?;
@@ -2487,7 +2536,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 191);
+        assert_eq!(tools.len(), 197);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             assert!(names.insert(&tool.name), "duplicate {}", tool.name);

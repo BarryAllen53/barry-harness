@@ -26,10 +26,12 @@ bh-process.workspace = true
 bh-types.workspace = true
 bh-wininput.workspace = true
 chromiumoxide = "0.9"
+encoding_rs = "0.8"
 futures-util.workspace = true
 globset.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pdf-extract = "0.12"
+portable-pty = "0.9"
 regex.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
@@ -44,6 +46,7 @@ tree-sitter-python = "0.25"
 tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 urlencoding.workspace = true
+vt100 = "0.18"
 
 [lints]
 workspace = true

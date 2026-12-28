@@ -10,7 +10,8 @@ Usage:
   barry completions <powershell|bash|zsh|fish|elvish>
   barry audit [--lines <n>]
   barry scheduler
-  barry serve [--port <port>]";
+  barry serve [--port <port>]
+  barry acp [--model <provider/model>]";
 
 pub fn dispatch(args: &[String]) -> Option<ExitCode> {
     let first = args.first()?.as_str();
@@ -19,6 +20,7 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
         "completions" => Some(completions(&args[1..])),
         "audit" => Some(audit(&args[1..])),
         "scheduler" => Some(run_async(scheduler())),
+        "acp" => Some(run_async(editor(&args[1..]))),
         _ => None,
     }
 }
@@ -52,6 +54,38 @@ struct ExecArgs {
     stream_json: bool,
 }
 
+fn parse_model(raw: &str) -> Result<(Option<String>, String), String> {
+    match raw.split_once('/') {
+        Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
+            Ok((Some(provider.to_owned()), model.to_owned()))
+        }
+        Some(_) => {
+            Err("Use --model <provider/model>, for example anthropic/claude-sonnet-4-5.".to_owned())
+        }
+        None if !raw.is_empty() => Ok((None, raw.to_owned())),
+        None => Err("--model needs a value.".to_owned()),
+    }
+}
+
+async fn editor(args: &[String]) -> Result<(), String> {
+    let (provider, model) = match args {
+        [] => (None, None),
+        [flag, raw] if flag == "--model" => {
+            let (provider, model) = parse_model(raw)?;
+            (provider, Some(model))
+        }
+        _ => return Err("Usage: barry acp [--model <provider/model>]".to_owned()),
+    };
+    crate::acp::serve(
+        AppState::from_environment(),
+        provider,
+        model,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
 fn parse_exec(args: &[String]) -> Result<ExecArgs, String> {
     let mut words = Vec::new();
     let mut project = None;
@@ -70,20 +104,9 @@ fn parse_exec(args: &[String]) -> Result<ExecArgs, String> {
         match arg.as_str() {
             "--project" => project = Some(PathBuf::from(value("--project")?)),
             "--model" => {
-                let raw = value("--model")?;
-                match raw.split_once('/') {
-                    Some((provider_id, model_id))
-                        if !provider_id.is_empty() && !model_id.is_empty() =>
-                    {
-                        provider = Some(provider_id.to_owned());
-                        model = Some(model_id.to_owned());
-                    }
-                    Some(_) => {
-                        return Err("Use --model <provider/model>, for example anthropic/claude-sonnet-4-5.".to_owned());
-                    }
-                    None if !raw.is_empty() => model = Some(raw),
-                    None => return Err("--model needs a value.".to_owned()),
-                }
+                let (chosen, name) = parse_model(&value("--model")?)?;
+                provider = chosen.or(provider);
+                model = Some(name);
             }
             "--allow-tool" => {
                 let tool = value("--allow-tool")?;
@@ -169,7 +192,7 @@ async fn exec(args: &[String]) -> Result<(), String> {
     }
 }
 
-const SUBCOMMANDS: &str = "exec completions audit scheduler serve";
+const SUBCOMMANDS: &str = "exec completions audit scheduler serve acp";
 const EXEC_OPTIONS: &str = "--project --model --json --stream-json --allow-tool --help";
 const SHELLS: [&str; 5] = ["powershell", "bash", "zsh", "fish", "elvish"];
 

@@ -1,6 +1,11 @@
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::{SocketAddr, TcpListener},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -29,10 +34,13 @@ use crate::remote::{
     dispatch,
 };
 
+const SESSION_CHECK: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct ServerState {
     pub app: AppHandle,
     pub events: broadcast::Sender<String>,
+    pub cancel: CancellationToken,
 }
 
 pub fn router(state: ServerState) -> Router {
@@ -185,7 +193,6 @@ async fn login(
             .unwrap_or(false)
     };
     if !verified {
-        auth.record_login_failure(ip);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": { "code": "unauthorized", "message": "Wrong user name or password." } })),
@@ -228,13 +235,13 @@ async fn pair(
             .into_response();
     }
     if !auth.consume_pairing(body.token.trim()) {
-        auth.record_pair_failure(ip);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": { "code": "unauthorized", "message": "This pairing link is invalid or has expired." } })),
         )
             .into_response();
     }
+    auth.clear_pair(ip);
     let Some((token, duration)) = auth.create_session(true) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -281,10 +288,18 @@ async fn send_prompt(State(state): State<ServerState>, Json(body): Json<Value>) 
     if let Err(envelope) = dispatch::stream_prompt(&state.app, body, sender) {
         return error_response(envelope);
     }
-    let body = Body::from_stream(stream::unfold(receiver, |mut receiver| async move {
-        let line = receiver.recv().await?;
-        Some((Ok::<_, std::io::Error>(line), receiver))
-    }));
+    let cancel = state.cancel.clone();
+    let body = Body::from_stream(stream::unfold(
+        (receiver, cancel),
+        |(mut receiver, cancel)| async move {
+            let line = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return None,
+                line = receiver.recv() => line?,
+            };
+            Some((Ok::<_, std::io::Error>(line), (receiver, cancel)))
+        },
+    ));
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/x-ndjson")
@@ -302,6 +317,7 @@ struct EventsQuery {
 async fn events(
     State(state): State<ServerState>,
     Query(query): Query<EventsQuery>,
+    headers: HeaderMap,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
     let wanted: Option<Vec<String>> = query.events.map(|list| {
         list.split(',')
@@ -313,8 +329,24 @@ async fn events(
     let mut source = state.events.subscribe();
     let (sender, receiver) = mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
     tokio::spawn(async move {
+        let mut check = tokio::time::interval(SESSION_CHECK);
         loop {
-            match source.recv().await {
+            let message = tokio::select! {
+                biased;
+                () = state.cancel.cancelled() => break,
+                () = sender.closed() => break,
+                _ = check.tick() => {
+                    if authenticate(&state, &headers) {
+                        continue;
+                    }
+                    break;
+                }
+                message = source.recv() => message,
+            };
+            if !authenticate(&state, &headers) {
+                break;
+            }
+            match message {
                 Ok(message) => {
                     let parsed: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
                     let name = parsed
@@ -387,12 +419,18 @@ async fn asset(State(state): State<ServerState>, uri: Uri) -> Response {
     (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
+fn asset_path(root: &Path, path: &str) -> Option<PathBuf> {
+    let relative = Path::new(path);
+    let safe = !path.contains([':', '\\'])
+        && relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    safe.then(|| root.join(relative))
+}
+
 fn disk_asset(path: &str) -> Option<Vec<u8>> {
-    if path.contains("..") || path.starts_with('/') || path.contains('\\') {
-        return None;
-    }
     let root = std::env::current_dir().ok()?.join("dist");
-    let file = root.join(path);
+    let file = asset_path(&root, path)?;
     if !file.is_file() {
         return None;
     }
@@ -416,27 +454,54 @@ fn mime_for(path: &str) -> &'static str {
 
 pub fn spawn_server(
     app: AppHandle,
-    address: SocketAddr,
+    listener: TcpListener,
     events: broadcast::Sender<String>,
     cancel: CancellationToken,
 ) {
     let state = ServerState {
-        app: app.clone(),
+        app,
         events,
+        cancel: cancel.clone(),
     };
     let router = router(state);
     tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind(address).await {
+        let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(listener) => listener,
             Err(error) => {
-                tracing::warn!(%error, %address, "the remote server could not listen");
+                tracing::warn!(%error, "the remote server could not listen");
                 return;
             }
         };
-        tracing::info!(%address, "remote server listening");
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         let _ = axum::serve(listener, service)
             .with_graceful_shutdown(async move { cancel.cancelled().await })
             .await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::asset_path;
+
+    #[test]
+    fn only_files_inside_the_app_folder_can_be_requested() {
+        let root = Path::new("dist");
+        assert_eq!(
+            asset_path(root, "assets/app.js"),
+            Some(root.join("assets/app.js"))
+        );
+        for outside in [
+            "C:/Windows/win.ini",
+            "C:win.ini",
+            "../settings.json",
+            "a/../../b",
+            "/etc/passwd",
+            "\\\\server\\share\\x",
+            "app.js:stream",
+        ] {
+            assert_eq!(asset_path(root, outside), None, "{outside}");
+        }
+    }
 }

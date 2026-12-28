@@ -1,9 +1,11 @@
+mod ask;
 pub mod http;
 pub mod manager;
 pub mod oauth;
 pub mod stdio;
 pub mod wire;
 
+pub use ask::{Asker, Question};
 pub use manager::{
     Manager, PromptArgument, PromptInfo, PromptMessage, ResourceContent, ResourceInfo,
     ServerStatus, SyncReport, TOOL_PREFIX,
@@ -13,7 +15,10 @@ pub const SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 pub const COLD_SYNC_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Default)]
-pub(crate) struct Events(std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>);
+pub(crate) struct Events {
+    queue: std::sync::Mutex<std::collections::VecDeque<serde_json::Value>>,
+    tools_changed: std::sync::atomic::AtomicBool,
+}
 
 impl Events {
     fn capture(&self, message: &serde_json::Value) {
@@ -24,8 +29,11 @@ impl Events {
         {
             return;
         }
+        if message["method"] == "notifications/tools/list_changed" {
+            self.mark_tools_changed();
+        }
         let mut queue = self
-            .0
+            .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if queue.len() == 64 {
@@ -38,9 +46,17 @@ impl Events {
         };
         queue.push_back(event);
     }
+    fn mark_tools_changed(&self) {
+        self.tools_changed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    fn take_tools_changed(&self) -> bool {
+        self.tools_changed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
     fn recent(&self, limit: usize) -> Vec<serde_json::Value> {
         let queue = self
-            .0
+            .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         queue

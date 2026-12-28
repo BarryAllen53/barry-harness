@@ -58,6 +58,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "edit_file" => edit(&args, root),
         "multi_edit" => multi_edit(&args, root),
         "run_shell" | "task_background" => shell(&args),
+        "terminal_open" | "terminal_send" => terminal(name, &args),
         "project_check" => check(&args, root),
         "test_run" if args["filter"].is_null() => check(&serde_json::json!({"kind":"test"}), root),
         "deps_update" => update(root),
@@ -92,6 +93,28 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         git if git.starts_with("git_") => git_preview(git, &args),
         gh if gh.starts_with("gh_") => gh_preview(gh, &args),
         _ => simple(name, &args, root),
+    }
+}
+
+fn terminal(name: &str, args: &Value) -> ToolPreview {
+    if name == "terminal_open" {
+        return ToolPreview {
+            title: "Open a terminal".to_owned(),
+            command: args["command"].as_str().map(str::to_owned),
+            ..ToolPreview::default()
+        };
+    }
+    ToolPreview {
+        title: format!(
+            "Type into terminal {}",
+            args["terminal"].as_str().unwrap_or_default()
+        ),
+        command: args["text"].as_str().map(str::to_owned),
+        note: args["keys"].as_array().map(|keys| {
+            let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+            format!("Keys: {}", keys.join(", "))
+        }),
+        ..ToolPreview::default()
     }
 }
 

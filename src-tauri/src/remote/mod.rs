@@ -6,8 +6,9 @@ mod files;
 mod server;
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     sync::{Arc, Mutex, PoisonError, RwLock},
+    time::Duration,
 };
 
 use auth::{Auth, hash_password, validate_password, validate_username};
@@ -23,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{commands::AppState, errors};
 use bh_types::ipc::ErrorEnvelope;
 
+const REBIND_ATTEMPTS: u32 = 20;
+const REBIND_WAIT: Duration = Duration::from_millis(50);
 const EVENT_NAMES: [&str; 10] = [
     "agent-message",
     "powershell-event",
@@ -44,6 +47,7 @@ struct Running {
 pub struct RemoteManager {
     auth: Arc<RwLock<Arc<Auth>>>,
     server: Mutex<Option<Running>>,
+    error: Mutex<Option<String>>,
     events: broadcast::Sender<String>,
 }
 
@@ -56,6 +60,7 @@ impl Default for RemoteManager {
                 String::new(),
             )))),
             server: Mutex::default(),
+            error: Mutex::default(),
             events,
         }
     }
@@ -68,6 +73,10 @@ impl RemoteManager {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn set_error(&self, error: Option<String>) {
+        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = error;
     }
 
     fn set_auth(&self, next: Auth) {
@@ -153,7 +162,11 @@ pub fn status(app: &AppHandle) -> RemoteStatus {
         network_url,
         session_count: auth.session_count(),
         pairing_ttl_secs: Auth::pairing_ttl_secs(),
-        error: None,
+        error: manager
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
     }
 }
 
@@ -185,7 +198,23 @@ fn sync_auth(app: &AppHandle) {
     if current.username() == username && current.password_hash() == hash {
         return;
     }
-    manager.set_auth(Auth::new(username, hash));
+    let file = bh_config::settings_path().with_file_name("remote-sessions.json");
+    manager.set_auth(Auth::new(username, hash).with_file(file));
+}
+
+fn listen(address: SocketAddr, reused: bool) -> std::io::Result<TcpListener> {
+    let mut attempts = if reused { REBIND_ATTEMPTS } else { 1 };
+    loop {
+        attempts -= 1;
+        match TcpListener::bind(address) {
+            Ok(listener) => {
+                listener.set_nonblocking(true)?;
+                return Ok(listener);
+            }
+            Err(error) if attempts == 0 => return Err(error),
+            Err(_) => std::thread::sleep(REBIND_WAIT),
+        }
+    }
 }
 
 fn stop(app: &AppHandle) {
@@ -215,6 +244,7 @@ pub fn apply(app: &AppHandle) {
         .as_ref()
         .map(|running| running.address);
     if !desired {
+        manager.set_error(None);
         stop(app);
         return;
     }
@@ -222,6 +252,19 @@ pub fn apply(app: &AppHandle) {
         return;
     }
     stop(app);
+    let listener = match listen(address, current.is_some()) {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, %address, "the remote server could not listen");
+            manager.set_error(Some(format!(
+                "Port {} could not be opened. Another program may be using it; choose a different port. ({error})",
+                address.port()
+            )));
+            return;
+        }
+    };
+    tracing::info!(%address, "remote server listening");
+    manager.set_error(None);
     let cancel = CancellationToken::new();
     {
         let mut server = manager
@@ -233,7 +276,7 @@ pub fn apply(app: &AppHandle) {
             address,
         });
     }
-    server::spawn_server(app.clone(), address, manager.events.clone(), cancel);
+    server::spawn_server(app.clone(), listener, manager.events.clone(), cancel);
 }
 
 pub fn initialize(app: &AppHandle) {
@@ -455,4 +498,22 @@ pub fn remote_new_pairing(app: AppHandle) -> Result<PairingLink, ErrorEnvelope> 
 #[tauri::command(async)]
 pub fn remote_clear_pairing(app: AppHandle) -> Result<RemoteStatus, ErrorEnvelope> {
     clear_pairing(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SocketAddr, listen};
+
+    #[test]
+    fn a_port_in_use_is_reported_and_a_released_one_is_taken_again() {
+        let first = listen(SocketAddr::from(([127, 0, 0, 1], 0)), false).unwrap();
+        let address = first.local_addr().unwrap();
+        assert!(listen(address, false).is_err());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(super::REBIND_WAIT * 2);
+            drop(first);
+        });
+        assert!(listen(address, true).is_ok());
+        release.join().unwrap();
+    }
 }

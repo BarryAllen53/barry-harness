@@ -13,7 +13,7 @@ const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/
 pub fn initialize_params() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
-        "capabilities": {},
+        "capabilities": {"elicitation": {"form": {}, "url": {}}},
         "clientInfo": {
             "name": "barry-harness",
             "version": env!("CARGO_PKG_VERSION")

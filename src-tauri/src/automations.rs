@@ -5,7 +5,7 @@ use std::{
 };
 
 use bh_config::AutomationSettings;
-use bh_types::ipc::StreamFrame;
+use bh_types::ipc::{CloseReason, StreamFrame};
 use serde_json::json;
 
 use crate::{commands::AppState, headless, turn::FrameSink};
@@ -33,7 +33,7 @@ pub fn due_indices(automations: &[AutomationSettings], now: u64) -> Vec<usize> {
 pub fn mark_ran(item: &mut AutomationSettings, now: u64) {
     item.last_sent = Some(now);
     if item.recurring {
-        item.due = now.saturating_add(u64::from(item.minutes) * 60);
+        item.due = now.saturating_add(u64::from(item.minutes.max(1)) * 60);
     } else {
         item.paused = true;
     }
@@ -64,6 +64,20 @@ fn claim(state: &AppState, id: &str, now: u64) -> Option<AutomationSettings> {
     None
 }
 
+fn project_of(
+    item: &AutomationSettings,
+    projects: &[bh_config::ProjectEntry],
+) -> Result<Option<PathBuf>, String> {
+    let Some(id) = &item.project else {
+        return Ok(None);
+    };
+    projects
+        .iter()
+        .find(|project| &project.id == id)
+        .map(|project| Some(PathBuf::from(&project.path)))
+        .ok_or_else(|| "The project of this automation is no longer in Barry.".to_owned())
+}
+
 pub async fn pass(state: &AppState) -> usize {
     let Ok(settings) = state.readable_settings() else {
         return 0;
@@ -82,26 +96,24 @@ pub async fn pass(state: &AppState) -> usize {
         let Some(item) = claim(state, &candidate.id, now) else {
             continue;
         };
-        let project = item.project.as_ref().and_then(|id| {
-            settings
-                .projects
-                .iter()
-                .find(|project| &project.id == id)
-                .map(|project| PathBuf::from(&project.path))
-        });
-        let outcome = crate::headless::run_once(
-            state,
-            headless::Options {
-                prompt: item.prompt.clone(),
-                project,
-                provider: None,
-                model: None,
-                allowed_tools: Vec::new(),
-            },
-            Arc::new(SilentSink),
-        )
-        .await;
-        let ok = outcome.is_ok();
+        let outcome = match project_of(&item, &settings.projects) {
+            Ok(project) => {
+                let options = headless::Options {
+                    prompt: item.prompt.clone(),
+                    project,
+                    provider: None,
+                    model: None,
+                    allowed_tools: Vec::new(),
+                };
+                headless::run_once(state, options, Arc::new(SilentSink)).await
+            }
+            Err(message) => Err(message),
+        };
+        if let Err(error) = &outcome {
+            tracing::warn!(id = %item.id, %error, "an automation could not run");
+        }
+        let ok =
+            outcome.is_ok_and(|outcome| matches!(outcome.close, CloseReason::Completed { .. }));
         crate::audit::record(
             "automation_run",
             json!({
@@ -168,7 +180,9 @@ pub fn logon_task_command(executable: &std::path::Path, install: bool) -> (Strin
 pub fn set_logon_task(install: bool) -> Result<String, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let (program, args) = logon_task_command(&executable, install);
-    let output = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    bh_process::quiet_std(&mut command);
+    let output = command
         .args(&args)
         .output()
         .map_err(|error| format!("The sign-in task could not be changed: {error}"))?;
@@ -199,6 +213,32 @@ mod tests {
             project: None,
             last_sent: None,
         }
+    }
+
+    #[test]
+    fn an_automation_whose_project_is_gone_does_not_run() {
+        let projects = [bh_config::ProjectEntry {
+            id: "kept".to_owned(),
+            name: "Kept".to_owned(),
+            path: "C:/kept".to_owned(),
+        }];
+        let mut due = item("one", 100, false, false);
+        assert_eq!(project_of(&due, &projects), Ok(None));
+        due.project = Some("kept".to_owned());
+        assert_eq!(
+            project_of(&due, &projects),
+            Ok(Some(PathBuf::from("C:/kept")))
+        );
+        due.project = Some("gone".to_owned());
+        assert!(project_of(&due, &projects).is_err());
+    }
+
+    #[test]
+    fn a_repeat_without_a_delay_waits_at_least_a_minute() {
+        let mut repeating = item("zero", 100, true, false);
+        repeating.minutes = 0;
+        mark_ran(&mut repeating, 100);
+        assert_eq!(repeating.due, 160);
     }
 
     #[test]

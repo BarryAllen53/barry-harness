@@ -232,7 +232,7 @@ pub async fn listen(
     let path = input(context, args, "path", true)?;
     #[cfg(windows)]
     if transcribe && let Some(text) = crate::dictation::transcribe_file(context, &path).await? {
-        return Ok(crate::truncate::middle(&text));
+        return Ok(text);
     }
     let mut transcript = None;
     let (program, command) = if transcribe {
@@ -311,7 +311,7 @@ pub async fn listen(
     if let Some((_dir, file)) = transcript {
         let text = std::fs::read_to_string(file)
             .map_err(|e| invalid(format!("cannot read transcript: {e}")))?;
-        return Ok(crate::truncate::middle(&text));
+        return Ok(text);
     }
     Ok("Playback completed.".into())
 }

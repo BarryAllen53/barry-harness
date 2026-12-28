@@ -41,7 +41,7 @@ const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to a
 
 const GRAPH_GUIDANCE: &str = "A Graphify query result may be supplied automatically for this project. Treat it as a starting map, not the answer: graph results can be incomplete or stale, so verify relevant source files before editing. Run your own targeted graphify query, explain, path or god-nodes command through run_shell when you need more detail or the supplied result does not cover the task.";
 
-const TASK_GUIDANCE: &str = "Background work. For anything slower than a few seconds, such as builds, installs, test suites, long downloads or a dev server, start it with task_background and pass a description: one short line saying why it runs and what will land at the end, because the user sees it in the Tasks panel. Then end the turn. The app wakes you with the exit state and the tail of the output when the task finishes; when that happens, carry on with the work you were doing instead of only reporting the result, so do not poll task_manage with action output or wait in a loop and do not guess at progress between calls. Use the wait action only when the very next step depends on that output right now. Say in one short sentence what you started; do not promise a time.";
+pub(crate) const TASK_GUIDANCE: &str = "Background work. For anything slower than a few seconds, such as builds, installs, test suites, long downloads or a dev server, start it with task_background and pass a description: one short line saying why it runs and what will land at the end, because the user sees it in the Tasks panel. Then end the turn. The app wakes you with the exit state and the tail of the output when the task finishes; when that happens, carry on with the work you were doing instead of only reporting the result, so do not poll task_manage with action output or wait in a loop and do not guess at progress between calls. Use the wait action only when the very next step depends on that output right now. Say in one short sentence what you started; do not promise a time.";
 
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
@@ -465,9 +465,25 @@ pub(crate) fn project_context(state: &AppState, session: &str) -> ProjectContext
     })
 }
 
+pub(crate) struct Host<'a> {
+    pub state: &'a AppState,
+    pub extensions: Arc<bh_ext::Extensions>,
+    pub offers: fn(&str) -> bool,
+}
+
+impl<'a> Host<'a> {
+    pub fn window(state: &'a AppState) -> Self {
+        Self {
+            state,
+            extensions: state.shared_extensions(),
+            offers: |_| true,
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn turn_tools(
-    state: &AppState,
+    host: &Host<'_>,
     settings: &Settings,
     context: &ProjectContext,
     project: Option<&std::path::Path>,
@@ -475,11 +491,13 @@ pub(crate) async fn turn_tools(
     native: bool,
     message: &str,
 ) -> (Vec<bh_types::ToolSpec>, bool, SystemPrompt) {
-    let extensions = state.extensions();
+    let Host {
+        state, extensions, ..
+    } = host;
     let servers = extensions.servers(project, &settings.mcp_servers);
     if permission != PermissionMode::Deny {
         crate::extensions::sync_for_turn(
-            state.shared_extensions(),
+            Arc::clone(extensions),
             servers,
             project.map(std::path::Path::to_path_buf),
         )
@@ -512,6 +530,7 @@ pub(crate) async fn turn_tools(
             });
             tools.push(bh_tools::planning());
         }
+        tools.retain(|tool| (host.offers)(&tool.name));
         tools
     };
     let tools = if permission == PermissionMode::Deny || !native {
@@ -710,7 +729,7 @@ async fn start_turn(
     let hooks_ms = preparing.elapsed().as_millis() - resolved_ms;
     let user_text = prompt.clone();
     let (tools, text_tools, system) = turn_tools(
-        &state,
+        &Host::window(&state),
         &settings,
         &context,
         project.as_deref(),
