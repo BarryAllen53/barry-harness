@@ -10,4 +10,6 @@ The weekly Rust quality job applies rustfmt and machine-applicable Clippy sugges
 
 CodeQL scans Rust and Actions with extended queries. The daily security job requests Copilot Autofix suggestions for open CodeQL alerts when supported. It never dismisses alerts or applies generated security patches without review. Dependabot handles dependency remediation. Unsupported fixes, breaking changes, merge conflicts and failed checks remain visible in GitHub.
 
+The daily TinyASR job checks the speech program in the speech folder against its source. It tests a new version in a read-only job, pushes it to a branch and opens an issue with the result and a link to open the pull request. It never merges the change. Add manual changes to that branch when the checks fail.
+
 Use the Actions tab to run the maintenance workflows manually or disable them. Scheduled runs depend on GitHub Actions availability. No personal access token or approval bot is required.

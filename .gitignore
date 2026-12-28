@@ -7,3 +7,7 @@ src-tauri/gen/
 graphify-out/
 .superpowers/
 .barry/
+
+speech/models/
+src-tauri/binaries/
+__pycache__/

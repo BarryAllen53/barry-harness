@@ -36,6 +36,22 @@ jobs:
           fail-on-severity: low
           retry-on-snapshot-warnings: true
 
+  speech:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: speech
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: python tools/update.py fetch tr-az en-ru-uk
+      - run: cargo test --locked --release -- --include-ignored
+
   check:
     runs-on: windows-latest
     timeout-minutes: 45

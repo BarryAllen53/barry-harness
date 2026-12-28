@@ -2908,12 +2908,19 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
     let devices = RwSignal::new(Vec::<(String, String)>::new());
     let status = RwSignal::new(String::new());
     let working = RwSignal::new(false);
-    let installed = RwSignal::new(false);
+    let installable = RwSignal::new(false);
+    let installing = RwSignal::new(false);
+    let latest = StoredValue::new(0_u32);
     let refresh = move |setup: bool| {
-        if working.get_untracked() {
+        if installing.get_untracked() {
             return;
         }
         working.set(true);
+        installing.set(setup);
+        latest.update_value(|n| *n = n.wrapping_add(1));
+        let request = latest.get_value();
+        let action = if setup { "setup" } else { "devices" };
+        let language = draft.with_untracked(|s| s.dictation.language.clone());
         status.set(
             if setup {
                 "Downloading and verifying speech files…"
@@ -2923,29 +2930,19 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
             .into(),
         );
         spawn_local(async move {
-            let command = if setup {
-                "/voice setup"
-            } else {
-                "/voice devices"
-            };
-            let reply = ipc::workflow("", command).await;
-            if working.try_set(false).is_some() {
+            let reply = ipc::workflow("", &format!("/voice {action} {language}")).await;
+            if latest.try_get_value() != Some(request) {
                 return;
             }
+            working.set(false);
+            installing.set(false);
             match reply {
                 Ok(reply) => {
                     if !setup {
                         devices.set(reply.devices);
                     }
-                    installed.set(reply.ready == Some(true));
-                    status.set(
-                        if installed.get_untracked() {
-                            "Ready for offline dictation."
-                        } else {
-                            "Install the speech files to enable dictation."
-                        }
-                        .into(),
-                    );
+                    installable.set(reply.installable == Some(true));
+                    status.set(reply.message.unwrap_or_default());
                 }
                 Err(e) => status.set(e.message),
             }
@@ -2955,9 +2952,9 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
     view! {
         <fieldset class="settings-group">
             <legend>"Dictation"</legend>
-            <p class="settings-note">"Multilingual Large-v3 Turbo · Windows x64 · CPU. Setup downloads about 575 MB. Speech stays on this computer. Review the draft before sending it to your model."</p>
+            <p class="settings-note">"TinyASR recognizes most languages with a download of about 40 MB each. Whisper covers the others and downloads about 585 MB. Works on Windows x64. Speech stays on this computer. Review the draft before sending it to your model."</p>
             <p role="status">{move||status.get()}</p>
-            <Show when=move||!installed.get()>
+            <Show when=move||installable.get()>
                 <button type="button" class="button button-primary" disabled=move||working.get() on:click=move |_|refresh(true)>"Install speech files"</button>
             </Show>
             <label class="field"><span>"Microphone"</span>
@@ -2971,13 +2968,16 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
             </label>
             <button type="button" class="button button-quiet" disabled=move||working.get() on:click=move |_|refresh(false)>"Refresh microphones and model status"</button>
             <label class="field"><span>"Spoken language"</span>
-                <select on:change=move|e|draft.update(|s|s.dictation.language=event_target_value(&e))>
+                <select disabled=move||installing.get() on:change=move|e|{
+                    draft.update(|s|s.dictation.language=event_target_value(&e));
+                    refresh(false);
+                }>
                     {bh_types::ipc::DICTATION_LANGUAGES.iter().map(|&(code,label)|view!{
                         <option value=code selected=move||draft.with(|s|s.dictation.language==code)>{label}</option>
                     }).collect_view()}
                 </select>
             </label>
-            <p class="settings-note">"Choose a language for short phrases. Automatic detection uses the beginning of each recording."</p>
+            <p class="settings-note">"Choose a language for short phrases. Automatic detection chooses among the installed languages."</p>
             <label class="field"><span>"Maximum recording time in seconds (5–120)"</span>
                 <input type="number" min="5" max="120" prop:value=move||draft.with(|s|s.dictation.seconds.to_string()) on:change=move|e|{
                     if let Ok(n)=event_target_value(&e).parse::<u64>(){draft.update(|s|s.dictation.seconds=n.clamp(5,120));}
@@ -2998,7 +2998,10 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
                     if let Ok(n)=event_target_value(&e).parse::<u8>(){draft.update(|s|s.dictation.beam=n.clamp(1,8));}
                 }/>
             </label>
-            <button type="button" class="button button-quiet" on:click=move |_|draft.update(|s|s.dictation=bh_types::ipc::DictationSettings::default())>"Reset dictation settings"</button>
+            <button type="button" class="button button-quiet" disabled=move||installing.get() on:click=move |_|{
+                draft.update(|s|s.dictation=bh_types::ipc::DictationSettings::default());
+                refresh(false);
+            }>"Reset dictation settings"</button>
         </fieldset>
     }
 }

@@ -1,0 +1,27 @@
+[package]
+name = "barry-speech"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Offline speech to text command built on TinyASR"
+publish = false
+
+[workspace]
+exclude = ["vendor"]
+
+[dependencies]
+flate2 = "1"
+hound = "3"
+tinyasr = { path = "vendor/tinyasr" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

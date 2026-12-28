@@ -1,0 +1,106 @@
+name: TinyASR update
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speech-update
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+      key: ${{ steps.update.outputs.key }}
+      commit: ${{ steps.update.outputs.commit }}
+      result: ${{ steps.test.outcome }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: speech
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - id: update
+        run: python tools/update.py update
+      - name: Save the update
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          git add -A -- Cargo.lock models.json upstream.json vendor
+          git diff --cached --binary --output="$env:RUNNER_TEMP/speech.patch"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.update.outputs.changed == 'true'
+        with:
+          name: speech-update
+          path: ${{ runner.temp }}/speech.patch
+          if-no-files-found: error
+          retention-days: 1
+      - name: Test the update
+        id: test
+        if: steps.update.outputs.changed == 'true'
+        continue-on-error: true
+        run: |
+          python tools/update.py fetch tr-az en-ru-uk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --release -- --include-ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  propose:
+    needs: test
+    if: needs.test.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: speech-update
+          path: ${{ runner.temp }}
+      - name: Push the update and open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.test.outputs.key }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+          RESULT: ${{ needs.test.outputs.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="TinyASR update $KEY"
+          count=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --limit 1000 --json title | jq --arg title "$title" '[.[] | select(.title == $title)] | length')
+          if [ "$count" != 0 ]; then
+            echo "$title was already proposed"
+            exit 0
+          fi
+          branch="tinyasr-$KEY"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git apply --index "$RUNNER_TEMP/speech.patch"
+          git commit -m "chore(speech): update TinyASR to ${COMMIT:0:12}"
+          gh auth setup-git
+          git push --force origin "$branch"
+          if [ "$RESULT" = success ]; then
+            status="All checks and the accuracy test passed."
+          else
+            status="The checks failed. This update needs manual changes before it can be merged."
+          fi
+          printf '%s\n\n- [Review the changes and open a pull request](%s)\n- [TinyASR commit](https://github.com/dkaraush/tinyasr/commit/%s)\n- [Test run](%s)\n' \
+            "$status" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1" "$COMMIT" "$RUN" > "$RUNNER_TEMP/body.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/body.md"

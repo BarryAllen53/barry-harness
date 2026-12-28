@@ -1,13 +1,15 @@
+mod assets;
+mod tinyasr;
+mod whisper;
+
 use crate::{ToolContext, exec, guard::ToolError};
-use sha2::{Digest, Sha256};
+use assets::{Asset, fetch, verified};
+use bh_types::ipc::{DICTATION_LANGUAGES, DictationSettings};
 use std::{
-    fs::File,
-    io::{Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use bh_types::ipc::DictationSettings;
 pub fn microphones() -> Result<Vec<(String, String)>, ToolError> {
     use cpal::traits::{DeviceTrait, HostTrait};
     Ok(cpal::default_host()
@@ -22,134 +24,174 @@ pub fn microphones() -> Result<Vec<(String, String)>, ToolError> {
         .collect())
 }
 
-struct Asset {
-    file: &'static str,
-    url: &'static str,
-    bytes: u64,
-    hash: [u8; 32],
+#[derive(Debug, PartialEq, Eq)]
+enum Engine {
+    TinyAsr(Vec<&'static str>),
+    Whisper,
 }
-const ENGINE: Asset = Asset {
-    file: "engine-b5907.zip",
-    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
-    bytes: 9_168_428,
-    hash: [
-        0xec, 0xca, 0x07, 0xb2, 0x77, 0xd9, 0x43, 0xe9, 0xb9, 0xf4, 0x71, 0x28, 0x56, 0xa1, 0x44,
-        0xb8, 0x57, 0x27, 0x1a, 0x6b, 0x33, 0x31, 0x04, 0xe5, 0x11, 0xe1, 0x98, 0x8e, 0x80, 0xdb,
-        0x58, 0x2b,
-    ],
-};
-const MODEL: Asset = Asset {
-    file: "ggml-large-v3-turbo-q5_0.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-    bytes: 574_041_195,
-    hash: [
-        0x39, 0x42, 0x21, 0x70, 0x9c, 0xd5, 0xad, 0x1f, 0x40, 0xc4, 0x6e, 0x60, 0x31, 0xca, 0x61,
-        0xbc, 0xe8, 0x89, 0x31, 0xe6, 0xe0, 0x88, 0xc1, 0x88, 0x29, 0x4c, 0x6d, 0x5a, 0x55, 0xff,
-        0xa7, 0xe2,
-    ],
-};
+
+pub struct SpeechStatus {
+    pub ready: bool,
+    pub installable: bool,
+    pub message: String,
+}
+
 fn fail(e: impl std::fmt::Display) -> ToolError {
     ToolError::new(bh_types::ErrorCode::ToolFailed, format!("Dictation: {e}"))
 }
+
 fn directory() -> Result<PathBuf, ToolError> {
     std::env::var_os("LOCALAPPDATA")
         .map(|base| PathBuf::from(base).join("BarryHarness").join("speech"))
         .ok_or_else(|| fail("Local application storage is unavailable."))
 }
-fn verified(path: &Path, asset: &Asset) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
+
+fn select(
+    language: &str,
+    packs: &[&'static str],
+    whisper: impl FnOnce() -> bool,
+) -> Option<Engine> {
+    let usable: Vec<&'static str> = if language == "auto" {
+        packs.to_vec()
+    } else {
+        let wanted = tinyasr::pack(language);
+        packs
+            .iter()
+            .copied()
+            .filter(|pack| Some(*pack) == wanted)
+            .collect()
     };
-    if !file
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() == asset.bytes)
-    {
-        return false;
+    if usable.is_empty() {
+        whisper().then_some(Engine::Whisper)
+    } else {
+        Some(Engine::TinyAsr(usable))
     }
-    let mut hash = Sha256::new();
-    let mut block = vec![0u8; 65536];
-    loop {
-        match file.read(&mut block) {
-            Ok(0) => return <[u8; 32]>::from(hash.finalize()) == asset.hash,
-            Ok(n) => hash.update(&block[..n]),
-            Err(_) => return false,
+}
+
+fn installed_packs(root: &Path) -> Vec<&'static str> {
+    if tinyasr::program().is_some() {
+        tinyasr::installed(root)
+    } else {
+        Vec::new()
+    }
+}
+
+fn wanted_assets(root: &Path, language: &str) -> (PathBuf, Vec<Asset>) {
+    match tinyasr::pack(language).filter(|_| tinyasr::program().is_some()) {
+        Some(pack) => (tinyasr::folder(root), tinyasr::assets(pack)),
+        None => (root.to_owned(), vec![whisper::ENGINE, whisper::MODEL]),
+    }
+}
+
+fn labels(packs: &[&str]) -> String {
+    DICTATION_LANGUAGES
+        .iter()
+        .filter(|(code, _)| tinyasr::pack(code).is_some_and(|pack| packs.contains(&pack)))
+        .map(|(_, label)| *label)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn status(root: &Path, language: &str) -> SpeechStatus {
+    let packs = installed_packs(root);
+    let engine = select(language, &packs, || whisper::installed(root));
+    let ready = engine.is_some();
+    if language == "auto" {
+        let message = match engine {
+            Some(Engine::TinyAsr(packs)) => format!(
+                "Ready for offline dictation. Automatic detection chooses among: {}.",
+                labels(&packs)
+            ),
+            Some(Engine::Whisper) => {
+                "Ready for offline dictation with Whisper. Choose your language to install the faster TinyASR engine.".into()
+            }
+            None => "Choose your spoken language to install its speech files. Automatic detection then works among the installed languages.".into(),
+        };
+        return SpeechStatus {
+            ready,
+            installable: false,
+            message,
+        };
+    }
+    let label = DICTATION_LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == language)
+        .map_or(language, |(_, label)| *label);
+    if let Some(Engine::TinyAsr(_)) = engine {
+        return SpeechStatus {
+            ready,
+            installable: false,
+            message: format!("Ready for offline dictation in {label} with TinyASR."),
+        };
+    }
+    let (folder, assets) = wanted_assets(root, language);
+    let bytes: u64 = assets
+        .iter()
+        .filter(|asset| !verified(&folder.join(asset.file.as_ref()), asset))
+        .map(|asset| asset.bytes)
+        .sum();
+    let megabytes = bytes.div_ceil(1_000_000);
+    let message = match (ready, bytes) {
+        (true, 0) => format!("Ready for offline dictation in {label} with Whisper."),
+        (true, _) => format!(
+            "Ready for offline dictation in {label} with Whisper. Install TinyASR ({megabytes} MB) for faster results."
+        ),
+        (false, _) => {
+            format!("Install the {label} speech files ({megabytes} MB) to enable dictation.")
         }
+    };
+    SpeechStatus {
+        ready,
+        installable: bytes > 0,
+        message,
     }
 }
-async fn fetch(root: &Path, asset: &'static Asset) -> Result<(), ToolError> {
-    let path = root.join(asset.file);
-    let mut response = reqwest::Client::builder()
-        .https_only(true)
-        .build()
-        .map_err(fail)?
-        .get(asset.url)
-        .send()
-        .await
-        .map_err(fail)?
-        .error_for_status()
-        .map_err(fail)?;
-    let mut file = tempfile::NamedTempFile::new_in(root).map_err(fail)?;
-    let mut size = 0u64;
-    let mut hash = Sha256::new();
-    while let Some(chunk) = response.chunk().await.map_err(fail)? {
-        size = size.saturating_add(chunk.len() as u64);
-        hash.update(&chunk);
-        file.write_all(&chunk).map_err(fail)?;
-    }
-    if size != asset.bytes || <[u8; 32]>::from(hash.finalize()) != asset.hash {
-        return Err(fail("Download verification failed. Retry setup."));
-    }
-    file.persist(path).map_err(fail)?;
-    Ok(())
-}
-pub async fn speech_ready(install: bool) -> Result<bool, ToolError> {
+
+pub async fn speech_status(language: &str) -> Result<SpeechStatus, ToolError> {
     if !cfg!(target_arch = "x86_64") {
         return Err(fail("Local dictation requires a Windows x64 build."));
     }
     let root = directory()?;
-    if install {
-        std::fs::create_dir_all(&root).map_err(fail)?;
-    }
-    for asset in [&ENGINE, &MODEL] {
-        let path = root.join(asset.file);
-        if !tokio::task::spawn_blocking(move || verified(&path, asset))
-            .await
-            .map_err(fail)?
-        {
-            if !install {
-                return Ok(false);
-            }
-            fetch(&root, asset).await?;
-        }
-    }
-    Ok(true)
+    let language = language.to_owned();
+    tokio::task::spawn_blocking(move || status(&root, &language))
+        .await
+        .map_err(fail)
 }
-fn extract(root: &Path, temp: &Path) -> Result<PathBuf, ToolError> {
-    let archive = std::fs::read(root.join(ENGINE.file)).map_err(fail)?;
-    if <[u8; 32]>::from(Sha256::digest(&archive)) != ENGINE.hash {
-        return Err(fail("Engine verification failed."));
-    }
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).map_err(fail)?;
-    for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).map_err(fail)?;
-        let filename = entry.name().map_err(fail)?;
-        let Some(name) = filename.strip_prefix("Release/") else {
-            continue;
-        };
-        if name.contains(['/', '\\'])
-            || !(name == "whisper-cli.exe"
-                || name == "whisper.dll"
-                || name.starts_with("ggml")
-                    && Path::new(name)
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll")))
-        {
-            continue;
+
+pub async fn speech_install(language: &str) -> Result<SpeechStatus, ToolError> {
+    if language != "auto" && cfg!(target_arch = "x86_64") {
+        let (folder, assets) = wanted_assets(&directory()?, language);
+        std::fs::create_dir_all(&folder).map_err(fail)?;
+        for asset in assets {
+            let path = folder.join(asset.file.as_ref());
+            let expected = asset.clone();
+            if !tokio::task::spawn_blocking(move || verified(&path, &expected))
+                .await
+                .map_err(fail)?
+            {
+                fetch(&folder, &asset).await?;
+            }
         }
-        let mut file = File::create_new(temp.join(name)).map_err(fail)?;
-        std::io::copy(&mut entry, &mut file).map_err(fail)?;
     }
-    Ok(temp.join("whisper-cli.exe"))
+    speech_status(language).await
+}
+
+async fn run(
+    context: &ToolContext<'_>,
+    program: &Path,
+    args: &[String],
+) -> Result<Option<i32>, ToolError> {
+    let program = program
+        .to_str()
+        .ok_or_else(|| fail("Invalid engine path."))?;
+    exec::run(context, program, args, &[], Duration::from_mins(10))
+        .await
+        .map(|result| result.code)
+        .map_err(|error| match error {
+            exec::Failure::Stopped => fail("Cancelled."),
+            exec::Failure::TimedOut => fail("Transcription timed out."),
+            exec::Failure::Start(reason) => fail(reason),
+        })
 }
 
 fn filler(word: &str) -> bool {
@@ -215,74 +257,134 @@ fn clean(text: &str, settings: &DictationSettings) -> String {
     }
     output
 }
-pub async fn transcribe(
-    context: &ToolContext<'_>,
-    settings: &DictationSettings,
-) -> Result<String, ToolError> {
-    let root = directory()?;
-    let temp = context.root.to_owned();
-    let model = root.join(MODEL.file);
-    let program = tokio::task::spawn_blocking(move || extract(&root, &temp))
-        .await
-        .map_err(fail)??;
-    let threads = std::thread::available_parallelism().map_or(2, |n| {
+fn threads(settings: &DictationSettings) -> usize {
+    std::thread::available_parallelism().map_or(2, |n| {
         n.get().min(if settings.threads == 0 {
             4
         } else {
             usize::from(settings.threads)
         })
-    });
-    let mut args = vec![
-        "-ng".into(),
-        "-t".into(),
-        threads.to_string(),
-        "-l".into(),
-        settings.language.clone(),
-        "-bs".into(),
-        settings.beam.to_string(),
-        "-m".into(),
-        model.to_string_lossy().into_owned(),
-        "-f".into(),
-        "dictation.wav".into(),
-        "-otxt".into(),
-        "-nt".into(),
-        "-sns".into(),
-    ];
-    if !settings.vocabulary.trim().is_empty() {
-        args.extend(["--prompt".into(), settings.vocabulary.clone()]);
+    })
+}
+
+pub async fn transcribe(
+    context: &ToolContext<'_>,
+    settings: &DictationSettings,
+) -> Result<String, ToolError> {
+    let root = directory()?;
+    let language = settings.language.clone();
+    let folder = root.clone();
+    let engine = tokio::task::spawn_blocking(move || {
+        select(&language, &installed_packs(&folder), || {
+            whisper::installed(&folder)
+        })
+    })
+    .await
+    .map_err(fail)?;
+    let threads = threads(settings);
+    let text = match (engine, tinyasr::program()) {
+        (Some(Engine::TinyAsr(packs)), Some(program)) => {
+            tinyasr::transcribe(context, settings, &root, &program, &packs, threads)
+                .await?
+                .ok_or_else(|| fail("The spoken language is not installed."))?
+        }
+        (Some(Engine::Whisper), _) => whisper::transcribe(context, settings, root, threads).await?,
+        _ => {
+            return Err(fail(
+                "Install the speech files in Settings > Dictation first.",
+            ));
+        }
+    };
+    Ok(clean(&text, settings))
+}
+
+pub async fn transcribe_file(
+    context: &ToolContext<'_>,
+    path: &str,
+) -> Result<Option<String>, ToolError> {
+    let root = directory()?;
+    let Some(program) = tinyasr::program() else {
+        return Ok(None);
+    };
+    let folder = root.clone();
+    let packs = tokio::task::spawn_blocking(move || tinyasr::installed(&folder))
+        .await
+        .map_err(fail)?;
+    if packs.is_empty() {
+        return Ok(None);
     }
-    let result = exec::run(
-        context,
-        program
-            .to_str()
-            .ok_or_else(|| fail("Invalid engine path."))?,
-        &args,
-        &[],
-        Duration::from_mins(10),
+    let temp = tempfile::tempdir().map_err(fail)?;
+    let args = [
+        "-v",
+        "error",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        path,
+        "-vn",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+        &temp.path().join("dictation.wav").to_string_lossy(),
+    ]
+    .map(str::to_owned);
+    if run(context, Path::new("ffmpeg"), &args).await? != Some(0) {
+        return Err(fail("FFmpeg could not read the recording."));
+    }
+    let inner = ToolContext {
+        session: context.session,
+        scope: context.scope,
+        root: temp.path(),
+        shell: context.shell,
+        cancel: context.cancel.clone(),
+        output: None,
+    };
+    let settings = DictationSettings {
+        language: "any".into(),
+        ..DictationSettings::default()
+    };
+    tinyasr::transcribe(
+        &inner,
+        &settings,
+        &root,
+        &program,
+        &packs,
+        threads(&settings),
     )
     .await
-    .map_err(|error| match error {
-        exec::Failure::Stopped => fail("Cancelled."),
-        exec::Failure::TimedOut => fail("Transcription timed out."),
-        exec::Failure::Start(reason) => fail(reason),
-    })?;
-    if result.code != Some(0) {
-        return Err(fail("The local engine could not process the recording."));
-    }
-    let text = std::fs::read_to_string(context.root.join("dictation.wav.txt")).map_err(fail)?;
-    Ok(clean(&text, settings))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{Engine, select};
+
+    #[test]
+    fn tinyasr_is_preferred_and_whisper_covers_the_rest() {
+        let tiny = |packs: &[&'static str]| Some(Engine::TinyAsr(packs.to_vec()));
+        let both = ["en-ru-uk", "tr-az"];
+        assert_eq!(select("tr", &both, || true), tiny(&["tr-az"]));
+        assert_eq!(select("auto", &both, || true), tiny(&both));
+        assert_eq!(select("ca", &both, || true), Some(Engine::Whisper));
+        assert_eq!(select("ca", &both, || false), None);
+        assert_eq!(select("tr", &[], || true), Some(Engine::Whisper));
+        assert_eq!(select("auto", &[], || true), Some(Engine::Whisper));
+        assert_eq!(select("de", &both, || false), None);
+    }
+
     #[tokio::test]
-    #[ignore = "requires the local speech model and a reference WAV recording"]
+    #[ignore = "downloads speech files and requires barry-speech, FFmpeg and a reference WAV recording"]
     async fn transcribes_reference_recording_offline() {
-        assert!(super::speech_ready(false).await.unwrap());
         let sample = std::env::var("BARRY_TEST_WAV").unwrap();
         let expected = std::env::var("BARRY_TEST_TRANSCRIPT").unwrap();
+        let language = std::env::var("BARRY_TEST_LANGUAGE").unwrap();
+        let status = super::speech_install(&language).await.unwrap();
+        assert!(status.ready && !status.installable, "{}", status.message);
         let dir = tempfile::tempdir().unwrap();
-        std::fs::copy(sample, dir.path().join("dictation.wav")).unwrap();
+        std::fs::copy(&sample, dir.path().join("dictation.wav")).unwrap();
         let ctx = crate::ToolContext {
             session: "voice-test",
             scope: "voice-test",
@@ -291,10 +393,15 @@ mod tests {
             cancel: tokio_util::sync::CancellationToken::new(),
             output: None,
         };
-        let actual = super::transcribe(&ctx, &super::DictationSettings::default())
-            .await
-            .unwrap();
-        assert_eq!(actual, expected);
+        for language in [language, "auto".into()] {
+            let settings = super::DictationSettings {
+                language,
+                ..super::DictationSettings::default()
+            };
+            assert_eq!(super::transcribe(&ctx, &settings).await.unwrap(), expected);
+        }
+        let file = super::transcribe_file(&ctx, &sample).await.unwrap();
+        assert_eq!(file.unwrap(), expected);
     }
     #[test]
     fn settings_preserve_filler_words_when_disabled() {

@@ -56,7 +56,7 @@ pub use media_ops::dictate;
 #[cfg(windows)]
 mod dictation;
 #[cfg(windows)]
-pub use dictation::{microphones, speech_ready};
+pub use dictation::{SpeechStatus, microphones, speech_install, speech_status};
 mod format;
 mod notebook;
 mod patch;
@@ -911,7 +911,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "audio_transcribe",
-            "Transcribe a project recording locally with the installed Whisper CLI and a cached base model. No cloud service is used.",
+            "Transcribe a project recording locally. Uses the TinyASR languages installed in Settings > Dictation, otherwise the Whisper CLI with its cached base model. Needs FFmpeg. No cloud service is used.",
             r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
