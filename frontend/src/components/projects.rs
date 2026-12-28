@@ -108,6 +108,141 @@ fn ProjectRow(
     }
 }
 
+fn folder_list(
+    entries: Signal<Vec<ipc::FolderEntry>>,
+    load: impl Fn(Option<String>) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <ul class="folder-picker-list">
+            <For each=move || entries.get() key=|entry| entry.path.clone() let:entry>
+                {
+                    let path = entry.path.clone();
+                    view! {
+                        <li>
+                            <button
+                                type="button"
+                                class="folder-picker-item"
+                                on:click=move |_| load(Some(path.clone()))
+                            >
+                                <span class="folder-picker-name">{entry.name.clone()}</span>
+                                <span class="folder-picker-hint">{entry.path.clone()}</span>
+                            </button>
+                        </li>
+                    }
+                }
+            </For>
+        </ul>
+    }
+}
+
+#[component]
+fn FolderPicker(
+    listing: RwSignal<Option<ipc::FolderListing>>,
+    folder_error: RwSignal<Option<String>>,
+    browsing: RwSignal<bool>,
+    choose: Callback<String>,
+) -> impl IntoView {
+    let load_folder = move |path: Option<String>| {
+        spawn_local(async move {
+            match ipc::fs_list(path.as_deref()).await {
+                Ok(found) => {
+                    folder_error.set(None);
+                    listing.set(Some(found));
+                }
+                Err(error) => {
+                    folder_error.set(Some(error.message));
+                }
+            }
+        });
+    };
+    let places: Signal<Vec<ipc::FolderEntry>> = Signal::derive(move || {
+        listing
+            .with(|found| found.as_ref().map(|found| found.places.clone()))
+            .unwrap_or_default()
+    });
+    let folders: Signal<Vec<ipc::FolderEntry>> = Signal::derive(move || {
+        listing
+            .with(|found| found.as_ref().map(|found| found.folders.clone()))
+            .unwrap_or_default()
+    });
+    let current = move || {
+        listing
+            .with(|found| found.as_ref().map(|found| found.path.clone()))
+            .unwrap_or_default()
+    };
+    let has_parent =
+        move || listing.with(|found| found.as_ref().is_some_and(|found| found.parent.is_some()));
+    let ready = move || listing.with(Option::is_some);
+    let go_up = move |_| {
+        let parent = listing.with(|found| found.as_ref().and_then(|found| found.parent.clone()));
+        if let Some(parent) = parent {
+            load_folder(Some(parent));
+        }
+    };
+    let pick_here = move |_| {
+        let path = current();
+        if !path.is_empty() {
+            choose.run(path);
+        }
+    };
+    view! {
+        <div class="folder-picker" role="dialog" aria-label="Choose a folder">
+            <div class="folder-picker-bar">
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    disabled=move || !has_parent()
+                    on:click=go_up
+                >
+                    "Up"
+                </button>
+                <span class="folder-picker-path">{current}</span>
+                <button
+                    type="button"
+                    class="button button-primary"
+                    disabled=move || !ready()
+                    on:click=pick_here
+                >
+                    "Use this folder"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    on:click=move |_| browsing.set(false)
+                >
+                    "Cancel"
+                </button>
+            </div>
+            {move || {
+                folder_error
+                    .get()
+                    .map(|message| view! { <p class="folder-picker-error" role="alert">{message}</p> })
+            }}
+            <span class="folder-picker-label">"Places"</span>
+            {folder_list(places, load_folder)}
+            <span class="folder-picker-label">"Folders"</span>
+            {folder_list(folders, load_folder)}
+        </div>
+    }
+}
+
+fn open_folder_browser(
+    listing: RwSignal<Option<ipc::FolderListing>>,
+    folder_error: RwSignal<Option<String>>,
+) {
+    spawn_local(async move {
+        match ipc::fs_list(None).await {
+            Ok(found) => {
+                folder_error.set(None);
+                listing.set(Some(found));
+            }
+            Err(error) => {
+                folder_error.set(Some(error.message));
+            }
+        }
+    });
+}
+
 #[component]
 pub fn ProjectsView(
     settings: RwSignal<Option<ipc::Settings>>,
@@ -130,20 +265,44 @@ pub fn ProjectsView(
         });
     };
     let reload_callback = Callback::new(move |()| reload());
-    let add = move |_| {
-        spawn_local(async move {
-            match ipc::project_pick().await {
-                Ok(Some(picked)) => {
-                    reload();
-                    if let Some(open) = session.get_untracked() {
-                        match ipc::session_set_project(&open, Some(&picked.id)).await {
-                            Ok(view) => session_project.set(view.project.clone()),
-                            Err(error) => {
-                                report_warn!("project could not be bound: {}", error.message);
-                            }
-                        }
+    let adopt = move |picked: ipc::ProjectEntry| {
+        reload();
+        if let Some(open) = session.get_untracked() {
+            spawn_local(async move {
+                match ipc::session_set_project(&open, Some(&picked.id)).await {
+                    Ok(view) => session_project.set(view.project.clone()),
+                    Err(error) => {
+                        report_warn!("project could not be bound: {}", error.message);
                     }
                 }
+            });
+        }
+    };
+    let browsing = RwSignal::new(false);
+    let listing = RwSignal::new(None::<ipc::FolderListing>);
+    let folder_error = RwSignal::new(None::<String>);
+    let choose = Callback::new(move |path: String| {
+        spawn_local(async move {
+            match ipc::project_add_path(&path).await {
+                Ok(picked) => {
+                    browsing.set(false);
+                    adopt(picked);
+                }
+                Err(error) => {
+                    folder_error.set(Some(error.message));
+                }
+            }
+        });
+    });
+    let add = move |_| {
+        if ipc::remote_mode() {
+            browsing.set(true);
+            open_folder_browser(listing, folder_error);
+            return;
+        }
+        spawn_local(async move {
+            match ipc::project_pick().await {
+                Ok(Some(picked)) => adopt(picked),
                 Ok(None) => {}
                 Err(error) => {
                     report_warn!("project could not be added: {}", error.message);
@@ -169,6 +328,14 @@ pub fn ProjectsView(
             <button type="button" class="button" on:click=add>
                 "Add project"
             </button>
+            <Show when=move || browsing.get()>
+                <FolderPicker
+                    listing=listing
+                    folder_error=folder_error
+                    browsing=browsing
+                    choose=choose
+                />
+            </Show>
             <ul class="project-list">
                 <For each=move || projects.get() key=|project| project.id.clone() let:project>
                     <ProjectRow project=project projects=projects reload=reload_callback />

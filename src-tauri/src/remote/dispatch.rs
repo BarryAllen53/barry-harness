@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use bh_config::Settings;
@@ -264,6 +264,15 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             parse(args.get("trio"), "trio")?,
         )?),
         "projects_list" => encode(catalog::projects_list(state)),
+        "fs_places" => encode(crate::remote::files::places(&state)),
+        "fs_list" => encode(crate::remote::files::list(
+            &state,
+            parse_optional(args.get("path"), "path")?,
+        )?),
+        "project_add_path" => encode(crate::remote::files::add_project(
+            &state,
+            &parse::<String>(args.get("path"), "path")?,
+        )?),
         "project_remove" => encode(catalog::project_remove(
             state,
             parse(args.get("id"), "id")?,
@@ -390,14 +399,22 @@ pub fn stream_prompt(
     let index = Arc::new(AtomicU64::new(0));
     let channel_index = Arc::clone(&index);
     let channel_sender = sender.clone();
+    let finished = Arc::new(AtomicBool::new(false));
+    let channel_finished = Arc::clone(&finished);
     let channel = Channel::new(move |body: InvokeResponseBody| {
         if let InvokeResponseBody::Json(json) = body {
             let message = serde_json::from_str::<Value>(&json).unwrap_or(Value::Null);
             let position = channel_index.fetch_add(1, Ordering::SeqCst);
+            let closed = message.get("type").and_then(Value::as_str) == Some("closed");
             let _ = channel_sender.send(format!(
                 "{}\n",
                 json!({ "index": position, "message": message, "end": false })
             ));
+            if closed && !channel_finished.swap(true, Ordering::SeqCst) {
+                let position = channel_index.fetch_add(1, Ordering::SeqCst);
+                let _ =
+                    channel_sender.send(format!("{}\n", json!({ "index": position, "end": true })));
+            }
         }
         Ok(())
     });
@@ -406,12 +423,15 @@ pub fn stream_prompt(
         let state = app.state::<AppState>();
         let outcome =
             commands::send_prompt(window, state, session, prompt, attachments, channel).await;
-        let position = index.fetch_add(1, Ordering::SeqCst);
-        let line = match outcome {
-            Ok(()) => json!({ "index": position, "end": true }),
-            Err(error) => json!({ "index": position, "end": true, "error": error }),
-        };
-        let _ = sender.send(format!("{line}\n"));
+        if let Err(error) = outcome
+            && !finished.swap(true, Ordering::SeqCst)
+        {
+            let position = index.fetch_add(1, Ordering::SeqCst);
+            let _ = sender.send(format!(
+                "{}\n",
+                json!({ "index": position, "end": true, "error": error })
+            ));
+        }
     });
     Ok(())
 }

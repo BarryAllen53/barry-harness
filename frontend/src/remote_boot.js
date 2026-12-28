@@ -242,7 +242,12 @@
 
     async function streamPrompt(args) {
       var channelId = NaN;
-      var rawChannel = typeof args.on_frame === "string" ? args.on_frame : "";
+      var rawChannel =
+        typeof args.onFrame === "string"
+          ? args.onFrame
+          : typeof args.on_frame === "string"
+            ? args.on_frame
+            : "";
       if (rawChannel.indexOf("__CHANNEL__:") === 0) {
         channelId = Number(rawChannel.slice("__CHANNEL__:".length));
       }
@@ -315,7 +320,7 @@
         return payload.handler;
       }
       if (command === "plugin:event|unlisten") {
-        unsubscribe(payload.event, payload.handler);
+        unsubscribe(payload.event, payload.eventId ?? payload.handler);
         return null;
       }
       if (command === "send_prompt") {
@@ -358,6 +363,7 @@
       },
     };
     window.__TAURI_INTERNALS__ = bridge;
+    window.__BH_REMOTE__ = true;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
       unregisterListener: function (eventName, eventId) {
         unsubscribe(eventName, eventId);

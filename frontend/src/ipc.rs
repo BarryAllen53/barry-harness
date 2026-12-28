@@ -2108,6 +2108,39 @@ pub async fn project_pick() -> Result<Option<ProjectEntry>, ErrorEnvelope> {
     invoke_value("project_pick", &()).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderListing {
+    pub path: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub places: Vec<FolderEntry>,
+    #[serde(default)]
+    pub folders: Vec<FolderEntry>,
+}
+
+pub fn remote_mode() -> bool {
+    let scope = js_sys::global();
+    js_sys::Reflect::get(&scope, &JsValue::from_str("__BH_REMOTE__"))
+        .is_ok_and(|flag| flag.is_truthy())
+}
+
+pub async fn fs_list(path: Option<&str>) -> Result<FolderListing, ErrorEnvelope> {
+    invoke_value("fs_list", &serde_json::json!({ "path": path })).await
+}
+
+pub async fn project_add_path(path: &str) -> Result<ProjectEntry, ErrorEnvelope> {
+    invoke_value("project_add_path", &serde_json::json!({ "path": path })).await
+}
+
 pub async fn project_rename(id: &str, name: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope> {
     invoke_value(
         "project_rename",

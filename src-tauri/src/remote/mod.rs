@@ -2,6 +2,7 @@
 
 pub mod auth;
 mod dispatch;
+mod files;
 mod server;
 
 use std::{

@@ -814,7 +814,7 @@ pub fn project_pick(state: State<'_, AppState>) -> Result<Option<ProjectEntry>, 
     Ok(Some(picked))
 }
 
-fn add_project(settings: &mut Settings, directory: &std::path::Path) -> ProjectEntry {
+pub(crate) fn add_project(settings: &mut Settings, directory: &std::path::Path) -> ProjectEntry {
     let known = directory.canonicalize().ok();
     let existing = settings.projects.iter().find(|project| {
         let listed = std::path::Path::new(&project.path);
