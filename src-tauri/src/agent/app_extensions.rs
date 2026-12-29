@@ -515,7 +515,7 @@ fn with_folder(value: Value, folder: &str) -> Value {
     }
 }
 
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     bh_provider::redact_secrets(text)
         .chars()
         .map(|c| {

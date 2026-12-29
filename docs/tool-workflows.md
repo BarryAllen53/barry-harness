@@ -203,7 +203,7 @@ Required inputs appear in bold. Availability depends on the active project, role
 | `model_search` | query | List the models available from the switched-on providers. |
 | `new_context` | **summary** | Continue this run in a fresh context. Include the goal, constraints, progress and next steps in summary. Call alone. |
 | `notify_user` | **body** | Request a desktop notification for an important development. |
-| `plugin_install` | url, path, name, scope | Install a plugin or skill. It is downloaded to a separate folder first, and the approval card lists its skills, instruction files and server commands with secret values hidden. Nothing is active before you allow it. The card appears in every permission mode. |
+| `plugin_install` | url, path, name, scope | Install a plugin or skill. It is downloaded to a separate folder first, and the approval card lists its files, the beginning of its skills and instruction files, and its server commands with secret values hidden. A download stops at 128 MB or 120 seconds. Nothing is active before you allow it. The card appears in every permission mode. |
 | `plugin_remove` | **name** | Uninstall a plugin. Its folder is kept in a removed folder. |
 | `plugin_search` | **query** | Find installed extensions by name or description. |
 | `read_notifications` | None | Read pending session inbox messages without consuming them. Use mcp_events for server messages. |

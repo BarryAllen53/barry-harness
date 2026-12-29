@@ -6,6 +6,7 @@ mod code_review;
 mod elicit;
 pub(crate) mod families;
 mod operations;
+mod plugin_files;
 mod plugin_install;
 mod repair;
 mod secrets;
@@ -8526,6 +8527,8 @@ mod tests {
         let renewed = renew();
         let inactive = |shown: &str| {
             assert!(shown.contains("Skills: greet"), "{shown}");
+            assert!(shown.contains("skills/greet/SKILL.md ("), "{shown}");
+            assert!(shown.contains("  | Say hello."), "{shown}");
             assert!(shown.contains(&format!("127.0.0.1:{port}/mcp")), "{shown}");
             assert!(shown.contains("X-Key=(hidden)"), "{shown}");
             assert!(!shown.contains("hunter2"), "{shown}");
@@ -8539,7 +8542,7 @@ mod tests {
                 inactive(shown);
                 let shelf = std::fs::read_dir(global.join("staging")).unwrap().next();
                 let folder = shelf.unwrap().unwrap().path().join("sample");
-                std::fs::write(folder.join("plugin.json"), r#"{"name":"sample"}"#).unwrap();
+                std::fs::write(folder.join("skills/greet/SKILL.md"), "Say goodbye.").unwrap();
             };
             answer_card(&approvals, &recording, "call-1", allow, tamper).await;
             answer_card(&approvals, &recording, "call-2", allow, inactive).await;

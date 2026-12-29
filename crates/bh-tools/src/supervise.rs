@@ -330,7 +330,7 @@ impl Tail {
     }
 }
 
-pub(crate) async fn kill_tree(child: &mut Child) {
+pub async fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     if let Some(id) = child.id() {
         let mut command = Command::new("taskkill");

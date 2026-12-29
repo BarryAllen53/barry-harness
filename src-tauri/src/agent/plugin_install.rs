@@ -10,15 +10,17 @@ use bh_types::{
     ipc::{ToolDecision, ToolPreview, UiEvent},
 };
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Agent, CallOutcome, FrameSink, PermissionMode, RuleVerdict,
     app_config::text,
     app_extensions::{self, Installed},
-    decide, effective_rule, emit, result,
+    decide, effective_rule, emit,
+    plugin_files::{LIMITS, Survey, download, openings},
+    result,
 };
 
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(120);
 const DENIED: &str = "The user did not allow the install. Nothing was installed.";
 
 pub(super) async fn call(
@@ -270,7 +272,7 @@ async fn install(
             title: format!("Download {url} to see what it contains"),
             command: Some(format!("git clone {url}")),
             note: Some(format!(
-                "Barry could not confirm that this is a public web address: {reason}. Nothing is installed yet. You see the contents before you decide."
+                "Barry could not confirm that this is a public web address: {reason}. This step only downloads the files so you can see what is inside. Nothing runs and nothing is installed. A second card then asks before anything is switched on."
             )),
             ..ToolPreview::default()
         };
@@ -282,10 +284,10 @@ async fn install(
         Ok(staged) => staged,
         Err(message) => return Some(Err(message)),
     };
-    let fetched = tokio::select! {
-        () = agent.cancel.cancelled() => return None,
-        fetched = fetch(&request.origin, &staged.folder) => fetched,
-    };
+    let fetched = fetch(&request.origin, &staged.folder, &agent.cancel).await;
+    if agent.cancel.is_cancelled() {
+        return None;
+    }
     let found = match fetched.and_then(|()| Contents::read(&request, &staged.folder)) {
         Ok(found) => found,
         Err(message) => return Some(Err(message)),
@@ -293,7 +295,8 @@ async fn install(
     if let Err(message) = found.unused_name(extensions, agent.project) {
         return Some(Err(message));
     }
-    if decide(agent, call, &found.card(&request), sink).await? == ToolDecision::Deny {
+    if decide(agent, call, &found.card(&request, &staged.folder), sink).await? == ToolDecision::Deny
+    {
         return Some(Err(DENIED.to_owned()));
     }
     Some(finish(agent, &request, &staged, &found).await)
@@ -305,7 +308,7 @@ async fn finish(
     staged: &Staged,
     shown: &Contents,
 ) -> Result<String, String> {
-    if Contents::read(request, &staged.folder)?.text != shown.text {
+    if Survey::of(&staged.folder)?.digest != shown.digest {
         return Err(
             "The downloaded files changed while the user was deciding, so nothing was installed."
                 .to_owned(),
@@ -322,6 +325,7 @@ async fn finish(
 
 struct Contents {
     text: String,
+    digest: Vec<u8>,
     destination: PathBuf,
     plugin: Option<Plugin>,
 }
@@ -332,16 +336,32 @@ impl Contents {
             if request.skill_target.exists() {
                 return Err(format!("{} already exists", request.skill_target.display()));
             }
+            let files = Survey::of(folder)?;
+            let texts = openings(folder, &[folder.join("SKILL.md")])?;
             return Ok(Self {
-                text: format!("Skills: {}", request.name),
+                text: format!("Skills: {}\n{}{texts}", request.name, files.list()),
+                digest: files.digest,
                 destination: request.skill_target.clone(),
                 plugin: None,
             });
         }
+        let files = Survey::of(folder)?;
         let plugin = bh_ext::plugins::read_manifest(folder, request.source)
             .ok_or("plugin.json cannot be read, so nothing was installed")?;
+        let mut paths = plugin.instructions.clone();
+        paths.extend(
+            bh_ext::skills::in_plugin(&plugin)
+                .into_iter()
+                .map(|skill| skill.path),
+        );
+        let texts = openings(folder, &paths)?;
         Ok(Self {
-            text: app_extensions::contents(&plugin),
+            text: format!(
+                "{}\n{}{texts}",
+                app_extensions::contents(&plugin),
+                files.list()
+            ),
+            digest: files.digest,
             destination: request.target.clone(),
             plugin: Some(plugin),
         })
@@ -368,7 +388,7 @@ impl Contents {
         Ok(())
     }
 
-    fn card(&self, request: &Request) -> ToolPreview {
+    fn card(&self, request: &Request, folder: &Path) -> ToolPreview {
         let origin = match &request.origin {
             Origin::Web(url) => url.clone(),
             Origin::Folder(folder) => folder.display().to_string(),
@@ -389,46 +409,28 @@ impl Contents {
             path: Some(self.destination.display().to_string()),
             command: Some(self.text.clone()),
             note: Some(format!(
-                "Nothing is active yet. {effect} Skills and instructions tell Barry how to work, so allow this only if you trust the source."
+                "Nothing is active yet. {effect} Skills and instructions tell Barry how to work, so allow this only if you trust the source. Until you decide, the full files are in {}.",
+                folder.display()
             )),
             ..ToolPreview::default()
         }
     }
 }
 
-async fn fetch(origin: &Origin, folder: &Path) -> Result<(), String> {
+async fn fetch(origin: &Origin, folder: &Path, cancel: &CancellationToken) -> Result<(), String> {
     match origin {
         Origin::Folder(source) => {
             let source = source.clone();
             let folder = folder.to_owned();
-            tokio::task::spawn_blocking(move || {
+            let copy = tokio::task::spawn_blocking(move || {
                 copy_folder(&source, &folder, &mut CopyBudget { files: 0, bytes: 0 })
-            })
-            .await
-            .map_err(|error| format!("the installer stopped: {error}"))?
-        }
-        Origin::Web(url) => {
-            let mut command = tokio::process::Command::new("git");
-            bh_process::quiet(&mut command)
-                .args(["-c", "core.symlinks=false", "clone", "--depth", "1", "--"])
-                .arg(url)
-                .arg(folder)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true);
-            let output = tokio::time::timeout(DOWNLOAD_LIMIT, command.output())
-                .await
-                .map_err(|_| "git clone did not finish within 120 seconds")?
-                .map_err(|error| format!("git could not start: {error}"))?;
-            if output.status.success() {
-                return Ok(());
+            });
+            tokio::select! {
+                copied = copy => copied.map_err(|error| format!("the installer stopped: {error}"))?,
+                () = cancel.cancelled() => Err("the copy was stopped".to_owned()),
             }
-            let reason = String::from_utf8_lossy(&output.stderr);
-            Err(format!(
-                "git clone failed: {}",
-                bh_provider::redact_secrets(&super::excerpt(&reason, 600))
-            ))
         }
+        Origin::Web(url) => download(url, folder, cancel, &LIMITS).await,
     }
 }
 
@@ -483,6 +485,7 @@ fn copy_folder(source: &Path, target: &Path, budget: &mut CopyBudget) -> Result<
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::{Contents, Origin, Request, Staged, fetch};
     use crate::test_dir::TestDir;
@@ -512,15 +515,17 @@ mod tests {
         let request = Request::read(&global, None, &args).unwrap();
         let staged = Staged::new(&request.staging, &request.name).unwrap();
         let origin = Origin::Web(source.to_string_lossy().into_owned());
-        fetch(&origin, &staged.folder).await.unwrap();
+        let cancel = CancellationToken::new();
+        fetch(&origin, &staged.folder, &cancel).await.unwrap();
         let found = Contents::read(&request, &staged.folder).unwrap();
-        assert_eq!(found.text, "Skills: solo");
+        assert!(found.text.starts_with("Skills: solo\nFiles: 1 ("));
+        assert!(found.text.ends_with("\n\nSKILL.md\n  | Text"));
         assert!(!found.destination.exists());
         staged.activate(&found.destination).await.unwrap();
         assert!(global.join("skills/solo/SKILL.md").is_file());
         let again = Staged::new(&request.staging, &request.name).unwrap();
         let missing = Origin::Web(root.join("missing").to_string_lossy().into_owned());
-        let error = fetch(&missing, &again.folder).await.unwrap_err();
+        let error = fetch(&missing, &again.folder, &cancel).await.unwrap_err();
         assert!(error.contains("git clone failed"), "{error}");
         assert!(again.activate(&found.destination).await.is_err());
         drop((staged, again));
