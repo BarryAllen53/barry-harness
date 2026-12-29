@@ -1008,6 +1008,9 @@ fn gateways_disable_reasoning_explicitly_at_the_chat_endpoint() {
         }
     }
     let field = ReasoningStyle::EffortField("reasoning_effort".into());
+    let endpoint = "https://api.refuseless.com/v1/chat/completions";
+    let off = encode(endpoint, field.clone(), Effort::None);
+    assert_eq!(off["reasoning_effort"], "none");
     let endpoint = "https://api.deepseek.com/v1/chat/completions";
     let off = encode(endpoint, field.clone(), Effort::None);
     assert_eq!(off["thinking"]["type"], "disabled");

@@ -558,7 +558,10 @@ fn efforts_of(provider: &str, id: &str, item: &serde_json::Value) -> Vec<String>
             else {
                 continue;
             };
-            let level = name.trim().to_ascii_lowercase();
+            let mut level = name.trim().to_ascii_lowercase();
+            if provider == "refuseless" && level == "off" {
+                "none".clone_into(&mut level);
+            }
             if bh_types::Effort::from_name(&level).is_some()
                 && !(level == "none" && reasoning["mandatory"] == true)
                 && !levels.contains(&level)
@@ -975,6 +978,10 @@ mod tests {
         assert_eq!(listed[2].context_window, Some(1_048_576));
         assert_eq!(listed[2].max_output, Some(66_560));
         assert_eq!(listed[2].efforts, ["low", "high", "max"]);
+        assert_eq!(
+            super::efforts_of("refuseless", "flat-efforts", &body["data"][2]),
+            ["none", "low", "high", "max"]
+        );
         assert_eq!(listed[0].family.as_deref(), Some("GLM"));
         assert_eq!(super::family_of("claude-sonnet-5-5"), "Claude");
         assert_eq!(super::family_of("gpt-6-luna"), "GPT");

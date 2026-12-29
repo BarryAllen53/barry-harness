@@ -248,6 +248,7 @@ fn apply_reasoning(
                 | "api.x.ai"
                 | "api.mistral.ai"
                 | "api.groq.com"
+                | "api.refuseless.com"
         )
     );
     let level = (explicit_off || effort != Effort::None).then(|| effort.name());

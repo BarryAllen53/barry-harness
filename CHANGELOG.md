@@ -47,6 +47,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Thinking can now be turned off for the Refuseless models that allow it, such as DeepSeek V4.1 Flash. Before, the choice was missing and these models always thought first.
 - Remote access: the browser sign-in screen now closes after signing in, and the interface stays in English so automatic page translation can no longer freeze the chat title, project selector and session details.
 - The end of a long command output is no longer lost, so the error at the bottom reaches the agent. Very long output keeps its start and its end, and the saved copy can be read without another approval.
 - A command that runs out of time or is stopped now takes the programs it started down with it.
