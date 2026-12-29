@@ -854,6 +854,8 @@ pub struct RemoteStatus {
     pub network_url: Option<String>,
     pub addresses: Vec<String>,
     pub fingerprint: Option<String>,
+    pub root_fingerprint: Option<String>,
+    pub trusted: Option<bool>,
     pub pairing_id: Option<String>,
     pub session_count: usize,
     pub pairing_ttl_secs: u64,
@@ -1981,6 +1983,17 @@ pub async fn remote_logout() -> Result<(), ErrorEnvelope> {
 
 pub fn listen_remote_resync(handler: impl Fn() + 'static) -> Option<Listener> {
     listen_event("remote-resync", move |_| handler())
+}
+
+pub async fn remote_certificate(
+    action: &str,
+    fingerprint: &str,
+) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value(
+        "remote_certificate",
+        &serde_json::json!({"action":action,"fingerprint":fingerprint}),
+    )
+    .await
 }
 
 pub async fn remote_status() -> Result<RemoteStatus, ErrorEnvelope> {

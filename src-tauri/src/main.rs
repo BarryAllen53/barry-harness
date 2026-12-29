@@ -209,6 +209,7 @@ fn main() -> ExitCode {
             sessions::rewind_apply,
             sessions::session_fork,
             sessions::session_export,
+            remote::remote_certificate,
             remote::remote_status,
             remote::remote_set_enabled,
             remote::remote_set_bind,

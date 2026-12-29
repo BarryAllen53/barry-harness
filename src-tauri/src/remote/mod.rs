@@ -41,6 +41,7 @@ const EVENT_NAMES: [&str; 11] = [
 ];
 
 struct Running {
+    root: Vec<u8>,
     fingerprint: String,
     hosts: Vec<Ipv4Addr>,
     cancel: CancellationToken,
@@ -102,6 +103,8 @@ pub struct RemoteStatus {
     pub network_url: Option<String>,
     pub addresses: Vec<String>,
     pub fingerprint: Option<String>,
+    pub root_fingerprint: Option<String>,
+    pub trusted: Option<bool>,
     pub pairing_id: Option<String>,
     pub session_count: usize,
     pub pairing_ttl_secs: u64,
@@ -163,13 +166,17 @@ pub fn status(app: &AppHandle) -> RemoteStatus {
     let state = app.state::<AppState>();
     let settings = state.settings().remote.clone();
     let manager = manager(app);
-    let (fingerprint, hosts) = manager
+    let (fingerprint, hosts, root) = manager
         .server
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .map_or_else(Default::default, |item| {
-            (Some(item.fingerprint.clone()), item.hosts.clone())
+            (
+                Some(item.fingerprint.clone()),
+                item.hosts.clone(),
+                Some(item.root.clone()),
+            )
         });
     let addresses: Vec<_> = hosts.iter().map(|ip| primary_url(&settings, *ip)).collect();
     let network_url = addresses.first().cloned();
@@ -177,6 +184,8 @@ pub fn status(app: &AppHandle) -> RemoteStatus {
     RemoteStatus {
         enabled: settings.enabled,
         running: fingerprint.is_some(),
+        root_fingerprint: root.as_deref().map(server::Identity::digest),
+        trusted: None,
         fingerprint,
         addresses,
         pairing_id: auth.pairing_id(),
@@ -305,7 +314,12 @@ pub fn apply(app: &AppHandle) {
     } else {
         Vec::new()
     };
-    let identity = match server::Identity::load(&hosts) {
+    let certificate_hosts = if address.ip().is_loopback() {
+        network_hosts()
+    } else {
+        hosts.clone()
+    };
+    let identity = match server::Identity::load(&certificate_hosts) {
         Ok(identity) => identity,
         Err(error) => {
             manager.set_error(Some(format!(
@@ -315,6 +329,7 @@ pub fn apply(app: &AppHandle) {
         }
     };
     let fingerprint = identity.fingerprint();
+    let root = identity.root.clone();
     let config = match identity.into_config() {
         Ok(config) => config,
         Err(error) => {
@@ -330,6 +345,7 @@ pub fn apply(app: &AppHandle) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *server = Some(Running {
+            root,
             fingerprint,
             hosts,
             cancel: cancel.clone(),
@@ -508,9 +524,119 @@ pub fn clear_pairing(app: &AppHandle) -> Result<RemoteStatus, ErrorEnvelope> {
     Ok(status(app))
 }
 
+fn active_root(app: &AppHandle) -> Option<Vec<u8>> {
+    manager(app)
+        .server
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|running| running.root.clone())
+}
+
+#[cfg(windows)]
+fn windows_trust(root: &[u8], change: Option<bool>) -> std::io::Result<bool> {
+    let mut store = schannel::cert_store::CertStore::open_current_user("Root")?;
+    certificate_trust(&mut store, root, change)
+}
+
+#[cfg(windows)]
+fn certificate_trust(
+    store: &mut schannel::cert_store::CertStore,
+    root: &[u8],
+    change: Option<bool>,
+) -> std::io::Result<bool> {
+    use schannel::{cert_context::CertContext, cert_store::CertAdd};
+    let existing = store.certs().find(|cert| cert.to_der() == root);
+    match (change, existing) {
+        (Some(true), None) => {
+            store.add_cert(&CertContext::new(root)?, CertAdd::New)?;
+        }
+        (Some(false), Some(cert)) => cert.delete()?,
+        (_, found) => return Ok(found.is_some()),
+    }
+    Ok(store.certs().any(|cert| cert.to_der() == root))
+}
+
+#[cfg(not(windows))]
+fn windows_trust(_: &[u8], _: Option<bool>) -> std::io::Result<bool> {
+    Err(std::io::Error::other(
+        "Windows certificate management is unavailable.",
+    ))
+}
+
 #[tauri::command(async)]
 pub fn remote_status(app: AppHandle) -> RemoteStatus {
-    status(&app)
+    let mut current = status(&app);
+    if let Some(root) = active_root(&app) {
+        current.trusted = windows_trust(&root, None).ok();
+    }
+    current
+}
+
+#[tauri::command]
+pub async fn remote_certificate(
+    app: AppHandle,
+    action: String,
+    fingerprint: String,
+) -> Result<RemoteStatus, ErrorEnvelope> {
+    let root = active_root(&app)
+        .filter(|root| server::Identity::digest(root) == fingerprint)
+        .ok_or_else(|| {
+            invalid("The HTTPS certificate changed. Refresh the Remote panel and try again.")
+        })?;
+    if action == "export" {
+        let file = rfd::AsyncFileDialog::new()
+            .set_file_name("Barry-Harness-Remote.crt")
+            .add_filter("Public root certificate", &["crt"])
+            .save_file()
+            .await
+            .ok_or_else(|| invalid("Certificate export cancelled."))?;
+        let mut output = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(file.path())
+            .await
+            .map_err(|_| invalid("Choose a new certificate file in a writable folder."))?;
+        tokio::io::AsyncWriteExt::write_all(&mut output, &root)
+            .await
+            .map_err(|_| invalid("Could not export the public certificate."))?;
+        output
+            .sync_all()
+            .await
+            .map_err(|_| invalid("Could not save the public certificate."))?;
+    } else {
+        let (install, title) = match action.as_str() {
+            "install" => (true, "Trust this Barry root certificate?"),
+            "remove" => (false, "Remove trust for this Barry root certificate?"),
+            _ => return Err(invalid("Unknown certificate action.")),
+        };
+        let answer = rfd::AsyncMessageDialog::new()
+            .set_title(title)
+            .set_description(format!("This changes Trusted Root Certification Authorities for your Windows account and affects browsers and other applications. It does not change trust on other devices.\n\nBarry Harness Remote root SHA-256\n{fingerprint}"))
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show().await;
+        if answer != rfd::MessageDialogResult::Yes {
+            return Err(invalid("Certificate change cancelled."));
+        }
+        if active_root(&app).as_ref() != Some(&root) {
+            return Err(invalid(
+                "The certificate changed. Refresh the Remote panel.",
+            ));
+        }
+        let trusted = tokio::task::spawn_blocking(move || windows_trust(&root, Some(install)))
+            .await
+            .map_err(|_| invalid("Could not access the Windows certificate store."))?
+            .map_err(|error| {
+                invalid(&format!(
+                    "Windows could not update certificate trust: {error}"
+                ))
+            })?;
+        if trusted != install {
+            return Err(invalid("Windows did not confirm the certificate change."));
+        }
+    }
+    Ok(remote_status(app))
 }
 
 #[tauri::command(async)]

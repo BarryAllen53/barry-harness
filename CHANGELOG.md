@@ -6,6 +6,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Compact screens open directly into the conversation. Sessions, new chats, conversation controls and the main menu are available from the top navigation. Settings use a section picker on smaller screens.
 - Remote dictation uses the browser microphone and the speech model installed on the Barry computer. Audio is sent over HTTPS for local transcription and the resulting text stays in the draft until sent.
 - The agent receives the current client type for messages, steering instructions and side questions. Switching between the desktop app and a browser does not change stored message text.
@@ -109,6 +111,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Run shell commands in a restricted Windows token from Settings > Tools and safety. Turn on Command sandbox to deny administrator rights and other users' files to commands Barry starts.
 - Format edited files automatically. Turn on Format files after Barry edits them and Barry runs the formatter for the project after each successful file change. A formatter.json in the project or in the app data folder maps file extensions to commands; common languages work when their formatter is installed.
 - Mask secrets before they leave the computer. With Mask secrets on, API keys, tokens and private keys in messages and tool results are replaced with a placeholder before a request is sent to the model provider; the conversation on screen stays the same.
@@ -176,6 +180,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Keep the PowerShell panel collapsed until you open it manually with the new appearance setting. Command output and the Changes tab continue to update in the background.
 - Rank source declarations with local embeddings and keyword overlap. Set BARRY_EMBED_MODEL to a model served by the local embedding endpoint.
 - Apply reviewed language server edits across files and edit, insert or move declarations by symbol. Preview changes with dry_run.
@@ -240,6 +246,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Write diagnostics in the background, group repeated warnings, and search all retained logs for recent problems. New installations use Normal logging and keep three archives by default.
 - Combine model request timings in one diagnostic entry and mask recognized credentials before writing logs. Tool details are optional.
 
@@ -271,6 +279,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 - The Settings screen is reorganized. The Providers tab has a separate expandable menu for Claude, ChatGPT, Anthropic API, OpenAI API, Google and More providers, with each provider's sign-in and API key inside its own menu. Instructions now holds only instructions and context. New tabs: Tools and safety (tool rules, hooks, web search, administrator shell), Memory and cache (memory, fallback models, prompt cache) and Agents (Trio). Extensions keeps MCP servers, instruction files, skills and plugins.
 
 ### Added
+
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
 
 - Refuseless is now available as a provider. Add your API key in Settings, under Providers, to use its models. Each model shows only the reasoning levels it supports, and Barry knows which ones can read images.
 - Professional coding standard, in Settings > Instructions. When it is on, every provider (Claude, ChatGPT, Gemini, the API providers and the rest) and every helper agent follows one strict set of coding rules: finished code only with no comments, placeholders or drafts, careful error handling and security, tests for every change, no leftovers, and a run of the build and tests before reporting back. Your project's own rules still come first. It is off by default.
@@ -335,6 +345,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 ## [0.6.0] - 2026-12-05
 
 ### Added
+
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
 
 - Windows notifications tell you when a reply is ready, when a question is waiting for an answer and when a turn fails, including the first line of the answer. They stay quiet while the Barry window is in front, and Settings > Notifications controls each case, the sound and how much text the notification shows.
 - A background command now wakes the session when it finishes. Barry writes a one-line description of what the command does, the Tasks panel shows that line with the command and how long it has been running, and the reply can end as soon as the command starts. When the command lands, Barry picks the work back up with its exit state and the last part of its output, up to four times in a row without a message from you.
@@ -438,6 +450,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - A token rate indicator next to the context bar shows tokens per second while a reply is streaming and the average for the turn once it finishes.
 - Messages can be queued while a reply is running. The send button becomes Queue, queued messages can be edited or removed before they are read, and each one starts the next turn automatically.
 - An optional administrator mode runs shell commands through the system elevation helper (gsudo or sudo). It is off by default.
@@ -513,6 +527,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Barry can now update itself. A banner tells you when a new version is available and installs it from inside the app. In Settings > About, a Check for updates button and a switch for automatic checks let you control it. This works for the installed version, which is now offered as an installer next to the ZIP.
 - A subagent panel in the header shows every subagent with its role, model, prompt and the files it edited, and lets you stop it.
 - New keyboard shortcuts: Ctrl+K opens skills, Ctrl+B shows or hides the sidebar, and Ctrl+Shift+A opens subagents.
@@ -532,6 +548,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 ## [0.3.0] - 2026-12-02
 
 ### Added
+
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
 
 - Conversations are named automatically after the first reply. A name you type yourself is never replaced.
 - Barry can now make several changes to one file in a single step, so long edits take fewer steps.
@@ -560,6 +578,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 
 ### Added
 
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
+
 - Restore conversations deleted within the last 30 days from the sidebar.
 - Use skills, plugins and MCP services to give Barry more ways to help. Manage them from their own screens or in Settings.
 - Browse recommended extensions and install or remove them from the app.
@@ -587,6 +607,8 @@ See [Tool workflows and new commands](docs/tool-workflows.md) for setup instruct
 ## [0.1.1] - 2026-11-30
 
 ### Added
+
+- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).
 
 - Connect more services, including OpenRouter, OpenCode, OpenCode Go, DeepSeek, Groq, Ollama and LM Studio, or add a compatible service yourself.
 - Choose a project folder so Barry can work with its files. Permission settings control whether tools can be used.

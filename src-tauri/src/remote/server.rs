@@ -586,6 +586,10 @@ fn mime_for(path: &str) -> &'static str {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Identity {
     names: Vec<String>,
+    #[serde(default)]
+    pub(super) root: Vec<u8>,
+    #[serde(default)]
+    expires: i64,
     certificate: Vec<u8>,
     key: Vec<u8>,
 }
@@ -602,20 +606,17 @@ impl Identity {
         match std::fs::read(file) {
             Ok(bytes) => {
                 let identity: Self = serde_json::from_slice(&bytes)?;
-                if identity.names == names {
+                if identity.names == names
+                    && !identity.root.is_empty()
+                    && identity.expires > time::OffsetDateTime::now_utc().unix_timestamp() + 86400
+                {
                     return Ok(identity);
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let generated =
-            rcgen::generate_simple_self_signed(names.clone()).map_err(std::io::Error::other)?;
-        let identity = Self {
-            names,
-            certificate: generated.cert.der().to_vec(),
-            key: generated.signing_key.serialize_der(),
-        };
+        let identity = Self::issue(names).map_err(std::io::Error::other)?;
         let folder = file
             .parent()
             .ok_or_else(|| std::io::Error::other("Missing settings folder"))?;
@@ -626,7 +627,60 @@ impl Identity {
         Ok(identity)
     }
 
+    fn issue(names: Vec<String>) -> Result<Self, rcgen::Error> {
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+            KeyPair, KeyUsagePurpose,
+        };
+        let now = time::OffsetDateTime::now_utc();
+        let mut ca = CertificateParams::new(Vec::<String>::new())?;
+        ca.distinguished_name.push(
+            DnType::CommonName,
+            format!("Barry Harness Remote {:016X}", rand::random::<u64>()),
+        );
+        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        ca.not_before = now - time::Duration::days(1);
+        ca.not_after = now + time::Duration::days(366);
+        let signer = KeyPair::generate()?;
+        let root = ca.self_signed(&signer)?;
+        let mut leaf = CertificateParams::new(names.clone())?;
+        leaf.distinguished_name
+            .push(DnType::CommonName, "Barry Harness Remote");
+        leaf.not_before = ca.not_before;
+        leaf.not_after = now + time::Duration::days(365);
+        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.use_authority_key_identifier_extension = true;
+        let key = KeyPair::generate()?;
+        let certificate = leaf.signed_by(&key, &Issuer::new(ca, signer))?;
+        Ok(Self {
+            names,
+            expires: leaf.not_after.unix_timestamp(),
+            root: root.der().to_vec(),
+            certificate: certificate.der().to_vec(),
+            key: key.serialize_der(),
+        })
+    }
+
     pub(super) fn into_config(self) -> std::io::Result<axum_server::tls_rustls::RustlsConfig> {
+        use rustls::client::danger::ServerCertVerifier as _;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(self.root.into()).map_err(std::io::Error::other)?;
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()
+        .map_err(std::io::Error::other)?;
+        let leaf = rustls::pki_types::CertificateDer::from(self.certificate);
+        for name in &self.names {
+            let host = rustls::pki_types::ServerName::try_from(name.as_str())
+                .map_err(std::io::Error::other)?;
+            verifier
+                .verify_server_cert(&leaf, &[], &host, &[], rustls::pki_types::UnixTime::now())
+                .map_err(std::io::Error::other)?;
+        }
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
@@ -634,7 +688,7 @@ impl Identity {
         .map_err(std::io::Error::other)?
         .with_no_client_auth()
         .with_single_cert(
-            vec![self.certificate.into()],
+            vec![leaf],
             rustls::pki_types::PrivatePkcs8KeyDer::from(self.key).into(),
         )
         .map_err(std::io::Error::other)?;
@@ -644,7 +698,11 @@ impl Identity {
     }
 
     pub(super) fn fingerprint(&self) -> String {
-        ring::digest::digest(&ring::digest::SHA256, &self.certificate)
+        Self::digest(&self.certificate)
+    }
+
+    pub(super) fn digest(bytes: &[u8]) -> String {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
             .as_ref()
             .iter()
             .map(|byte| format!("{byte:02X}"))
@@ -709,17 +767,42 @@ mod tests {
         let first = super::Identity::load_at(&file, &[]).unwrap();
         let second = super::Identity::load_at(&file, &[]).unwrap();
         assert_eq!(first.fingerprint(), second.fingerprint());
+        assert_eq!(first.root, second.root);
+        assert_ne!(first.root, first.certificate);
+        let mut expired = second;
+        expired.expires = 0;
+        std::fs::write(&file, serde_json::to_vec(&expired).unwrap()).unwrap();
+        let replacement = super::Identity::load_at(&file, &[]).unwrap();
+        assert_ne!(first.root, replacement.root);
         first.into_config().unwrap();
         assert!(super::session_cookie("token", 60, false).contains("Secure"));
         assert!(!super::session_cookie("token", 60, false).contains("Max-Age"));
         assert!(super::session_cookie("token", 60, true).contains("Max-Age=60"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn trust_changes_only_the_selected_root_in_an_isolated_windows_store() {
+        use super::super::certificate_trust;
+        let mut store = schannel::cert_store::Memory::new().unwrap().into_store();
+        let mut first = super::Identity::issue(vec!["localhost".into()]).unwrap();
+        let second = super::Identity::issue(vec!["localhost".into()]).unwrap();
+        assert!(!certificate_trust(&mut store, &first.root, None).unwrap());
+        for root in [&first.root, &second.root, &first.root] {
+            assert!(certificate_trust(&mut store, root, Some(true)).unwrap());
+        }
+        assert_eq!(store.certs().count(), 2);
+        assert!(!certificate_trust(&mut store, &first.root, Some(false)).unwrap());
+        assert!(certificate_trust(&mut store, &second.root, None).unwrap());
+        first.root = second.root;
+        assert!(first.into_config().is_err());
+    }
+
     #[tokio::test]
     async fn a_trusted_client_can_connect_to_the_https_listener() {
         let folder = tempfile::tempdir().unwrap();
         let identity = super::Identity::load_at(&folder.path().join("server.json"), &[]).unwrap();
-        let certificate = reqwest::Certificate::from_der(&identity.certificate).unwrap();
+        let certificate = reqwest::Certificate::from_der(&identity.root).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();

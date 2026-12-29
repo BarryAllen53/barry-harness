@@ -138,6 +138,22 @@ pub fn RemotePanel() -> impl IntoView {
                 .map_or_else(|| "localhost".to_owned(), |s| s.bind.clone())
         })
     };
+    let certificate_action = move |action: &'static str, message: &'static str| {
+        let Some(fingerprint) =
+            status.with_untracked(|s| s.as_ref().and_then(|s| s.root_fingerprint.clone()))
+        else {
+            return;
+        };
+        note.set(None);
+        run_status(
+            busy,
+            note,
+            async move { ipc::remote_certificate(action, &fingerprint).await },
+            apply_status,
+            message,
+        );
+    };
+    let trusted = move || status.with(|s| s.as_ref().and_then(|s| s.trusted));
     let session_count =
         move || status.with(|current| current.as_ref().map_or(0, |s| s.session_count));
 
@@ -149,6 +165,30 @@ pub fn RemotePanel() -> impl IntoView {
             </p>
             <p class="remote-status" role="status">{status_line}</p>
             <p class="settings-note" style="overflow-wrap:anywhere">{move || status.with(|s| s.as_ref().and_then(|s| s.fingerprint.as_ref()).map(|value| format!("SHA-256 certificate fingerprint: {value}")))}</p>
+            <Show when=move || running() && !ipc::remote_mode()>
+                <fieldset class="settings-group">
+                    <legend>"HTTPS trust"</legend>
+                    <p class="settings-note" style="overflow-wrap:anywhere">{move || status.with(|s| s.as_ref().and_then(|s| s.root_fingerprint.as_ref()).map(|value| format!("Root SHA-256: {value}")))}</p>
+                    <p>{move || match trusted() {
+                        Some(true) => "This root is installed for your Windows account. Reopen your browser if a warning persists.",
+                        Some(false) => "This root is not installed for your Windows account. Confirm the Windows prompt to trust it.",
+                        None => "Checking Windows certificate trust…",
+                    }}</p>
+                    <div class="remote-actions">
+                        <button type="button" class="button" disabled=move || busy.get() || trusted().is_none()
+                            on:click=move |_| if trusted() == Some(true) {
+                                certificate_action("remove", "Certificate trust removed for this Windows account.");
+                            } else {
+                                certificate_action("install", "Certificate trusted for this Windows account.");
+                            }>
+                            {move || if trusted() == Some(true) {"Remove Windows trust"} else {"Trust on this PC"}}
+                        </button>
+                        <button type="button" class="button" disabled=move || busy.get()
+                            on:click=move |_| certificate_action("export", "Public root certificate exported.")>"Export public certificate"</button>
+                    </div>
+                    <p class="settings-note">"For another device, transfer the exported .crt file securely. Check its root fingerprint before installing it as a trusted CA. A new network address or certificate renewal may require another installation."</p>
+                </fieldset>
+            </Show>
             <Show when=move || status.with(|current| current.as_ref().is_some_and(|s| s.error.is_some()))>
                 <p class="remote-warning" role="alert">
                     {move || status.with(|current| current.as_ref().and_then(|s| s.error.clone()).unwrap_or_default())}

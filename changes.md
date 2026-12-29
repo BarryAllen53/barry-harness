@@ -17,10 +17,18 @@ The host uses the selected local speech model. Barry removes the temporary audio
 
 1. Open **Settings > Remote** on the desktop. Set a user name and password, choose who can connect, then turn on remote access.
 2. Use the displayed **HTTPS** address. Replace old HTTP bookmarks. For a phone, select **This network (own devices)** and choose an address reachable from that device. A loopback address only works on the computer running Barry.
-3. Barry generates a local, self-signed certificate. Your browser may display a trust warning. Compare its SHA-256 certificate fingerprint with the desktop before entering a password or pairing. Stop if the fingerprints differ or cannot be verified.
-4. Sign in or scan a one-time pairing code. The sign-in page QR code opens a sign-in page and does not grant access by itself.
+3. In the desktop app, open **Settings > Remote > HTTPS trust**. Select **Trust on this PC**, compare the root SHA-256 fingerprint with the desktop, and confirm the certificate dialogs. This adds the public root to Trusted Root Certification Authorities for your Windows account. Other applications using that store can also trust it. Restart Chrome if needed.
+4. On another device, select **Export public certificate** on the desktop. Transfer the resulting .crt file using a trusted channel. Verify the file's SHA-256 fingerprint against **Root SHA-256** on the desktop before installing it. Never transfer the private file `remote-https.json`.
+5. On Android, look for **Install a certificate > CA certificate** in security settings. On iOS, install the certificate profile, then enable full trust under **Settings > General > About > Certificate Trust Settings**. Managed devices may restrict user certificates.
+6. Open the exact HTTPS address shown, then sign in or scan a new one-time pairing code. Do not enter credentials if the browser still reports an unverified connection. The server fingerprint and root fingerprint identify different certificates.
 
-Barry keeps the HTTPS identity in its settings folder. Protect the private file `remote-https.json`. Barry does not install a system trust root. If your network addresses change, turn remote access off and on to refresh them. A different address list generates a new certificate. Verify its fingerprint again.
+## Certificate lifecycle
+
+Barry creates a local root and a separate server certificate when Remote starts. The signing key for the root is discarded immediately after signing. The server key stays in Barry's settings folder. Existing self-signed server identities are replaced on the first start after this update.
+
+The server certificate is valid for 365 days. Barry checks for replacement at startup and when rebinding. If network addresses change, turn Remote off and on to refresh them. A new address list or certificate renewal creates a new root. Verify the new fingerprint and repeat setup on each device.
+
+Use **Remove Windows trust** with Remote running to remove the current root. Turning off Remote does not remove trust. For older certificates, open `certmgr.msc` and locate the matching Barry Harness Remote entry under Trusted Root Certification Authorities. Verify the certificate before removing it. Remove imported certificates separately on other devices.
 
 ## Sign-in and pairing
 

@@ -21,7 +21,11 @@ fn invalid(message: &str) -> ErrorEnvelope {
     errors::invalid_request(message, "remote")
 }
 
-const REMOTE_UNAVAILABLE: [(&str, &str); 25] = [
+const REMOTE_UNAVAILABLE: [(&str, &str); 26] = [
+    (
+        "remote_certificate",
+        "Manage HTTPS certificates in the desktop application.",
+    ),
     (
         "send_prompt",
         "Sending a prompt streams through the remote prompt endpoint instead.",
