@@ -68,7 +68,15 @@ impl Panel {
                 .filter(|s| Some(s) != id.as_ref())
             {
                 spawn_local(async move {
-                    let _ = ipc::workflow(&old, "/voice stop").await;
+                    let _ = ipc::workflow(
+                        &old,
+                        if ipc::remote_mode() {
+                            "/voice cancel"
+                        } else {
+                            "/voice stop"
+                        },
+                    )
+                    .await;
                 });
             }
             if let Some(old) = panel
@@ -164,7 +172,11 @@ impl Panel {
             let seconds = self
                 .settings
                 .with_untracked(|s| s.as_ref().map_or(120, |v| v.dictation.seconds));
-            self.notice.set(format!("Recording from your microphone for up to {seconds} seconds. Select Stop dictation to transcribe."));
+            if ipc::remote_mode() {
+                self.notice.set(format!("Allow microphone access to record up to {seconds} seconds. Stop to transcribe on your Barry computer."));
+            } else {
+                self.notice.set(format!("Recording from your microphone for up to {seconds} seconds. Select Stop dictation to transcribe."));
+            }
             self.run(id, "/voice".into()).await;
             self.recording.set(None);
         });
@@ -186,7 +198,14 @@ impl Panel {
         }
     }
     async fn run(self, id: String, line: String) {
-        let reply = ipc::workflow(&id, &line).await;
+        let reply = if line == "/voice" && ipc::remote_mode() {
+            let seconds = self
+                .settings
+                .with_untracked(|s| s.as_ref().map_or(120, |v| v.dictation.seconds));
+            ipc::record_browser_voice(&id, seconds).await
+        } else {
+            ipc::workflow(&id, &line).await
+        };
         let current = self.active.with_untracked(|s| s.as_ref() == Some(&id));
         let response = match reply {
             Err(error) => {

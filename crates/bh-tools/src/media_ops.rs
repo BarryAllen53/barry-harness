@@ -354,6 +354,53 @@ pub async fn dictate(
     })
     .await
     .map_err(|e| invalid(e.to_string()))??;
+    transcribe_recording(&temp, &settings, cancel).await
+}
+
+#[cfg(windows)]
+pub async fn dictate_pcm(
+    samples: Vec<u8>,
+    settings: bh_types::ipc::DictationSettings,
+) -> Result<String, ToolError> {
+    let limit = settings.seconds.clamp(5, 120) * 32_000;
+    if samples.len() < 3200 || !samples.len().is_multiple_of(2) || samples.len() as u64 > limit {
+        return Err(invalid(
+            "Record between 0.1 seconds and the configured dictation limit.",
+        ));
+    }
+    let temp = tokio::task::spawn_blocking(move || {
+        let temp = tempfile::tempdir().map_err(|error| invalid(error.to_string()))?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(temp.path().join("dictation.wav"), spec)
+            .map_err(|error| invalid(error.to_string()))?;
+        for pair in samples.as_chunks::<2>().0 {
+            writer
+                .write_sample(i16::from_le_bytes(*pair))
+                .map_err(|error| invalid(error.to_string()))?;
+        }
+        writer
+            .finalize()
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok::<_, ToolError>(temp)
+    })
+    .await
+    .map_err(|error| invalid(error.to_string()))??;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    transcribe_recording(&temp, &settings, cancel).await
+}
+
+#[cfg(windows)]
+async fn transcribe_recording(
+    temp: &tempfile::TempDir,
+    settings: &bh_types::ipc::DictationSettings,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
     let context = ToolContext {
         session: "dictation",
         scope: "dictation",
@@ -362,7 +409,7 @@ pub async fn dictate(
         cancel,
         output: None,
     };
-    crate::dictation::transcribe(&context, &settings).await
+    crate::dictation::transcribe(&context, settings).await
 }
 
 #[cfg(windows)]
@@ -515,4 +562,19 @@ fn save_recording(
         config.sample_rate(),
         output.display()
     ))
+}
+
+#[cfg(all(test, windows))]
+mod browser_audio_tests {
+    #[tokio::test]
+    async fn incomplete_or_oversized_samples_are_rejected_before_transcription() {
+        let settings = bh_types::ipc::DictationSettings {
+            seconds: 5,
+            ..Default::default()
+        };
+        for length in [0, 3198, 3201, 160_002] {
+            let result = super::dictate_pcm(vec![0; length], settings.clone()).await;
+            assert!(result.unwrap_err().message.contains("dictation limit"));
+        }
+    }
 }

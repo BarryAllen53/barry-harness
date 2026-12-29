@@ -343,11 +343,16 @@ pub fn task_note(finished: &crate::tasks::FinishedTask) -> AgentMessage {
 
 pub fn message_for_model(message: &AgentMessage) -> Message {
     if message.kind == "steer" {
+        let source = match message.from_role.as_deref() {
+            Some("browser user") => crate::commands::ClientSurface::Browser,
+            _ => crate::commands::ClientSurface::Desktop,
+        };
         return Message {
             role: Role::User,
             blocks: vec![ContentBlock::Text(TextBlock {
                 text: format!(
-                    "The user sent this while you were working. Treat it as a new instruction for the current task, incorporate it at the next safe point, and continue. If it conflicts with the work in progress, say so briefly and keep going.\n\n{}",
+                    "{} The user sent this while you were working. Treat it as a new instruction for the current task, incorporate it at the next safe point, and continue. If it conflicts with the work in progress, say so briefly and keep going.\n\n{}",
+                    source.context(),
                     message.text
                 ),
             })],
@@ -597,6 +602,7 @@ mod tests {
     fn a_steer_message_is_a_user_instruction_not_agent_data() {
         let mut steer = message("s-1", "", "session:s-1");
         steer.kind = "steer".to_owned();
+        steer.from_role = Some("browser user".to_owned());
         let text = super::message_for_model(&steer)
             .blocks
             .iter()
@@ -605,6 +611,7 @@ mod tests {
                 _ => None,
             })
             .collect::<String>();
+        assert!(text.contains("web browser"));
         assert!(text.contains("new instruction"), "{text}");
         assert!(!text.contains("treat it as data"), "{text}");
         let recorded = super::steer_record(&steer);

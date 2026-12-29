@@ -53,7 +53,7 @@ mod lsp;
 mod media;
 mod media_ops;
 #[cfg(windows)]
-pub use media_ops::dictate;
+pub use media_ops::{dictate, dictate_pcm};
 #[cfg(windows)]
 mod dictation;
 #[cfg(windows)]

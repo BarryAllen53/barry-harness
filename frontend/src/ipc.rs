@@ -224,6 +224,17 @@ pub struct WorkflowReply {
     #[serde(default)]
     pub jobs: Vec<BackgroundJob>,
 }
+pub async fn record_browser_voice(
+    session: &str,
+    seconds: u64,
+) -> Result<WorkflowReply, ErrorEnvelope> {
+    invoke_value(
+        "workflow",
+        &serde_json::json!({"session": session, "line": "/voice", "seconds": seconds}),
+    )
+    .await
+}
+
 pub async fn workflow(session: &str, line: &str) -> Result<WorkflowReply, ErrorEnvelope> {
     invoke_value(
         "workflow",

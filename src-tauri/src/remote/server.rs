@@ -53,6 +53,10 @@ pub fn router(state: ServerState) -> Router {
     let guarded = Router::new()
         .route("/api/invoke", post(invoke))
         .route("/api/send_prompt", post(send_prompt))
+        .route(
+            "/api/dictation",
+            post(dictation).layer(axum::extract::DefaultBodyLimit::max(120 * 32_000)),
+        )
         .route("/api/events", get(events))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -341,6 +345,54 @@ async fn invoke(State(state): State<ServerState>, Json(body): Json<Value>) -> Re
         Ok(value) => Json(json!({ "value": value })).into_response(),
         Err(envelope) => error_response(envelope),
     }
+}
+
+#[cfg(windows)]
+async fn dictation(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        != Some("application/octet-stream")
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let Ok(_slot) = SLOTS.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error":{"message":"Dictation is busy. Please try again."}})),
+        )
+            .into_response();
+    };
+    let settings = state
+        .app
+        .state::<crate::commands::AppState>()
+        .settings()
+        .dictation;
+    let result = bh_tools::dictate_pcm(body.to_vec(), settings).await;
+    if !authenticate(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match result {
+        Ok(text) if !text.trim().is_empty() => Json(json!({"draft": text.trim(), "message":"Dictation added. Review the draft before sending."})).into_response(),
+        result => {
+            let message = result.err().map_or_else(|| "No speech was recognized.".to_owned(), |error| error.message);
+            (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"invalid_request","message":message}}))).into_response()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+async fn dictation() -> Response {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({"error":{"message":"Local dictation requires a Windows host."}})),
+    )
+        .into_response()
 }
 
 async fn send_prompt(

@@ -786,8 +786,41 @@ pub fn App() -> impl IntoView {
             }
         });
     });
-    let rail = RwSignal::new(true);
-    let workspace_open = RwSignal::new(true);
+    let narrow = || {
+        window()
+            .inner_width()
+            .ok()
+            .and_then(|width| width.as_f64())
+            .is_some_and(|width| width <= 1000.0)
+    };
+    let compact_layout = RwSignal::new(narrow());
+    let rail = RwSignal::new(!compact_layout.get_untracked());
+    let workspace_open = RwSignal::new(!compact_layout.get_untracked());
+    let mobile_menu = RwSignal::new(false);
+    let controls = RwSignal::new(false);
+    let close_mobile = move || {
+        if compact_layout.get_untracked() {
+            rail.set(false);
+            workspace_open.set(false);
+            mobile_menu.set(false);
+            controls.set(false);
+        }
+    };
+    let resize = window_event_listener(ev::resize, move |_| {
+        let next = narrow();
+        if next != compact_layout.get_untracked() {
+            compact_layout.set(next);
+            rail.set(!next);
+            workspace_open.set(!next);
+            mobile_menu.set(false);
+            controls.set(false);
+        }
+    });
+    on_cleanup(move || resize.remove());
+    Effect::new(move |_| {
+        route.track();
+        close_mobile();
+    });
     let subagents_open = RwSignal::new(false);
     let subagents = Memo::new(move |previous: Option<&Vec<Agent>>| {
         if !route.with(Route::shows_chat) {
@@ -1152,7 +1185,10 @@ pub fn App() -> impl IntoView {
         }
     };
     Effect::new(move |_| {
-        if matches!(route.get(), Route::Conversation(_)) && !chat.loading.get() {
+        if matches!(route.get(), Route::Conversation(_))
+            && !chat.loading.get()
+            && !compact_layout.get()
+        {
             leptos::prelude::set_timeout(focus_message_box, std::time::Duration::from_millis(80));
         }
     });
@@ -1278,6 +1314,17 @@ pub fn App() -> impl IntoView {
         focus_input();
     });
     let shortcut = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape"
+            && compact_layout.get_untracked()
+            && (rail.get_untracked()
+                || workspace_open.get_untracked()
+                || mobile_menu.get_untracked()
+                || controls.get_untracked())
+            && !event.default_prevented()
+        {
+            close_mobile();
+            return;
+        }
         if event.alt_key() || event.meta_key() || event.get_modifier_state("AltGraph") {
             return;
         }
@@ -1337,11 +1384,32 @@ pub fn App() -> impl IntoView {
         <a class="skip-link" href="#composer-input">
             "Skip to message box"
         </a>
-        <div class="app-shell" class:rail-hidden=move || !rail.get()>
-            <SessionRail refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
+        <div class="app-shell" class:rail-hidden=move || !rail.get() class:menu-open=move || mobile_menu.get() class:controls-open=move || controls.get()>
+            <SessionRail on_close=Callback::new(move |()| close_mobile()) refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
             <div class="app-main">
                 <UpdateBanner updates=updates />
                 {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}
+                <nav class="mobile-nav" aria-label="Main navigation">
+                    <button type="button" class="button button-quiet" aria-expanded=move || rail.get().to_string()
+                        on:click=move |_| {close_mobile(); rail.set(true);}>"Sessions"</button>
+                    <button type="button" class="button button-quiet" aria-label="New session" on:click=move |_| {close_mobile(); new_chat();}>"+ New"</button>
+                    <button type="button" class="button button-quiet" aria-pressed=move || controls.get().to_string()
+                        on:click=move |_| {
+                            let show = route.with_untracked(Route::shows_chat) && !controls.get_untracked() && !workspace_open.get_untracked() && !mobile_menu.get_untracked();
+                            close_mobile();
+                            if route.with_untracked(Route::shows_chat) {
+                                controls.set(show);
+                            } else {
+                                navigate(route, router::chat_route(active.get_untracked()));
+                            }
+                        }>
+                        {move || if route.with(Route::shows_chat) && !controls.get() && !workspace_open.get() && !mobile_menu.get() {"Controls"} else {"Chat"}}
+                    </button>
+                    <button type="button" class="button button-quiet" aria-expanded=move || mobile_menu.get().to_string()
+                        on:click=move |_| {let show = !mobile_menu.get_untracked(); close_mobile(); mobile_menu.set(show);}>
+                        {move || if mobile_menu.get() {"Close"} else {"Menu"}}
+                    </button>
+                </nav>
                 <header class="app-header">
                     <div class="brand">
                         <button
@@ -1359,6 +1427,7 @@ pub fn App() -> impl IntoView {
                         <span class="brand-name">"Barry Harness"</span>
                     </div>
                     <div class="header-actions">
+                        <button type="button" class="button mobile-projects" on:click=move |_| navigate(route, Route::Projects)>"Projects"</button>
                         <SubagentsMenu
                             agents=subagents
                             session=active
@@ -1605,6 +1674,7 @@ pub fn App() -> impl IntoView {
                                 >
                                 {workflow.view()}
                                 <Composer
+                                    compact_layout=compact_layout
                                     recording=Signal::derive(move||workflow.recording.get().is_some())
                                     on_dictate=Callback::new(move |()|workflow.toggle_voice())
                                     generating=chat.generating.into()

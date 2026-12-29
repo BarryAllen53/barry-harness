@@ -247,6 +247,7 @@
 
     function signInAgain() {
       if (loginTask) return loginTask;
+      capture?.stop(true);
       stopEvents();
       loginTask = showLogin("").then(function () {
         loginTask = null;
@@ -379,6 +380,83 @@
       }
     }
 
+    var capture = null;
+
+    async function recordSpeech(seconds) {
+      if (capture) throw normalizeError({ message: "Dictation is already active." });
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !window.OfflineAudioContext) {
+        throw normalizeError({ message: "Open Barry in a browser that supports microphone recording over HTTPS." });
+      }
+      var limit = Math.min(120, Math.max(5, Number(seconds) || 120));
+      var job = { cancelled: false, controller: new AbortController() };
+      capture = job;
+      var stream;
+      var timer;
+      function release() {
+        clearTimeout(timer);
+        if (stream) stream.getTracks().forEach(track => track.stop());
+      }
+      job.stop = function (cancel) {
+        job.cancelled ||= cancel || !job.recorder;
+        if (job.cancelled) job.controller.abort();
+        if (job.recorder?.state === "recording") job.recorder.stop();
+        release();
+      };
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        if (job.cancelled) return {};
+        var chunks = [];
+        var recorder = job.recorder = new MediaRecorder(stream);
+        await new Promise(function (resolve, reject) {
+          recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+          recorder.onerror = event => reject(event.error);
+          recorder.onstop = resolve;
+          recorder.start();
+          timer = setTimeout(() => job.stop(false), limit * 1000);
+        });
+        release();
+        if (job.cancelled) return {};
+        var encoded = await new Blob(chunks).arrayBuffer();
+        var decoder = new OfflineAudioContext(1, 1, 16000);
+        var audio = await decoder.decodeAudioData(encoded);
+        var length = Math.min(audio.length, limit * 16000);
+        if (length < 1600) throw normalizeError({ message: "The recording was too short. Please try again." });
+        var pcm = new Int16Array(length);
+        var samples = audio.getChannelData(0);
+        for (var i = 0; i < length; i++) {
+          pcm[i] = Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767);
+        }
+        timer = setTimeout(() => job.controller.abort(), 120000);
+        var response = await fetch("/api/dictation", {
+          method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/octet-stream" },
+          signal: job.controller.signal, body: pcm,
+        });
+        if (response.status === 401) signInAgain();
+        var result = await readJson(response);
+        if (!response.ok || !result?.draft) throw normalizeError(result?.error);
+        return result;
+      } catch (error) {
+        if (job.cancelled) return {};
+        if (error && typeof error.code === "string") throw error;
+        var messages = {
+          NotAllowedError: "Microphone access was denied. Allow the microphone in site settings and try again.",
+          NotFoundError: "No microphone was found on this device.",
+          NotReadableError: "The microphone is unavailable. Close other recording apps and try again.",
+          AbortError: "Dictation timed out. Check your connection and try again.",
+        };
+        throw normalizeError({ message: messages[error?.name] || "Could not record or transcribe audio. Check your microphone and connection." });
+      } finally {
+        release();
+        capture = null;
+      }
+    }
+
+    window.addEventListener("pagehide", () => capture?.stop(true));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && capture?.recorder?.state === "recording") capture.stop(false);
+    });
+
     async function invoke(command, args) {
       var payload = args && typeof args === "object" ? args : {};
       if (command === "plugin:event|listen") {
@@ -389,7 +467,15 @@
         unsubscribe(payload.event, payload.eventId ?? payload.handler);
         return null;
       }
+      if (command === "workflow") {
+        if (payload.line === "/voice") return recordSpeech(payload.seconds);
+        if (payload.line === "/voice stop" || payload.line === "/voice cancel") {
+          capture?.stop(payload.line === "/voice cancel");
+          return {};
+        }
+      }
       if (command === "remote_logout") {
+        capture?.stop(true);
         await postJson("/api/remote/logout", {});
         stopEvents();
         location.reload();

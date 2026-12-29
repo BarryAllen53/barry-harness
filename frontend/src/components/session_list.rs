@@ -207,6 +207,7 @@ fn DeletedSessions(
 
 #[component]
 pub fn SessionRail(
+    on_close: Callback<()>,
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     refresh: Callback<()>,
     route: RwSignal<Route>,
@@ -244,6 +245,7 @@ pub fn SessionRail(
     };
     view! {
         <aside class="session-rail" aria-label="Sessions">
+            <button type="button" class="button mobile-rail-close" on:click=move |_| on_close.run(())>"Close sessions"</button>
             <button
                 type="button"
                 class="button rail-new"

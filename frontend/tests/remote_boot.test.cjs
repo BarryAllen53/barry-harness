@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const script = fs.readFileSync(require.resolve("../src/remote_boot.js"), "utf8");
 
-async function boot(request, hash = "", document) {
+async function boot(request, hash = "", document, browser = {}) {
   const sources = [];
   const location = { protocol: "https:", pathname: "/", search: "", hash };
   class Events extends EventTarget {
@@ -17,7 +17,10 @@ async function boot(request, hash = "", document) {
     }
   }
   const context = {
-    document, location, console, URLSearchParams, TextDecoder, AbortController, AbortSignal,
+    ...browser,
+    document: Object.assign(new EventTarget(), document),
+    addEventListener: EventTarget.prototype.addEventListener.bind(new EventTarget()),
+    location, console, URLSearchParams, TextDecoder, AbortController, AbortSignal,
     EventSource: Events, setTimeout, clearTimeout,
     history: { replaceState(_, title, url) { location.url = url; } },
     fetch(url, options) {
@@ -136,4 +139,38 @@ test("concurrent session failures share one sign-in form and reopen live events"
   assert.equal(sources.length, 2);
   sources[1].onopen();
   assert.equal(refreshed, 1);
+});
+
+test("microphone permission is requested only on demand and denial never starts desktop capture", async () => {
+  let requests = 0;
+  let calls = 0;
+  const { bridge } = await boot(() => calls++, "", undefined, {
+    MediaRecorder: class {},
+    OfflineAudioContext: class {},
+    navigator: { mediaDevices: { async getUserMedia(options) {
+      requests++;
+      assert.equal(options.audio.channelCount, 1);
+      throw new DOMException("Denied", "NotAllowedError");
+    } } },
+  });
+  assert.equal(requests, 0);
+  await assert.rejects(bridge.invoke("workflow", { line: "/voice" }),
+    error => error.message.includes("Microphone access was denied"));
+  assert.equal(requests, 1);
+  assert.equal(calls, 0);
+});
+
+test("cancelling during a permission request releases a late microphone stream", async () => {
+  let allow;
+  let stopped = 0;
+  const { bridge } = await boot(() => assert.fail("Cancelled audio must not be uploaded"), "", undefined, {
+    MediaRecorder: class {},
+    OfflineAudioContext: class {},
+    navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { allow = resolve; }) } },
+  });
+  const pending = bridge.invoke("workflow", { line: "/voice" });
+  await bridge.invoke("workflow", { line: "/voice cancel" });
+  allow({ getTracks: () => [{ stop() { stopped++; } }] });
+  await pending;
+  assert.equal(stopped, 1);
 });

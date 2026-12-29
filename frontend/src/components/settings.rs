@@ -107,6 +107,16 @@ fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 13]) -> impl IntoView {
         }
     };
     view! {
+        <select class="mobile-settings" aria-label="Settings section" on:change=move |event| {
+            let choice = event_target_value(&event);
+            if let Some((value, _, _)) = TABS.iter().find(|(_, id, _)| *id == choice) {
+                tab.set(*value);
+            }
+        }>
+            {TABS.into_iter().map(|(value,id,label)| view! {
+                <option value=id selected=move || tab.get()==value>{label}</option>
+            }).collect_view()}
+        </select>
         <div
             class="settings-tabs"
             role="tablist"
@@ -2928,7 +2938,13 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
         installing.set(setup);
         latest.update_value(|n| *n = n.wrapping_add(1));
         let request = latest.get_value();
-        let action = if setup { "setup" } else { "devices" };
+        let action = if setup {
+            "setup"
+        } else if ipc::remote_mode() {
+            "status"
+        } else {
+            "devices"
+        };
         let language = draft.with_untracked(|s| s.dictation.language.clone());
         status.set(
             if setup {
@@ -2961,11 +2977,16 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
     view! {
         <fieldset class="settings-group">
             <legend>"Dictation"</legend>
-            <p class="settings-note">"TinyASR recognizes most languages with a download of about 40 MB each. Whisper covers the others and downloads about 585 MB. Works on Windows x64. Speech stays on this computer. Review the draft before sending it to your model."</p>
+            <p class="settings-note">"TinyASR recognizes most languages with a download of about 40 MB each. Whisper covers the others and downloads about 585 MB. Works on Windows x64. Speech is processed on the computer running Barry. Review the draft before sending it to your model."</p>
             <p role="status">{move||status.get()}</p>
             <Show when=move||installable.get()>
                 <button type="button" class="button button-primary" disabled=move||working.get() on:click=move |_|refresh(true)>"Install speech files"</button>
             </Show>
+            <Show when=ipc::remote_mode>
+                <p class="settings-note">"Your browser asks for microphone access when you start dictation. Audio goes over HTTPS to the computer running Barry for local transcription. Choose your microphone in the browser’s site settings."</p>
+                <button type="button" class="button button-quiet" disabled=move||working.get() on:click=move |_|refresh(false)>"Refresh model status"</button>
+            </Show>
+            <Show when=move || !ipc::remote_mode()>
             <label class="field"><span>"Microphone"</span>
                 <select on:change=move|e|draft.update(|s|s.dictation.microphone=event_target_value(&e))>
                     <option value="" selected=move||draft.with(|s|s.dictation.microphone.is_empty())>"System default"</option>
@@ -2976,6 +2997,7 @@ fn DictationPanel(draft: RwSignal<ipc::Settings>) -> impl IntoView {
                 </select>
             </label>
             <button type="button" class="button button-quiet" disabled=move||working.get() on:click=move |_|refresh(false)>"Refresh microphones and model status"</button>
+            </Show>
             <label class="field"><span>"Spoken language"</span>
                 <select disabled=move||installing.get() on:change=move|e|{
                     draft.update(|s|s.dictation.language=event_target_value(&e));

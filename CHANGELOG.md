@@ -6,6 +6,9 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Compact screens open directly into the conversation. Sessions, new chats, conversation controls and the main menu are available from the top navigation. Settings use a section picker on smaller screens.
+- Remote dictation uses the browser microphone and the speech model installed on the Barry computer. Audio is sent over HTTPS for local transcription and the resulting text stays in the draft until sent.
+- The agent receives the current client type for messages, steering instructions and side questions. Switching between the desktop app and a browser does not change stored message text.
 - Remote access is available under **Settings > Remote**. Choose a user name and password, then open the HTTPS address on this computer or another device on the same network. You can pair a browser with a single-use QR code, choose a network adapter and sign out individual browsers.
 
 ### Fixed

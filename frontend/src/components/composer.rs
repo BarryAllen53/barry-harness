@@ -67,6 +67,7 @@ fn command_menu_filters_only_the_leading_command_token() {
 pub fn Composer(
     generating: Signal<bool>,
     recording: Signal<bool>,
+    compact_layout: RwSignal<bool>,
     on_dictate: Callback<()>,
     loading: Signal<bool>,
     input: NodeRef<Textarea>,
@@ -346,7 +347,8 @@ pub fn Composer(
                     id="composer-input"
                     class="composer-input"
                     rows="1"
-                    autofocus
+                    autofocus=move || !compact_layout.get()
+                    placeholder=move || if compact_layout.get() {"Message"} else {""}
                     aria-describedby="composer-hint"
                     aria-autocomplete="list"
                     aria-controls=move || (!suggestions.with(Vec::is_empty)).then_some("slash-options")

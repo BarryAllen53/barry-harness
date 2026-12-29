@@ -635,6 +635,7 @@ async fn execute(
     flows: &Workflows,
     id: &str,
     line: &str,
+    source: commands::ClientSurface,
 ) -> Result<Value, String> {
     let (name, arg) = crate::slash::split(line).ok_or("Invalid workflow command.")?;
     #[cfg(windows)]
@@ -649,7 +650,7 @@ async fn execute(
     };
     match name {
         "btw" => Ok(
-            json!({"message":consult(&state,id,"Answer the side question using the conversation for context. Do not perform actions.",arg,false,false).await?}),
+            json!({"message":consult(&state,id,&format!("{} Answer the side question using the conversation for context. Do not perform actions.",source.context()),arg,false,false).await?}),
         ),
         "context" => Ok(json!({"message":inspect(&state,id).await?})),
         "autocompact" => {
@@ -718,7 +719,24 @@ pub async fn workflow(
     session: String,
     line: String,
 ) -> Result<Value, ErrorEnvelope> {
-    execute(state, &flows, &session, &line)
+    workflow_from(
+        state,
+        flows,
+        session,
+        line,
+        commands::ClientSurface::Desktop,
+    )
+    .await
+}
+
+pub(crate) async fn workflow_from(
+    state: tauri::State<'_, AppState>,
+    flows: tauri::State<'_, Workflows>,
+    session: String,
+    line: String,
+    source: commands::ClientSurface,
+) -> Result<Value, ErrorEnvelope> {
+    execute(state, &flows, &session, &line, source)
         .await
         .map_err(|e| errors::invalid_request(&e, "workflow"))
 }

@@ -633,6 +633,25 @@ pub(crate) async fn turn_tools(
     (tools, text_tools, system)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ClientSurface {
+    Desktop,
+    Browser,
+}
+
+impl ClientSurface {
+    pub(crate) fn context(self) -> &'static str {
+        match self {
+            Self::Desktop => {
+                "The user sent this request from the Barry Harness desktop application."
+            }
+            Self::Browser => {
+                "The user sent this request from a web browser via Barry Harness Remote. The browser may be on a different device. Tools run on the computer hosting Barry."
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn send_prompt(
     window: WebviewWindow,
@@ -642,8 +661,38 @@ pub async fn send_prompt(
     attachments: Vec<Attachment>,
     on_frame: Channel<StreamFrame>,
 ) -> Result<(), ErrorEnvelope> {
+    send_prompt_from(
+        window,
+        state,
+        session,
+        prompt,
+        attachments,
+        on_frame,
+        ClientSurface::Desktop,
+    )
+    .await
+}
+
+pub(crate) async fn send_prompt_from(
+    window: WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    session: String,
+    prompt: String,
+    attachments: Vec<Attachment>,
+    on_frame: Channel<StreamFrame>,
+    source: ClientSurface,
+) -> Result<(), ErrorEnvelope> {
     let closer = on_frame.clone();
-    let result = start_turn(window, state, session, prompt, attachments, on_frame).await;
+    let result = start_turn(
+        window,
+        state,
+        session,
+        prompt,
+        attachments,
+        on_frame,
+        source,
+    )
+    .await;
     if let Err(error) = &result {
         let _ = closer.send(StreamFrame::Closed {
             reason: CloseReason::Failed {
@@ -662,6 +711,7 @@ async fn start_turn(
     prompt: String,
     attachments: Vec<Attachment>,
     on_frame: Channel<StreamFrame>,
+    source: ClientSurface,
 ) -> Result<(), ErrorEnvelope> {
     let preparing = std::time::Instant::now();
     let prompt = validate_prompt(prompt)?;
@@ -740,7 +790,7 @@ async fn start_turn(
     };
     let hooks_ms = preparing.elapsed().as_millis() - resolved_ms;
     let user_text = prompt.clone();
-    let (tools, text_tools, system) = turn_tools(
+    let (tools, text_tools, mut system) = turn_tools(
         &Host::window(&state),
         &settings,
         &context,
@@ -750,6 +800,10 @@ async fn start_turn(
         &user_text,
     )
     .await;
+    system.segments.push(SystemSegment {
+        text: source.context().to_owned(),
+        stability: Stability::Session,
+    });
     tracing::info!(session = %session, project = ?project, tools = tools.len(), resolved_ms, hooks_ms, setup_ms = preparing.elapsed().as_millis(), "turn started");
     let attachment_blocks =
         attachments::resolve(attachments, capabilities.vision_input, project.as_deref())?;
@@ -1269,6 +1323,15 @@ pub async fn steer_prompt(
     session: String,
     prompt: String,
 ) -> Result<(), ErrorEnvelope> {
+    steer_prompt_from(state, session, prompt, ClientSurface::Desktop).await
+}
+
+pub(crate) async fn steer_prompt_from(
+    state: tauri::State<'_, AppState>,
+    session: String,
+    prompt: String,
+    source: ClientSurface,
+) -> Result<(), ErrorEnvelope> {
     let prompt = validate_prompt(prompt)?;
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1277,7 +1340,13 @@ pub async fn steer_prompt(
         id: format!("steer-{}", elapsed.as_nanos()),
         from_session: session.clone(),
         from_run: String::new(),
-        from_role: Some("user".to_owned()),
+        from_role: Some(
+            match source {
+                ClientSurface::Desktop => "user",
+                ClientSurface::Browser => "browser user",
+            }
+            .to_owned(),
+        ),
         to: format!("session:{session}"),
         kind: "steer".to_owned(),
         text: prompt,

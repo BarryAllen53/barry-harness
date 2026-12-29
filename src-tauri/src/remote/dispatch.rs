@@ -241,10 +241,11 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             Ok(Value::Null)
         }
         "steer_prompt" => {
-            commands::steer_prompt(
+            commands::steer_prompt_from(
                 state,
                 parse(args.get("session"), "session")?,
                 parse(args.get("prompt"), "prompt")?,
+                commands::ClientSurface::Browser,
             )
             .await?;
             Ok(Value::Null)
@@ -455,13 +456,20 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             "The desktop window can only be closed from the desktop app.",
         )),
         "workflow" => {
+            let line: String = parse(args.get("line"), "line")?;
+            if let Some(("voice", arg)) = crate::slash::split(&line)
+                && !matches!(arg.split_whitespace().next(), Some("setup" | "status"))
+            {
+                return Err(invalid("Use the browser microphone for remote dictation."));
+            }
             let flows = app.state::<crate::workflows::Workflows>();
             encode(
-                crate::workflows::workflow(
+                crate::workflows::workflow_from(
                     state,
                     flows,
                     parse(args.get("session"), "session")?,
-                    parse(args.get("line"), "line")?,
+                    line,
+                    commands::ClientSurface::Browser,
                 )
                 .await?,
             )
@@ -540,8 +548,16 @@ pub fn stream_prompt(
     let app = app.clone();
     tokio::spawn(async move {
         let state = app.state::<AppState>();
-        let outcome =
-            commands::send_prompt(window, state, session, prompt, attachments, channel).await;
+        let outcome = commands::send_prompt_from(
+            window,
+            state,
+            session,
+            prompt,
+            attachments,
+            channel,
+            commands::ClientSurface::Browser,
+        )
+        .await;
         if let Err(error) = outcome
             && !finished.swap(true, Ordering::SeqCst)
         {

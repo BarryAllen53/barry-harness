@@ -1,5 +1,18 @@
 # Barry Harness 1.0.0 — Remote access changes
 
+## Using Barry on a phone or tablet
+
+- **Sessions** opens search, conversation history and deleted sessions. Select a conversation to return to chat. **+ New** starts another conversation.
+- **Controls** opens project, model, permissions, workspace and automation controls. Select **Chat** to return to your draft.
+- **Menu** opens projects, skills, plugins, MCPs, settings and appearance options. In Settings, choose the section from the dropdown.
+- Barry tells the agent whether each new request came from the desktop application or a remote browser. This also applies to steering and side questions. No browser fingerprint, IP address or user agent is included in this context.
+
+## Dictating from Chrome
+
+Install the speech model under **Settings > Dictation** on the host. Connect over HTTPS, tap the microphone beside the message box and allow microphone access for the site. Recording uses the browser device. Select **Stop dictation** to send the recording to the Barry computer for transcription. Review the draft and press **Send** when ready.
+
+The host uses the selected local speech model. Barry removes the temporary audio file after processing. If recording is blocked, check Chrome's microphone permission and the operating system's microphone settings. Some devices require a trusted HTTPS certificate.
+
 ## Connecting after the update
 
 1. Open **Settings > Remote** on the desktop. Set a user name and password, choose who can connect, then turn on remote access.
