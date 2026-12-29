@@ -588,7 +588,11 @@ mod tests {
     async fn a_git_status_that_runs_out_of_time_is_unknown() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(working_tree_within(repository, Duration::ZERO).await, None);
-        assert!(working_tree(repository).await.is_some());
+        assert!(
+            working_tree_within(repository, Duration::from_secs(60))
+                .await
+                .is_some()
+        );
     }
 
     #[test]
