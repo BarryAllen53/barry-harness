@@ -486,7 +486,10 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
         )?),
         "remote_generate_password" => encode(remote::generate_password_for(app)?),
         "remote_revoke_sessions" => encode(remote::revoke_sessions(app)?),
-        "remote_new_pairing" => encode(remote::new_pairing(app)?),
+        "remote_new_pairing" => encode(remote::new_pairing(
+            app,
+            parse_optional(args.get("address"), "address")?,
+        )?),
         "remote_clear_pairing" => encode(remote::clear_pairing(app)?),
         _ => Err(desktop_only(command)),
     }
@@ -495,7 +498,7 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
 pub fn stream_prompt(
     app: &AppHandle,
     args: Value,
-    sender: tokio::sync::mpsc::UnboundedSender<String>,
+    sender: tokio::sync::mpsc::Sender<String>,
 ) -> Result<(), ErrorEnvelope> {
     let session: String = parse(args.get("session"), "session")?;
     let prompt: String = parse(args.get("prompt"), "prompt")?;
@@ -514,14 +517,22 @@ pub fn stream_prompt(
             let message = serde_json::from_str::<Value>(&json).unwrap_or(Value::Null);
             let position = channel_index.fetch_add(1, Ordering::SeqCst);
             let closed = message.get("type").and_then(Value::as_str) == Some("closed");
-            let _ = channel_sender.send(format!(
-                "{}\n",
-                json!({ "index": position, "message": message, "end": false })
-            ));
+            if channel_sender
+                .try_send(format!(
+                    "{}\n",
+                    json!({ "index": position, "message": message, "end": false })
+                ))
+                .is_err()
+            {
+                channel_finished.store(true, Ordering::SeqCst);
+                return Err(
+                    std::io::Error::other("Remote response queue is full or closed").into(),
+                );
+            }
             if closed && !channel_finished.swap(true, Ordering::SeqCst) {
                 let position = channel_index.fetch_add(1, Ordering::SeqCst);
-                let _ =
-                    channel_sender.send(format!("{}\n", json!({ "index": position, "end": true })));
+                let _ = channel_sender
+                    .try_send(format!("{}\n", json!({ "index": position, "end": true })));
             }
         }
         Ok(())
@@ -535,10 +546,12 @@ pub fn stream_prompt(
             && !finished.swap(true, Ordering::SeqCst)
         {
             let position = index.fetch_add(1, Ordering::SeqCst);
-            let _ = sender.send(format!(
-                "{}\n",
-                json!({ "index": position, "end": true, "error": error })
-            ));
+            let _ = sender
+                .send(format!(
+                    "{}\n",
+                    json!({ "index": position, "end": true, "error": error })
+                ))
+                .await;
         }
     });
     Ok(())

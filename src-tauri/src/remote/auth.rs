@@ -19,8 +19,8 @@ pub const SESSION_COOKIE: &str = "bh_remote";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
-const SESSION_DEFAULT: Duration = Duration::from_hours(24 * 30);
-const SESSION_REMEMBER: Duration = Duration::from_hours(24 * 365);
+const SESSION_DEFAULT: Duration = Duration::from_hours(12);
+const SESSION_REMEMBER: Duration = Duration::from_hours(24 * 30);
 const PAIR_TTL: Duration = Duration::from_mins(5);
 const LOGIN_WINDOW: Duration = Duration::from_mins(5);
 const LOGIN_MAX_FAILURES: u32 = 5;
@@ -87,18 +87,16 @@ impl Auth {
         sessions
     }
 
-    fn save(&self, sessions: &Sessions) {
+    fn save(&self, sessions: &Sessions) -> std::io::Result<()> {
         let Some(file) = &self.file else {
-            return;
+            return Ok(());
         };
         let saved = Saved {
             owner: self.owner(),
             sessions: sessions.clone(),
         };
-        if let Err(error) = write(file, &saved) {
-            tracing::warn!(%error, "the remote sign-ins could not be saved");
-            let _ = std::fs::remove_file(file);
-        }
+        write(file, &saved)
+            .inspect_err(|error| tracing::warn!(%error, "Remote sessions could not be saved"))
     }
 
     #[must_use]
@@ -136,7 +134,8 @@ impl Auth {
         let token = random_token()?;
         let duration = Self::session_duration(remember);
         let expires = unix_now() + duration.as_secs();
-        let mut sessions = self.sessions();
+        let mut current = self.sessions();
+        let mut sessions = current.clone();
         if sessions.len() >= 64
             && let Some(oldest) = sessions
                 .iter()
@@ -146,7 +145,8 @@ impl Auth {
             sessions.remove(&oldest);
         }
         sessions.insert(hash_token(&token), expires);
-        self.save(&sessions);
+        self.save(&sessions).ok()?;
+        *current = sessions;
         Some((token, duration))
     }
 
@@ -164,27 +164,23 @@ impl Auth {
         self.sessions().len()
     }
 
-    pub fn revoke_session(&self, token: &str) {
-        if token.is_empty() {
-            return;
-        }
-        let key = hash_token(token);
+    pub fn revoke_session(&self, token: &str) -> std::io::Result<()> {
         let mut sessions = self.sessions();
-        if sessions.remove(&key).is_some() {
-            self.save(&sessions);
-        }
+        sessions.remove(&hash_token(token));
+        self.save(&sessions)
     }
 
-    pub fn revoke_sessions(&self) {
-        {
-            let mut sessions = self.sessions();
-            sessions.clear();
-            self.save(&sessions);
-        }
-        self.pairing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+    pub fn revoke_sessions(&self) -> std::io::Result<()> {
+        self.clear_pairing();
+        let mut sessions = self.sessions();
+        sessions.clear();
+        self.save(&sessions)
+    }
+
+    pub fn pairing_id(&self) -> Option<String> {
+        let mut pairing = self.pairing.lock().unwrap_or_else(PoisonError::into_inner);
+        pairing.retain(|_, expires| *expires > Instant::now());
+        pairing.keys().next().cloned()
     }
 
     pub fn clear_pairing(&self) {
@@ -199,10 +195,7 @@ impl Auth {
         let token = random_token()?;
         let expires = Instant::now() + PAIR_TTL;
         let mut pairing = self.pairing.lock().unwrap_or_else(PoisonError::into_inner);
-        pairing.retain(|_, expires| *expires > Instant::now());
-        if pairing.len() >= 16 {
-            return None;
-        }
+        pairing.clear();
         pairing.insert(hash_token(&token), expires);
         Some(token)
     }
@@ -298,7 +291,7 @@ fn random_token() -> Option<String> {
     Some(STANDARD_NO_PAD.encode(bytes))
 }
 
-fn hash_token(token: &str) -> String {
+pub(super) fn hash_token(token: &str) -> String {
     let digest = digest::digest(&digest::SHA256, token.as_bytes());
     STANDARD_NO_PAD.encode(digest.as_ref())
 }
@@ -477,12 +470,16 @@ mod tests {
         assert!(auth.session_valid(&token));
         assert!(!auth.sessions.lock().unwrap().contains_key(&token));
         assert_eq!(auth.session_count(), 1);
-        auth.revoke_sessions();
+        auth.revoke_sessions().unwrap();
         assert!(!auth.session_valid(&token));
 
+        let previous = auth.create_pairing().unwrap();
         let pair = auth.create_pairing().unwrap();
+        assert!(!auth.consume_pairing(&previous));
+        assert!(auth.pairing_id().is_some());
         assert!(auth.consume_pairing(&pair));
         assert!(!auth.consume_pairing(&pair));
+        assert!(auth.pairing_id().is_none());
     }
 
     #[test]
@@ -500,14 +497,29 @@ mod tests {
         assert!(!open("other", &hash).session_valid(&kept));
         assert!(!open("barry", "changed").session_valid(&kept));
         let (left, _) = auth.create_session(false).unwrap();
-        auth.revoke_session(&kept);
+        auth.revoke_session(&kept).unwrap();
         let auth = open("barry", &hash);
         assert!(!auth.session_valid(&kept));
         assert!(auth.session_valid(&left));
-        auth.revoke_sessions();
+        auth.revoke_sessions().unwrap();
         assert_eq!(open("barry", &hash).session_count(), 0);
         std::fs::write(&file, "broken").unwrap();
         assert_eq!(open("barry", &hash).session_count(), 0);
+    }
+
+    #[test]
+    fn session_storage_errors_are_reported_and_revoke_in_memory() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("sessions.json");
+        let auth = Auth::new("barry".to_owned(), "stored".to_owned()).with_file(file.clone());
+        let (token, _) = auth.create_session(false).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(auth.revoke_session(&token).is_err());
+        assert!(!auth.session_valid(&token));
+        assert!(auth.revoke_sessions().is_err());
+        assert!(auth.create_session(true).is_none());
+        assert_eq!(auth.session_count(), 0);
     }
 
     #[test]

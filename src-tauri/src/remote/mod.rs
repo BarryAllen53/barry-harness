@@ -6,7 +6,7 @@ mod files;
 mod server;
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
@@ -41,11 +41,14 @@ const EVENT_NAMES: [&str; 11] = [
 ];
 
 struct Running {
+    fingerprint: String,
+    hosts: Vec<Ipv4Addr>,
     cancel: CancellationToken,
     address: SocketAddr,
 }
 
 pub struct RemoteManager {
+    lifecycle: Mutex<()>,
     auth: Arc<RwLock<Arc<Auth>>>,
     server: Mutex<Option<Running>>,
     error: Mutex<Option<String>>,
@@ -56,6 +59,7 @@ impl Default for RemoteManager {
     fn default() -> Self {
         let (events, _) = broadcast::channel(512);
         Self {
+            lifecycle: Mutex::default(),
             auth: Arc::new(RwLock::new(Arc::new(Auth::new(
                 REMOTE_USERNAME_DEFAULT.to_owned(),
                 String::new(),
@@ -96,6 +100,9 @@ pub struct RemoteStatus {
     pub password_set: bool,
     pub url: String,
     pub network_url: Option<String>,
+    pub addresses: Vec<String>,
+    pub fingerprint: Option<String>,
+    pub pairing_id: Option<String>,
     pub session_count: usize,
     pub pairing_ttl_secs: u64,
     pub error: Option<String>,
@@ -105,6 +112,7 @@ pub struct RemoteStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PairingLink {
     pub token: String,
+    pub id: String,
     pub url: String,
     pub qr_svg: String,
     pub expires_in_secs: u64,
@@ -133,49 +141,50 @@ fn invalid(message: &str) -> ErrorEnvelope {
     errors::invalid_request(message, "remote")
 }
 
-fn local_network_ip() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(8, 8, 8, 8), 80)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
-        _ => None,
-    }
+fn network_hosts() -> Vec<Ipv4Addr> {
+    let mut hosts: Vec<_> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    hosts.sort_by_key(|ip| (!ip.is_private(), ip.is_link_local(), *ip));
+    hosts.dedup();
+    hosts
 }
 
 fn primary_url(settings: &RemoteSettings, host: Ipv4Addr) -> String {
-    format!("http://{host}:{}/", settings.port)
+    format!("https://{host}:{}/", settings.port)
 }
 
 pub fn status(app: &AppHandle) -> RemoteStatus {
     let state = app.state::<AppState>();
     let settings = state.settings().remote.clone();
     let manager = manager(app);
-    let running = manager
+    let (fingerprint, hosts) = manager
         .server
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .map(|item| item.address);
-    let lan = local_network_ip();
-    let network_url = if settings.bind == REMOTE_BIND_NETWORK {
-        lan.map(|ip| primary_url(&settings, ip))
-    } else {
-        None
-    };
-    let host = if settings.bind == REMOTE_BIND_NETWORK {
-        lan.unwrap_or(Ipv4Addr::LOCALHOST)
-    } else {
-        Ipv4Addr::LOCALHOST
-    };
+        .map_or_else(Default::default, |item| {
+            (Some(item.fingerprint.clone()), item.hosts.clone())
+        });
+    let addresses: Vec<_> = hosts.iter().map(|ip| primary_url(&settings, *ip)).collect();
+    let network_url = addresses.first().cloned();
     let auth = manager.auth();
     RemoteStatus {
         enabled: settings.enabled,
-        running: running.is_some(),
+        running: fingerprint.is_some(),
+        fingerprint,
+        addresses,
+        pairing_id: auth.pairing_id(),
         bind: settings.bind.clone(),
         port: settings.port,
         username: settings.username.clone(),
         password_set: settings.password_set(),
-        url: primary_url(&settings, host),
+        url: primary_url(&settings, Ipv4Addr::LOCALHOST),
         network_url,
         session_count: auth.session_count(),
         pairing_ttl_secs: Auth::pairing_ttl_secs(),
@@ -191,9 +200,13 @@ fn current_settings(app: &AppHandle) -> bh_config::Settings {
     app.state::<AppState>().settings()
 }
 
-fn store_settings(app: &AppHandle, settings: bh_config::Settings) -> Result<(), ErrorEnvelope> {
+fn store_settings(
+    app: &AppHandle,
+    revision: u64,
+    settings: bh_config::Settings,
+) -> Result<(), ErrorEnvelope> {
     let state = app.state::<AppState>();
-    state.replace_settings(settings)?;
+    state.replace_settings_at(revision, settings)?;
     Ok(())
 }
 
@@ -246,6 +259,11 @@ fn stop(app: &AppHandle) {
 }
 
 pub fn apply(app: &AppHandle) {
+    let manager = manager(app);
+    let _guard = manager
+        .lifecycle
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let settings = current_settings(app).remote;
     sync_auth(app);
     let desired = settings.enabled && settings.password_set();
@@ -253,7 +271,6 @@ pub fn apply(app: &AppHandle) {
         Ok(ip) => SocketAddr::from((ip, settings.port)),
         Err(_) => return,
     };
-    let manager = manager(app);
     let current = manager
         .server
         .lock()
@@ -261,14 +278,17 @@ pub fn apply(app: &AppHandle) {
         .as_ref()
         .map(|running| running.address);
     if !desired {
-        manager.set_error(None);
         stop(app);
+        manager.set_error(if current.is_some() && manager.auth().revoke_sessions().is_err() {
+            Some("Remote access stopped, but saved sessions could not be removed. Check file permissions and sign out every browser again.".to_owned())
+        } else { None });
         return;
     }
     if current == Some(address) {
         return;
     }
     stop(app);
+    manager.auth().clear_pairing();
     let listener = match listen(address, current.is_some()) {
         Ok(listener) => listener,
         Err(error) => {
@@ -280,7 +300,28 @@ pub fn apply(app: &AppHandle) {
             return;
         }
     };
-    tracing::info!(%address, "remote server listening");
+    let hosts = if address.ip().is_unspecified() {
+        network_hosts()
+    } else {
+        Vec::new()
+    };
+    let identity = match server::Identity::load(&hosts) {
+        Ok(identity) => identity,
+        Err(error) => {
+            manager.set_error(Some(format!(
+                "Could not load the HTTPS certificate: {error}"
+            )));
+            return;
+        }
+    };
+    let fingerprint = identity.fingerprint();
+    let config = match identity.into_config() {
+        Ok(config) => config,
+        Err(error) => {
+            manager.set_error(Some(format!("Could not configure HTTPS: {error}")));
+            return;
+        }
+    };
     manager.set_error(None);
     let cancel = CancellationToken::new();
     {
@@ -289,11 +330,19 @@ pub fn apply(app: &AppHandle) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *server = Some(Running {
+            fingerprint,
+            hosts,
             cancel: cancel.clone(),
             address,
         });
     }
-    server::spawn_server(app.clone(), listener, manager.events.clone(), cancel);
+    server::spawn_server(
+        app.clone(),
+        listener,
+        manager.events.clone(),
+        cancel,
+        config,
+    );
 }
 
 pub fn initialize(app: &AppHandle) {
@@ -316,13 +365,14 @@ fn save(
     app: &AppHandle,
     change: impl FnOnce(&mut RemoteSettings) -> Result<(), ErrorEnvelope>,
 ) -> Result<RemoteStatus, ErrorEnvelope> {
+    let revision = app.state::<AppState>().settings_revision();
     let mut settings = current_settings(app);
     change(&mut settings.remote)?;
     settings = settings.sanitized();
     if settings.remote.enabled && !settings.remote.password_set() {
         settings.remote.enabled = false;
     }
-    store_settings(app, settings)?;
+    store_settings(app, revision, settings)?;
     crate::audit::record(
         "remote_settings",
         json!({
@@ -373,7 +423,7 @@ pub fn set_username(app: &AppHandle, username: String) -> Result<RemoteStatus, E
         remote.username.clone_from(&username);
         Ok(())
     })?;
-    revoke_sessions_internal(app);
+    revoke_sessions_internal(app)?;
     Ok(status(app))
 }
 
@@ -394,7 +444,7 @@ pub fn set_password(
         remote.password_hash = hash;
         Ok(())
     })?;
-    revoke_sessions_internal(app);
+    revoke_sessions_internal(app)?;
     Ok(status(app))
 }
 
@@ -414,32 +464,36 @@ pub fn generate_password_for(app: &AppHandle) -> Result<GeneratedPassword, Error
     })
 }
 
-fn revoke_sessions_internal(app: &AppHandle) {
+fn revoke_sessions_internal(app: &AppHandle) -> Result<(), ErrorEnvelope> {
     let manager = manager(app);
-    manager.auth().revoke_sessions();
+    manager.auth().revoke_sessions().map_err(|_| invalid("Sessions were cleared in memory, but saved sessions could not be removed. Check file permissions and retry."))
 }
 
-#[allow(clippy::unnecessary_wraps)]
 pub fn revoke_sessions(app: &AppHandle) -> Result<RemoteStatus, ErrorEnvelope> {
-    revoke_sessions_internal(app);
+    revoke_sessions_internal(app)?;
     Ok(status(app))
 }
 
-pub fn new_pairing(app: &AppHandle) -> Result<PairingLink, ErrorEnvelope> {
+pub fn new_pairing(app: &AppHandle, address: Option<String>) -> Result<PairingLink, ErrorEnvelope> {
     let current = status(app);
     if !current.running {
         return Err(invalid(
             "Turn remote access on before creating a pairing link.",
         ));
     }
+    let base = match address {
+        Some(url) if current.addresses.contains(&url) || url == current.url => url,
+        Some(_) => return Err(invalid("Choose an available network address.")),
+        None => current.network_url.clone().unwrap_or(current.url),
+    };
     let auth = manager(app).auth();
     let token = auth
         .create_pairing()
-        .ok_or_else(|| invalid("Too many pairing links are active. Try again in a few minutes."))?;
-    let base = current.network_url.clone().unwrap_or(current.url);
-    let url = format!("{base}?pair={token}");
+        .ok_or_else(|| invalid("Could not generate a pairing link. Please retry."))?;
+    let url = format!("{base}#pair={}", urlencoding::encode(&token));
     let qr = qr_svg(&url);
     Ok(PairingLink {
+        id: auth::hash_token(&token),
         token,
         url,
         qr_svg: qr,
@@ -510,8 +564,11 @@ pub fn remote_revoke_sessions(app: AppHandle) -> Result<RemoteStatus, ErrorEnvel
 }
 
 #[tauri::command(async)]
-pub fn remote_new_pairing(app: AppHandle) -> Result<PairingLink, ErrorEnvelope> {
-    new_pairing(&app)
+pub fn remote_new_pairing(
+    app: AppHandle,
+    address: Option<String>,
+) -> Result<PairingLink, ErrorEnvelope> {
+    new_pairing(&app, address)
 }
 
 #[tauri::command(async)]
@@ -525,7 +582,7 @@ mod tests {
 
     #[test]
     fn the_pairing_link_becomes_a_scannable_svg_code() {
-        let svg = qr_svg("http://192.168.1.20:4891/?pair=abc");
+        let svg = qr_svg("https://192.168.1.20:4891/?pair=abc");
         assert!(svg.starts_with("<svg"));
         assert!(svg.ends_with("</svg>"));
         assert!(svg.contains("viewBox"));

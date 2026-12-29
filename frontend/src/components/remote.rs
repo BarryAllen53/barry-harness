@@ -37,37 +37,86 @@ pub fn RemotePanel() -> impl IntoView {
     let generated = RwSignal::new(None::<String>);
     let pairing = RwSignal::new(None::<ipc::PairingLink>);
 
+    let selected_address = RwSignal::new(String::new());
+    let expires = RwSignal::new(0.0);
+    let remaining = RwSignal::new(0_u64);
+    let refreshing = RwSignal::new(false);
     let apply_status = move |next: ipc::RemoteStatus| {
-        port_text.set(next.port.to_string());
-        username_text.set(next.username.clone());
+        let previous = status.get_untracked();
+        if previous.as_ref().is_none_or(|old| {
+            old.port.to_string() == port_text.get_untracked() || old.port != next.port
+        }) {
+            port_text.set(next.port.to_string());
+        }
+        if previous.as_ref().is_none_or(|old| {
+            old.username == username_text.get_untracked() || old.username != next.username
+        }) {
+            username_text.set(next.username.clone());
+        }
+        if !next.addresses.contains(&selected_address.get_untracked()) {
+            selected_address.set(next.network_url.clone().unwrap_or_default());
+        }
+        if pairing.with_untracked(|link| {
+            link.as_ref()
+                .is_some_and(|link| Some(&link.id) != next.pairing_id.as_ref())
+        }) {
+            pairing.set(None);
+        }
         status.set(Some(next));
     };
 
     let refresh = move || {
+        if refreshing.get_untracked() || busy.get_untracked() {
+            return;
+        }
+        refreshing.set(true);
+        let previous = status.get_untracked();
+        let link = pairing.get_untracked();
         spawn_local(async move {
-            match ipc::remote_status().await {
-                Ok(next) => apply_status(next),
+            let result = ipc::remote_status().await;
+            if refreshing.try_set(false).is_some()
+                || busy.get_untracked()
+                || previous != status.get_untracked()
+                || link != pairing.get_untracked()
+            {
+                return;
+            }
+            match result {
+                Ok(next) if previous.as_ref() != Some(&next) => apply_status(next),
+                Ok(_) => {}
                 Err(error) => note.set(Some((true, error.message))),
             }
         });
     };
     refresh();
-
-    Effect::new(move |_| {
-        if !status.with(|current| current.as_ref().is_some_and(|s| s.running)) {
-            return;
-        }
-        set_timeout(refresh, std::time::Duration::from_secs(4));
-    });
+    if let Ok(timer) = set_interval_with_handle(refresh, std::time::Duration::from_secs(4)) {
+        on_cleanup(move || timer.clear());
+    }
+    if let Ok(timer) = set_interval_with_handle(
+        move || {
+            if pairing.with_untracked(Option::is_some) {
+                let seconds = ((expires.get_untracked() - js_sys::Date::now()) / 1000.0)
+                    .ceil()
+                    .max(0.0);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                remaining.set(seconds as u64);
+                if seconds == 0.0 {
+                    pairing.set(None);
+                }
+            }
+        },
+        std::time::Duration::from_secs(1),
+    ) {
+        on_cleanup(move || timer.clear());
+    }
 
     let status_line = move || match status.get() {
         None => "Checking remote access…".to_owned(),
         Some(current) => {
             if current.running {
-                match current.network_url.clone() {
-                    Some(network) => format!("Running at {} and {}", current.url, network),
-                    None => format!("Running at {}", current.url),
-                }
+                let mut addresses = vec![current.url.clone()];
+                addresses.extend(current.addresses.clone());
+                format!("Running at {}", addresses.join(", "))
             } else if let Some(error) = current.error.clone() {
                 format!("Remote access is off: {error}")
             } else if current.enabled {
@@ -96,9 +145,10 @@ pub fn RemotePanel() -> impl IntoView {
         <fieldset class="settings-group">
             <legend>"Remote access"</legend>
             <p class="settings-note">
-                "Open Barry Harness in a browser on this computer, on your phone, or on another device on the same network. You sign in with the user name and password below. The password is stored only as a strong hash and never leaves this computer in readable form."
+                "Open Barry Harness in a browser on this computer, on your phone, or on another device on the same network. You sign in with the user name and password below. Barry uses HTTPS and stores only a salted password hash. Before signing in, verify the certificate fingerprint against the one on the desktop."
             </p>
             <p class="remote-status" role="status">{status_line}</p>
+            <p class="settings-note" style="overflow-wrap:anywhere">{move || status.with(|s| s.as_ref().and_then(|s| s.fingerprint.as_ref()).map(|value| format!("SHA-256 certificate fingerprint: {value}")))}</p>
             <Show when=move || status.with(|current| current.as_ref().is_some_and(|s| s.error.is_some()))>
                 <p class="remote-warning" role="alert">
                     {move || status.with(|current| current.as_ref().and_then(|s| s.error.clone()).unwrap_or_default())}
@@ -296,6 +346,17 @@ pub fn RemotePanel() -> impl IntoView {
                 "A pairing link lets you sign in on a phone or another browser without typing the password. The link works once and expires after five minutes."
             </p>
             <Show when=move || running() fallback=|| view! { <p class="settings-note">"Turn remote access on to create a pairing link."</p> }>
+                <Show when=move || status.with(|s| s.as_ref().is_some_and(|s| s.addresses.len() > 1))>
+                    <label class="field">
+                        <span>"Pairing address"</span>
+                        <select on:change=move |event| selected_address.set(event_target_value(&event))>
+                            {move || status.get().map(|s| s.addresses.into_iter().map(|address| {
+                                let selected = address == selected_address.get_untracked();
+                                view! { <option selected=selected value=address.clone()>{address.clone()}</option> }
+                            }).collect_view())}
+                        </select>
+                    </label>
+                </Show>
                 <div class="remote-actions">
                     <button
                         type="button"
@@ -305,8 +366,16 @@ pub fn RemotePanel() -> impl IntoView {
                             note.set(None);
                             busy.set(true);
                             spawn_local(async move {
-                                match ipc::remote_new_pairing().await {
-                                    Ok(link) => pairing.set(Some(link)),
+                                let address = selected_address.get_untracked();
+                                match ipc::remote_new_pairing((!address.is_empty()).then_some(address)).await {
+                                    Ok(link) => {
+                                        remaining.set(link.expires_in_secs);
+                                        expires.set(js_sys::Date::now() + f64::from(u32::try_from(link.expires_in_secs).unwrap_or_default()) * 1000.0);
+                                        status.update(|current| {
+                                            if let Some(current) = current { current.pairing_id = Some(link.id.clone()); }
+                                        });
+                                        pairing.set(Some(link));
+                                    }
                                     Err(error) => note.set(Some((true, error.message))),
                                 }
                                 busy.set(false);
@@ -344,7 +413,7 @@ pub fn RemotePanel() -> impl IntoView {
                         />
                     </label>
                     <p class="settings-note">
-                        {move || pairing.get().map_or_else(String::new, |link| format!("This link expires in {} seconds and stops working after one sign-in.", link.expires_in_secs))}
+                        {move || pairing.get().map_or_else(String::new, |_| format!("This link expires in {} seconds and stops working after one sign-in.", remaining.get()))}
                     </p>
                 </Show>
             </Show>
@@ -352,6 +421,17 @@ pub fn RemotePanel() -> impl IntoView {
 
         <fieldset class="settings-group">
             <legend>"Signed-in browsers"</legend>
+            <Show when=ipc::remote_mode>
+                <button type="button" class="button" disabled=move || busy.get() on:click=move |_| {
+                    busy.set(true);
+                    spawn_local(async move {
+                        if let Err(error) = ipc::remote_logout().await {
+                            note.set(Some((true, error.message)));
+                        }
+                        busy.set(false);
+                    });
+                }>"Sign out of this browser"</button>
+            </Show>
             <p class="settings-note">
                 {move || format!("{} browser session(s) are signed in right now.", session_count())}
             </p>

@@ -20,7 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::stream;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager as _};
 use tokio::sync::{broadcast, mpsc};
@@ -113,12 +113,17 @@ fn authenticate(state: &ServerState, headers: &HeaderMap) -> bool {
     auth.session_valid(&token)
 }
 
-fn session_cookie(token: &str, seconds: u64) -> String {
-    format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}")
+fn session_cookie(token: &str, seconds: u64, remember: bool) -> String {
+    let cookie = format!("{SESSION_COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
+    if remember {
+        format!("{cookie}; Max-Age={seconds}")
+    } else {
+        cookie
+    }
 }
 
 fn clear_cookie() -> String {
-    format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+    format!("{SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
 fn error_response(envelope: ErrorEnvelope) -> Response {
@@ -177,7 +182,7 @@ async fn login_qr(State(state): State<ServerState>, headers: HeaderMap) -> Respo
     } else {
         None
     }
-    .or_else(|| host.map(|host| format!("http://{host}/")));
+    .or_else(|| host.map(|host| format!("https://{host}/")));
     let Some(base) = base else {
         return (StatusCode::BAD_REQUEST, "Missing host").into_response();
     };
@@ -250,7 +255,9 @@ async fn login(
             .into_response();
     };
     let mut response = Json(json!({ "ok": true })).into_response();
-    if let Ok(value) = HeaderValue::from_str(&session_cookie(&token, duration.as_secs())) {
+    if let Ok(value) =
+        HeaderValue::from_str(&session_cookie(&token, duration.as_secs(), body.remember))
+    {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
@@ -258,6 +265,8 @@ async fn login(
 
 #[derive(Deserialize)]
 struct PairBody {
+    #[serde(default)]
+    remember: bool,
     token: String,
 }
 
@@ -284,7 +293,7 @@ async fn pair(
             .into_response();
     }
     auth.clear_pair(ip);
-    let Some((token, duration)) = auth.create_session(true) else {
+    let Some((token, duration)) = auth.create_session(body.remember) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": { "code": "unavailable", "message": "A session could not be created." } })),
@@ -292,7 +301,9 @@ async fn pair(
             .into_response();
     };
     let mut response = Json(json!({ "ok": true })).into_response();
-    if let Ok(value) = HeaderValue::from_str(&session_cookie(&token, duration.as_secs())) {
+    if let Ok(value) =
+        HeaderValue::from_str(&session_cookie(&token, duration.as_secs(), body.remember))
+    {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
@@ -300,8 +311,15 @@ async fn pair(
 
 async fn logout(State(state): State<ServerState>, headers: HeaderMap) -> Response {
     let auth: Arc<Auth> = manager(&state).auth();
-    if let Some(token) = cookie_token(&headers) {
-        auth.revoke_session(&token);
+    if let Some(token) = cookie_token(&headers)
+        && auth.revoke_session(&token).is_err()
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+            "error": {
+                "code": "internal",
+                "message": "Could not remove the saved session. Check file permissions and retry."
+            }
+        }))).into_response();
     }
     let mut response = Json(json!({ "ok": true })).into_response();
     if let Ok(value) = HeaderValue::from_str(&clear_cookie()) {
@@ -325,21 +343,32 @@ async fn invoke(State(state): State<ServerState>, Json(body): Json<Value>) -> Re
     }
 }
 
-async fn send_prompt(State(state): State<ServerState>, Json(body): Json<Value>) -> Response {
-    let (sender, receiver) = mpsc::unbounded_channel::<String>();
+async fn send_prompt(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let (sender, receiver) = mpsc::channel::<String>(128);
     if let Err(envelope) = dispatch::stream_prompt(&state.app, body, sender) {
         return error_response(envelope);
     }
-    let cancel = state.cancel.clone();
     let body = Body::from_stream(stream::unfold(
-        (receiver, cancel),
-        |(mut receiver, cancel)| async move {
-            let line = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return None,
-                line = receiver.recv() => line?,
-            };
-            Some((Ok::<_, std::io::Error>(line), (receiver, cancel)))
+        (receiver, state, headers),
+        |(mut receiver, state, headers)| async move {
+            loop {
+                let line = tokio::select! {
+                    biased;
+                    () = state.cancel.cancelled() => return None,
+                    line = receiver.recv() => Some(line?),
+                    () = tokio::time::sleep(SESSION_CHECK) => None,
+                };
+                if !authenticate(&state, &headers) {
+                    return None;
+                }
+                if let Some(line) = line {
+                    return Some((Ok::<_, std::io::Error>(line), (receiver, state, headers)));
+                }
+            }
         },
     ));
     Response::builder()
@@ -408,7 +437,15 @@ async fn events(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if sender
+                        .send(Ok(Event::default().event("resync").data("{}")))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -494,30 +531,116 @@ fn mime_for(path: &str) -> &'static str {
     }
 }
 
-pub fn spawn_server(
+#[derive(Serialize, Deserialize)]
+pub(super) struct Identity {
+    names: Vec<String>,
+    certificate: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Identity {
+    pub(super) fn load(hosts: &[std::net::Ipv4Addr]) -> std::io::Result<Self> {
+        let file = bh_config::settings_path().with_file_name("remote-https.json");
+        Self::load_at(&file, hosts)
+    }
+
+    fn load_at(file: &Path, hosts: &[std::net::Ipv4Addr]) -> std::io::Result<Self> {
+        let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
+        names.extend(hosts.iter().map(ToString::to_string));
+        match std::fs::read(file) {
+            Ok(bytes) => {
+                let identity: Self = serde_json::from_slice(&bytes)?;
+                if identity.names == names {
+                    return Ok(identity);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let generated =
+            rcgen::generate_simple_self_signed(names.clone()).map_err(std::io::Error::other)?;
+        let identity = Self {
+            names,
+            certificate: generated.cert.der().to_vec(),
+            key: generated.signing_key.serialize_der(),
+        };
+        let folder = file
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Missing settings folder"))?;
+        std::fs::create_dir_all(folder)?;
+        let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(&mut staged, &identity)?;
+        staged.persist(file)?;
+        Ok(identity)
+    }
+
+    pub(super) fn into_config(self) -> std::io::Result<axum_server::tls_rustls::RustlsConfig> {
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![self.certificate.into()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(self.key).into(),
+        )
+        .map_err(std::io::Error::other)?;
+        Ok(axum_server::tls_rustls::RustlsConfig::from_config(
+            Arc::new(config),
+        ))
+    }
+
+    pub(super) fn fingerprint(&self) -> String {
+        ring::digest::digest(&ring::digest::SHA256, &self.certificate)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(":")
+    }
+}
+
+pub(super) fn spawn_server(
     app: AppHandle,
     listener: TcpListener,
     events: broadcast::Sender<String>,
     cancel: CancellationToken,
+    config: axum_server::tls_rustls::RustlsConfig,
 ) {
     let state = ServerState {
-        app,
+        app: app.clone(),
         events,
         cancel: cancel.clone(),
     };
-    let router = router(state);
     tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::from_std(listener) {
-            Ok(listener) => listener,
-            Err(error) => {
-                tracing::warn!(%error, "the remote server could not listen");
-                return;
+        let outcome = async {
+            let handle = axum_server::Handle::new();
+            let server = axum_server::from_tcp_rustls(listener, config)?.handle(handle.clone());
+            let service = router(state).into_make_service_with_connect_info::<SocketAddr>();
+            let serving = server.serve(service);
+            tokio::pin!(serving);
+            tokio::select! {
+                result = &mut serving => result,
+                () = cancel.cancelled() => {
+                    handle.graceful_shutdown(Some(Duration::from_secs(3)));
+                    serving.await
+                }
             }
-        };
-        let service = router.into_make_service_with_connect_info::<SocketAddr>();
-        let _ = axum::serve(listener, service)
-            .with_graceful_shutdown(async move { cancel.cancelled().await })
-            .await;
+        }
+        .await;
+        let manager = app.state::<RemoteManager>();
+        let mut running = manager
+            .server
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !cancel.is_cancelled() {
+            *running = None;
+            manager.set_error(Some(outcome.err().map_or_else(
+                || "Remote access stopped unexpectedly.".to_owned(),
+                |error| format!("HTTPS server stopped: {error}"),
+            )));
+        }
     });
 }
 
@@ -526,6 +649,48 @@ mod tests {
     use std::path::Path;
 
     use super::asset_path;
+
+    #[test]
+    fn https_identity_survives_restart_and_cookies_require_tls() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("identity.json");
+        let first = super::Identity::load_at(&file, &[]).unwrap();
+        let second = super::Identity::load_at(&file, &[]).unwrap();
+        assert_eq!(first.fingerprint(), second.fingerprint());
+        first.into_config().unwrap();
+        assert!(super::session_cookie("token", 60, false).contains("Secure"));
+        assert!(!super::session_cookie("token", 60, false).contains("Max-Age"));
+        assert!(super::session_cookie("token", 60, true).contains("Max-Age=60"));
+    }
+
+    #[tokio::test]
+    async fn a_trusted_client_can_connect_to_the_https_listener() {
+        let folder = tempfile::tempdir().unwrap();
+        let identity = super::Identity::load_at(&folder.path().join("server.json"), &[]).unwrap();
+        let certificate = reqwest::Certificate::from_der(&identity.certificate).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server =
+            axum_server::from_tcp_rustls(listener, identity.into_config().unwrap()).unwrap();
+        let router = axum::Router::new().route("/", axum::routing::get(|| async { "connected" }));
+        let task = tokio::spawn(
+            server.serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>()),
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .add_root_certificate(certificate)
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("https://{address}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "connected");
+        task.abort();
+    }
 
     #[test]
     fn only_files_inside_the_app_folder_can_be_requested() {

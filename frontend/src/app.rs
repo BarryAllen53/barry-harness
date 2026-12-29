@@ -949,6 +949,13 @@ pub fn App() -> impl IntoView {
         });
     };
     StoredValue::new_local(ipc::listen_tasks_changed(refresh_tasks));
+    if ipc::remote_mode() {
+        StoredValue::new_local(ipc::listen_remote_resync(move || {
+            if let Some(session) = active.get_untracked() {
+                refresh_tasks(session);
+            }
+        }));
+    }
     StoredValue::new_local(ipc::listen_task_finished(move |task: ipc::FinishedTask| {
         if active.get_untracked().as_deref() != Some(task.session.as_str()) {
             return;

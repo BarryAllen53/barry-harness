@@ -45,7 +45,7 @@
     try {
       return await response.json();
     } catch (error) {
-      return null;
+      throw normalizeError({ code: "network", message: "Barry returned an unreadable response. Check your connection and try again." });
     }
   }
 
@@ -53,6 +53,7 @@
     var response;
     try {
       response = await fetch(url, {
+        signal: AbortSignal.timeout(30000),
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
@@ -66,7 +67,8 @@
     if (!response.ok) {
       throw normalizeError(data && data.error ? data.error : { code: "internal" });
     }
-    return data || {};
+    if (!data || data.ok !== true) throw normalizeError({ message: "Barry did not confirm the request." });
+    return data;
   }
 
   var overlays = [];
@@ -78,10 +80,10 @@
   }
 
   var pendingLogin = null;
-  function showLogin(username) {
+  function showLogin(username, warning) {
+    if (pendingLogin) return pendingLogin;
     closeLoginOverlays();
-    return new Promise(function (resolve) {
-      pendingLogin = resolve;
+    pendingLogin = new Promise(function (resolve) {
       var overlay = document.createElement("div");
       overlay.className = "remote-login";
 
@@ -136,6 +138,7 @@
       errorLine.className = "remote-login-error";
       errorLine.setAttribute("role", "alert");
 
+      errorLine.textContent = warning || "";
       var submit = document.createElement("button");
       submit.type = "submit";
       submit.className = "remote-login-submit";
@@ -183,10 +186,10 @@
             password: password,
             remember: rememberInput.checked,
           });
-          var done = pendingLogin;
+
           pendingLogin = null;
           closeLoginOverlays();
-          if (done) done();
+          resolve();
         } catch (error) {
           errorLine.textContent =
             error && error.message ? error.message : "Sign in failed. Try again.";
@@ -202,13 +205,16 @@
         userInput.focus();
       }
     });
+    return pendingLogin;
   }
 
   function installBridge() {
     var callbacks = new Map();
     var nextCallback = 1;
     var eventListeners = new Map();
-    var channelHandlers = new Map();
+    var reconnectTimer;
+    var loginTask;
+    var connectedBefore = false;
     var source = null;
 
     function call(handlerId, payload) {
@@ -222,32 +228,78 @@
       }
     }
 
+    function deliver(name, payload) {
+      var listeners = eventListeners.get(name);
+      if (listeners) Array.from(listeners).forEach(function (id) { call(id, payload); });
+    }
+
+    function resync() {
+      ["sessions-changed", "settings-changed", "models-changed", "extensions-changed", "remote-resync"].forEach(function (name) {
+        deliver(name, { payload: null });
+      });
+    }
+
+    function stopEvents() {
+      clearTimeout(reconnectTimer);
+      if (source) source.close();
+      source = null;
+    }
+
+    function signInAgain() {
+      if (loginTask) return loginTask;
+      stopEvents();
+      loginTask = showLogin("").then(function () {
+        loginTask = null;
+        ensureEvents();
+      });
+      return loginTask;
+    }
+
+    function listen(name) {
+      source.addEventListener(name, function (message) {
+        try {
+          deliver(name, JSON.parse(message.data));
+        } catch (error) {
+          resync();
+        }
+      });
+    }
+
     function ensureEvents() {
-      if (source) return;
+      if (source || loginTask || !eventListeners.size) return;
       source = new EventSource("/api/events");
+      source.addEventListener("resync", resync);
+      source.onopen = function () {
+        if (connectedBefore) resync();
+        connectedBefore = true;
+      };
+      source.onerror = function () {
+        stopEvents();
+        reconnectTimer = setTimeout(async function () {
+          try {
+            var session = await fetch("/api/remote/session", { cache: "no-store", signal: AbortSignal.timeout(10000) });
+            if (session.ok && !(await readJson(session)).authenticated) {
+              signInAgain();
+              return;
+            }
+          } catch (error) {
+            console.warn("Could not check the remote session.", error);
+          }
+          ensureEvents();
+        }, 3000);
+      };
+      eventListeners.forEach(function (_, name) { listen(name); });
     }
 
     function subscribe(eventName, handlerId) {
-      ensureEvents();
       var listeners = eventListeners.get(eventName);
       if (!listeners) {
         listeners = new Set();
         eventListeners.set(eventName, listeners);
-        source.addEventListener(eventName, function (message) {
-          var payload = null;
-          try {
-            payload = JSON.parse(message.data);
-          } catch (error) {
-            return;
-          }
-          var current = eventListeners.get(eventName);
-          if (!current) return;
-          Array.from(current).forEach(function (id) {
-            call(id, payload);
-          });
-        });
+        if (source) listen(eventName);
       }
       listeners.add(handlerId);
+      ensureEvents();
     }
 
     function unsubscribe(eventName, handlerId) {
@@ -266,66 +318,65 @@
       if (rawChannel.indexOf("__CHANNEL__:") === 0) {
         channelId = Number(rawChannel.slice("__CHANNEL__:".length));
       }
-      var response;
+      if (!callbacks.has(channelId)) throw normalizeError({ message: "Missing response channel." });
+      var controller = new AbortController();
+      var timer;
+      function resetTimeout() {
+        clearTimeout(timer);
+        timer = setTimeout(function () { controller.abort(); }, 300000);
+      }
+      var expected = 0;
+      var ended = false;
+      function dispatchLine(line) {
+        if (!line.trim()) return;
+        var packet = JSON.parse(line);
+        if (ended || packet.index !== expected++ || typeof packet.end !== "boolean" ||
+            (!packet.end && (!packet.message || typeof packet.message.type !== "string"))) {
+          throw new Error("Invalid response sequence");
+        }
+        if (packet.error) throw normalizeError(packet.error);
+        ended = packet.end;
+        call(channelId, packet);
+      }
       try {
-        response = await fetch("/api/send_prompt", {
+        resetTimeout();
+        var response = await fetch("/api/send_prompt", {
           method: "POST",
+          signal: controller.signal,
           credentials: "same-origin",
           cache: "no-store",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            session: args.session,
-            prompt: args.prompt,
-            attachments: args.attachments || [],
-          }),
+          body: JSON.stringify({ session: args.session, prompt: args.prompt, attachments: args.attachments || [] }),
         });
+        if (!response.ok) {
+          if (response.status === 401) signInAgain();
+          var data = await readJson(response);
+          throw normalizeError(data && data.error);
+        }
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder("utf-8", { fatal: true });
+        var buffer = "";
+        while (!ended) {
+          var chunk = await reader.read();
+          resetTimeout();
+          buffer += decoder.decode(chunk.value, { stream: !chunk.done });
+          var lines = buffer.split("\n");
+          buffer = lines.pop();
+          lines.forEach(dispatchLine);
+          if (chunk.done) {
+            dispatchLine(buffer);
+            break;
+          }
+        }
+        if (!ended) throw new Error("Incomplete response");
+        return null;
       } catch (error) {
-        throw normalizeError({ code: "network" });
+        if (error && typeof error.code === "string") throw error;
+        throw normalizeError({ code: "network", message: "The response was interrupted. Check the conversation before sending again." });
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
       }
-      if (!response.ok) {
-        var data = await readJson(response);
-        if (response.status === 401) {
-          showLogin("");
-        }
-        throw normalizeError(data && data.error ? data.error : { code: "internal" });
-      }
-      channelHandlers.set(channelId, true);
-      var reader = response.body.getReader();
-      var decoder = new TextDecoder();
-      var buffer = "";
-      var failure = null;
-      function dispatchLine(line) {
-        var text = line.trim();
-        if (!text) return;
-        var packet;
-        try {
-          packet = JSON.parse(text);
-        } catch (error) {
-          return;
-        }
-        if (packet.error) failure = packet.error;
-        var frame = { index: packet.index, end: !!packet.end };
-        if (packet.message !== undefined && packet.message !== null) {
-          frame.message = packet.message;
-        }
-        call(channelId, frame);
-      }
-      for (;;) {
-        var chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        var newline = buffer.indexOf("\n");
-        while (newline >= 0) {
-          dispatchLine(buffer.slice(0, newline));
-          buffer = buffer.slice(newline + 1);
-          newline = buffer.indexOf("\n");
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer) dispatchLine(buffer);
-      channelHandlers.delete(channelId);
-      if (failure) throw normalizeError(failure);
-      return null;
     }
 
     async function invoke(command, args) {
@@ -338,12 +389,19 @@
         unsubscribe(payload.event, payload.eventId ?? payload.handler);
         return null;
       }
+      if (command === "remote_logout") {
+        await postJson("/api/remote/logout", {});
+        stopEvents();
+        location.reload();
+        return null;
+      }
       if (command === "send_prompt") {
         return streamPrompt(payload);
       }
       var response;
       try {
         response = await fetch("/api/invoke", {
+          signal: AbortSignal.timeout(120000),
           method: "POST",
           credentials: "same-origin",
           cache: "no-store",
@@ -356,11 +414,14 @@
       var data = await readJson(response);
       if (!response.ok) {
         if (response.status === 401) {
-          showLogin("");
+          signInAgain();
         }
         throw normalizeError(data && data.error ? data.error : { code: "internal" });
       }
-      return data && Object.prototype.hasOwnProperty.call(data, "value") ? data.value : null;
+      if (!data || !Object.prototype.hasOwnProperty.call(data, "value")) {
+        throw normalizeError({ message: "Barry did not return a command result." });
+      }
+      return data.value;
     }
 
     var bridge = {
@@ -390,6 +451,7 @@
     var info;
     try {
       var response = await fetch("/api/remote/session", {
+        signal: AbortSignal.timeout(15000),
         credentials: "same-origin",
         cache: "no-store",
       });
@@ -401,24 +463,21 @@
     if (!info || typeof info.authenticated !== "boolean") return false;
 
     var params = new URLSearchParams(location.search);
-    var pairToken = params.get("pair");
+    var fragment = new URLSearchParams(location.hash.slice(1));
+    var pairToken = fragment.get("pair") || params.get("pair");
+    var warning = "";
     if (pairToken) {
+      params.delete("pair");
+      history.replaceState(null, "", location.pathname + (params.size ? "?" + params : ""));
       try {
-        await postJson("/api/remote/pair", { token: pairToken, remember: true });
+        await postJson("/api/remote/pair", { token: pairToken, remember: false });
         info.authenticated = true;
       } catch (error) {
-      }
-      try {
-        params.delete("pair");
-        var query = params.toString();
-        history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
-      } catch (error) {
+        warning = error.message;
+        if (info.authenticated) window.alert(warning);
       }
     }
-
-    if (!info.authenticated) {
-      await showLogin(info.username || "");
-    }
+    if (!info.authenticated) await showLogin(info.username || "", warning);
     installBridge();
     return true;
   };

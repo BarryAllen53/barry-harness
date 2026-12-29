@@ -841,6 +841,9 @@ pub struct RemoteStatus {
     pub url: String,
     #[serde(default)]
     pub network_url: Option<String>,
+    pub addresses: Vec<String>,
+    pub fingerprint: Option<String>,
+    pub pairing_id: Option<String>,
     pub session_count: usize,
     pub pairing_ttl_secs: u64,
     #[serde(default)]
@@ -850,6 +853,7 @@ pub struct RemoteStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingLink {
+    pub id: String,
     pub token: String,
     pub url: String,
     #[serde(default)]
@@ -1960,6 +1964,14 @@ pub async fn finish_close() -> Result<(), ErrorEnvelope> {
     invoke("finish_close", &()).await
 }
 
+pub async fn remote_logout() -> Result<(), ErrorEnvelope> {
+    invoke("remote_logout", &()).await
+}
+
+pub fn listen_remote_resync(handler: impl Fn() + 'static) -> Option<Listener> {
+    listen_event("remote-resync", move |_| handler())
+}
+
 pub async fn remote_status() -> Result<RemoteStatus, ErrorEnvelope> {
     invoke_value("remote_status", &()).await
 }
@@ -2007,8 +2019,12 @@ pub async fn remote_revoke_sessions() -> Result<RemoteStatus, ErrorEnvelope> {
     invoke_value("remote_revoke_sessions", &()).await
 }
 
-pub async fn remote_new_pairing() -> Result<PairingLink, ErrorEnvelope> {
-    invoke_value("remote_new_pairing", &()).await
+pub async fn remote_new_pairing(address: Option<String>) -> Result<PairingLink, ErrorEnvelope> {
+    invoke_value(
+        "remote_new_pairing",
+        &serde_json::json!({ "address": address }),
+    )
+    .await
 }
 
 pub async fn remote_clear_pairing() -> Result<RemoteStatus, ErrorEnvelope> {

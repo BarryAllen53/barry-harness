@@ -24,7 +24,11 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build.workspace = true
 
 [dependencies]
+axum-server = { version = "0.9.2", features = ["tls-rustls-ring"] }
+if-addrs = "0.16"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 rand.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 rquickjs = "0.15.0"
