@@ -512,6 +512,7 @@ impl Server {
             &settings.web_search.endpoint,
             settings.web_search.max_results,
         );
+        #[cfg(not(test))]
         crate::apply_tool_settings(&settings);
         let resolved = tokio::select! {
             () = cancel.cancelled() => return Ok(json!({"stopReason": "cancelled"})),
@@ -763,14 +764,29 @@ fn content(prompt: &Value) -> Result<(String, Vec<Attachment>), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{
+        convert::Infallible,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
+    use axum::{
+        Json, Router,
+        body::Body,
+        extract::State,
+        http::StatusCode,
+        response::{IntoResponse as _, Response},
+        routing::post,
+    };
     use bh_types::ipc::{StreamFrame, ToolDecision, ToolPreview};
+    use futures_util::{StreamExt as _, stream};
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
 
     use super::{Sink, content, offered, serve, servers, updates};
     use crate::{commands::AppState, turn::FrameSink as _};
+
+    type Asked = Arc<Mutex<Vec<Value>>>;
 
     struct Editor {
         lines: tokio::io::Lines<BufReader<DuplexStream>>,
@@ -784,8 +800,36 @@ mod tests {
         }
 
         async fn receive(&mut self) -> Value {
-            let line = self.lines.next_line().await.unwrap().unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(30), self.lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             serde_json::from_str(&line).unwrap()
+        }
+
+        async fn prompt(&mut self, id: u64, session: &str, text: &str) {
+            self.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/prompt",
+                "params": {"sessionId": session, "prompt": [{"type": "text", "text": text}]}
+            }))
+            .await;
+        }
+
+        async fn answer(&mut self, id: u64) -> (Value, String) {
+            let mut said = String::new();
+            loop {
+                let message = self.receive().await;
+                if message["id"] == id {
+                    return (message, said);
+                }
+                let update = &message["params"]["update"];
+                if update["sessionUpdate"] == "agent_message_chunk" {
+                    said.push_str(update["content"]["text"].as_str().unwrap());
+                }
+            }
         }
 
         async fn ask(&mut self, method: &str, params: Value) -> Value {
@@ -795,10 +839,66 @@ mod tests {
         }
     }
 
+    async fn model(State(asked): State<Asked>, Json(body): Json<Value>) -> Response {
+        let messages = body["messages"].as_array().unwrap().clone();
+        let last = messages.last().unwrap().to_string();
+        asked.lock().unwrap().push(body);
+        if last.contains("fail") {
+            let error = json!({"error": {"message": "the model said no"}});
+            return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+        }
+        let start = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n";
+        let end = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let first = stream::once(async move { Ok::<_, Infallible>(start) });
+        let body = if last.contains("hang") {
+            Body::from_stream(first.chain(stream::pending()))
+        } else {
+            Body::from_stream(first.chain(stream::once(async move { Ok(end) })))
+        };
+        ([("content-type", "text/event-stream")], body).into_response()
+    }
+
+    async fn chatting(root: &std::path::Path) -> (Editor, String, Asked) {
+        let asked = Asked::default();
+        let router = Router::new()
+            .route("/v1/chat/completions", post(model))
+            .with_state(Arc::clone(&asked));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        let provider = serde_json::from_value(json!({
+            "id": "fake", "name": "Fake", "group": "local",
+            "base_url": format!("http://{address}/v1"),
+            "protocol": "openai_chat", "auth": {"kind": "none"},
+            "models": {"kind": "static"}, "static_models": ["fake-model"],
+            "credential_key": "fake"
+        }))
+        .unwrap();
+        let settings = bh_config::Settings {
+            provider: "fake".to_owned(),
+            model: "fake-model".to_owned(),
+            permission_mode: "deny".to_owned(),
+            custom_providers: vec![provider],
+            ..bh_config::Settings::default()
+        };
+        let app = AppState::with_history(Err("not needed".to_owned()))
+            .with_settings(root.join("settings.json"), settings);
+        let mut editor = open_with(app);
+        let made = editor
+            .ask("session/new", json!({"cwd": root.to_string_lossy()}))
+            .await;
+        assert_eq!(made["result"]["modes"]["currentModeId"], "deny");
+        let session = made["result"]["sessionId"].as_str().unwrap().to_owned();
+        (editor, session, asked)
+    }
+
     fn open() -> Editor {
+        open_with(AppState::with_history(Err("not needed".to_owned())))
+    }
+
+    fn open_with(app: AppState) -> Editor {
         let (input, theirs) = tokio::io::duplex(65_536);
         let (ours, output) = tokio::io::duplex(65_536);
-        let app = AppState::with_history(Err("not needed".to_owned()));
         tokio::spawn(serve(app, None, None, theirs, output));
         Editor {
             lines: BufReader::new(ours).lines(),
@@ -843,8 +943,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_approval_is_answered_by_the_editor() {
-        let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel();
+    async fn a_conversation_goes_on_after_a_failed_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut editor, session, asked) = chatting(root.path()).await;
+        editor.prompt(10, &session, "first question").await;
+        let (done, said) = editor.answer(10).await;
+        assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+        assert_eq!(said, "Hello");
+        editor.prompt(11, &session, "please fail").await;
+        let (failed, _) = editor.answer(11).await;
+        assert_eq!(failed["error"]["code"], -32603, "{failed}");
+        editor.prompt(12, &session, "second question").await;
+        let (done, _) = editor.answer(12).await;
+        assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+        let last = asked.lock().unwrap().last().unwrap()["messages"].to_string();
+        assert!(last.contains("first question"), "{last}");
+        assert!(last.contains("Hello"), "{last}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_can_be_stopped_and_blocks_a_second_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut editor, session, _) = chatting(root.path()).await;
+        editor.prompt(10, &session, "please hang").await;
+        while editor.receive().await["params"]["update"]["sessionUpdate"] != "agent_message_chunk" {
+        }
+        editor.prompt(11, &session, "another").await;
+        let (busy, _) = editor.answer(11).await;
+        assert_eq!(busy["error"]["message"], "The session is still answering.");
+        editor
+            .send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}))
+            .await;
+        let (stopped, _) = editor.answer(10).await;
+        assert_eq!(stopped["result"]["stopReason"], "cancelled", "{stopped}");
+        editor.prompt(12, &session, "go on").await;
+        let (done, said) = editor.answer(12).await;
+        assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+        assert_eq!(said, "Hello");
+    }
+
+    #[tokio::test]
+    async fn an_approval_without_a_clear_yes_is_denied() {
+        let (server, mut outgoing) = bare();
+        let answers = [
+            json!({"result": {"outcome": {"outcome": "cancelled"}}}),
+            json!({"result": {"outcome": {"outcome": "selected", "optionId": "sure"}}}),
+            json!({"error": {"code": -32000, "message": "closed"}}),
+        ];
+        for mut answer in answers {
+            let waiting = Arc::clone(&server);
+            let decision =
+                tokio::spawn(async move { waiting.permission("s", "run_shell", json!({})).await });
+            let asked = outgoing.recv().await.unwrap();
+            answer["id"] = asked["id"].clone();
+            Arc::clone(&server).receive(&answer);
+            assert_eq!(decision.await.unwrap(), ToolDecision::Deny, "{answer}");
+        }
+        let waiting = Arc::clone(&server);
+        let decision =
+            tokio::spawn(async move { waiting.permission("s", "run_shell", json!({})).await });
+        outgoing.recv().await.unwrap();
+        server.close().await;
+        assert_eq!(decision.await.unwrap(), ToolDecision::Deny);
+    }
+
+    fn bare() -> (
+        Arc<super::Server>,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let (out, outgoing) = tokio::sync::mpsc::unbounded_channel();
         let server = Arc::new(super::Server {
             app: AppState::with_history(Err("not needed".to_owned())),
             todos: crate::todos::Todos::default(),
@@ -855,6 +1022,12 @@ mod tests {
             next: std::sync::atomic::AtomicU64::new(1),
             out,
         });
+        (server, outgoing)
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_answered_by_the_editor() {
+        let (server, mut outgoing) = bare();
         let root = tempfile::tempdir().unwrap();
         let made = server
             .create(&json!({"cwd": root.path().to_string_lossy()}))

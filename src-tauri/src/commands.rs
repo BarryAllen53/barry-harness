@@ -92,6 +92,14 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_settings(mut self, path: std::path::PathBuf, settings: Settings) -> Self {
+        let mut config = bh_config::Config::open_at(path);
+        assert!(config.replace(settings).is_ok());
+        self.settings = Mutex::new(config);
+        self
+    }
+
     pub fn extensions(&self) -> &bh_ext::Extensions {
         &self.extensions
     }

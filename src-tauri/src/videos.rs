@@ -29,6 +29,7 @@ pub struct Job {
     target: PathBuf,
     shown: String,
     poll_every: Duration,
+    deadline: Duration,
 }
 
 impl Job {
@@ -105,6 +106,7 @@ impl Job {
             target,
             shown,
             poll_every: POLL_EVERY,
+            deadline: DEADLINE,
         })
     }
 
@@ -141,7 +143,7 @@ impl Job {
                 .map_err(|error| error.to_string())??;
             Ok(format!("Saved the generated video to {}.", self.shown))
         };
-        tokio::time::timeout(DEADLINE, work)
+        tokio::time::timeout(self.deadline, work)
             .await
             .map_err(|_| "The provider did not finish the video within an hour.".to_owned())?
     }
@@ -317,7 +319,7 @@ mod tests {
         Json, Router,
         body::Bytes,
         extract::State,
-        http::HeaderMap,
+        http::{HeaderMap, StatusCode},
         routing::{get, post},
     };
     use serde_json::{Value, json};
@@ -409,6 +411,198 @@ mod tests {
             );
             register(session, None);
         }
+    }
+
+    struct Attempt {
+        root: tempfile::TempDir,
+        job: Job,
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl Attempt {
+        async fn finish(self) -> (Result<String, String>, bool, usize) {
+            let outcome = self.job.run(|_| {}).await;
+            let saved = self.root.path().join("clip.mp4").exists();
+            (outcome, saved, self.polls.load(Ordering::SeqCst))
+        }
+    }
+
+    async fn attempt(kind: Kind, start: (u16, Value), polls: Vec<(u16, Value)>) -> Attempt {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let reply =
+            |(status, body): (u16, Value)| (StatusCode::from_u16(status).unwrap(), Json(body));
+        let started = move || async move { reply(start.clone()) };
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", socket.local_addr().unwrap());
+        let base = base_url.clone();
+        let poll = move || async move {
+            let at = seen.fetch_add(1, Ordering::SeqCst);
+            let (status, mut body) = polls[at.min(polls.len() - 1)].clone();
+            if let Some(address) = body["unsigned_urls"][0].as_str() {
+                body["unsigned_urls"] = json!([address.replace("BASE", &base)]);
+            }
+            reply((status, body))
+        };
+        let router = Router::new()
+            .route("/models/{model}", post(started.clone()))
+            .route("/videos", post(started))
+            .route("/operations/one", get(poll.clone()))
+            .route("/videos/one", get(poll))
+            .route("/clip", get(|| async { Bytes::from_static(CLIP) }))
+            .route("/page", get(|| async { "<html>not a clip</html>" }));
+        tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        let session = format!("video-attempt-{}", NEXT.fetch_add(1, Ordering::SeqCst));
+        let api = Api {
+            kind,
+            base_url,
+            key: None,
+        };
+        register(&session, Some(api));
+        let root = tempfile::tempdir().unwrap();
+        let args = json!({"prompt": "a kite", "path": "clip.mp4"});
+        let mut job = Job::prepare(&session, root.path(), &args).unwrap();
+        register(&session, None);
+        job.poll_every = Duration::from_millis(5);
+        Attempt {
+            root,
+            job,
+            polls: count,
+        }
+    }
+
+    fn accepted() -> (u16, Value) {
+        (200, json!({"name": "operations/one", "id": "one"}))
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_failed_video_gives_the_reason_and_saves_nothing() {
+        let refused = (400, json!({"error": {"message": "no money left"}}));
+        let cases = [
+            (Kind::OpenAi, refused.clone(), json!({}), "no money left"),
+            (Kind::Gemini, refused, json!({}), "no money left"),
+            (Kind::OpenAi, (200, json!({})), json!({}), "did not start"),
+            (
+                Kind::OpenAi,
+                accepted(),
+                json!({"status": "failed", "error": "bad prompt"}),
+                "bad prompt",
+            ),
+            (
+                Kind::OpenAi,
+                accepted(),
+                json!({"status": "expired"}),
+                "expired",
+            ),
+            (
+                Kind::OpenAi,
+                accepted(),
+                json!({"status": "completed"}),
+                "without a video",
+            ),
+            (
+                Kind::Gemini,
+                accepted(),
+                json!({"done": true, "error": {"message": "overloaded"}}),
+                "overloaded",
+            ),
+            (
+                Kind::Gemini,
+                accepted(),
+                json!({"done": true, "response": {"generateVideoResponse": {
+                    "raiMediaFilteredReasons": ["it was filtered"]
+                }}}),
+                "it was filtered",
+            ),
+        ];
+        for (kind, start, state, reason) in cases {
+            let (outcome, saved, _) = attempt(kind, start, vec![(200, state)])
+                .await
+                .finish()
+                .await;
+            let error = outcome.unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(!saved, "{reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_real_video_from_a_safe_address_is_saved() {
+        for (path, reason) in [("/page", "not a video"), ("/missing", "404")] {
+            let finished = json!({"status": "completed", "unsigned_urls": [format!("BASE{path}")]});
+            let attempt = attempt(Kind::OpenAi, accepted(), vec![(200, finished)]).await;
+            let (outcome, saved, _) = attempt.finish().await;
+            let error = outcome.unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            assert!(!saved, "{path}");
+        }
+        let outside = json!({"status": "completed", "unsigned_urls": ["http://example.com/clip"]});
+        let (outcome, saved, _) = attempt(Kind::OpenAi, accepted(), vec![(200, outside)])
+            .await
+            .finish()
+            .await;
+        assert!(outcome.unwrap_err().contains("not secure"));
+        assert!(!saved);
+    }
+
+    #[tokio::test]
+    async fn short_outages_are_waited_out_but_lasting_ones_end_the_job() {
+        let outage = (503, json!({"error": {"message": "try later"}}));
+        let mut polls = vec![outage.clone(); 4];
+        polls.push((200, json!({"status": "failed", "error": "reached the end"})));
+        let (outcome, _, polled) = attempt(Kind::OpenAi, accepted(), polls)
+            .await
+            .finish()
+            .await;
+        assert!(outcome.unwrap_err().contains("reached the end"));
+        assert_eq!(polled, 5);
+        let (outcome, _, polled) = attempt(Kind::OpenAi, accepted(), vec![outage])
+            .await
+            .finish()
+            .await;
+        assert!(outcome.unwrap_err().contains("try later"));
+        assert_eq!(polled, 5);
+    }
+
+    #[tokio::test]
+    async fn a_video_that_never_finishes_is_given_up() {
+        let waiting = vec![(200, json!({"status": "in_progress"}))];
+        let mut attempt = attempt(Kind::OpenAi, accepted(), waiting).await;
+        attempt.job.deadline = Duration::from_secs(1);
+        let (outcome, saved, polled) = attempt.finish().await;
+        assert!(outcome.unwrap_err().contains("did not finish"));
+        assert!(polled > 1);
+        assert!(!saved);
+    }
+
+    #[test]
+    fn a_job_that_cannot_work_is_refused_before_it_costs_money() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("note.png"), "text").unwrap();
+        register(
+            "video-refused",
+            Some(Api {
+                kind: Kind::Gemini,
+                base_url: "http://127.0.0.1:9".to_owned(),
+                key: None,
+            }),
+        );
+        for args in [
+            json!({}),
+            json!({"prompt": "  "}),
+            json!({"prompt": "x", "model": "a b"}),
+            json!({"prompt": "x", "last_frame": "note.png"}),
+            json!({"prompt": "x", "first_frame": "note.png"}),
+            json!({"prompt": "x", "first_frame": "missing.png"}),
+            json!({"prompt": "x", "path": "../outside.mp4"}),
+        ] {
+            assert!(
+                Job::prepare("video-refused", root.path(), &args).is_err(),
+                "{args}"
+            );
+        }
+        register("video-refused", None);
     }
 
     #[test]
