@@ -663,10 +663,14 @@ pub fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    use super::{forget, key, run};
+    use bh_types::ErrorCode;
+
+    use super::{MAX_PER_SCOPE, MAX_TEXT, find, forget, key, run};
     use crate::{Shell, ToolContext};
 
     fn context<'a>(scope: &'a str, root: &'a std::path::Path) -> ToolContext<'a> {
@@ -741,6 +745,116 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_or_missed_wait_leaves_the_terminal_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let context = context("terminal-waits", root.path());
+        let id = id(&run("terminal_open", &context, &json!({})).await.unwrap());
+        let wait = json!({"terminal": id, "wait_for": "never printed", "wait_ms": 300});
+        let missed = run("terminal_read", &context, &wait).await.unwrap();
+        assert!(missed.contains("did not appear"), "{missed}");
+        assert!(missed.contains("running"), "{missed}");
+        let stopped = ToolContext {
+            cancel: CancellationToken::new(),
+            ..self::context("terminal-waits", root.path())
+        };
+        let cancel = stopped.cancel.clone();
+        let wait = json!({"terminal": id, "wait_for": "never printed", "wait_ms": 60000});
+        let (outcome, ()) = tokio::join!(run("terminal_read", &stopped, &wait), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.cancel();
+        });
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::Cancelled);
+        let args = json!({"terminal": id, "text": "echo still-here", "keys": ["enter"], "wait_for": "still-here"});
+        let answered = run("terminal_send", &context, &args).await.unwrap();
+        assert!(!answered.contains("did not appear"), "{answered}");
+        forget("terminal-waits");
+    }
+
+    #[tokio::test]
+    async fn wrong_input_is_refused_and_other_conversations_see_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mine = context("terminal-mine", root.path());
+        let other = context("terminal-other", root.path());
+        let id = id(&run("terminal_open", &mine, &json!({})).await.unwrap());
+        let long = "x".repeat(MAX_TEXT + 1);
+        for args in [
+            json!({"terminal": id}),
+            json!({"terminal": id, "keys": ["hyper"]}),
+            json!({"terminal": id, "text": "a\u{1b}b"}),
+            json!({"terminal": id, "text": long}),
+            json!({"terminal": "term-0", "text": "a"}),
+        ] {
+            let error = run("terminal_send", &mine, &args).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::ToolInvalidInput, "{}", error.message);
+        }
+        for name in [
+            "terminal_read",
+            "terminal_send",
+            "terminal_resize",
+            "terminal_close",
+        ] {
+            let args = json!({"terminal": id, "text": "a"});
+            assert!(run(name, &other, &args).await.is_err(), "{name}");
+        }
+        let listed = run("terminal_list", &other, &json!({})).await.unwrap();
+        assert_eq!(listed, "No terminal is open.");
+        forget("terminal-other");
+        let listed = run("terminal_list", &mine, &json!({})).await.unwrap();
+        assert!(listed.contains(&id), "{listed}");
+        forget("terminal-mine");
+    }
+
+    #[tokio::test]
+    async fn only_a_finished_terminal_makes_room_for_a_new_one() {
+        let root = tempfile::tempdir().unwrap();
+        let context = context("terminal-full", root.path());
+        let args = json!({"wait_ms": 0});
+        let mut ids = Vec::new();
+        for _ in 0..MAX_PER_SCOPE {
+            ids.push(id(&run("terminal_open", &context, &args).await.unwrap()));
+        }
+        let full = run("terminal_open", &context, &args).await.unwrap_err();
+        assert!(full.message.contains("already open"), "{}", full.message);
+        let leave = json!({"terminal": ids[0], "text": "exit", "keys": ["enter"], "wait_for": "never printed", "wait_ms": 30000});
+        let left = run("terminal_send", &context, &leave).await.unwrap();
+        assert!(left.contains("exited"), "{left}");
+        run("terminal_open", &context, &args).await.unwrap();
+        let listed = run("terminal_list", &context, &json!({})).await.unwrap();
+        assert_eq!(listed.lines().count(), MAX_PER_SCOPE);
+        assert!(
+            !listed
+                .lines()
+                .any(|line| line.starts_with(&format!("{}:", ids[0])))
+        );
+        forget("terminal-full");
+    }
+
+    #[tokio::test]
+    async fn closing_a_terminal_ends_the_program_in_it() {
+        let root = tempfile::tempdir().unwrap();
+        let context = context("terminal-closes", root.path());
+        let command = if cfg!(windows) {
+            "ping -n 600 127.0.0.1"
+        } else {
+            "sleep 600"
+        };
+        let args = json!({"command": command, "wait_ms": 1000});
+        let id = id(&run("terminal_open", &context, &args).await.unwrap());
+        let args = json!({"terminal": id});
+        let (_, terminal) = find("terminal-closes", &args).unwrap();
+        assert!(terminal.running());
+        run("terminal_close", &context, &args).await.unwrap();
+        let ended = async {
+            while terminal.running() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ended)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
