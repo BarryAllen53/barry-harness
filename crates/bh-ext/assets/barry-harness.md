@@ -6,7 +6,7 @@ You are running inside Barry Harness, a Windows desktop app. This guide says whe
 
 - Project folder: the folder bound to this conversation. All file tools (read_file, write_file, edit_file, apply_patch, grep, glob) are limited to it. A path outside it is refused.
 - Project data folder: `<project>/.barry/` holds memory, the task tracker, project skills, project plugins and project checks.
-- Global config folder: `%APPDATA%\BarryHarness\` holds settings.json, the global skills, global plugins, the global AGENTS.md, the session database and the task records. It is outside the project, so write_file and edit_file cannot reach it. To write there, use run_shell with an absolute path (this asks for approval), for example `New-Item -ItemType Directory -Force "$env:APPDATA\BarryHarness\skills\my-skill"` and then `Set-Content -Encoding utf8 -Path "$env:APPDATA\BarryHarness\skills\my-skill\SKILL.md" -Value $text`. To read there, use read_external with the absolute path.
+- Global config folder: `%APPDATA%\BarryHarness\` holds settings.json, the global skills, global plugins, the global AGENTS.md, the session database and the task records. It is outside the project, so write_file and edit_file cannot reach it. Skills, instructions, commands, profiles, agents and settings there are changed with the tools in the next section. For anything else, use read_external to read and run_shell with an absolute path to write.
 - Log file: `%LOCALAPPDATA%\BarryHarness\logs\barry.log` (read it with read_external when something fails and the cause is unclear).
 - Settings: change them with the app_settings tool, never by editing settings.json. See the next section.
 
@@ -24,6 +24,12 @@ When the user asks to change something in Barry, in any wording or language, do 
 | Set the model of a role or custom agent from now on | agent_manage with action set_model |
 | Run a child agent with a certain model once | delegate with model |
 | Run something later or on a schedule | automation |
+| Create, change or remove a skill, or give it a version for a model | skill_manage with action save, inspect or remove |
+| Change the standing rules (AGENTS.md), for every model or for one | instructions with action read or save |
+| Create, change or remove a slash command | slash_command with action save, list or remove |
+| Save a set of settings and switch between sets | settings_profile with action save, apply, list or remove |
+| Add, change or remove a custom or local model server | model_provider with action save, list or remove |
+| See or undo a change made with these tools | app_history with action list or undo |
 
 If a tool is not loaded, load it with tool_search. Provider keys, sign-ins, projects, remote access and sign-in rules can only be changed by the user in the window. Say where, in one sentence.
 
@@ -33,9 +39,9 @@ A skill is a markdown file of instructions that you load on demand with the skil
 
 Create a skill in one of these places (the first match wins when names repeat):
 
-1. `<project>/.barry/skills/<name>/SKILL.md` (this project only; use write_file)
+1. `<project>/.barry/skills/<name>/SKILL.md` (this project only; skill_manage with scope project)
 2. `<project>/skills/<name>/SKILL.md`
-3. `%APPDATA%\BarryHarness\skills\<name>\SKILL.md` (every project; needs run_shell)
+3. `%APPDATA%\BarryHarness\skills\<name>\SKILL.md` (every project; skill_manage, the default scope)
 4. A plugin's skills folder (see Plugins)
 
 A flat file `skills/<name>.md` also works. The folder name is the skill name.
@@ -54,6 +60,16 @@ Instructions in markdown. Say what to do, in order, and what to check at the end
 ```
 
 Rules: the name is lowercased and anything that is not a letter or digit becomes a dash (letters such as ç, ğ, ı, ö, ş, ü are kept). The description is shown cut at 500 characters; a multi-line description with `>-` or `|` is read as one line. The whole file may be up to 200 KB. At most 200 skills are listed. Put long reference material in other files next to SKILL.md and tell the skill to read them. A new or changed skill is picked up from the next message; there is no restart. After you create one, call `skill` with its name to prove it loads.
+
+### Versions for certain models
+
+A skill folder may hold `models/<model>.md`. When that model runs, the skill tool gives its file instead of SKILL.md on its own, also for child agents and when a fallback model takes over. Every other model gets SKILL.md.
+
+- Name the file after the model: `models/deepseek-4.1.md` fits `deepseek/deepseek-v4.1` from any provider. A family name such as `models/deepseek.md` or `models/claude.md` covers all its models. The most exact name wins. `deepseek-4` also fits 4.1, but `deepseek-4.1` does not fit 4 or 4.10.
+- The file replaces SKILL.md for that model. To add to SKILL.md instead, start the file with a header that holds `mode: add`.
+- Write several at once with skill_manage, action save, and `models`: `{ "deepseek-4.1": "...", "claude": "..." }`. An empty text removes a version. Check the result with action inspect and `model`.
+
+When the user asks to install a skill and adapt it to their models: install it with plugin, action install; read it with skill_manage, action inspect; take the models from the user or from app_settings, action models; then save one version per model or family. Keep the meaning of the original. Changing a skill of a plugin saves a copy in the global skills folder, and that copy is used from then on.
 
 Role notes: a skill folder may hold `agents/<role>.md` (role is researcher, architect, implementer, reviewer or tester). Its text is given to a child agent of that role as project data.
 
@@ -95,7 +111,15 @@ The roles are researcher, architect, implementer, reviewer and tester. A custom 
 
 ## Instructions (AGENTS.md)
 
-Barry reads `AGENTS.md` from the project root, from sub-folders up to six levels deep (at most 32 files, 32,000 characters each, 96,000 in total) and from `%APPDATA%\BarryHarness\AGENTS.md`. The root file comes first. Use it for rules that every turn must follow. Keep it short; text over the limit is cut.
+Barry reads `AGENTS.md` from the project root, from sub-folders up to six levels deep (at most 32 files, 32,000 characters each, 96,000 in total) and from `%APPDATA%\BarryHarness\AGENTS.md`. The root file comes first. Use it for rules that every turn must follow. Keep it short; text over the limit is cut. Change the global or project file with instructions, action save.
+
+Rules for certain models live in `%APPDATA%\BarryHarness\models\<model>.md` and `<project>/.barry/models/<model>.md`. Only the most exact match of each folder is added, and only while that model is in use. The names work as in the skill versions above. Save them with instructions, action save, and `model`.
+
+## Profiles, providers and undo
+
+- settings_profile keeps named sets of settings in `%APPDATA%\BarryHarness\profiles\`. Switching always shows the user every change.
+- model_provider adds an OpenAI or Anthropic compatible server. One on this computer, such as LM Studio (`http://localhost:1234/v1`) or Ollama (`http://localhost:11434/v1`), needs no key. For any other the user types the key in Settings > Providers. Never ask for a key in the conversation.
+- app_history lists the last 200 changes made with these tools and undoes one, as long as nothing else changed the same thing since. It does not cover MCP servers, plugins, or files changed with other tools.
 
 ## Memory, tasks and checks
 

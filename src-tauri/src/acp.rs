@@ -218,6 +218,9 @@ fn offered(name: &str) -> bool {
             | "connector_list"
             | "model_search"
             | "plugin_remove"
+            | "skill_inspect"
+            | "skill_save"
+            | "skill_remove"
             | "play_media"
     ) && ![
         "task_",
@@ -229,6 +232,12 @@ fn offered(name: &str) -> bool {
         "agent_",
         "checkpoint_",
         "worktree_",
+        "instructions_",
+        "command_",
+        "profile_",
+        "provider_",
+        "change_history",
+        "change_undo",
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
@@ -563,6 +572,7 @@ impl Server {
         let efforts =
             catalog.supported_efforts(&settings.provider, &settings.model, &capabilities.efforts);
         let mut run_context = crate::run_context::RunContext::root(id.clone());
+        run_context.set_model(&settings.provider, &settings.model);
         run_context.enforce_catalog = true;
         run_context.servers.clone_from(&settings.mcp_servers);
         run_context.compact_tokens = settings.compact_tokens;

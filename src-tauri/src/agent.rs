@@ -1,5 +1,10 @@
 mod app_config;
+#[cfg(test)]
+mod app_control_tests;
 mod app_extensions;
+mod app_history;
+mod app_profiles;
+mod app_skills;
 mod background;
 mod code_mode;
 mod code_review;
@@ -263,7 +268,7 @@ fn fallback_eligible(code: bh_types::ErrorCode) -> bool {
 async fn next_fallback(
     agent: &Agent<'_>,
     tried: &mut usize,
-) -> Option<(String, crate::subagents::ResolvedChild)> {
+) -> Option<(String, String, crate::subagents::ResolvedChild)> {
     let plan = agent.run?.fallback.as_ref()?;
     while let Some((provider, model)) = plan.targets.get(*tried) {
         *tried += 1;
@@ -271,7 +276,7 @@ async fn next_fallback(
         chosen.provider.clone_from(provider);
         chosen.model.clone_from(model);
         match (plan.resolve)(chosen, agent.correlation.to_owned()).await {
-            Ok(next) => return Some((model.clone(), next)),
+            Ok(next) => return Some((provider.clone(), model.clone(), next)),
             Err(error) => {
                 tracing::warn!(provider = %provider, model = %model, reason = %error.message, "a fallback model could not be set up");
             }
@@ -548,7 +553,7 @@ pub async fn run(
         if let CloseReason::Failed { error } = &outcome.close
             && is_blank(&outcome.blocks)
             && fallback_eligible(error.code)
-            && let Some((model, next)) = next_fallback(agent, &mut tried_fallbacks).await
+            && let Some((provider, model, next)) = next_fallback(agent, &mut tried_fallbacks).await
         {
             tracing::warn!(
                 correlation_id = agent.correlation,
@@ -556,6 +561,16 @@ pub async fn run(
                 model = %model,
                 "the model failed, continuing with the next fallback model"
             );
+            if let Some(run) = agent.run {
+                run.set_model(&provider, &model);
+            }
+            if let Some(extensions) = agent.extensions {
+                extensions.use_model(
+                    agent.project,
+                    &format!("{provider}/{model}"),
+                    &mut request.system.segments,
+                );
+            }
             if let Some(plan) = agent.run.and_then(|run| run.fallback.as_ref()) {
                 request.cache = provider_cache(
                     &plan.settings.cache,
@@ -3856,7 +3871,8 @@ async fn run_extension(
             if name.is_empty() {
                 return (vec![text_part("the skill tool needs a name")], true);
             }
-            match extensions.read_skill(agent.project, &name) {
+            let model = agent.run.and_then(crate::run_context::RunContext::model);
+            match extensions.read_skill(agent.project, &name, model.as_deref()) {
                 Ok(text) => (vec![text_part(text)], false),
                 Err(message) => (vec![text_part(message)], true),
             }
@@ -7319,6 +7335,12 @@ mod tests {
             run: Some(&context),
         };
         let run = run(&primary, request(), &agent, &Silent, &renew()).await;
+        let answered = spare_calls.load(Ordering::SeqCst) > 0;
+        let expected = targets
+            .last()
+            .filter(|_| answered)
+            .map(|(provider, model)| format!("{provider}/{model}"));
+        assert_eq!(context.model(), expected);
         (run, primary.calls.load(Ordering::SeqCst), spare_calls)
     }
 

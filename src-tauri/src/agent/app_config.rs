@@ -5,7 +5,11 @@ use bh_router::AgentRole;
 use bh_types::{Effort, McpServerSpec, ToolSpec, ToolUseBlock, ipc::ToolPreview};
 use serde_json::{Map, Value, json};
 
-use super::{Agent, app_extensions, excerpt, spec};
+use super::{
+    Agent, app_extensions,
+    app_history::{self, Change, FileEdit},
+    app_profiles, app_skills, excerpt, spec,
+};
 use crate::{
     app_control::{self, AppControl, ModelChoice},
     subagents::custom::{self, CustomAgent},
@@ -194,7 +198,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ),
     (
         "custom_providers",
-        "Only the user can add a provider, in Settings > Providers, because it also needs a key.",
+        "Use provider_save or provider_remove. Only the user can enter a key, in Settings > Providers.",
     ),
     (
         "remote",
@@ -213,21 +217,20 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("version", "This is not a setting."),
 ];
 
+pub(super) type Route = Option<(String, String)>;
+
 pub(super) enum Act {
     Report(String),
     Settings(Vec<(&'static str, Value)>),
-    Routes {
-        roles: Vec<String>,
-        target: Option<(String, String)>,
-    },
-    WriteAgent {
-        path: PathBuf,
-        text: String,
+    Routes(Vec<(String, Route)>),
+    Change {
+        change: Change,
         summary: String,
     },
-    RemoveAgent {
-        path: PathBuf,
-        name: String,
+    Undo {
+        id: u64,
+        title: String,
+        act: Box<Act>,
     },
     SaveServer(Box<McpServerSpec>),
     RemoveServer(String),
@@ -255,7 +258,7 @@ impl Plan {
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {
-    vec![
+    let mut specs = vec![
         spec(
             "settings_read",
             "Read Barry's own settings: every key you can change, its current value and the accepted values. Filter with query. Call it before settings_update when you are not sure of a key.",
@@ -301,7 +304,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "Uninstall a plugin by name. Its folder is moved to a removed folder in Barry's data folder.",
             r#"{"type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"],"additionalProperties":false}"#,
         ),
-    ]
+    ];
+    specs.extend(app_skills::specs());
+    specs.extend(app_profiles::specs());
+    specs.extend(app_history::specs());
+    specs
 }
 
 pub(super) fn known(name: &str) -> bool {
@@ -316,11 +323,23 @@ pub(super) fn known(name: &str) -> bool {
             | "mcp_server_save"
             | "mcp_server_remove"
             | "plugin_remove"
-    )
+    ) || app_skills::NAMES.contains(&name)
+        || app_profiles::NAMES.contains(&name)
+        || app_history::NAMES.contains(&name)
 }
 
 pub(super) fn reads_only(name: &str) -> bool {
-    matches!(name, "settings_read" | "model_search")
+    matches!(
+        name,
+        "settings_read"
+            | "model_search"
+            | "skill_inspect"
+            | "instructions_read"
+            | "command_list"
+            | "profile_list"
+            | "provider_list"
+            | "change_history"
+    )
 }
 
 pub(super) fn changes_servers(name: &str) -> bool {
@@ -333,7 +352,15 @@ pub(super) fn changes_servers(name: &str) -> bool {
 pub(super) fn must_confirm(call: &ToolUseBlock) -> bool {
     if matches!(
         call.name.as_str(),
-        "mcp_server_save" | "plugin_install" | "agent_save"
+        "mcp_server_save"
+            | "plugin_install"
+            | "agent_save"
+            | "skill_save"
+            | "instructions_save"
+            | "command_save"
+            | "profile_apply"
+            | "provider_save"
+            | "change_undo"
     ) {
         return true;
     }
@@ -363,7 +390,7 @@ pub(super) fn text(args: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn required(args: &Value, key: &str) -> Result<String, String> {
+pub(super) fn required(args: &Value, key: &str) -> Result<String, String> {
     text(args, key).ok_or_else(|| format!("Give {key}."))
 }
 
@@ -394,88 +421,131 @@ pub(super) async fn plan(agent: &Agent<'_>, call: &ToolUseBlock) -> Result<Plan,
             let name = required(&args, "name")?;
             let (path, _) = custom::locate(agent.project, &name)
                 .ok_or_else(|| format!("There is no custom agent named {name}."))?;
-            Ok(Plan {
-                preview: ToolPreview {
-                    title: format!("Remove the agent {name}"),
-                    path: Some(path.display().to_string()),
-                    ..ToolPreview::default()
-                },
-                act: Act::RemoveAgent { path, name },
-            })
+            let folder = path
+                .parent()
+                .ok_or("The folder is not available.")?
+                .join("removed");
+            app_history::plan_removal(agent, path, &folder, &format!("agent {name}"))
         }
         "mcp_server_save" => app_extensions::plan_save(agent, &app.settings()?, &args),
         "mcp_server_remove" => {
             app_extensions::plan_remove(agent, &app.settings()?, &required(&args, "id")?)
         }
         "plugin_remove" => app_extensions::plan_plugin_removal(agent, &required(&args, "name")?),
+        "change_history" => app_history::plan_history(agent, &args),
+        "change_undo" => app_history::plan_undo(agent, app, &args),
+        name if app_profiles::NAMES.contains(&name) => {
+            app_profiles::plan(agent, app, name, &args).await
+        }
+        name if app_skills::NAMES.contains(&name) => app_skills::plan(agent, name, &args),
         _ => Err("Unknown operation.".to_owned()),
     }
 }
 
 pub(super) async fn apply(agent: &Agent<'_>, act: Act) -> Result<String, String> {
     let app = control(agent)?;
-    match act {
+    let (act, undo) = match act {
+        Act::Undo { id, title, act } => (*act, Some((id, title))),
+        act => (act, None),
+    };
+    let undo_of = undo.as_ref().map(|(id, _)| *id);
+    let title = |usual: &str| {
+        undo.as_ref()
+            .map_or_else(|| usual.to_owned(), |(_, title)| title.clone())
+    };
+    let outcome = match act {
+        Act::Undo { .. } => Err("One change can be undone at a time.".to_owned()),
         Act::Report(text) => Ok(text),
         Act::Settings(changes) => {
             let saved = app_control::change(app, |settings| {
                 *settings = edited(settings, &changes)?;
                 Ok(())
             })?;
+            let values = changes
+                .iter()
+                .map(|(key, _)| {
+                    (
+                        (*key).to_owned(),
+                        shown(&saved.before, key),
+                        shown(&saved.after, key),
+                    )
+                })
+                .collect();
+            let keys: Vec<&str> = changes.iter().map(|(key, _)| *key).collect();
+            app_history::note(
+                agent,
+                &title(&format!("Change settings: {}", keys.join(", "))),
+                &Change::Settings { values },
+                undo_of,
+            );
             Ok(format!(
                 "Saved. {}\nThe window already shows it, and it applies from the next message.",
                 difference(&saved.before, &saved.after, &changes)
             ))
         }
-        Act::Routes { roles, target } => {
-            app_control::change(app, |settings| {
-                for role in &roles {
-                    match &target {
-                        Some((provider, model)) => {
-                            settings.trio.agents.models.insert(
-                                role.clone(),
-                                RoleModel {
-                                    provider: provider.clone(),
-                                    model: model.clone(),
-                                },
-                            );
-                        }
-                        None => {
-                            settings.trio.agents.models.remove(role);
-                        }
-                    }
+        Act::Routes(models) => {
+            let saved = app_control::change(app, |settings| {
+                for (role, target) in &models {
+                    set_role(settings, role, target.clone());
                 }
                 Ok(())
             })?;
+            let listed: Vec<String> = models
+                .iter()
+                .map(|(role, target)| format!("{role} now uses {}", target_name(target.as_ref())))
+                .collect();
+            let models = models
+                .into_iter()
+                .map(|(role, target)| {
+                    let before = role_model(&saved.before, &role);
+                    (role, before, target)
+                })
+                .collect();
+            app_history::note(
+                agent,
+                &title("Change the model of child agents"),
+                &Change::Routes { models },
+                undo_of,
+            );
             Ok(format!(
-                "Saved. {} now {} {}. The next delegate call uses it.",
-                roles.join(", "),
-                if roles.len() == 1 { "uses" } else { "use" },
-                target_name(target.as_ref())
+                "Saved. {}. The next delegate call uses it.",
+                listed.join(", ")
             ))
         }
-        Act::WriteAgent {
-            path,
-            text,
-            summary,
-        } => {
-            write_agent(&path, &text)?;
-            app.extensions_changed();
+        Act::Change { change, summary } => {
+            app_history::apply(agent, app, &change, &title(&summary), undo_of)?;
             Ok(summary)
-        }
-        Act::RemoveAgent { path, name } => {
-            let kept = set_aside(&path, path.parent().map(|folder| folder.join("removed")))?;
-            app.extensions_changed();
-            Ok(format!(
-                "Removed the agent {name}. Its file was kept as {}.",
-                kept.display()
-            ))
         }
         Act::SaveServer(server) => app_extensions::save_server(agent, app, *server).await,
         Act::RemoveServer(id) => app_extensions::remove_server(agent, app, &id).await,
         Act::RemovePlugin { name, directory } => {
             app_extensions::remove_plugin(agent, app, &name, &directory).await
         }
+    };
+    let done = outcome?;
+    if let Some(id) = undo_of
+        && let Err(error) = app_history::mark_undone(agent, id)
+    {
+        return Ok(format!("{done} {error}"));
     }
+    Ok(done)
+}
+
+fn set_role(settings: &mut Settings, role: &str, target: Route) {
+    let models = &mut settings.trio.agents.models;
+    match target {
+        Some((provider, model)) => {
+            models.insert(role.to_owned(), RoleModel { provider, model });
+        }
+        None => {
+            models.remove(role);
+        }
+    }
+}
+
+fn role_model(settings: &Settings, role: &str) -> Route {
+    let route = settings.trio.agents.models.get(role)?;
+    Some((route.provider.clone(), route.model.clone()))
 }
 
 pub(super) fn set_aside(
@@ -483,33 +553,12 @@ pub(super) fn set_aside(
     folder: Option<PathBuf>,
 ) -> Result<PathBuf, String> {
     let folder = folder.ok_or("The folder is not available.")?;
-    let name = path
-        .file_name()
-        .ok_or("The name is not available.")?
-        .to_string_lossy()
-        .into_owned();
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("{} cannot be created: {error}", folder.display()))?;
-    let mut target = folder.join(&name);
-    let mut copy = 2;
-    while target.exists() {
-        target = folder.join(format!("{copy}-{name}"));
-        copy += 1;
-    }
+    let target = app_history::free_place(path, &folder)?;
     std::fs::rename(path, &target)
         .map_err(|error| format!("{} cannot be moved: {error}", path.display()))?;
     Ok(target)
-}
-
-fn write_agent(path: &std::path::Path, text: &str) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|error| format!("{} cannot be created: {error}", folder.display()))?;
-    }
-    let temporary = path.with_extension("md.tmp");
-    std::fs::write(&temporary, text)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .map_err(|error| format!("{} cannot be written: {error}", path.display()))
 }
 
 fn folded(value: &str) -> String {
@@ -574,6 +623,11 @@ const LISTS: [&str; 4] = [
     "custom_tool_rules",
 ];
 
+pub(super) fn value_of(settings: &Settings, raw: &str) -> Result<(String, Value), String> {
+    let (key, _, _) = find_key(raw)?;
+    Ok((key.to_owned(), shown(settings, key)))
+}
+
 fn describe(settings: &Settings, query: &str) -> String {
     let words: Vec<String> = query.split_whitespace().map(folded).collect();
     let mut out = String::new();
@@ -596,7 +650,7 @@ fn describe(settings: &Settings, query: &str) -> String {
     if out.is_empty() {
         out.push_str("No setting matches. Call settings_read without a query for the full list.\n");
     }
-    out.push_str("MCP servers: mcp_connection. Child agents and their models: agent_manage. Projects, provider keys, remote access and sign-in rules are changed by the user in the window.");
+    out.push_str("MCP servers: mcp_connection. Child agents and their models: agent_manage. Skills: skill_manage. Rules and AGENTS.md: instructions. Saved sets of settings: settings_profile. Provider addresses: model_provider. Undo a change: app_history. Projects, provider keys, remote access and sign-in rules are changed by the user in the window.");
     out
 }
 
@@ -692,7 +746,7 @@ fn difference(before: &Settings, after: &Settings, changes: &[(&'static str, Val
         .join("\n")
 }
 
-async fn plan_settings(app: &dyn AppControl, args: &Value) -> Result<Plan, String> {
+pub(super) async fn plan_settings(app: &dyn AppControl, args: &Value) -> Result<Plan, String> {
     let wanted = args["changes"]
         .as_object()
         .filter(|changes| !changes.is_empty())
@@ -714,8 +768,16 @@ async fn plan_settings(app: &dyn AppControl, args: &Value) -> Result<Plan, Strin
         }
         changes.push((key, value));
     }
-    let next = edited(&settings, &changes)?;
-    let mut note = difference(&settings, &next, &changes);
+    settings_plan(&settings, changes, guarded)
+}
+
+fn settings_plan(
+    settings: &Settings,
+    changes: Vec<(&'static str, Value)>,
+    guarded: bool,
+) -> Result<Plan, String> {
+    let next = edited(settings, &changes)?;
+    let mut note = difference(settings, &next, &changes);
     if guarded {
         note.push_str("\nThis changes how Barry protects this computer or what it may do without asking. Allow it only if you asked for it.");
     }
@@ -726,6 +788,53 @@ async fn plan_settings(app: &dyn AppControl, args: &Value) -> Result<Plan, Strin
             ..ToolPreview::default()
         },
         act: Act::Settings(changes),
+    })
+}
+
+const CHANGED_SINCE: &str = "This changed since, so it cannot be undone automatically.";
+
+pub(super) fn undo_settings(
+    app: &dyn AppControl,
+    values: Vec<(String, Value, Value)>,
+) -> Result<Plan, String> {
+    let settings = app.settings()?;
+    let mut changes = Vec::new();
+    let mut guarded = false;
+    for (raw, before, after) in values {
+        let (key, protected, _) = find_key(&raw)?;
+        guarded |= protected;
+        if !same(&shown(&settings, key), &after) {
+            return Err(format!("{CHANGED_SINCE} See {key}."));
+        }
+        changes.push((key, before));
+    }
+    settings_plan(&settings, changes, guarded)
+}
+
+pub(super) fn undo_routes(
+    app: &dyn AppControl,
+    models: Vec<(String, Route, Route)>,
+) -> Result<Plan, String> {
+    let settings = app.settings()?;
+    let mut note = Vec::new();
+    let mut targets = Vec::new();
+    for (role, before, after) in models {
+        if role_model(&settings, &role) != after {
+            return Err(format!("{CHANGED_SINCE} See {role}."));
+        }
+        note.push(format!(
+            "{role}: {} → {}",
+            target_name(after.as_ref()),
+            target_name(before.as_ref())
+        ));
+        targets.push((role, before));
+    }
+    Ok(Plan {
+        preview: ToolPreview {
+            note: Some(note.join("\n")),
+            ..ToolPreview::default()
+        },
+        act: Act::Routes(targets),
     })
 }
 
@@ -859,7 +968,7 @@ fn list_models(models: &[ModelChoice], settings: &Settings, query: &str) -> Stri
     out
 }
 
-fn target_name(target: Option<&(String, String)>) -> String {
+pub(super) fn target_name(target: Option<&(String, String)>) -> String {
     target.map_or_else(
         || "the chat model".to_owned(),
         |(provider, model)| format!("{provider}/{model}"),
@@ -902,12 +1011,7 @@ async fn plan_route(agent: &Agent<'_>, app: &dyn AppControl, args: &Value) -> Re
     let note = roles
         .iter()
         .map(|role| {
-            let before = settings
-                .trio
-                .agents
-                .models
-                .get(role)
-                .map(|route| (route.provider.clone(), route.model.clone()));
+            let before = role_model(&settings, role);
             format!(
                 "{role}: {} → {}",
                 target_name(before.as_ref()),
@@ -922,7 +1026,12 @@ async fn plan_route(agent: &Agent<'_>, app: &dyn AppControl, args: &Value) -> Re
             note: Some(note),
             ..ToolPreview::default()
         },
-        act: Act::Routes { roles, target },
+        act: Act::Routes(
+            roles
+                .into_iter()
+                .map(|role| (role, target.clone()))
+                .collect(),
+        ),
     })
 }
 
@@ -956,9 +1065,16 @@ fn write_plan(
             note: Some(note),
             ..ToolPreview::default()
         },
-        act: Act::WriteAgent {
-            path,
-            text,
+        act: Act::Change {
+            change: Change::Files {
+                edits: vec![FileEdit {
+                    before: app_history::current(&path)?,
+                    path,
+                    after: Some(text),
+                }],
+                source: None,
+                created: None,
+            },
             summary,
         },
     })
@@ -1195,7 +1311,17 @@ mod tests {
             };
             assert!(must_confirm(&broken), "{arguments}");
         }
-        for name in ["agent_save", "plugin_install", "mcp_server_save"] {
+        for name in [
+            "agent_save",
+            "plugin_install",
+            "mcp_server_save",
+            "skill_save",
+            "instructions_save",
+            "command_save",
+            "profile_apply",
+            "provider_save",
+            "change_undo",
+        ] {
             let named = ToolUseBlock {
                 name: name.to_owned(),
                 ..call("{}")

@@ -48,6 +48,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: cargo fmt -- --check
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e
+        with:
+          tool: cargo-deny@0.22.1
+      - run: cargo deny --locked --config ../deny.toml check advisories
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: python tools/update.py fetch tr-az en-ru-uk
       - run: cargo test --locked --release -- --include-ignored

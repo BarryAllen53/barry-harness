@@ -14,6 +14,20 @@ updates:
         update-types:
           - minor
           - patch
+  - package-ecosystem: cargo
+    directory: /speech
+    schedule:
+      interval: daily
+    rebase-strategy: auto
+    open-pull-requests-limit: 5
+    groups:
+      speech-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      speech-minor-and-patch:
+        update-types:
+          - minor
+          - patch
   - package-ecosystem: github-actions
     directory: /
     schedule:

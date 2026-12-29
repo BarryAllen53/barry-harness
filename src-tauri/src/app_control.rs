@@ -27,6 +27,7 @@ pub trait AppControl: Send + Sync {
     fn save(&self, base: u64, settings: Settings) -> Result<Settings, SaveError>;
     fn models(&self) -> BoxFuture<'_, Result<Vec<ModelChoice>, String>>;
     fn extensions_changed(&self);
+    fn provider_changed(&self, id: &str, erased_key: Option<&str>) -> Result<(), String>;
 }
 
 pub struct Saved {
@@ -104,6 +105,17 @@ impl AppControl for Desktop {
     fn extensions_changed(&self) {
         extensions::notify_changes(&self.0);
     }
+
+    fn provider_changed(&self, id: &str, erased_key: Option<&str>) -> Result<(), String> {
+        let state = self.0.state::<AppState>();
+        if let Some(key) = erased_key {
+            state.store().delete_compat(key).map_err(|error| {
+                format!("The provider was removed, but its key could not be erased: {error}")
+            })?;
+        }
+        state.catalog().invalidate(id);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +165,10 @@ pub mod testing {
 
         fn extensions_changed(&self) {
             self.announced.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn provider_changed(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
         }
     }
 

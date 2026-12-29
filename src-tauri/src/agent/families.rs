@@ -11,6 +11,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("agent_manage", "result", "agent_result"),
     ("agent_manage", "save", "agent_save"),
     ("agent_manage", "set_model", "agent_model_set"),
+    ("app_history", "list", "change_history"),
+    ("app_history", "undo", "change_undo"),
     ("app_settings", "models", "model_search"),
     ("app_settings", "read", "settings_read"),
     ("app_settings", "update", "settings_update"),
@@ -137,6 +139,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("image_transform", "convert", "image_convert"),
     ("image_transform", "crop", "image_crop"),
     ("image_transform", "resize", "image_resize"),
+    ("instructions", "read", "instructions_read"),
+    ("instructions", "save", "instructions_save"),
     ("lsp_edit", "apply_edits", "lsp_apply_edits"),
     ("lsp_edit", "format", "lsp_format"),
     ("lsp_edit", "rename", "lsp_rename"),
@@ -169,6 +173,9 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("memory", "read", "memory_read"),
     ("memory", "search", "memory_search"),
     ("memory", "write", "memory_write"),
+    ("model_provider", "list", "provider_list"),
+    ("model_provider", "remove", "provider_remove"),
+    ("model_provider", "save", "provider_save"),
     ("plugin", "connectors", "connector_list"),
     ("plugin", "install", "plugin_install"),
     ("plugin", "list", "plugin_list"),
@@ -186,6 +193,16 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("session_manage", "new_context", "new_context"),
     ("session_manage", "projects", "session_projects"),
     ("session_manage", "rename", "session_rename"),
+    ("settings_profile", "apply", "profile_apply"),
+    ("settings_profile", "list", "profile_list"),
+    ("settings_profile", "remove", "profile_remove"),
+    ("settings_profile", "save", "profile_save"),
+    ("skill_manage", "inspect", "skill_inspect"),
+    ("skill_manage", "remove", "skill_remove"),
+    ("skill_manage", "save", "skill_save"),
+    ("slash_command", "list", "command_list"),
+    ("slash_command", "remove", "command_remove"),
+    ("slash_command", "save", "command_save"),
     ("task_manage", "input", "task_input"),
     ("task_manage", "list", "task_list"),
     ("task_manage", "monitor", "task_monitor"),
@@ -268,6 +285,7 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
     }
     let hint = match tool.name.as_str() {
         "agent_manage" => "child agents: create, change, choose their models",
+        "app_history" => "see or undo changes to Barry",
         "app_settings" => "change Barry's own settings and default model",
         "automation" => "scheduled prompts",
         "benchmark" => "runtime measurements",
@@ -288,6 +306,7 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
         "github_actions" => "CI workflows",
         "github_pr" => "pull requests",
         "github_schedule" => "remote workflow schedules",
+        "instructions" => "standing rules, also per model",
         "lsp_symbol" => "symbol at file position",
         "lsp_hierarchy" => "callers and inheritance",
         "lsp_inspect" => "language server",
@@ -295,8 +314,12 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
         "mcp_connection" => "add, connect, change or remove an MCP server",
         "media" => "image, video or sound",
         "memory" => "persistent notes",
+        "model_provider" => "add or change a custom or local model server",
         "plugin" => "install or remove plugins and skills",
         "runtime_info" => "current session",
+        "settings_profile" => "named sets of settings",
+        "skill_manage" => "create or change skills, also per model",
+        "slash_command" => "custom slash commands",
         "session_manage" => "conversation and project",
         "terminal" => "interactive programs, menus and REPLs",
         "tracker" => "persistent task dependencies",
@@ -591,8 +614,8 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 245);
-        assert_eq!(projected.len(), 93);
+        assert_eq!(catalog.len(), 262);
+        assert_eq!(projected.len(), 99);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
         for &(group, action, name) in ROUTES {

@@ -87,6 +87,20 @@ fn roots(global: &Path, project: Option<&Path>, plugins: &[Plugin]) -> Vec<(Path
     roots
 }
 
+impl Skill {
+    pub fn folder(&self) -> Option<&Path> {
+        self.path
+            .file_name()
+            .filter(|name| *name == "SKILL.md")
+            .and_then(|_| self.path.parent())
+    }
+
+    pub fn model_folder(&self) -> Option<PathBuf> {
+        self.folder()
+            .map(|folder| folder.join(crate::models::FOLDER))
+    }
+}
+
 pub fn in_plugin(plugin: &Plugin) -> Vec<Skill> {
     let source = Source::Plugin(plugin.name.clone());
     let mut skills = Vec::new();
@@ -181,7 +195,7 @@ pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
     (Some(header), after)
 }
 
-fn field(header: &str, key: &str) -> Option<String> {
+pub fn field(header: &str, key: &str) -> Option<String> {
     let lines: Vec<&str> = header.lines().collect();
     for (index, line) in lines.iter().enumerate() {
         let Some((name, value)) = line.split_once(':') else {
@@ -247,7 +261,7 @@ pub fn normalize_name(raw: &str) -> Option<String> {
 
 pub fn index(skills: &[Skill]) -> String {
     let mut text = String::from(
-        "These skills are installed. Before you follow one, call the skill tool with its name to read the full instructions. A skill you do not need is not loaded.",
+        "These skills are installed. Before you follow one, call the skill tool with its name to read the full instructions. The tool picks the version written for the model in use when the skill has one. A skill you do not need is not loaded.",
     );
     for skill in skills {
         text.push_str("\n- ");

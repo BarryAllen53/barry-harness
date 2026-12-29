@@ -337,7 +337,7 @@ impl Contents {
                 return Err(format!("{} already exists", request.skill_target.display()));
             }
             let files = Survey::of(folder)?;
-            let texts = openings(folder, &[folder.join("SKILL.md")])?;
+            let texts = openings(folder, &with_model_files(folder.join("SKILL.md")))?;
             return Ok(Self {
                 text: format!("Skills: {}\n{}{texts}", request.name, files.list()),
                 digest: files.digest,
@@ -352,7 +352,7 @@ impl Contents {
         paths.extend(
             bh_ext::skills::in_plugin(&plugin)
                 .into_iter()
-                .map(|skill| skill.path),
+                .flat_map(|skill| with_model_files(skill.path)),
         );
         let texts = openings(folder, &paths)?;
         Ok(Self {
@@ -432,6 +432,15 @@ async fn fetch(origin: &Origin, folder: &Path, cancel: &CancellationToken) -> Re
         }
         Origin::Web(url) => download(url, folder, cancel, &LIMITS).await,
     }
+}
+
+fn with_model_files(skill: PathBuf) -> Vec<PathBuf> {
+    let folder = skill.with_file_name(bh_ext::models::FOLDER);
+    let mut paths = vec![skill];
+    if paths[0].ends_with("SKILL.md") {
+        paths.extend(bh_ext::models::files(&folder));
+    }
+    paths
 }
 
 fn folder_name(value: &str) -> Option<String> {

@@ -29,6 +29,7 @@ This table lists the full built-in set. The schema for the current session lists
 | Group | Actions |
 | --- | --- |
 | `agent_manage` | `cancel`, `delete`, `list`, `models`, `result`, `save`, `set_model` |
+| `app_history` | `list`, `undo` |
 | `app_settings` | `models`, `read`, `update` |
 | `audio_capture` | `record_system`, `transcribe` |
 | `audio_inspect` | `analyze`, `compare`, `metadata` |
@@ -64,6 +65,7 @@ This table lists the full built-in set. The schema for the current session lists
 | `github_repo` | `status`, `view` |
 | `github_schedule` | `delete`, `get`, `save` |
 | `image_transform` | `compare`, `convert`, `crop`, `resize` |
+| `instructions` | `read`, `save` |
 | `lsp_edit` | `apply_edits`, `format`, `rename` |
 | `lsp_hierarchy` | `call_hierarchy`, `type_hierarchy` |
 | `lsp_inspect` | `code_actions`, `diagnostics`, `document_symbols`, `project_diagnostics`, `status`, `workspace_symbols` |
@@ -72,10 +74,14 @@ This table lists the full built-in set. The schema for the current session lists
 | `mcp_connection` | `events`, `remove`, `save`, `wait` |
 | `media` | `play`, `play_audio`, `view` |
 | `memory` | `read`, `search`, `write` |
+| `model_provider` | `list`, `remove`, `save` |
 | `plugin` | `connectors`, `install`, `list`, `registry_search`, `remove`, `search`, `skill_search` |
 | `process` | `list`, `stats` |
 | `runtime_info` | `context`, `notifications`, `time` |
 | `session_manage` | `context`, `move`, `new_context`, `projects`, `rename` |
+| `settings_profile` | `apply`, `list`, `remove`, `save` |
+| `skill_manage` | `inspect`, `remove`, `save` |
+| `slash_command` | `list`, `remove`, `save` |
 | `task_manage` | `input`, `list`, `monitor`, `output`, `stop`, `wait` |
 | `terminal` | `close`, `list`, `open`, `read`, `resize`, `send` |
 | `test` | `coverage`, `discover`, `flaky`, `run` |
@@ -102,6 +108,24 @@ If `edit_file` cannot find `old_string` exactly, Barry looks for one place where
 3. Call `read` to see the screen again, and `close` when you are done.
 
 A conversation can keep up to eight terminals open. They close with the conversation or with Barry. `terminal_open` and `terminal_send` follow the permission rules and approvals for commands. Terminals are refused while the command sandbox is on.
+
+## Skills and rules for certain models
+
+Put a file named after a model in the `models` folder of a skill. Barry uses it instead of `SKILL.md` whenever that model runs.
+
+```text
+skills/release-notes/SKILL.md
+skills/release-notes/models/deepseek-4.1.md
+skills/release-notes/models/claude.md
+```
+
+A family name such as `claude` covers all its models, and the most exact name wins. Start the file with a header that holds `mode: add` to add to `SKILL.md` instead of replacing it.
+
+Rules for one model work the same way in `%APPDATA%\BarryHarness\models` for every project and in `.barry/models` for one project.
+
+You can ask Barry to write all of these. It shows the full text first. `skill_save`, `instructions_save`, `command_save`, `profile_apply`, `provider_save` and `change_undo` always ask, even with Full Access.
+
+`change_undo` puts back the latest change, or the one you pick from `change_history`. It refuses when the same setting or file has changed since. MCP servers and plugins are not covered.
 
 ## Generating video
 
@@ -179,6 +203,23 @@ Required inputs appear in bold. Availability depends on the active project, role
 | `agent_delete` | **name** | Remove a custom child agent. Its file is kept in a removed folder. |
 | `agent_model_set` | **agent**, **model** | Save the model of a built-in role or custom agent. Use default to follow the chat model, or all for every built-in role. |
 | `agent_save` | **name**, description, instructions, model, role, tools, steps, scope | Create or change a custom child agent. The approval card shows its instructions and always appears. |
+| `skill_inspect` | **name**, file, model | List a skill's files, read one, or see which version a model gets. |
+| `skill_save` | **name**, scope, description, instructions, models, files | Create or change a skill. `models` maps a model name to its own version. The approval card shows every line and always appears. |
+| `skill_remove` | **name** | Remove a skill. Its folder is kept. |
+| `instructions_read` | scope, model | Read the standing rules. |
+| `instructions_save` | scope, model, mode, text | Append to, replace or remove standing rules, for every model or one. Always asks. |
+| `command_list` | name | List slash commands or read a custom one. |
+| `command_save` | **name**, scope, description, prompt | Create or change a slash command. Always asks. |
+| `command_remove` | **name** | Remove a custom slash command. Its file is kept. |
+| `profile_list` | | List saved sets of settings. |
+| `profile_save` | **name**, changes, keys | Save a set of settings without applying it. |
+| `profile_apply` | **name** | Switch to a saved set. Always asks. |
+| `profile_remove` | **name** | Delete a saved set. |
+| `provider_list` | | List model providers without their keys. |
+| `provider_save` | **id**, name, base_url, protocol, models, needs_key, context_window, max_output | Add or change a custom provider. Always asks. |
+| `provider_remove` | **id** | Remove a custom provider and erase its key. |
+| `change_history` | id | List changes made to Barry or read one. |
+| `change_undo` | id | Undo the latest change or a chosen one. Always asks. |
 | `artifact_publish` | **path** | Publish one HTML file as an unlisted online gist. Anyone with the URL can read it. |
 | `automation_create` | **prompt**, **minutes**, recurring | Schedule a prompt after a delay in minutes while this session is open and idle. Set recurring for repetition. |
 | `automation_delete` | **id** | Remove one listed schedule from this project. |

@@ -28,6 +28,7 @@ pub struct RunContext {
     pub clock: ActiveClock,
     pub delegates: Option<Arc<crate::subagents::Runtime>>,
     pub learning: Option<Arc<crate::learning::Recorder>>,
+    model: Mutex<Option<String>>,
     context_limit: AtomicU32,
     pub enforce_catalog: bool,
     pub goal: Option<String>,
@@ -53,6 +54,7 @@ impl RunContext {
             parent_call_id: None,
             role: None,
             worktree: None,
+            model: Mutex::new(None),
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,
@@ -77,6 +79,18 @@ impl RunContext {
             return Err("Child agents cannot start another agent.");
         }
         Ok(StartClaim { parent: self, role })
+    }
+
+    pub fn model(&self) -> Option<String> {
+        self.model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_model(&self, provider: &str, model: &str) {
+        *self.model.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(format!("{provider}/{model}"));
     }
 
     pub fn context_limit(&self) -> Option<u32> {
@@ -162,6 +176,7 @@ impl StartClaim<'_> {
             parent_call_id: Some(parent_call_id),
             role: Some(self.role),
             worktree: None,
+            model: Mutex::new(None),
             clock: ActiveClock::at(Instant::now()),
             delegates: None,
             learning: None,

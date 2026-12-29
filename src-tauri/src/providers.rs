@@ -707,7 +707,10 @@ pub fn custom_provider_save(
     Ok(list(state.inner()))
 }
 
-fn prepare(mut spec: ProviderSpec, settings: &Settings) -> Result<ProviderSpec, ErrorEnvelope> {
+pub(crate) fn prepare(
+    mut spec: ProviderSpec,
+    settings: &Settings,
+) -> Result<ProviderSpec, ErrorEnvelope> {
     spec.id = spec.id.trim().to_ascii_lowercase();
     spec.credential_key.clone_from(&spec.id);
     spec.name = spec.name.trim().to_owned();
