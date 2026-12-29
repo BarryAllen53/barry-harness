@@ -268,7 +268,12 @@ fn describe(name: &str, arguments: &str) -> String {
     match name {
         "read_file" => {
             let first = number("offset").unwrap_or(1).max(1);
-            let last = first.saturating_add(number("limit").unwrap_or(400).max(1) - 1);
+            let last = first.saturating_add(
+                number("limit")
+                    .unwrap_or(bh_tools::DEFAULT_READ_LINES)
+                    .max(1)
+                    - 1,
+            );
             format!(
                 "read {} L{first}-{last}",
                 text("path").unwrap_or_else(|| "?".to_owned())
@@ -336,7 +341,11 @@ fn normalized_arguments(name: &str, arguments: &str) -> String {
         {
             object.remove("char_offset");
         }
-        let default_limit = if char_offset > 0 { 1 } else { 400 };
+        let default_limit = if char_offset > 0 {
+            1
+        } else {
+            bh_tools::DEFAULT_READ_LINES
+        };
         if object.get("limit").and_then(serde_json::Value::as_u64) == Some(default_limit) {
             object.remove("limit");
         }
@@ -482,7 +491,7 @@ mod tests {
         let mut messages = exchange("1", r#"{"path":"a"}"#, &text, false);
         messages.extend(exchange(
             "2",
-            r#"{ "limit": 400, "offset": 1, "path": "a" }"#,
+            r#"{ "limit": 2000, "offset": 1, "path": "a" }"#,
             &text,
             false,
         ));

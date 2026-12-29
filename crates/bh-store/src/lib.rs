@@ -147,6 +147,8 @@ struct Session {
     pending_question: Option<PendingQuestion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inbox: Vec<AgentMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    known_files: Vec<bh_types::KnownFile>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -413,6 +415,7 @@ impl Store {
             goal: None,
             pending_question: None,
             inbox: Vec::new(),
+            known_files: Vec::new(),
         });
         if let Err(error) = self.persist(data) {
             data.sessions.pop();
@@ -562,6 +565,32 @@ impl Store {
         let previous = data.clone();
         let entry = &mut data.sessions[index];
         entry.inbox.clear();
+        self.commit(&mut data, previous)
+    }
+
+    pub fn known_files(&self, session: &str) -> Vec<bh_types::KnownFile> {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .map_or_default(|entry| entry.known_files.clone())
+    }
+
+    pub fn set_known_files(
+        &self,
+        session: &str,
+        files: Vec<bh_types::KnownFile>,
+    ) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let Some(index) = data.sessions.iter().position(|entry| entry.id == session) else {
+            return Ok(());
+        };
+        if data.sessions[index].known_files == files {
+            return Ok(());
+        }
+        let previous = data.clone();
+        data.sessions[index].known_files = files;
         self.commit(&mut data, previous)
     }
 
@@ -735,6 +764,7 @@ impl Store {
             goal: None,
             pending_question: None,
             inbox: Vec::new(),
+            known_files: Vec::new(),
         });
         self.commit(&mut data, previous)
     }
@@ -1070,6 +1100,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         goal: None,
         pending_question: None,
         inbox: Vec::new(),
+        known_files: Vec::new(),
     });
     data.sessions.len() - 1
 }
@@ -1096,6 +1127,28 @@ mod tests {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn the_files_a_conversation_read_are_kept_across_restarts() {
+        let path = scratch();
+        let files = vec![bh_types::KnownFile {
+            path: "C:/project/a.txt".to_owned(),
+            digest: "ab".repeat(32),
+            bytes: 3,
+            written: false,
+        }];
+        {
+            let store = Store::open(&path).unwrap();
+            store.create_session("one", "One", None).unwrap();
+            store.set_known_files("one", files.clone()).unwrap();
+            store.set_known_files("missing", files.clone()).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.known_files("one"), files);
+        assert_eq!(store.known_files("missing"), []);
+        store.set_known_files("one", Vec::new()).unwrap();
+        assert_eq!(store.known_files("one"), []);
     }
 
     fn text_block(text: &str) -> ContentBlock {

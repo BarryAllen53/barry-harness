@@ -78,6 +78,7 @@ pub mod supervise;
 mod syntax;
 mod terminal;
 pub mod truncate;
+mod walk;
 mod web;
 mod web_search;
 mod write;
@@ -94,6 +95,8 @@ type ReadMap = Mutex<HashMap<(String, PathBuf), ReadRecord>>;
 
 static READS: OnceLock<ReadMap> = OnceLock::new();
 pub const RESULT_CAP_BYTES: usize = 24_000;
+pub const READ_CAP_BYTES: usize = 50_000;
+const MAX_KNOWN_FILES: usize = 500;
 
 pub struct ToolContext<'a> {
     pub session: &'a str,
@@ -147,6 +150,7 @@ pub fn delivery_path(root: &Path, raw: &str) -> Result<std::path::PathBuf, Strin
     }
     Ok(path)
 }
+pub use read::DEFAULT_LINES as DEFAULT_READ_LINES;
 pub use screen::cleanup_screenshots;
 pub use shell::Shell;
 
@@ -196,6 +200,71 @@ pub(crate) fn note_write(scope: &str, path: &Path, content: &str) {
     note_digest(scope, path, content_digest(content), content.len(), true);
 }
 
+pub fn known_files(scope: &str) -> Vec<bh_types::KnownFile> {
+    let mut recent: Vec<_> = reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|((known, _), _)| known == scope)
+        .filter_map(|((_, path), record)| Some((path.to_str()?.to_owned(), *record)))
+        .collect();
+    recent.sort_by_key(|(_, record)| std::cmp::Reverse(record.updated));
+    recent.truncate(MAX_KNOWN_FILES);
+    recent.sort_by(|left, right| left.0.cmp(&right.0));
+    recent
+        .into_iter()
+        .map(|(path, record)| bh_types::KnownFile {
+            path,
+            digest: hex(record.digest),
+            bytes: record.bytes,
+            written: record.written,
+        })
+        .collect()
+}
+
+pub fn restore_known_files(scope: &str, files: &[bh_types::KnownFile]) {
+    let known = reads()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .any(|(known, _)| known == scope);
+    if known {
+        return;
+    }
+    for file in files {
+        if let Some(digest) = parse_hex(&file.digest) {
+            note_digest(
+                scope,
+                Path::new(&file.path),
+                digest,
+                file.bytes,
+                file.written,
+            );
+        }
+    }
+}
+
+pub(crate) fn hex(digest: [u8; 32]) -> String {
+    use std::fmt::Write as _;
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+fn parse_hex(text: &str) -> Option<[u8; 32]> {
+    let mut digest = [0; 32];
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(digest)
+}
+
 pub(crate) fn note_digest(scope: &str, path: &Path, digest: [u8; 32], bytes: usize, written: bool) {
     const MAX_RECORDS: usize = 8192;
     let key = (scope.to_owned(), path.to_path_buf());
@@ -242,7 +311,6 @@ pub fn checkpoint_text(
     saved: &str,
     expected: Option<&str>,
 ) -> Result<String, String> {
-    use std::fmt::Write as _;
     let path = guard::resolve(root, raw).map_err(|e| e.message)?;
     ignore_file::refuse(root, &path).map_err(|e| e.message)?;
     let _lock = file_lock(&path)
@@ -253,14 +321,9 @@ pub fn checkpoint_text(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.to_string()),
     };
-    let mut digest = String::new();
-    if let Some(text) = &existing {
-        for byte in content_digest(text) {
-            let _ = write!(digest, "{byte:02x}");
-        }
-    } else {
-        digest.push_str("missing");
-    }
+    let digest = existing
+        .as_deref()
+        .map_or_else(|| "missing".to_owned(), |text| hex(content_digest(text)));
     if let Some(expected) = expected {
         if expected != digest {
             return Err("File changed after preview. Run checkpoint_diff again.".into());
@@ -620,8 +683,8 @@ pub fn builtins() -> Vec<ToolSpec> {
         ("diagnostics_diff", "Compare before and after diagnostic output by unique nonblank lines.", r#"{"type":"object","properties":{"before":{"type":"string"},"after":{"type":"string"}},"required":["before","after"],"additionalProperties":false}"#),
         ("review_changes", "Inspect tracked changes against HEAD or a named base revision and request independent review. Optional project path. Use git_diff for a plain diff.", r#"{"type":"object","properties":{"base":{"type":"string","minLength":1},"path":{"type":"string","minLength":1}},"required":[],"additionalProperties":false}"#),
         ("verify_findings", "Deduplicate findings and check exact single-line evidence against current project files. Does not establish behavior.", r#"{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"evidence":{"type":"string","minLength":1}},"required":["path","line","evidence"],"additionalProperties":false},"minItems":1,"maxItems":50}},"required":["findings"],"additionalProperties":false}"#),
-        ("regression_check", "Run project tests and identify failure candidates absent from optional baseline_failures. Use it when you need to tell new failures from ones that were already present.", r#"{"type":"object","properties":{"baseline_failures":{"type":"array","items":{"type":"string","minLength":1}}},"required":[],"additionalProperties":false}"#),
-        ("verify_completion", "Run project lint and tests. Return execution evidence. Verify task requirements separately. Use it as the last check before reporting work done; project_check runs the same checks without recording the turn.", r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#),
+        ("regression_check", "Run project tests and identify failure candidates absent from optional baseline_failures. Use it when you need to tell new failures from ones that were already present.", r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."},"baseline_failures":{"type":"array","items":{"type":"string","minLength":1}}},"required":[],"additionalProperties":false}"#),
+        ("verify_completion", "Run project lint and tests. Return execution evidence. Verify task requirements separately. Use it as the last check before reporting work done; project_check runs the same checks without recording the turn.", r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."}},"required":[],"additionalProperties":false}"#),
         (
             "git_branches",
             "List local and remote branches with tracking information.",
@@ -860,17 +923,17 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "test_run",
             "Run the project test plan. Full suites can continue as a background task after three seconds. A task ID means tests are still pending. Wait for completion before reporting success. Filtered Rust and Python tests run in the foreground.",
-            r#"{"type":"object","properties":{"filter":{"type":"string"},"background":{"type":"boolean","description":"Allow long full suites to continue in the background. Defaults to true. Set false when you need the result inline."}},"required":[],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."},"filter":{"type":"string"},"background":{"type":"boolean","description":"Allow long full suites to continue in the background. Defaults to true. Set false when you need the result inline."}},"required":[],"additionalProperties":false}"#,
         ),
         (
             "test_coverage",
             "Measure coverage with cargo llvm-cov, pytest-cov or go test.",
-            r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."}},"required":[],"additionalProperties":false}"#,
         ),
         (
             "test_flaky",
             "Repeat the test plan two to five times and compare exit codes and detected failures.",
-            r#"{"type":"object","properties":{"runs":{"type":"integer"},"filter":{"type":"string"}},"required":[],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."},"runs":{"type":"integer"},"filter":{"type":"string"}},"required":[],"additionalProperties":false}"#,
         ),
         (
             "benchmark_run",
@@ -1094,13 +1157,13 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "read_file",
-            "Read numbered lines from a UTF-8 file. Defaults to 400 lines; page with offset and limit (1 based first line, up to 2000 lines) and read only the line ranges you need, for example the loc=L ranges a graph query returns. The answer is capped at 64 KB and says when it was cut. Files above 10 MB are refused, and binary or non-UTF-8 files are not read. A range already read earlier in the conversation and unchanged is not sent again. For a truncated line, use the indicated char_offset to read its remainder. Use it for one file; read_many_files when several files are already known, grep or codebase_search to find where something lives, list_dir or tree for a folder layout, read_external for a file outside the project, and read_document for PDF files.",
-            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 400."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
+            "Read numbered lines from a UTF-8 file. Returns up to 2000 lines or 50 KB and says when it was cut; page with offset (1 based first line) and limit. Prefer one larger read over many small slices, and in a large file read only the line ranges you need, for example the loc=L ranges a graph query returns. Files above 10 MB are refused, and binary or non-UTF-8 files are not read. A range already read earlier in the conversation and unchanged is not sent again. For a truncated line, use the indicated char_offset to read its remainder. Use it for one file; read_many_files when several files are already known, grep or codebase_search to find where something lives, list_dir or tree for a folder layout, read_external for a file outside the project, and read_document for PDF files.",
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Path relative to the project root."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 2000."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
             "read_external",
             "Read numbered lines from a UTF-8 file outside the project, such as a library include or a reference file. The path must be absolute and local; network and device paths are refused. It asks for approval, never writes, and uses the same line, size and cache rules as read_file. Use read_file for files inside the project.",
-            r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path to a local file."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 400."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"path":{"type":"string","description":"Absolute path to a local file."},"offset":{"type":"integer","description":"First line to return, 1 based. Defaults to 1."},"limit":{"type":"integer","description":"How many lines to return, up to 2000. Defaults to 2000."},"char_offset":{"type":"integer","description":"Zero-based character offset within the selected line; requires limit 1."}},"required":["path"],"additionalProperties":false}"#,
         ),
         (
             "image_compare",
@@ -1174,7 +1237,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "apply_patch",
-            "Change one or more files with a patch. Use this instead of several edits when the change is easier to express as a diff. The patch must start with *** Begin Patch and end with *** End Patch. Each file section starts with *** Add File: <path>, *** Update File: <path> or *** Delete File: <path>. Added lines start with +. Update sections contain hunks: a line starting with @@ (optionally followed by an anchor such as a function signature), then lines that keep their place with a leading space, removed lines with -, added lines with +. *** Move to: <path> renames an updated file. *** End of File inside a hunk means the change must be at the end of the file. A hunk with only added lines and no anchor goes to the end of the file. Read a file before updating it. All files are checked before anything is written. For one file, edit_file or multi_edit is simpler.",
+            "Change one or more files with a patch. Use this instead of several edits when the change is easier to express as a diff. The patch must start with *** Begin Patch and end with *** End Patch. Each file section starts with *** Add File: <path>, *** Update File: <path> or *** Delete File: <path>. Added lines start with +. Update sections contain hunks: a line starting with @@ (optionally followed by an anchor such as a function signature), then lines that keep their place with a leading space, removed lines with -, added lines with +. *** Move to: <path> renames an updated file. *** End of File inside a hunk means the change must be at the end of the file. A hunk with only added lines and no anchor goes to the end of the file. A file you have not read can be updated when the removed and unchanged lines match exactly one place; read it before deleting it. All files are checked before anything is written. For one file, edit_file or multi_edit is simpler.",
             r#"{"type":"object","properties":{"dry_run":{"type":"boolean","description":"Validate without writing files."},"patch":{"type":"string","description":"The complete patch text, starting with *** Begin Patch."}},"required":["patch"],"additionalProperties":false}"#,
         ),
         (
@@ -1239,12 +1302,12 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "edit_file",
-            "Replace an exact string in a file inside the project. Read the file first and make sure it has not changed. If the string appears more than once, add context or set replace_all. Line endings are matched to the file. For several changes to the same file use multi_edit. Use multi_edit for several changes to one file and apply_patch for changes across files.",
+            "Replace an exact string in a file inside the project. A file you have not read can be edited when old_string matches exactly one place; otherwise read it first. If the string appears more than once, add context or set replace_all. Line endings are matched to the file. For several changes to the same file use multi_edit. Use multi_edit for several changes to one file and apply_patch for changes across files.",
             r#"{"type":"object","properties":{"dry_run":{"type":"boolean","description":"Validate without writing files."},"expected_sha256":{"type":"string","description":"Require this original file hash."},"path":{"type":"string","description":"Path relative to the project root."},"old_string":{"type":"string","description":"Exact text to replace; must not be empty."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace every occurrence instead of requiring a unique match. Defaults to false."}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
         ),
         (
             "multi_edit",
-            "Apply several exact string replacements to one file inside the project in order, all or nothing: if any edit fails nothing is written. Read the file first and make sure it has not changed. Each edit sees the result of the earlier ones; an empty old_string is refused and each edit must match uniquely unless replace_all is set. Up to 100 edits. Use edit_file for a single replacement and apply_patch for changes across files.",
+            "Apply several exact string replacements to one file inside the project in order, all or nothing: if any edit fails nothing is written. A file you have not read can be edited when every old_string matches exactly one place; otherwise read it first. Each edit sees the result of the earlier ones; an empty old_string is refused and each edit must match uniquely unless replace_all is set. Up to 100 edits. Use edit_file for a single replacement and apply_patch for changes across files.",
             r#"{"type":"object","properties":{"dry_run":{"type":"boolean","description":"Validate without writing files."},"expected_sha256":{"type":"string","description":"Require this original file hash."},"path":{"type":"string","description":"Path relative to the project root."},"edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"old_string":{"type":"string","description":"Exact text to replace; must not be empty."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace every occurrence instead of requiring a unique match. Defaults to false."}},"required":["old_string","new_string"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}"#,
         ),
         (
@@ -1254,13 +1317,13 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "glob",
-            "Find files inside the project by glob pattern, newest first. Skips .git and hidden files, plus node_modules, target and common generated folders such as dist, build, .venv, .next and __pycache__ unless respect_git_ignore is false. Shows 200 matches by default and up to 2000 with limit. Path limits the search to one folder and defaults to the project root.",
-            r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Glob such as **/*.rs."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."},"limit":{"type":"integer","description":"Maximum matches to return, 1 to 2000. Defaults to 200."},"include_hidden":{"type":"boolean","description":"Include files and folders whose name starts with a dot. Defaults to false."},"respect_git_ignore":{"type":"boolean","description":"Skip generated folders such as target, node_modules and .venv. Defaults to true."}},"required":["pattern"],"additionalProperties":false}"#,
+            "Find files inside the project by glob pattern, newest first. Leaves out what .gitignore excludes and dependency folders such as node_modules unless respect_git_ignore is false. Hidden files are searched when nothing else matches. Shows 200 matches by default and up to 2000 with limit. Path limits the search to one folder and defaults to the project root.",
+            r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Glob such as **/*.rs."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."},"limit":{"type":"integer","description":"Maximum matches to return, 1 to 2000. Defaults to 200."},"include_hidden":{"type":"boolean","description":"True always includes files and folders whose name starts with a dot, false never does. By default they are searched only when nothing else matches."},"respect_git_ignore":{"type":"boolean","description":"Leave out files that .gitignore excludes and dependency folders. Defaults to true."}},"required":["pattern"],"additionalProperties":false}"#,
         ),
         (
             "grep",
-            "Search file contents inside the project with a regular expression. Case sensitive by default; set case_sensitive to false for ignore-case. Skips .git and hidden files, plus node_modules, target and common generated folders, files above 2 MB and files that are not UTF-8 unless respect_git_ignore or include_hidden say otherwise. Returns at most 250 matching lines by default (limit up to 5000); each line is cut at 200 characters and the cut line names the read_file call that shows the full line. context_lines adds up to 10 neighbouring lines per match, shown with a dash after the path. include filters file names or paths with a glob. Path defaults to the project root.",
-            r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to match in each line."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."},"include":{"type":"string","description":"Glob filter for file names or paths, such as *.rs."},"case_sensitive":{"type":"boolean","description":"Match case exactly. Defaults to true."},"context_lines":{"type":"integer","description":"Neighbouring lines to show before and after each match, 0 to 10. Defaults to 0."},"limit":{"type":"integer","description":"Maximum matching lines to return, 1 to 5000. Defaults to 250."},"include_hidden":{"type":"boolean","description":"Include files and folders whose name starts with a dot. Defaults to false."},"respect_git_ignore":{"type":"boolean","description":"Skip generated folders such as target, node_modules and .venv. Defaults to true."}},"required":["pattern"],"additionalProperties":false}"#,
+            "Search file contents inside the project with a regular expression, or with plain text when literal is true. Case sensitive by default; set case_sensitive to false for ignore-case. Leaves out what .gitignore excludes and dependency folders such as node_modules unless respect_git_ignore is false; hidden files are searched when nothing else matches. Files above 2 MB and files that are not UTF-8 are skipped. Returns at most 250 matching lines by default (limit up to 5000); each line is cut at 200 characters and the cut line names the read_file call that shows the full line. context_lines adds up to 10 neighbouring lines per match, shown with a dash after the path. include filters file names or paths with a glob. Path defaults to the project root.",
+            r#"{"type":"object","properties":{"pattern":{"type":"string","description":"Regular expression to match in each line."},"literal":{"type":"boolean","description":"Treat the pattern as plain text instead of a regular expression. Defaults to false."},"path":{"type":"string","description":"Folder to search under, relative to the project root. Defaults to the root."},"include":{"type":"string","description":"Glob filter for file names or paths, such as *.rs."},"case_sensitive":{"type":"boolean","description":"Match case exactly. Defaults to true."},"context_lines":{"type":"integer","description":"Neighbouring lines to show before and after each match, 0 to 10. Defaults to 0."},"limit":{"type":"integer","description":"Maximum matching lines to return, 1 to 5000. Defaults to 250."},"include_hidden":{"type":"boolean","description":"True always includes files and folders whose name starts with a dot, false never does. By default they are searched only when nothing else matches."},"respect_git_ignore":{"type":"boolean","description":"Leave out files that .gitignore excludes and dependency folders. Defaults to true."}},"required":["pattern"],"additionalProperties":false}"#,
         ),
         (
             "run_shell",
@@ -1505,13 +1568,13 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "project_check",
-            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Gradle uses the wrapper's test and lint tasks; NVGT uses nvgt/run_tests.bat, .ps1 or .sh. A project can override any check in .barry/checks.json with a command string or an argv array. Missing tools are reported instead of guessed. Use verify_completion before reporting work done, diagnostics for one file's compile or lint output, and test_run for tests only.",
-            r#"{"type":"object","properties":{"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."},"background":{"type":"boolean","description":"Allow the test check to continue in the background after three seconds. Defaults to true. Other checks always wait."}},"required":["kind"],"additionalProperties":false}"#,
+            "Run the project's own checks. Supported commands depend on the project: Rust uses cargo fmt, clippy, test, machete and outdated/update; Node uses its npm scripts plus npm outdated; Go uses gofmt, go vet, go test and go list -u; Python uses pytest and pip list --outdated; Flutter and Dart use dart format, analyze, test and pub outdated; Gradle uses the wrapper's test and lint tasks; NVGT uses nvgt/run_tests.bat, .ps1 or .sh. A project in a subfolder is found on its own; when there are several, set folder. A project can override any check in .barry/checks.json with a command string or an argv array. Missing tools are reported instead of guessed. Use verify_completion before reporting work done, diagnostics for one file's compile or lint output, and test_run for tests only.",
+            r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."},"kind":{"type":"string","enum":["fmt","lint","test","unused","outdated"],"description":"Which check to run."},"background":{"type":"boolean","description":"Allow the test check to continue in the background after three seconds. Defaults to true. Other checks always wait."}},"required":["kind"],"additionalProperties":false}"#,
         ),
         (
             "deps_update",
             "Update the project's dependencies to the latest versions its manifest allows: cargo update for Rust, npm update for Node and go get -u for Go. Python projects must be updated by hand. This changes lock files and manifests.",
-            r#"{"type":"object","properties":{},"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"folder":{"type":"string","description":"Folder of the project to use when there are several, relative to the project root."}},"additionalProperties":false}"#,
         ),
     ]
     .into_iter()
@@ -1843,7 +1906,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         "audio_play" => media_ops::listen(context, &args, false).await,
         "audio_transcribe" => media_ops::listen(context, &args, true).await,
         "project_check" => quality::check(context, &args).await,
-        "deps_update" => quality::update(context).await,
+        "deps_update" => quality::update(context, &args).await,
         other if other.starts_with("git_") => git::run(other, context, &args).await,
         other if other.starts_with("gh_") => github::run(other, context, &args).await,
         other if other.starts_with("computer_") => {
@@ -1877,19 +1940,23 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
 
 async fn diagnostics(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let path = string_arg(args, "path")?;
-    let output = quality::diagnostics(context).await.map_err(|mut error| {
-        if error.code == ErrorCode::ToolFailed {
-            let lines = matching_diagnostics(&error.message, &path);
-            if !lines.is_empty() {
-                error.message = format!(
-                    "{}\n{}",
-                    error.message.lines().next().unwrap_or("check failed"),
-                    lines.join("\n")
-                );
+    let root = quality::folder_of_file(context.root, &path)?;
+    let path = relative(&root, &guard::resolve(context.root, &path)?);
+    let output = quality::diagnostics(context, &root)
+        .await
+        .map_err(|mut error| {
+            if error.code == ErrorCode::ToolFailed {
+                let lines = matching_diagnostics(&error.message, &path);
+                if !lines.is_empty() {
+                    error.message = format!(
+                        "{}\n{}",
+                        error.message.lines().next().unwrap_or("check failed"),
+                        lines.join("\n")
+                    );
+                }
             }
-        }
-        error
-    })?;
+            error
+        })?;
     let matched = matching_diagnostics(&output, &path);
     if matched.is_empty() {
         let mut tail: Vec<&str> = output.lines().rev().take(40).collect();
@@ -3023,12 +3090,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multi_edit_requires_a_fresh_read() {
+    async fn multi_edit_needs_a_fresh_read_unless_every_text_matches_exactly() {
         let root = scratch();
         std::fs::write(root.join("a.txt"), "one").unwrap();
         let unread = execute(
             "multi_edit",
-            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"1"}]}"#,
+            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"1"},{"old_string":"zero","new_string":"0"}]}"#,
             &context(&root),
         )
         .await;
@@ -3037,13 +3104,20 @@ mod tests {
         std::fs::write(root.join("a.txt"), "two").unwrap();
         let stale = execute(
             "multi_edit",
-            r#"{"path":"a.txt","edits":[{"old_string":"two","new_string":"2"}]}"#,
+            r#"{"path":"a.txt","edits":[{"old_string":"one","new_string":"1"}]}"#,
             &context(&root),
         )
         .await;
         assert!(stale.is_error);
         assert!(stale.content.contains("read it again"), "{}", stale.content);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
+        let exact = execute(
+            "multi_edit",
+            r#"{"path":"a.txt","edits":[{"old_string":"two","new_string":"2"}]}"#,
+            &context(&root),
+        )
+        .await;
+        assert!(!exact.is_error, "{}", exact.content);
         clean(&root);
     }
 
@@ -3317,46 +3391,46 @@ mod tests {
         use std::fmt::Write as _;
         let root = scratch();
         let mut lines = String::new();
-        for n in 1..=450 {
+        for n in 1..=2050 {
             writeln!(lines, "line {n}").unwrap();
         }
         std::fs::write(root.join("a.txt"), lines).unwrap();
         let first = execute("read_file", r#"{"path":"a.txt"}"#, &context(&root)).await;
-        assert!(first.content.contains("offset 401"));
-        assert!(!first.content.contains("line 401"));
+        assert!(first.content.contains("offset 2001"));
+        assert!(!first.content.contains("line 2001"));
         let next = execute(
             "read_file",
-            r#"{"path":"a.txt","offset":401}"#,
+            r#"{"path":"a.txt","offset":2001}"#,
             &context(&root),
         )
         .await;
-        assert!(next.content.contains("line 401"));
-        assert!(next.content.contains("line 450"));
+        assert!(next.content.contains("line 2001"));
+        assert!(next.content.contains("line 2050"));
         std::fs::write(root.join("long.txt"), "ü".repeat(40_000)).unwrap();
         let long = execute("read_file", r#"{"path":"long.txt"}"#, &context(&root)).await;
         assert!(!long.is_error);
         assert!(long.content.contains("was truncated"));
-        assert!(long.content.contains("char_offset 11744"));
+        assert!(long.content.contains("char_offset 24744"));
         let mut offset = long.content.matches('ü').count();
         while offset < 40_000 {
             let args =
                 serde_json::json!({"path":"long.txt","offset":1,"limit":1,"char_offset":offset});
             let page = execute("read_file", &args.to_string(), &context(&root)).await;
             assert!(!page.is_error, "{}", page.content);
-            assert!(page.content.len() <= super::RESULT_CAP_BYTES);
+            assert!(page.content.len() <= super::READ_CAP_BYTES);
             let chars = page.content.matches('ü').count();
             assert!(chars > 0);
             offset += chars;
             assert_eq!(page.content.contains("was truncated"), offset < 40_000);
         }
         assert_eq!(offset, 40_000);
-        let wide = format!("{}\n", "x".repeat(100)).repeat(400);
+        let wide = format!("{}\n", "x".repeat(100)).repeat(600);
         std::fs::write(root.join("wide.txt"), wide).unwrap();
         let page = execute("read_file", r#"{"path":"wide.txt"}"#, &context(&root)).await;
-        assert!(page.content.len() <= super::RESULT_CAP_BYTES);
+        assert!(page.content.len() <= super::READ_CAP_BYTES);
         let next = execute(
             "read_file",
-            r#"{"path":"wide.txt","offset":260,"limit":1}"#,
+            r#"{"path":"wide.txt","offset":500,"limit":1}"#,
             &context(&root),
         )
         .await;
@@ -3388,6 +3462,82 @@ mod tests {
                 result.content
             );
         }
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn an_exact_edit_needs_no_read_but_does_not_open_the_file_to_overwriting() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one\r\ntwo\r\nsame\r\nsame\r\n").unwrap();
+        std::fs::write(root.join("private.txt"), "secret\n").unwrap();
+        std::fs::write(root.join(".barryignore"), "private.txt\n").unwrap();
+        let run = |name: &'static str, args: &'static str| {
+            let root = root.clone();
+            async move { execute(name, args, &context(&root)).await }
+        };
+        for args in [
+            r#"{"path":"a.txt","old_string":"absent","new_string":"x"}"#,
+            r#"{"path":"a.txt","old_string":"same","new_string":"x","replace_all":true}"#,
+        ] {
+            let refused = run("edit_file", args).await;
+            assert!(
+                refused.is_error && refused.content.contains("has not been read"),
+                "{}",
+                refused.content
+            );
+        }
+        let hidden = run(
+            "edit_file",
+            r#"{"path":"private.txt","old_string":"secret","new_string":"x"}"#,
+        )
+        .await;
+        assert!(hidden.is_error, "{}", hidden.content);
+        let edited = run(
+            "edit_file",
+            r#"{"path":"a.txt","old_string":"one\ntwo","new_string":"1\n2"}"#,
+        )
+        .await;
+        assert!(!edited.is_error, "{}", edited.content);
+        let patched = run(
+            "apply_patch",
+            r#"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n 1\n-2\n+3\n*** End Patch"}"#,
+        )
+        .await;
+        assert!(!patched.is_error, "{}", patched.content);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "1\r\n3\r\nsame\r\nsame\r\n"
+        );
+        let vague = run(
+            "apply_patch",
+            r#"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-same\n+x\n*** End Patch"}"#,
+        )
+        .await;
+        assert!(vague.is_error, "{}", vague.content);
+        let overwrite = run("write_file", r#"{"path":"a.txt","content":"all"}"#).await;
+        assert!(overwrite.is_error, "{}", overwrite.content);
+        clean(&root);
+    }
+
+    #[tokio::test]
+    async fn the_list_of_read_files_survives_a_restart() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let mut context = context(&root);
+        context.scope = "restart-test";
+        execute("read_file", r#"{"path":"a.txt"}"#, &context).await;
+        let saved = super::known_files(context.scope);
+        assert_eq!(saved.len(), 1);
+        super::reset_session(context.scope);
+        let write = r#"{"path":"a.txt","content":"two"}"#;
+        assert!(execute("write_file", write, &context).await.is_error);
+        super::restore_known_files(context.scope, &saved);
+        std::fs::write(root.join("a.txt"), "changed").unwrap();
+        assert!(execute("write_file", write, &context).await.is_error);
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let outcome = execute("write_file", write, &context).await;
+        assert!(!outcome.is_error, "{}", outcome.content);
+        super::reset_session(context.scope);
         clean(&root);
     }
 
@@ -3587,7 +3737,7 @@ mod tests {
     fn read_file_documents_paging_and_the_cached_repeat() {
         let tools = builtins();
         let read = tools.iter().find(|tool| tool.name == "read_file").unwrap();
-        assert!(read.description.contains("offset and limit"));
+        assert!(read.description.contains("page with offset"));
         assert!(read.description.contains("not sent again"));
     }
 

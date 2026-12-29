@@ -287,6 +287,9 @@ pub async fn rewind_apply(
         state.seed_session(&session, &messages[..index]);
     }
     bh_tools::reset_session(&session);
+    store
+        .set_known_files(&session, Vec::new())
+        .map_err(|error| store_error(&error))?;
     crate::checkpoints::forget_from(&session, index);
     Ok(RewindOutcome { prompt, restored })
 }

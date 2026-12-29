@@ -902,7 +902,7 @@ pub fn edit(
             "editing cancelled",
         ));
     }
-    crate::patch::commit(context, &overlay)?;
+    crate::patch::commit(context, &overlay, &std::collections::BTreeMap::new())?;
     Ok(format!("Updated {} files.\n{summary}", overlay.len()))
 }
 

@@ -70,6 +70,13 @@ impl Replacement {
         })
     }
 
+    fn is_exact(&self, text: &str) -> bool {
+        text.replace("\r\n", "\n")
+            .matches(&self.old.replace("\r\n", "\n"))
+            .count()
+            == 1
+    }
+
     fn apply(&self, text: &str, name: &str) -> Result<(String, usize), ToolError> {
         let normalized = text.replace("\r\n", "\n");
         let old = self.old.replace("\r\n", "\n");
@@ -211,6 +218,44 @@ pub(crate) fn apply_replacements(
     Ok((text, total))
 }
 
+fn apply_to_file(
+    context: &ToolContext<'_>,
+    path: &Path,
+    name: &str,
+    replacements: &[Replacement],
+    args: &Value,
+) -> Result<(String, usize, bool), ToolError> {
+    let original = read_text(context, path, name)?;
+    let known = was_read(context.scope, path, &original);
+    if !known {
+        crate::ignore_file::refuse(context.root, path)?;
+    }
+    let mut text = original.clone();
+    let mut total = 0;
+    for (index, replacement) in replacements.iter().enumerate() {
+        if !known && !replacement.is_exact(&text) {
+            return Err(changed_error(
+                context,
+                path,
+                name,
+                original.len(),
+                "editing text that does not match exactly one place",
+            ));
+        }
+        let (edited, count) = replacement.apply(&text, name).map_err(|error| {
+            if replacements.len() == 1 && args.get("edits").is_none() {
+                error
+            } else {
+                numbered(index, replacements.len(), &error)
+            }
+        })?;
+        text = edited;
+        total += count;
+    }
+    verify_hash(args, &original)?;
+    Ok((text, total, known))
+}
+
 fn numbered(index: usize, total: usize, error: &ToolError) -> ToolError {
     ToolError::new(
         error.code,
@@ -222,12 +267,8 @@ fn numbered(index: usize, total: usize, error: &ToolError) -> ToolError {
     )
 }
 
-pub(crate) fn read_for_edit(
-    context: &ToolContext<'_>,
-    path: &Path,
-    name: &str,
-) -> Result<String, ToolError> {
-    let original = std::fs::read_to_string(path).map_err(|error| {
+fn read_text(context: &ToolContext<'_>, path: &Path, name: &str) -> Result<String, ToolError> {
+    std::fs::read_to_string(path).map_err(|error| {
         let hint = if error.kind() == std::io::ErrorKind::NotFound {
             crate::suggest::missing_file(Some(context.root), path)
         } else {
@@ -237,7 +278,15 @@ pub(crate) fn read_for_edit(
             ErrorCode::InvalidRequest,
             format!("{name} cannot be read: {error}{hint}"),
         )
-    })?;
+    })
+}
+
+pub(crate) fn read_for_edit(
+    context: &ToolContext<'_>,
+    path: &Path,
+    name: &str,
+) -> Result<String, ToolError> {
+    let original = read_text(context, path, name)?;
     if !was_read(context.scope, path, &original) {
         return Err(changed_error(
             context,
@@ -310,10 +359,13 @@ pub(crate) fn store_edit(
     context: &ToolContext<'_>,
     path: &Path,
     edited: &str,
+    known: bool,
 ) -> Result<(), ToolError> {
     crate::syntax::check(path, edited)?;
     atomic_write(path, edited)?;
-    note_write(context.scope, path, edited);
+    if known {
+        note_write(context.scope, path, edited);
+    }
     crate::cache::invalidate(path);
     Ok(())
 }
@@ -338,16 +390,14 @@ pub fn edit(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let replacement = Replacement::from_args(args)?;
     let name = relative(context.root, &path);
-    let original = read_for_edit(context, &path, &name)?;
-    let (edited, count) = replacement.apply(&original, &name)?;
-    verify_hash(args, &original)?;
+    let (edited, count, known) = apply_to_file(context, &path, &name, &[replacement], args)?;
     if dry_run(args)? {
         crate::syntax::check(&path, &edited)?;
         return Ok(format!(
             "Validated {count} replacement(s) in {name}. No files changed."
         ));
     }
-    store_edit(context, &path, &edited)?;
+    store_edit(context, &path, &edited, known)?;
     Ok(format!("edited {name}, {count} replacement(s)"))
 }
 
@@ -364,16 +414,14 @@ pub fn multi_edit(context: &ToolContext<'_>, args: &Value) -> Result<String, Too
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let replacements = parse_replacements(args)?;
     let name = relative(context.root, &path);
-    let original = read_for_edit(context, &path, &name)?;
-    let (edited, count) = apply_replacements(&original, &replacements, &name)?;
-    verify_hash(args, &original)?;
+    let (edited, count, known) = apply_to_file(context, &path, &name, &replacements, args)?;
     if dry_run(args)? {
         crate::syntax::check(&path, &edited)?;
         return Ok(format!(
             "Validated {count} replacement(s) in {name}. No files changed."
         ));
     }
-    store_edit(context, &path, &edited)?;
+    store_edit(context, &path, &edited, known)?;
     Ok(format!(
         "edited {name}, {} edit(s), {count} replacement(s)",
         replacements.len()
@@ -401,18 +449,13 @@ pub(crate) fn dry_run(args: &Value) -> Result<bool, ToolError> {
     }
 }
 fn verify_hash(args: &Value, original: &str) -> Result<(), ToolError> {
-    if let Some(hash) = crate::optional_string(args, "expected_sha256")? {
-        use std::fmt::Write as _;
-        let mut actual = String::with_capacity(64);
-        for byte in crate::content_digest(original) {
-            let _ = write!(actual, "{byte:02x}");
-        }
-        if !hash.eq_ignore_ascii_case(&actual) {
-            return Err(ToolError::new(
-                ErrorCode::ToolFailed,
-                "SHA-256 mismatch; read the file again",
-            ));
-        }
+    if let Some(hash) = crate::optional_string(args, "expected_sha256")?
+        && !hash.eq_ignore_ascii_case(&crate::hex(crate::content_digest(original)))
+    {
+        return Err(ToolError::new(
+            ErrorCode::ToolFailed,
+            "SHA-256 mismatch; read the file again",
+        ));
     }
     Ok(())
 }

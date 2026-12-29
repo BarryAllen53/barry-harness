@@ -1,16 +1,21 @@
-use std::{fmt::Write as _, time::UNIX_EPOCH};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use bh_types::ErrorCode;
 use globset::{Glob, GlobMatcher};
-use regex::RegexBuilder;
+use ignore::Walk;
+use regex::{Regex, RegexBuilder};
 use serde_json::Value;
-use walkdir::{DirEntry, WalkDir};
 
 use crate::{
     ToolContext,
     guard::{ToolError, resolve},
     ignore_file::Ignore,
     optional_string, relative, string_arg,
+    walk::{self, Hidden, Options, Skipped},
 };
 
 const MAX_ENTRIES: usize = 500;
@@ -18,25 +23,6 @@ const MAX_GLOB: usize = 200;
 const MAX_GREP: usize = 250;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 200;
-const SKIPPED: [&str; 16] = [
-    ".git",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".venv",
-    "venv",
-    ".next",
-    ".nuxt",
-    "__pycache__",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    "coverage",
-    ".idea",
-    ".vs",
-];
-
 pub fn list_dir(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     check_cancel(context)?;
     let raw = optional_string(args, "path")?.unwrap_or_else(|| ".".to_owned());
@@ -100,27 +86,20 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     let matcher = compile(&pattern)?;
     let base = base_of(context, args)?;
     let limit = limit_arg(args, MAX_GLOB, 2_000);
-    let options = WalkOptions::from_args(args);
+    let mut skipped = Skipped::default();
     let mut found = Vec::new();
-    for entry in walk(&base, options, Ignore::load(context.root)) {
-        check_cancel(context)?;
-        if !entry.file_type().is_file() {
-            continue;
+    for options in searches(args) {
+        let (entries, omitted) = walk::walk(&root_of(context)?, &base, options);
+        found = matching_files(context, &base, &matcher, entries)?;
+        skipped = omitted;
+        if !found.is_empty() {
+            break;
         }
-        let path = relative(context.root, entry.path());
-        let under_base = relative(&base, entry.path());
-        if !matcher.is_match(&path) && !matcher.is_match(&under_base) {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .unwrap_or(UNIX_EPOCH);
-        found.push((modified, path));
     }
     if found.is_empty() {
-        return Ok(format!("no files match {pattern}"));
+        let mut note = format!("no files match {pattern}");
+        note_omitted(&mut note, args, &skipped);
+        return Ok(note);
     }
     found.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
     let total = found.len();
@@ -135,134 +114,224 @@ pub fn glob(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
     Ok(out)
 }
 
-#[allow(clippy::too_many_lines)]
-pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
-    check_cancel(context)?;
-    let pattern = string_arg(args, "pattern")?;
-    let case_sensitive = bool_arg(args, "case_sensitive").unwrap_or(true);
-    let regex = RegexBuilder::new(&pattern)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .map_err(|error| {
-            ToolError::new(
-                ErrorCode::ToolInvalidInput,
-                format!("the pattern is not a valid regular expression: {error}"),
-            )
-        })?;
-    let include = optional_string(args, "include")?
-        .filter(|filter| !filter.is_empty())
-        .map(|filter| compile(&filter))
-        .transpose()?;
-    let base = base_of(context, args)?;
-    let options = WalkOptions::from_args(args);
-    let context_lines = usize::try_from(
-        args.get("context_lines")
-            .and_then(crate::lenient_u64)
-            .unwrap_or(0)
-            .min(10),
-    )
-    .unwrap_or(0);
-    let limit = limit_arg(args, MAX_GREP, 5_000);
-    let mut out = String::new();
-    let mut hits = 0;
-    let mut searched = 0_usize;
-    let mut skipped = 0_usize;
-    'files: for entry in walk(&base, options, Ignore::load(context.root)) {
+fn matching_files(
+    context: &ToolContext<'_>,
+    base: &Path,
+    matcher: &GlobMatcher,
+    entries: Walk,
+) -> Result<Vec<(SystemTime, String)>, ToolError> {
+    let mut found = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
         check_cancel(context)?;
-        if !entry.file_type().is_file() {
+        if !walk::is_file(&entry) {
             continue;
         }
         let path = relative(context.root, entry.path());
-        let under_base = relative(&base, entry.path());
-        if include.as_ref().is_some_and(|filter| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !filter.is_match(&path)
-                && !filter.is_match(&under_base)
-                && !filter.is_match(name.as_ref())
-        }) {
+        let under_base = relative(base, entry.path());
+        if !matcher.is_match(&path) && !matcher.is_match(&under_base) {
             continue;
         }
-        if entry
+        let modified = entry
             .metadata()
-            .is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES)
-        {
-            skipped += 1;
-            continue;
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        found.push((modified, path));
+    }
+    Ok(found)
+}
+
+struct Query {
+    regex: Regex,
+    include: Option<GlobMatcher>,
+    context_lines: usize,
+    limit: usize,
+}
+
+impl Query {
+    fn from_args(args: &Value, pattern: &str) -> Result<Self, ToolError> {
+        let literal = bool_arg(args, "literal").unwrap_or(false);
+        let source = if literal {
+            regex::escape(pattern)
+        } else {
+            pattern.to_owned()
+        };
+        let regex = RegexBuilder::new(&source)
+            .case_insensitive(!bool_arg(args, "case_sensitive").unwrap_or(true))
+            .build()
+            .map_err(|error| {
+                ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    format!(
+                        "the pattern is not a valid regular expression; set literal to true to search for it as plain text: {error}"
+                    ),
+                )
+            })?;
+        let include = optional_string(args, "include")?
+            .filter(|filter| !filter.is_empty())
+            .map(|filter| compile(&filter))
+            .transpose()?;
+        let context_lines = args
+            .get("context_lines")
+            .and_then(crate::lenient_u64)
+            .unwrap_or(0)
+            .min(10);
+        Ok(Self {
+            regex,
+            include,
+            context_lines: usize::try_from(context_lines).unwrap_or(0),
+            limit: limit_arg(args, MAX_GREP, 5_000),
+        })
+    }
+
+    fn includes(&self, path: &str, under_base: &str, name: &str) -> bool {
+        self.include.as_ref().is_none_or(|filter| {
+            filter.is_match(path) || filter.is_match(under_base) || filter.is_match(name)
+        })
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    out: String,
+    hits: usize,
+    searched: usize,
+    unreadable: usize,
+}
+
+impl Scan {
+    fn run(
+        context: &ToolContext<'_>,
+        base: &Path,
+        query: &Query,
+        entries: Walk,
+    ) -> Result<Self, ToolError> {
+        let mut scan = Self::default();
+        for entry in entries.filter_map(Result::ok) {
+            check_cancel(context)?;
+            if !walk::is_file(&entry) {
+                continue;
+            }
+            let path = relative(context.root, entry.path());
+            let name = entry.file_name().to_string_lossy();
+            if !query.includes(&path, &relative(base, entry.path()), &name) {
+                continue;
+            }
+            let oversized = entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() > MAX_FILE_BYTES);
+            let text = if oversized {
+                None
+            } else {
+                std::fs::read(entry.path())
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+            };
+            let Some(text) = text else {
+                scan.unreadable += 1;
+                continue;
+            };
+            scan.searched += 1;
+            scan.file(context, &path, &text, query)?;
+            if scan.hits >= query.limit {
+                writeln!(scan.out, "[stopped at {} matches]", query.limit)
+                    .expect("a string write cannot fail");
+                break;
+            }
         }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
-            skipped += 1;
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            skipped += 1;
-            continue;
-        };
-        searched += 1;
+        Ok(scan)
+    }
+
+    fn file(
+        &mut self,
+        context: &ToolContext<'_>,
+        path: &str,
+        text: &str,
+        query: &Query,
+    ) -> Result<(), ToolError> {
         let lines: Vec<&str> = text.lines().collect();
         let mut printed = 0_usize;
         for (index, line) in lines.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 check_cancel(context)?;
             }
-            if !regex.is_match(line) {
+            if !query.regex.is_match(line) {
                 continue;
             }
-            let first = index.saturating_sub(context_lines);
-            let last = (index + context_lines).min(lines.len().saturating_sub(1));
-            for (offset, context_line) in lines[first..=last].iter().enumerate() {
-                let context_index = first + offset;
-                if context_index < printed {
-                    continue;
-                }
-                printed = context_index + 1;
-                let number = context_index + 1;
-                let trimmed = context_line.trim_end();
-                let truncated = trimmed.chars().count() > MAX_LINE_CHARS;
-                let body = trimmed.chars().take(MAX_LINE_CHARS).collect::<String>();
-                let separator = if context_index == index { ':' } else { '-' };
-                if truncated {
-                    let total = trimmed.chars().count();
-                    writeln!(
-                        out,
-                        "{path}{separator}{number}{separator} {body} [line truncated at {MAX_LINE_CHARS} of {total} characters; read_file offset {number}, limit 1 shows the full line]"
-                    )
-                    .expect("a string write cannot fail");
-                } else {
-                    writeln!(out, "{path}{separator}{number}{separator} {body}")
-                        .expect("a string write cannot fail");
-                }
+            let first = index.saturating_sub(query.context_lines).max(printed);
+            let last = (index + query.context_lines).min(lines.len().saturating_sub(1));
+            for (shown, line) in lines.iter().enumerate().take(last + 1).skip(first) {
+                self.line(path, shown + 1, line, shown == index);
+                printed = shown + 1;
             }
-            hits += 1;
-            if hits >= limit {
-                writeln!(out, "[stopped at {limit} matches]").expect("a string write cannot fail");
-                break 'files;
+            self.hits += 1;
+            if self.hits >= query.limit {
+                break;
             }
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, path: &str, number: usize, line: &str, matched: bool) {
+        let trimmed = line.trim_end();
+        let total = trimmed.chars().count();
+        let body: String = trimmed.chars().take(MAX_LINE_CHARS).collect();
+        let separator = if matched { ':' } else { '-' };
+        write!(self.out, "{path}{separator}{number}{separator} {body}")
+            .expect("a string write cannot fail");
+        if total > MAX_LINE_CHARS {
+            write!(
+                self.out,
+                " [line truncated at {MAX_LINE_CHARS} of {total} characters; read_file offset {number}, limit 1 shows the full line]"
+            )
+            .expect("a string write cannot fail");
+        }
+        self.out.push('\n');
+    }
+}
+
+pub fn grep(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    check_cancel(context)?;
+    let pattern = string_arg(args, "pattern")?;
+    let query = Query::from_args(args, &pattern)?;
+    let base = base_of(context, args)?;
+    let mut scan = Scan::default();
+    let mut skipped = Skipped::default();
+    for options in searches(args) {
+        let (entries, omitted) = walk::walk(&root_of(context)?, &base, options);
+        scan = Scan::run(context, &base, &query, entries)?;
+        skipped = omitted;
+        if scan.hits > 0 {
+            break;
         }
     }
-    if hits == 0 {
+    if scan.hits == 0 {
         let shown = relative(context.root, &base);
-        let where_ = if shown.is_empty() {
-            "."
-        } else {
-            shown.as_str()
-        };
-        let mut note =
-            format!("no matches for {pattern} in {where_} after searching {searched} files");
-        if skipped > 0 {
-            write!(note, "; {skipped} binary or oversized files were skipped")
-                .expect("a string write cannot fail");
+        let shown = if shown.is_empty() { "." } else { &shown };
+        let mut note = format!(
+            "no matches for {pattern} in {shown} after searching {} files",
+            scan.searched
+        );
+        if scan.unreadable > 0 {
+            write!(
+                note,
+                "; {} binary or oversized files were skipped",
+                scan.unreadable
+            )
+            .expect("a string write cannot fail");
         }
+        note_omitted(&mut note, args, &skipped);
         return Ok(note);
     }
-    if skipped > 0 {
+    if scan.unreadable > 0 {
         writeln!(
-            out,
-            "[{skipped} files were skipped: not UTF-8 or larger than 2 MB]"
+            scan.out,
+            "[{} files were skipped: not UTF-8 or larger than 2 MB]",
+            scan.unreadable
         )
         .expect("a string write cannot fail");
     }
-    Ok(out)
+    Ok(scan.out)
 }
 
 fn check_cancel(context: &ToolContext<'_>) -> Result<(), ToolError> {
@@ -286,54 +355,47 @@ fn compile(pattern: &str) -> Result<GlobMatcher, ToolError> {
         })
 }
 
-fn base_of(context: &ToolContext<'_>, args: &Value) -> Result<std::path::PathBuf, ToolError> {
+fn base_of(context: &ToolContext<'_>, args: &Value) -> Result<PathBuf, ToolError> {
     match optional_string(args, "path")?.filter(|raw| !raw.is_empty()) {
         Some(raw) => resolve(context.root, &raw),
         None => resolve(context.root, "."),
     }
 }
 
-#[derive(Clone, Copy)]
-struct WalkOptions {
-    include_hidden: bool,
-    respect_git_ignore: bool,
+fn root_of(context: &ToolContext<'_>) -> Result<PathBuf, ToolError> {
+    resolve(context.root, ".")
 }
 
-impl WalkOptions {
-    fn from_args(args: &Value) -> Self {
-        Self {
-            include_hidden: bool_arg(args, "include_hidden").unwrap_or(false),
-            respect_git_ignore: bool_arg(args, "respect_git_ignore").unwrap_or(true),
-        }
-    }
-}
-
-fn walk(
-    base: &std::path::Path,
-    options: WalkOptions,
-    ignore: Ignore,
-) -> impl Iterator<Item = DirEntry> {
-    WalkDir::new(base)
+fn searches(args: &Value) -> Vec<Options> {
+    let respect_ignore = respects_ignore(args);
+    let hidden = match bool_arg(args, "include_hidden") {
+        Some(true) => vec![Hidden::Search],
+        Some(false) => vec![Hidden::Skip],
+        None => vec![Hidden::Skip, Hidden::SearchWithoutSecrets],
+    };
+    hidden
         .into_iter()
-        .filter_entry(move |entry| {
-            !is_skipped(entry, options)
-                && !ignore.is_ignored(entry.path(), entry.file_type().is_dir())
+        .map(|hidden| Options {
+            hidden,
+            respect_ignore,
+            max_depth: None,
         })
-        .filter_map(Result::ok)
+        .collect()
 }
 
-fn is_skipped(entry: &DirEntry, options: WalkOptions) -> bool {
-    if entry.depth() == 0 {
-        return false;
+fn respects_ignore(args: &Value) -> bool {
+    bool_arg(args, "respect_git_ignore").unwrap_or(true)
+}
+
+fn note_omitted(note: &mut String, args: &Value, skipped: &Skipped) {
+    if let Some(names) = skipped.describe() {
+        write!(note, "; not searched: {names}").expect("a string write cannot fail");
     }
-    let name = entry.file_name().to_string_lossy();
-    if name == ".git" {
-        return true;
+    if respects_ignore(args) {
+        note.push_str(
+            "; files ignored by .gitignore are left out, set respect_git_ignore to false to include them",
+        );
     }
-    if !options.include_hidden && name.starts_with('.') {
-        return true;
-    }
-    options.respect_git_ignore && entry.file_type().is_dir() && SKIPPED.contains(&name.as_ref())
 }
 
 fn limit_arg(args: &Value, default: usize, maximum: usize) -> usize {
@@ -358,7 +420,7 @@ mod tests {
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
-    use super::grep;
+    use super::{glob, grep};
     use crate::{Shell, ToolContext};
 
     fn scratch() -> std::path::PathBuf {
@@ -394,6 +456,58 @@ mod tests {
         assert!(
             output.contains("binary or oversized files were skipped"),
             "{output}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_miss_looks_in_hidden_folders_and_names_what_was_left_out() {
+        let root = scratch();
+        for (name, text) in [
+            (".github/ci.txt", "onlyhidden"),
+            (".env", "SECRET=onlysecret"),
+            ("node_modules/a.txt", "onlypackage"),
+            ("src/a.txt", "a.b(c"),
+        ] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let context = context(&root);
+        let search = |args| grep(&context, &args).unwrap();
+        assert_eq!(
+            search(json!({ "pattern": "onlyhidden" })),
+            ".github/ci.txt:1: onlyhidden\n"
+        );
+        let refused = search(json!({ "pattern": "onlyhidden", "include_hidden": false }));
+        assert!(refused.contains("not searched: .env, .github"), "{refused}");
+        let secret = search(json!({ "pattern": "onlysecret" }));
+        assert!(secret.contains("not searched: .env"), "{secret}");
+        let package = search(json!({ "pattern": "onlypackage" }));
+        assert!(package.contains("node_modules"), "{package}");
+        assert!(package.contains("respect_git_ignore"), "{package}");
+        let all = search(json!({ "pattern": "onlypackage", "respect_git_ignore": false }));
+        assert!(all.starts_with("node_modules/a.txt:1:"), "{all}");
+        assert_eq!(
+            glob(&context, &json!({ "pattern": "**/ci.txt" })).unwrap(),
+            ".github/ci.txt\n"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn literal_text_needs_no_escaping() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "a.b(c\naxb(c\n").unwrap();
+        let context = context(&root);
+        let error = grep(&context, &json!({ "pattern": "a.b(c" })).unwrap_err();
+        assert!(
+            error.message.contains("set literal to true"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            grep(&context, &json!({ "pattern": "a.b(c", "literal": true })).unwrap(),
+            "a.txt:1: a.b(c\n"
         );
         std::fs::remove_dir_all(root).ok();
     }

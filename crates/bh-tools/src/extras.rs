@@ -16,24 +16,6 @@ const MAX_TREE_ENTRIES: usize = 500;
 const MAX_TREE_DEPTH: usize = 6;
 const MAX_MEMORY_BYTES: usize = 32 * 1024;
 const MAX_SEARCH_FILES: usize = 4_000;
-pub(crate) const SKIPPED: [&str; 16] = [
-    ".git",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".venv",
-    "venv",
-    ".next",
-    ".nuxt",
-    "__pycache__",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-    "coverage",
-    ".idea",
-    ".vs",
-];
 
 pub fn current_time() -> String {
     let seconds = SystemTime::now()
@@ -133,26 +115,19 @@ pub fn tree(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError
         .unwrap_or(2)
         .clamp(1, u64::try_from(MAX_TREE_DEPTH).unwrap_or(6));
     let mut out = String::new();
-    let ignore = crate::ignore_file::Ignore::load(context.root);
-    for (shown, entry) in walkdir::WalkDir::new(&root)
-        .max_depth(usize::try_from(depth).unwrap_or(2))
-        .into_iter()
-        .filter_entry(|entry| {
-            entry.depth() == 0
-                || (!ignore.is_ignored(entry.path(), entry.file_type().is_dir())
-                    && (!entry.file_type().is_dir()
-                        || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())))
-        })
-        .filter_map(Result::ok)
-        .enumerate()
-    {
+    let options = crate::walk::Options {
+        max_depth: usize::try_from(depth).ok(),
+        ..crate::walk::Options::default()
+    };
+    let (entries, _) = crate::walk::walk(&resolve(context.root, ".")?, &root, options);
+    for (shown, entry) in entries.filter_map(Result::ok).enumerate() {
         if shown >= MAX_TREE_ENTRIES {
             out.push_str("[more entries were not shown]\n");
             break;
         }
         let indent = "  ".repeat(entry.depth());
         let name = entry.file_name().to_string_lossy();
-        let suffix = if entry.file_type().is_dir() { "/" } else { "" };
+        let suffix = if crate::walk::is_dir(&entry) { "/" } else { "" };
         let _ = writeln!(out, "{indent}{name}{suffix}");
     }
     if out.is_empty() {
@@ -344,21 +319,13 @@ pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String
     let wanted = number_arg(args, "max_results")?.unwrap_or(10).clamp(1, 30);
     let mut hits: Vec<(usize, String)> = Vec::new();
     let mut seen = 0;
-    let ignore = crate::ignore_file::Ignore::load(context.root);
-    for entry in walkdir::WalkDir::new(context.root)
-        .into_iter()
-        .filter_entry(|entry| {
-            entry.depth() == 0
-                || (!ignore.is_ignored(entry.path(), entry.file_type().is_dir())
-                    && (!entry.file_type().is_dir()
-                        || !SKIPPED.contains(&entry.file_name().to_string_lossy().as_ref())))
-        })
-        .filter_map(Result::ok)
-    {
+    let (entries, _) =
+        crate::walk::walk(context.root, context.root, crate::walk::Options::default());
+    for entry in entries.filter_map(Result::ok) {
         if seen >= MAX_SEARCH_FILES {
             break;
         }
-        if !entry.file_type().is_file() {
+        if !crate::walk::is_file(&entry) {
             continue;
         }
         let metadata = entry.metadata().ok();

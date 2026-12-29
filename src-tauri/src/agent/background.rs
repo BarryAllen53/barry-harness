@@ -29,7 +29,12 @@ pub(super) fn suite(
     {
         return None;
     }
-    let command = bh_tools::preview("project_check", r#"{"kind":"test"}"#, root).command?;
+    let command = bh_tools::preview(
+        "project_check",
+        &serde_json::json!({"kind":"test","folder":args["folder"]}).to_string(),
+        root,
+    )
+    .command?;
     let mut background = call.clone();
     background.name = "task_background".into();
     background.arguments =

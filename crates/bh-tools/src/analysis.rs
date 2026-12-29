@@ -125,7 +125,7 @@ fn structural(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<Str
     }
     check(context)?;
     if !crate::write::dry_run(args)? {
-        crate::write::store_edit(context, &path, &edited)?;
+        crate::write::store_edit(context, &path, &edited, true)?;
     }
     let dry = crate::write::dry_run(args)?;
     let report =

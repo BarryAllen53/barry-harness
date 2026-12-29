@@ -188,14 +188,42 @@ impl Agent<'_> {
     }
 }
 
-struct ScopeGuard(String, bool);
+struct ScopeGuard<'a> {
+    scope: String,
+    child: bool,
+    store: Option<&'a AgentStore>,
+}
 
-impl Drop for ScopeGuard {
+impl<'a> ScopeGuard<'a> {
+    fn open(agent: &Agent<'a>) -> Self {
+        let scope = agent.conversation_scope().to_owned();
+        let store = agent
+            .store
+            .filter(|store| store.keep_history && store.session == scope);
+        if let Some(store) = store {
+            bh_tools::restore_known_files(&scope, &store.store.known_files(&scope));
+        }
+        Self {
+            scope,
+            child: agent.run.is_some_and(|run| run.role.is_some()),
+            store,
+        }
+    }
+}
+
+impl Drop for ScopeGuard<'_> {
     fn drop(&mut self) {
-        if self.1 {
-            bh_tools::reset_session(&self.0);
-        } else {
-            bh_tools::forget_scope(&self.0);
+        if self.child {
+            bh_tools::reset_session(&self.scope);
+            return;
+        }
+        bh_tools::forget_scope(&self.scope);
+        if let Some(store) = self.store
+            && let Err(error) = store
+                .store
+                .set_known_files(&self.scope, bh_tools::known_files(&self.scope))
+        {
+            tracing::warn!(%error, "the list of files read in this conversation was not saved");
         }
     }
 }
@@ -324,10 +352,7 @@ pub async fn run(
     let mut projected = families::project(&catalog);
     let mut native_tools = NativeTools::new(&projected, &request.messages);
     configure_fallback_tools(&mut request, &native_tools, !agent.text_tools, true);
-    let _scope = ScopeGuard(
-        agent.conversation_scope().to_owned(),
-        agent.run.is_some_and(|run| run.role.is_some()),
-    );
+    let _scope = ScopeGuard::open(agent);
     let mut trimmed_through = request.messages.len();
     let _screenshots = ScreenshotGuard(agent.conversation_scope().to_owned());
     let mut messages: Vec<Message> = Vec::new();
@@ -2951,8 +2976,7 @@ async fn run_background(
     runner.exit(&task_id, code);
 }
 
-use bh_tools::RESULT_CAP_BYTES;
-const RESULT_HEAD_BYTES: usize = 16_000;
+use bh_tools::{READ_CAP_BYTES, RESULT_CAP_BYTES};
 
 const SPILL_KEEP: std::time::Duration = std::time::Duration::from_hours(7 * 24);
 
@@ -3003,14 +3027,19 @@ fn reads_saved_output(call: &ToolUseBlock, folder: &Path) -> bool {
     path.parent() == Some(folder.as_path())
 }
 
-pub(crate) fn cap_result_text(text: &str) -> String {
-    if text.len() <= RESULT_CAP_BYTES {
+fn cap_result_text(name: &str, text: &str) -> String {
+    let limit = if matches!(name, "read_file" | "read_external") {
+        READ_CAP_BYTES
+    } else {
+        RESULT_CAP_BYTES
+    };
+    if text.len() <= limit {
         return text.to_owned();
     }
-    cap_with_spill(text, spill_result(text).as_deref())
+    cap_with_spill(text, limit, spill_result(text).as_deref())
 }
 
-fn cap_with_spill(text: &str, saved: Option<&std::path::Path>) -> String {
+fn cap_with_spill(text: &str, limit: usize, saved: Option<&std::path::Path>) -> String {
     let hint = saved.map_or_else(
         || "narrow the request (a smaller range, a tighter pattern or a lower limit) to see them".to_owned(),
         |path| {
@@ -3020,11 +3049,12 @@ fn cap_with_spill(text: &str, saved: Option<&std::path::Path>) -> String {
             )
         },
     );
-    let mut head = RESULT_HEAD_BYTES;
+    let kept = limit / 3 * 2;
+    let mut head = kept;
     while !text.is_char_boundary(head) {
         head -= 1;
     }
-    let mut tail = text.len() - (RESULT_CAP_BYTES - RESULT_HEAD_BYTES);
+    let mut tail = text.len() - (limit - kept);
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
@@ -3040,7 +3070,7 @@ pub(crate) fn result(call: &ToolUseBlock, text: &str, is_error: bool) -> Content
     ContentBlock::ToolResult(ToolResultBlock {
         call_id: call.call_id.clone(),
         content: vec![bh_types::ToolResultPart::Text {
-            text: cap_result_text(text),
+            text: cap_result_text(&call.name, text),
         }],
         is_error,
     })
@@ -3077,7 +3107,7 @@ fn result_parts(
         .into_iter()
         .map(|part| match part {
             bh_types::ToolResultPart::Text { text } => bh_types::ToolResultPart::Text {
-                text: cap_result_text(&text),
+                text: cap_result_text(&call.name, &text),
             },
             other => other,
         })
@@ -3108,9 +3138,11 @@ mod result_cap_tests {
 
     #[test]
     fn small_results_pass_and_huge_ones_keep_head_and_tail() {
-        assert_eq!(cap_result_text("short"), "short");
+        assert_eq!(cap_result_text("grep", "short"), "short");
+        let page = "x".repeat(40_000);
+        assert_eq!(cap_result_text("read_file", &page), page);
         let huge = format!("HEAD{}TAIL", "é".repeat(40_000));
-        let capped = cap_with_spill(&huge, None);
+        let capped = cap_with_spill(&huge, bh_tools::RESULT_CAP_BYTES, None);
         assert!(capped.len() < 25_000, "{}", capped.len());
         assert!(capped.starts_with("HEAD") && capped.ends_with("TAIL"));
         assert!(capped.contains("bytes omitted"));
@@ -6774,6 +6806,64 @@ mod tests {
         drop(agent_store);
         drop(sink);
         drop(store);
+        std::fs::remove_dir_all(root).ok();
+        std::fs::remove_dir_all(store_directory).ok();
+    }
+
+    #[tokio::test]
+    async fn a_file_read_before_a_restart_can_be_replaced_after_it() {
+        let root = scratch();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let store_directory = scratch();
+        let path = store_directory.join("sessions.json");
+        let session = "s-restart-reads";
+        for (name, arguments) in [
+            ("read_file", r#"{"path":"a.txt"}"#),
+            ("write_file", r#"{"path":"a.txt","content":"two"}"#),
+        ] {
+            let store = std::sync::Arc::new(bh_store::Store::open(&path).unwrap());
+            store.create_session(session, "go", None).unwrap();
+            let agent_store = super::AgentStore {
+                store,
+                session: session.to_owned(),
+                title: "go".to_owned(),
+                notify: None,
+                keep_history: true,
+            };
+            let provider = Scripted {
+                calls: AtomicUsize::new(0),
+                script: Box::new(move |call| {
+                    if call == 0 {
+                        vec![
+                            Ok(tool_event(0, name, arguments)),
+                            Ok(stop(bh_types::StopReason::ToolUse)),
+                        ]
+                    } else {
+                        vec![Ok(stop(bh_types::StopReason::EndTurn))]
+                    }
+                }),
+            };
+            let approvals = Approvals::default();
+            let agent = Agent {
+                session,
+                project: Some(&root),
+                permission: PermissionMode::Allow,
+                shell: bh_tools::Shell::Auto,
+                review: None,
+                approvals: &approvals,
+                cancel: CancellationToken::new(),
+                correlation: "test",
+                store: Some(&agent_store),
+                tasks: None,
+                todos: None,
+                extensions: None,
+                text_tools: false,
+                run: None,
+            };
+            run(&provider, request(), &agent, &Silent, &renew()).await;
+            bh_tools::reset_session(session);
+        }
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two");
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(store_directory).ok();
     }

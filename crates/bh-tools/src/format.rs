@@ -233,7 +233,9 @@ fn format_file(
             Ok(Ok(())) => {
                 let after = std::fs::read(file).ok()?;
                 if after != before {
-                    if let Ok(text) = String::from_utf8(after) {
+                    if let (Ok(old), Ok(text)) = (str::from_utf8(&before), String::from_utf8(after))
+                        && crate::was_read(context.scope, file, old)
+                    {
                         crate::note_write(context.scope, file, &text);
                     }
                     crate::cache::invalidate(file);

@@ -2,6 +2,7 @@ mod error;
 mod ids;
 pub mod ipc;
 mod json_text;
+mod known_file;
 mod mcp;
 mod message;
 mod model;
@@ -13,6 +14,7 @@ mod usage;
 pub use error::{ErrorCode, UserAction};
 pub use ids::ToolCallId;
 pub use json_text::{InvalidJson, JsonText, repaired_tool_arguments};
+pub use known_file::KnownFile;
 pub use mcp::{
     CONNECTORS, DEFAULT_TIMEOUT_MS, MAX_MCP_SERVERS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, McpServerSpec,
     McpTransport, McpVar, is_server_id, sanitized_mcp_servers,

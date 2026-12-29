@@ -13,6 +13,8 @@ const TIMEOUT: Duration = Duration::from_mins(15);
 const MAX_OUTPUT_CHARS: usize = 30_000;
 const HEAD_CHARS: usize = 10_000;
 const TAIL_CHARS: usize = 20_000;
+const NESTED_DEPTH: usize = 4;
+const NO_PROJECT: &str = "no Cargo.toml, build.gradle, package.json, pubspec.yaml, go.mod, pyproject.toml or requirements.txt was found in the project or its subfolders";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -46,6 +48,8 @@ enum Ecosystem {
     Go,
     Python,
     Gradle,
+    Flutter,
+    Dart,
     Nvgt,
     None,
 }
@@ -59,6 +63,12 @@ fn ecosystem(root: &Path) -> Ecosystem {
         || root.join("settings.gradle.kts").is_file()
     {
         Ecosystem::Gradle
+    } else if let Ok(pubspec) = std::fs::read_to_string(root.join("pubspec.yaml")) {
+        if pubspec.lines().any(|line| line.trim() == "sdk: flutter") {
+            Ecosystem::Flutter
+        } else {
+            Ecosystem::Dart
+        }
     } else if root.join("package.json").is_file() {
         Ecosystem::Node
     } else if root.join("go.mod").is_file() {
@@ -73,6 +83,79 @@ fn ecosystem(root: &Path) -> Ecosystem {
     } else {
         Ecosystem::None
     }
+}
+
+fn nested(root: &Path) -> Vec<PathBuf> {
+    let options = crate::walk::Options {
+        hidden: crate::walk::Hidden::Skip,
+        max_depth: Some(NESTED_DEPTH),
+        ..crate::walk::Options::default()
+    };
+    let (entries, _) = crate::walk::walk(root, root, options);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if entry.depth() > 0
+            && crate::walk::is_dir(&entry)
+            && !found.iter().any(|project| path.starts_with(project))
+            && !matches!(ecosystem(path), Ecosystem::None | Ecosystem::Nvgt)
+        {
+            found.push(path.to_path_buf());
+        }
+    }
+    found
+}
+
+pub fn folder(root: &Path, args: &Value, kind: Option<Kind>) -> Result<PathBuf, ToolError> {
+    if let Some(raw) = crate::optional_string(args, "folder")?.filter(|raw| !raw.is_empty()) {
+        let chosen = crate::guard::resolve(root, &raw)?;
+        if !chosen.is_dir() {
+            return Err(input_error(format!("{raw} is not a folder in the project")));
+        }
+        return Ok(chosen);
+    }
+    let configured = match kind {
+        Some(kind) => configured(root, kind)?.is_some(),
+        None => false,
+    };
+    if configured || ecosystem(root) != Ecosystem::None {
+        return Ok(root.to_path_buf());
+    }
+    let mut projects = nested(root);
+    if projects.len() > 1 {
+        let names: Vec<String> = projects
+            .iter()
+            .map(|project| {
+                format!(
+                    "{} ({:?})",
+                    crate::relative(root, project),
+                    ecosystem(project)
+                )
+            })
+            .collect();
+        return Err(input_error(format!(
+            "there are several projects here: {}; set folder to the one to use",
+            names.join(", ")
+        )));
+    }
+    Ok(projects.pop().unwrap_or_else(|| root.to_path_buf()))
+}
+
+pub fn folder_of_file(root: &Path, file: &str) -> Result<PathBuf, ToolError> {
+    let own = configured(root, Kind::Lint)?.is_some() || configured(root, Kind::Test)?.is_some();
+    if own || ecosystem(root) != Ecosystem::None {
+        return Ok(root.to_path_buf());
+    }
+    let base = crate::guard::resolve(root, ".")?;
+    let path = crate::guard::resolve(root, file)?;
+    path.ancestors()
+        .skip(1)
+        .take_while(|folder| folder.starts_with(&base))
+        .find(|folder| ecosystem(folder) != Ecosystem::None)
+        .map_or_else(
+            || folder(root, &Value::Null, None),
+            |project| Ok(project.to_path_buf()),
+        )
 }
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -246,7 +329,7 @@ fn cmd(parts: &[&str]) -> Vec<String> {
 
 pub struct Plan {
     pub argv: Vec<String>,
-    pub cwd: Option<PathBuf>,
+    pub cwd: PathBuf,
 }
 
 pub fn plan(kind: Kind, root: &Path) -> Result<Plan, ToolError> {
@@ -263,9 +346,9 @@ pub fn plan(kind: Kind, root: &Path) -> Result<Plan, ToolError> {
                         ),
                     ));
                 }
-                Some(resolved)
+                resolved
             }
-            None => None,
+            None => root.to_path_buf(),
         };
         return Ok(Plan {
             argv: configured.argv,
@@ -288,7 +371,10 @@ pub fn plan(kind: Kind, root: &Path) -> Result<Plan, ToolError> {
             )));
         }
     }
-    Ok(Plan { argv, cwd: None })
+    Ok(Plan {
+        argv,
+        cwd: root.to_path_buf(),
+    })
 }
 
 pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
@@ -369,11 +455,25 @@ pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "no Gradle dependency report is configured; run the dependency task with run_shell",
         )),
-        (Ecosystem::Nvgt, kind) => nvgt(root, kind),
-        (Ecosystem::None, _) => Err(ToolError::new(
+        (Ecosystem::Flutter | Ecosystem::Dart, Kind::Fmt) => Ok(cmd(&[
+            "dart",
+            "format",
+            "--output=none",
+            "--set-exit-if-changed",
+            ".",
+        ])),
+        (Ecosystem::Flutter, Kind::Lint) => Ok(cmd(&["flutter", "analyze"])),
+        (Ecosystem::Flutter, Kind::Test) => Ok(cmd(&["flutter", "test"])),
+        (Ecosystem::Flutter, Kind::Outdated) => Ok(cmd(&["flutter", "pub", "outdated"])),
+        (Ecosystem::Dart, Kind::Lint) => Ok(cmd(&["dart", "analyze"])),
+        (Ecosystem::Dart, Kind::Test) => Ok(cmd(&["dart", "test"])),
+        (Ecosystem::Dart, Kind::Outdated) => Ok(cmd(&["dart", "pub", "outdated"])),
+        (Ecosystem::Flutter | Ecosystem::Dart, Kind::Unused) => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
-            "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
+            "no unused dependency checker is configured for Flutter and Dart projects",
         )),
+        (Ecosystem::Nvgt, kind) => nvgt(root, kind),
+        (Ecosystem::None, _) => Err(ToolError::new(ErrorCode::ToolInvalidInput, NO_PROJECT)),
     }
 }
 
@@ -382,6 +482,8 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
         Ecosystem::Rust => Ok(cmd(&["cargo", "update"])),
         Ecosystem::Node => Ok(cmd(&["npm", "update"])),
         Ecosystem::Go => Ok(cmd(&["go", "get", "-u", "./..."])),
+        Ecosystem::Flutter => Ok(cmd(&["flutter", "pub", "upgrade"])),
+        Ecosystem::Dart => Ok(cmd(&["dart", "pub", "upgrade"])),
         Ecosystem::Python => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             "automatic updates are not supported for Python projects; update the requirements by hand",
@@ -394,46 +496,51 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "automatic updates are not supported for NVGT projects",
         )),
-        Ecosystem::None => Err(ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            "no Cargo.toml, build.gradle, package.json, go.mod, pyproject.toml or requirements.txt was found in the project",
-        )),
+        Ecosystem::None => Err(ToolError::new(ErrorCode::ToolInvalidInput, NO_PROJECT)),
     }
 }
 
-pub async fn diagnostics(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    if context.root.join("Cargo.toml").is_file() {
+pub async fn diagnostics(context: &ToolContext<'_>, root: &Path) -> Result<String, ToolError> {
+    if root.join("Cargo.toml").is_file() {
         let built = cmd(&["cargo", "check", "--message-format=short"]);
-        return execute(context, &built, None).await;
+        return execute(context, &built, Some(root)).await;
     }
-    let kind = if configured(context.root, Kind::Lint)?.is_none()
-        && (configured(context.root, Kind::Test)?.is_some()
-            || ecosystem(context.root) == Ecosystem::Nvgt)
+    let kind = if configured(root, Kind::Lint)?.is_none()
+        && (configured(root, Kind::Test)?.is_some() || ecosystem(root) == Ecosystem::Nvgt)
     {
         Kind::Test
     } else {
         Kind::Lint
     };
-    run_plan(context, kind).await
+    run_plan(context, root, kind).await
 }
 
 pub async fn check(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let kind = Kind::parse(&string_arg(args, "kind")?)?;
-    run_plan(context, kind).await
+    let root = folder(context.root, args, Some(kind))?;
+    let outcome = run_plan(context, &root, kind).await;
+    let base = crate::guard::resolve(context.root, ".")?;
+    if root == base || root == context.root {
+        return outcome;
+    }
+    let note = format!("[ran in {}]\n", crate::relative(context.root, &root));
+    outcome
+        .map(|output| format!("{note}{output}"))
+        .map_err(|error| ToolError::new(error.code, format!("{note}{}", error.message)))
 }
 
-async fn run_plan(context: &ToolContext<'_>, kind: Kind) -> Result<String, ToolError> {
-    let plan = plan(kind, context.root)?;
-    let guessed = configured(context.root, kind)?.is_none();
-    let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
-    let default_pytest =
-        guessed && kind == Kind::Test && ecosystem(context.root) == Ecosystem::Python;
+async fn run_plan(context: &ToolContext<'_>, root: &Path, kind: Kind) -> Result<String, ToolError> {
+    let plan = plan(kind, root)?;
+    let guessed = configured(root, kind)?.is_none();
+    let result = run_command(context, &plan.argv, Some(&plan.cwd)).await?;
+    let default_pytest = guessed && kind == Kind::Test && ecosystem(root) == Ecosystem::Python;
     result.into_result(default_pytest)
 }
 
-pub async fn update(context: &ToolContext<'_>) -> Result<String, ToolError> {
-    let built = update_argv(context.root)?;
-    execute(context, &built, None).await
+pub async fn update(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
+    let root = folder(context.root, args, None)?;
+    let built = update_argv(&root)?;
+    execute(context, &built, Some(&root)).await
 }
 
 async fn execute(
@@ -684,7 +791,7 @@ pub async fn tests_tool(
     context: &ToolContext<'_>,
     args: &Value,
 ) -> Result<String, ToolError> {
-    let root = context.root;
+    let root = &folder(context.root, args, Some(Kind::Test))?;
     let kind = ecosystem(root);
     if matches!(name, "test_discover" | "test_coverage") {
         let command = match (name, kind) {
@@ -709,7 +816,7 @@ pub async fn tests_tool(
             ("test_coverage", Ecosystem::Go) => cmd(&["go", "test", "-cover", "./..."]),
             _ => return Err(input_error("unsupported project test runner")),
         };
-        return execute(context, &command, None).await;
+        return execute(context, &command, Some(root)).await;
     }
     let mut plan = plan(Kind::Test, root)?;
     if let Some(filter) = crate::optional_string(args, "filter")? {
@@ -744,7 +851,7 @@ pub async fn tests_tool(
     let start = std::time::Instant::now();
     for _ in 0..runs {
         let before = std::time::Instant::now();
-        let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
+        let result = run_command(context, &plan.argv, Some(&plan.cwd)).await?;
         timings.push(before.elapsed().as_millis());
         outcomes.push(result.outcome());
         if result.code != 0 {
@@ -880,8 +987,9 @@ pub(crate) async fn verification(
         if name == "regression_check" && kind == Kind::Lint {
             continue;
         }
-        let plan = plan(kind, context.root)?;
-        let result = run_command(context, &plan.argv, plan.cwd.as_deref()).await?;
+        let root = folder(context.root, args, Some(kind))?;
+        let plan = plan(kind, &root)?;
+        let result = run_command(context, &plan.argv, Some(&plan.cwd)).await?;
         let empty = kind == Kind::Test
             && (result.output.contains("no tests ran")
                 || result.output.contains("No tests found")
@@ -1067,7 +1175,7 @@ mod tests {
         .unwrap();
         let plan = super::plan(Kind::Test, &root).unwrap();
         assert_eq!(plan.argv, ["runner", "run_tests.nvgt"]);
-        assert!(plan.cwd.unwrap().ends_with("tests"));
+        assert!(plan.cwd.ends_with("tests"));
         std::fs::write(
             root.join(".barry").join("checks.json"),
             r#"{"test":{"command":"runner","cwd":"missing"}}"#,
@@ -1080,6 +1188,49 @@ mod tests {
         )
         .unwrap();
         assert!(super::plan(Kind::Test, &root).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn projects_in_subfolders_are_found_and_flutter_is_recognised() {
+        let root = scratch();
+        let app = root.join("apps").join("mobile");
+        std::fs::create_dir_all(app.join("android")).unwrap();
+        std::fs::write(
+            app.join("pubspec.yaml"),
+            "name: x\ndependencies:\n  flutter:\n    sdk: flutter\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("android").join("build.gradle"), "").unwrap();
+        let none = serde_json::json!({});
+        let found = super::folder(&root, &none, Some(Kind::Test)).unwrap();
+        assert_eq!(found, app);
+        assert_eq!(argv(Kind::Test, &found).unwrap(), ["flutter", "test"]);
+        assert_eq!(argv(Kind::Lint, &found).unwrap(), ["flutter", "analyze"]);
+        assert_eq!(super::plan(Kind::Test, &found).unwrap().cwd, app);
+        assert_eq!(update_argv(&found).unwrap(), ["flutter", "pub", "upgrade"]);
+        let api = root.join("api");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::write(api.join("pubspec.yaml"), "name: y\n").unwrap();
+        assert_eq!(argv(Kind::Test, &api).unwrap(), ["dart", "test"]);
+        let error = super::folder(&root, &none, Some(Kind::Test)).unwrap_err();
+        assert!(
+            error.message.contains("api (Dart), apps/mobile (Flutter)"),
+            "{}",
+            error.message
+        );
+        let chosen = super::folder(&root, &serde_json::json!({"folder":"api"}), None).unwrap();
+        assert!(chosen.ends_with("api"));
+        let near = super::folder_of_file(&root, "apps/mobile/lib/main.dart").unwrap();
+        assert!(near.ends_with("mobile"));
+        assert!(super::folder(&root, &serde_json::json!({"folder":"../x"}), None).is_err());
+        std::fs::create_dir_all(root.join(".barry")).unwrap();
+        std::fs::write(
+            root.join(".barry").join("checks.json"),
+            r#"{"test":"custom"}"#,
+        )
+        .unwrap();
+        assert_eq!(super::folder(&root, &none, Some(Kind::Test)).unwrap(), root);
         std::fs::remove_dir_all(root).ok();
     }
 

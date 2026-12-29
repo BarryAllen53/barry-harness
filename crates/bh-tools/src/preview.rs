@@ -61,7 +61,7 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
         "terminal_open" | "terminal_send" => terminal(name, &args),
         "project_check" => check(&args, root),
         "test_run" if args["filter"].is_null() => check(&serde_json::json!({"kind":"test"}), root),
-        "deps_update" => update(root),
+        "deps_update" => update(&args, root),
         "apply_patch" => patch(&args),
         "plan_ready" => plan(&args),
         "computer_speech_viewer" => ToolPreview {
@@ -129,7 +129,10 @@ fn check(args: &Value, root: &Path) -> ToolPreview {
     let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
     let command = crate::quality::Kind::parse(kind)
         .ok()
-        .and_then(|kind| crate::quality::argv(kind, root).ok())
+        .and_then(|kind| {
+            let folder = crate::quality::folder(root, args, Some(kind)).ok()?;
+            crate::quality::argv(kind, &folder).ok()
+        })
         .map(|argv| argv.join(" "));
     ToolPreview {
         title: format!("Check {kind}"),
@@ -141,11 +144,12 @@ fn check(args: &Value, root: &Path) -> ToolPreview {
     }
 }
 
-fn update(root: &Path) -> ToolPreview {
+fn update(args: &Value, root: &Path) -> ToolPreview {
     ToolPreview {
         title: "Update dependencies".to_owned(),
         path: None,
-        command: crate::quality::update_argv(root)
+        command: crate::quality::folder(root, args, None)
+            .and_then(|folder| crate::quality::update_argv(&folder))
             .ok()
             .map(|argv| argv.join(" ")),
         diff: None,

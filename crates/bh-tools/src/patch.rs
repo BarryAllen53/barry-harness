@@ -69,6 +69,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
         })
         .collect();
     let mut overlay: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+    let mut unread: BTreeMap<PathBuf, [u8; 32]> = BTreeMap::new();
     let mut touched: Vec<String> = Vec::new();
     for operation in operations {
         match operation {
@@ -98,8 +99,23 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                 hunks,
             } => {
                 let target = resolve(context.root, &path)?;
-                let Some(mut body) = staged_checked(context, &overlay, &target, &path, "patching")?
-                else {
+                let exact = match staged(&overlay, &target)? {
+                    Some(text)
+                        if !overlay.contains_key(&target)
+                            && !crate::was_read(context.scope, &target, &text)
+                            && matches_exactly(&text, &hunks) =>
+                    {
+                        crate::ignore_file::refuse(context.root, &target)?;
+                        unread.insert(target.clone(), crate::content_digest(&text));
+                        Some(text)
+                    }
+                    _ => None,
+                };
+                let body = match exact {
+                    Some(text) => Some(text),
+                    None => staged_checked(context, &overlay, &target, &path, "patching")?,
+                };
+                let Some(mut body) = body else {
                     return Err(invalid(format!("{path} does not exist")));
                 };
                 apply_hunks(&mut body, &hunks)
@@ -108,6 +124,9 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
                     let next = resolve(context.root, &destination)?;
                     if staged(&overlay, &next)?.is_some() {
                         return Err(invalid(format!("{destination} already exists")));
+                    }
+                    if let Some(digest) = unread.get(&target).copied() {
+                        unread.insert(next.clone(), digest);
                     }
                     overlay.insert(target, None);
                     touched.push(format!("moved {path} to {destination}"));
@@ -131,7 +150,7 @@ pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError>
             touched.join("; ")
         ));
     }
-    commit(context, &overlay)?;
+    commit(context, &overlay, &unread)?;
     Ok(format!("{}.", touched.join("; ")))
 }
 
@@ -147,13 +166,18 @@ fn install(path: &Path, file: Option<tempfile::NamedTempFile>) -> std::io::Resul
 pub(crate) fn commit(
     context: &ToolContext<'_>,
     overlay: &BTreeMap<PathBuf, Option<String>>,
+    unread: &BTreeMap<PathBuf, [u8; 32]>,
 ) -> Result<(), ToolError> {
     let mut prepared = Vec::new();
     for (path, body) in overlay {
         let fail = |e: std::io::Error| crate::write::io_error(path, &e);
         let backup = match std::fs::read_to_string(path) {
             Ok(old) => {
-                if !crate::was_read(context.scope, path, &old) {
+                let current = unread.get(path).map_or_else(
+                    || crate::was_read(context.scope, path, &old),
+                    |digest| *digest == crate::content_digest(&old),
+                );
+                if !current {
                     return Err(invalid(format!(
                         "{} changed before the patch could be applied",
                         path.display()
@@ -179,7 +203,9 @@ pub(crate) fn commit(
     }
     install_all(prepared)?;
     for (path, body) in overlay {
-        if let Some(text) = body {
+        if let Some(text) = body
+            && !unread.contains_key(path)
+        {
             crate::note_write(context.scope, path, text);
         }
         crate::cache::invalidate(path);
@@ -456,6 +482,25 @@ fn join_lines(lines: &[Line], usual: &str) -> String {
         }
     }
     out
+}
+
+fn matches_exactly(content: &str, hunks: &[Hunk]) -> bool {
+    let lines: Vec<&str> = content.lines().collect();
+    !hunks.is_empty()
+        && hunks.iter().all(|hunk| {
+            let old: Vec<&str> = hunk
+                .lines
+                .iter()
+                .filter(|(prefix, _)| *prefix != '+')
+                .map(|(_, text)| text.as_str())
+                .collect();
+            !old.is_empty()
+                && lines
+                    .windows(old.len())
+                    .filter(|window| *window == old.as_slice())
+                    .count()
+                    == 1
+        })
 }
 
 fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {

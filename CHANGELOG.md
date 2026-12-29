@@ -47,6 +47,13 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- File searches now follow your project's `.gitignore`, so generated files no longer crowd the results. Folders such as `build` and `dist` are searched when your repository keeps them.
+- When a search finds nothing, Barry also looks in hidden folders such as `.github`, and says which folders it left out. Files such as `.env` are never opened by this second look.
+- Barry can search for plain text, so brackets and dots no longer need special treatment.
+- Barry can make a small, exact edit without reading the whole file first. Replacing or deleting a whole file still needs it to be read.
+- After a restart, Barry remembers which files it already read in a conversation instead of asking to read them again.
+- Longer files are read in one go, up to 2000 lines or 50 KB, instead of many small pieces.
+- Project checks and tests now work when the project is in a subfolder, and for Flutter and Dart projects. When there are several projects, Barry picks one by name.
 - Thinking can now be turned off for the Refuseless models that allow it, such as DeepSeek V4.1 Flash. Before, the choice was missing and these models always thought first.
 - Remote access: the browser sign-in screen now closes after signing in, and the interface stays in English so automatic page translation can no longer freeze the chat title, project selector and session details.
 - The end of a long command output is no longer lost, so the error at the bottom reaches the agent. Very long output keeps its start and its end, and the saved copy can be read without another approval.

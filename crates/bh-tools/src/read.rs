@@ -12,9 +12,9 @@ use crate::{
 };
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
-const DEFAULT_LINES: u64 = 400;
+pub const DEFAULT_LINES: u64 = 2000;
 const MAX_LINES: u64 = 2000;
-const MAX_RESULT_BYTES: usize = crate::RESULT_CAP_BYTES - 512;
+const MAX_RESULT_BYTES: usize = crate::READ_CAP_BYTES - 512;
 
 pub fn read(
     context: &ToolContext<'_>,

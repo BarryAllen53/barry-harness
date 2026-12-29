@@ -38,27 +38,19 @@ fn scan(
     let mut owners: HashMap<String, Option<usize>> = HashMap::new();
     let mut bytes = 0;
     let mut omitted = 0;
-    let ignore = crate::ignore_file::Ignore::load(root);
-    for item in walkdir::WalkDir::new(root)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0
-                || (prefix
-                    .is_none_or(|path| path.starts_with(e.path()) || e.path().starts_with(path))
-                    && !ignore.is_ignored(e.path(), e.file_type().is_dir())
-                    && !(e.file_type().is_dir()
-                        && crate::extras::SKIPPED
-                            .contains(&e.file_name().to_string_lossy().as_ref())))
-        })
-    {
+    let (entries, _) = crate::walk::walk(
+        root,
+        prefix.unwrap_or(root),
+        crate::walk::Options::default(),
+    );
+    for item in entries {
         check(cancel)?;
         let Ok(item) = item else {
             omitted += 1;
             continue;
         };
         let path = item.path();
-        if !item.file_type().is_file()
+        if !crate::walk::is_file(&item)
             || !matches!(
                 path.extension().and_then(|s| s.to_str()),
                 Some(
