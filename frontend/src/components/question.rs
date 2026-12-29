@@ -287,6 +287,7 @@ pub fn QuestionCardView(
             <label class="question-custom">
                 <span>"Your answer"</span>
                 <textarea rows="2" prop:value=custom_value on:input=on_custom></textarea>
+                <span>"Do not type passwords, keys or card numbers here."</span>
             </label>
             <div class="question-actions">
                 <button

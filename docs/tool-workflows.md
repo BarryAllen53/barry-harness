@@ -178,7 +178,7 @@ Required inputs appear in bold. Availability depends on the active project, role
 | --- | --- | --- |
 | `agent_delete` | **name** | Remove a custom child agent. Its file is kept in a removed folder. |
 | `agent_model_set` | **agent**, **model** | Save the model of a built-in role or custom agent. Use default to follow the chat model, or all for every built-in role. |
-| `agent_save` | **name**, description, instructions, model, role, tools, steps, scope | Create or change a custom child agent. |
+| `agent_save` | **name**, description, instructions, model, role, tools, steps, scope | Create or change a custom child agent. The approval card shows its instructions and always appears. |
 | `artifact_publish` | **path** | Publish one HTML file as an unlisted online gist. Anyone with the URL can read it. |
 | `automation_create` | **prompt**, **minutes**, recurring | Schedule a prompt after a delay in minutes while this session is open and idle. Set recurring for repetition. |
 | `automation_delete` | **id** | Remove one listed schedule from this project. |
@@ -203,6 +203,7 @@ Required inputs appear in bold. Availability depends on the active project, role
 | `model_search` | query | List the models available from the switched-on providers. |
 | `new_context` | **summary** | Continue this run in a fresh context. Include the goal, constraints, progress and next steps in summary. Call alone. |
 | `notify_user` | **body** | Request a desktop notification for an important development. |
+| `plugin_install` | url, path, name, scope | Install a plugin or skill. It is downloaded to a separate folder first, and the approval card lists its skills, instruction files and server commands with secret values hidden. Nothing is active before you allow it. The card appears in every permission mode. |
 | `plugin_remove` | **name** | Uninstall a plugin. Its folder is kept in a removed folder. |
 | `plugin_search` | **query** | Find installed extensions by name or description. |
 | `read_notifications` | None | Read pending session inbox messages without consuming them. Use mcp_events for server messages. |

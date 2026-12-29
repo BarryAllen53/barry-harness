@@ -74,7 +74,7 @@ A plugin bundles skills, instruction files and MCP servers. Put it in `%APPDATA%
 }
 ```
 
-The name uses lowercase letters, digits and dashes. Paths are relative to the plugin folder and must stay inside it. A server entry has `id` (lowercase letters, digits, dashes), `command` and `args` for a local process (transport stdio), or `"transport": "http"` with `url` and optional `headers`; `enabled` and `timeout_ms` are optional. `${NAME}` in a value is replaced by that environment variable. Write a plugin only when the user asks you to create one. To install an existing one from a git address or a local folder, use plugin with action install (it asks for approval). It also accepts Claude Code plugins and repositories that only hold skills. For safety the servers of a PROJECT plugin do not start by themselves; turn one on with mcp_connection, action save and only its id.
+The name uses lowercase letters, digits and dashes. Paths are relative to the plugin folder and must stay inside it. A server entry has `id` (lowercase letters, digits, dashes), `command` and `args` for a local process (transport stdio), or `"transport": "http"` with `url` and optional `headers`; `enabled` and `timeout_ms` are optional. `${NAME}` in a value is replaced by that environment variable. Write a plugin only when the user asks you to create one. To install an existing one from a git address or a local folder, use plugin with action install. Barry downloads it, shows the user what is inside and always asks before anything is switched on. It also accepts Claude Code plugins and repositories that only hold skills. For safety the servers of a PROJECT plugin do not start by themselves; turn one on with mcp_connection, action save and only its id.
 
 ## MCP servers
 

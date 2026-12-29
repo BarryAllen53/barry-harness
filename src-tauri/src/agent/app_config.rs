@@ -331,17 +331,20 @@ pub(super) fn changes_servers(name: &str) -> bool {
 }
 
 pub(super) fn must_confirm(call: &ToolUseBlock) -> bool {
-    if call.name == "mcp_server_save" {
+    if matches!(
+        call.name.as_str(),
+        "mcp_server_save" | "plugin_install" | "agent_save"
+    ) {
         return true;
     }
     if call.name != "settings_update" {
         return false;
     }
     let args: Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
-    args["changes"].as_object().is_some_and(|changes| {
+    args["changes"].as_object().is_none_or(|changes| {
         changes
             .keys()
-            .any(|key| find_key(key).is_ok_and(|(_, protected, _)| protected))
+            .any(|key| !find_key(key).is_ok_and(|(_, protected, _)| !protected))
     })
 }
 
@@ -1030,21 +1033,22 @@ async fn plan_agent(agent: &Agent<'_>, app: &dyn AppControl, args: &Value) -> Re
     }
     let route = target_name(route_of(&custom).as_ref());
     let note = format!(
-        "{}\nRole: {}. Model: {route}. Tools: {}.\n\n{}",
+        "{}\nRole: {}. Model: {route}. Tools: {}.",
         custom.description,
         custom.base.name(),
         custom
             .tools
             .as_ref()
-            .map_or_else(|| "all of its role".to_owned(), |tools| tools.join(", ")),
-        excerpt(&custom.prompt, 2000)
+            .map_or_else(|| "all of its role".to_owned(), |tools| tools.join(", "))
     );
     let title = format!("{} the agent {name}", if new { "Create" } else { "Change" });
     let summary = format!(
         "Saved the agent {name} in {}. It uses {route}. Start it with delegate and role {name}.",
         path.display()
     );
-    write_plan(path, &custom, title, note, summary)
+    let mut plan = write_plan(path, &custom, title, note, summary)?;
+    plan.preview.command = Some(custom.prompt);
+    Ok(plan)
 }
 
 pub(super) fn routes(agent: &Agent<'_>) -> Result<String, String> {
@@ -1183,6 +1187,21 @@ mod tests {
             r#"{"theme":"dark","Tool Rules":["read_file"]}"#
         )));
         assert!(!must_confirm(&call(r#"{"theme":"dark"}"#)));
+        assert!(must_confirm(&call(r#"{"theme":"dark","unknown":1}"#)));
+        for arguments in ["{}", "[]", r#"{"changes":"theme"}"#, r#"{"changes":null}"#] {
+            let broken = ToolUseBlock {
+                arguments: bh_types::JsonText::new(arguments.to_owned()).unwrap(),
+                ..call("{}")
+            };
+            assert!(must_confirm(&broken), "{arguments}");
+        }
+        for name in ["agent_save", "plugin_install", "mcp_server_save"] {
+            let named = ToolUseBlock {
+                name: name.to_owned(),
+                ..call("{}")
+            };
+            assert!(must_confirm(&named), "{name}");
+        }
     }
 
     #[tokio::test]

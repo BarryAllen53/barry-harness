@@ -132,7 +132,7 @@ fn browse_spec() -> McpServerSpec {
     }
 }
 
-fn read_manifest(directory: &Path, source: Source) -> Option<Plugin> {
+pub fn read_manifest(directory: &Path, source: Source) -> Option<Plugin> {
     let path = directory.join(MANIFEST);
     let folder = directory
         .file_name()

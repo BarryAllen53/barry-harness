@@ -5,6 +5,7 @@ use std::{
 };
 
 use bh_config::Settings;
+use bh_ext::plugins::Plugin;
 use bh_types::{McpServerSpec, McpTransport, McpVar, ToolOrigin, ipc::ToolPreview};
 use serde_json::{Map, Value, json};
 
@@ -168,6 +169,17 @@ fn var_names(vars: &[McpVar]) -> String {
         .join(", ")
 }
 
+fn start_of(server: &McpServerSpec) -> String {
+    match server.transport {
+        McpTransport::Stdio => std::iter::once(&server.command)
+            .chain(&server.args)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" "),
+        McpTransport::Http => server.url.clone(),
+    }
+}
+
 pub(super) fn plan_save(
     agent: &Agent<'_>,
     settings: &Settings,
@@ -209,18 +221,10 @@ pub(super) fn plan_save(
     if !server.headers.is_empty() {
         notes.push(format!("Headers: {}", var_names(&server.headers)));
     }
-    let command = match server.transport {
-        McpTransport::Stdio => std::iter::once(&server.command)
-            .chain(&server.args)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" "),
-        McpTransport::Http => server.url.clone(),
-    };
     Ok(Plan {
         preview: ToolPreview {
             title: format!("{verb} the MCP server {id}"),
-            command: Some(command),
+            command: Some(start_of(&server)),
             note: Some(notes.join("\n")),
             ..ToolPreview::default()
         },
@@ -511,30 +515,91 @@ fn with_folder(value: Value, folder: &str) -> Value {
     }
 }
 
-pub(super) fn adapt(target: &Path, name: &str, skills_root: &Path) -> Result<Installed, String> {
-    if target.join("plugin.json").is_file() {
-        return Ok(Installed::Plugin);
+fn plain(text: &str) -> String {
+    bh_provider::redact_secrets(text)
+        .chars()
+        .map(|c| {
+            let hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}');
+            if c.is_control() || hidden { ' ' } else { c }
+        })
+        .collect()
+}
+
+pub(super) fn contents(plugin: &Plugin) -> String {
+    let named = |names: Vec<String>| {
+        if names.is_empty() {
+            "none".to_owned()
+        } else {
+            plain(&names.join(", "))
+        }
+    };
+    let skills = bh_ext::skills::in_plugin(plugin)
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
+    let files = plugin
+        .instructions
+        .iter()
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    let mut out = String::new();
+    if !plugin.description.is_empty() {
+        let _ = writeln!(out, "{}", plain(&super::excerpt(&plugin.description, 300)));
     }
-    let foreign = read_json(&target.join(".claude-plugin").join("plugin.json"));
-    let skills = has_skills(&target.join("skills"));
+    let _ = write!(
+        out,
+        "Skills: {}\nInstruction files: {}\nMCP servers: ",
+        named(skills),
+        named(files)
+    );
+    if plugin.mcp_servers.is_empty() {
+        out.push_str("none");
+    }
+    for server in &plugin.mcp_servers {
+        let verb = match server.transport {
+            McpTransport::Stdio => "runs",
+            McpTransport::Http => "connects to",
+        };
+        let off = if server.enabled {
+            ""
+        } else {
+            " (switched off)"
+        };
+        let _ = write!(
+            out,
+            "\n  {}{off} {verb}: {}",
+            server.id,
+            plain(&start_of(server))
+        );
+        if !server.env.is_empty() {
+            let _ = write!(out, "\n    Environment: {}", plain(&var_names(&server.env)));
+        }
+        if !server.headers.is_empty() {
+            let _ = write!(out, "\n    Headers: {}", plain(&var_names(&server.headers)));
+        }
+    }
+    if let Some(problem) = &plugin.problem {
+        let _ = write!(out, "\nProblem: {}", plain(problem));
+    }
+    out
+}
+
+pub(super) fn adapt(folder: &Path, name: &str, target: &Path) -> Result<bool, String> {
+    if folder.join("plugin.json").is_file() {
+        return Ok(true);
+    }
+    let foreign = read_json(&folder.join(".claude-plugin").join("plugin.json"));
+    let skills = has_skills(&folder.join("skills"));
     if foreign.is_none() && !skills {
-        if !target.join("SKILL.md").is_file() {
-            return Err(NOT_A_PLUGIN.to_owned());
+        if folder.join("SKILL.md").is_file() {
+            return Ok(false);
         }
-        let destination = skills_root.join(name);
-        if destination.exists() {
-            return Err(format!("{} already exists", destination.display()));
-        }
-        std::fs::create_dir_all(skills_root)
-            .map_err(|error| format!("{} cannot be created: {error}", skills_root.display()))?;
-        std::fs::rename(target, &destination)
-            .map_err(|error| format!("{} cannot be moved: {error}", target.display()))?;
-        return Ok(Installed::Skill(destination));
+        return Err(NOT_A_PLUGIN.to_owned());
     }
     let foreign = foreign.unwrap_or_default();
     let mut servers = foreign_servers(&foreign["mcpServers"], target);
     if servers.is_empty()
-        && let Some(listed) = read_json(&target.join(".mcp.json"))
+        && let Some(listed) = read_json(&folder.join(".mcp.json"))
     {
         servers = foreign_servers(&listed, target);
     }
@@ -546,9 +611,9 @@ pub(super) fn adapt(target: &Path, name: &str, skills_root: &Path) -> Result<Ins
         "mcpServers": servers,
     });
     let text = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
-    std::fs::write(target.join("plugin.json"), text)
+    std::fs::write(folder.join("plugin.json"), text)
         .map_err(|error| format!("plugin.json cannot be written: {error}"))?;
-    Ok(Installed::Plugin)
+    Ok(true)
 }
 
 pub(super) async fn after_install(
@@ -695,11 +760,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(plugin.join(".mcp.json"), r#"{"mcpServers":{"Demo Tools":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/server.js"],"env":{"A":"b"}},"web":{"type":"http","url":"https://example.com/mcp"}}}"#).unwrap();
-        let skills = root.join("skills");
-        assert!(matches!(
-            adapt(&plugin, "demo", &skills),
-            Ok(Installed::Plugin)
-        ));
+        assert_eq!(adapt(&plugin, "demo", &plugin), Ok(true));
         let extensions = bh_ext::Extensions::new(root.to_path_buf());
         let found = extensions.discover(None);
         let installed = found
@@ -726,16 +787,12 @@ mod tests {
             "---\nname: solo\ndescription: Solo\n---\nText\n",
         )
         .unwrap();
-        assert!(matches!(
-            adapt(&skill, "solo", &skills),
-            Ok(Installed::Skill(_))
-        ));
-        assert!(extensions.discover(None).skill("solo").is_some());
+        assert_eq!(adapt(&skill, "solo", &skill), Ok(false));
 
         let server = root.join("plugins").join("server");
         std::fs::create_dir_all(&server).unwrap();
         assert!(
-            adapt(&server, "server", &skills)
+            adapt(&server, "server", &server)
                 .err()
                 .unwrap()
                 .contains("mcp_server_save")

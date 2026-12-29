@@ -87,6 +87,15 @@ fn roots(global: &Path, project: Option<&Path>, plugins: &[Plugin]) -> Vec<(Path
     roots
 }
 
+pub fn in_plugin(plugin: &Plugin) -> Vec<Skill> {
+    let source = Source::Plugin(plugin.name.clone());
+    let mut skills = Vec::new();
+    for directory in &plugin.skills {
+        collect(directory, &source, &mut skills);
+    }
+    skills
+}
+
 fn collect(directory: &Path, source: &Source, skills: &mut Vec<Skill>) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;

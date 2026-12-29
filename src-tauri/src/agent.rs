@@ -6,7 +6,9 @@ mod code_review;
 mod elicit;
 pub(crate) mod families;
 mod operations;
+mod plugin_install;
 mod repair;
+mod secrets;
 pub(crate) mod security;
 pub(crate) use app_config::resolve_model;
 use std::{fmt::Write as _, path::Path, sync::Arc, time::Duration};
@@ -1752,7 +1754,7 @@ async fn dispatch_call(
         return permissions_call(agent, index, call, sink).await;
     }
     if call.name == "plugin_list" || call.name == "plugin_install" {
-        return plugin_call(agent, index, call, sink).await;
+        return plugin_install::call(agent, index, call, sink).await;
     }
     if matches!(call.name.as_str(), "generate_image" | "generate_video") {
         return media_call(agent, index, call, sink).await;
@@ -2001,6 +2003,9 @@ fn parse_questions(arguments: &str) -> Result<Vec<QuestionPrompt>, String> {
             .any(|option| option.label.trim().is_empty() || option.description.trim().is_empty())
         {
             return Err("Every option needs a label and a description.".to_owned());
+        }
+        if secrets::question_wants_secret(question) {
+            return Err("Questions must not ask for passwords, keys, tokens, card numbers or other secrets, because the answer becomes part of the conversation. Ask the user to put the secret in an environment variable or in Barry's Settings themselves, and only ask whether that is done.".to_owned());
         }
     }
     Ok(input.questions)
@@ -3978,7 +3983,7 @@ fn plugin_list_spec() -> ToolSpec {
 fn plugin_install_spec() -> ToolSpec {
     spec(
         "plugin_install",
-        "Install an existing plugin or skill the user names, from a git URL or a local folder. It works with Barry plugins, Claude Code plugins and skill repositories, and it is active right away. Install what the user asked for; never write a new plugin instead. An MCP server is not a plugin: connect it with mcp_server_save.",
+        "Install an existing plugin or skill the user names, from a git URL or a local folder. It works with Barry plugins, Claude Code plugins and skill repositories, and the user sees its contents and approves before it becomes active. Install what the user asked for; never write a new plugin instead. An MCP server is not a plugin: connect it with mcp_server_save.",
         r#"{"type":"object","properties":{"url":{"type":"string","description":"Git URL to clone. Give either url or path."},"path":{"type":"string","description":"Local folder to copy, relative to the project root."},"name":{"type":"string","description":"Folder name. Derived from the URL or folder when omitted."},"scope":{"type":"string","enum":["global","project"],"description":"Install globally or into the current project. Defaults to global."}},"additionalProperties":false}"#,
     )
 }
@@ -4879,263 +4884,6 @@ async fn player_call(
         return CallOutcome::Stopped;
     }
     CallOutcome::Result(result_of(call, &outcome))
-}
-
-#[allow(clippy::too_many_lines)]
-async fn plugin_call(
-    agent: &Agent<'_>,
-    index: u32,
-    call: &ToolUseBlock,
-    sink: &impl FrameSink,
-) -> CallOutcome {
-    let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
-    let preview = if call.name == "plugin_list" {
-        ToolPreview {
-            title: "List plugins".to_owned(),
-            ..ToolPreview::default()
-        }
-    } else {
-        let text = |key: &str| {
-            args.get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        let url = text("url");
-        let local = text("path");
-        let scope = text("scope").unwrap_or_else(|| "global".to_owned());
-        ToolPreview {
-            title: format!(
-                "Install a plugin from {}",
-                url.as_deref()
-                    .or(local.as_deref())
-                    .unwrap_or("an unknown source")
-            ),
-            command: url.as_ref().map(|url| format!("git clone {url}")),
-            path: local,
-            note: Some(format!(
-                "Scope: {scope}. An installed plugin can add skills, instructions and tool servers that run on this computer."
-            )),
-            ..ToolPreview::default()
-        }
-    };
-    if !emit(
-        sink,
-        UiEvent::ToolCall {
-            index,
-            call_id: call.call_id.as_str().to_owned(),
-            name: call.name.clone(),
-            preview: preview.clone(),
-        },
-    ) {
-        return CallOutcome::Stopped;
-    }
-    let Some(extensions) = agent.extensions else {
-        return CallOutcome::Result(result(call, "the extension list is unavailable", true));
-    };
-    let outcome = if call.name == "plugin_list" {
-        let workspace = extensions.discover(agent.project);
-        let mut out = String::new();
-        for plugin in &workspace.plugins {
-            let version = if plugin.version.is_empty() {
-                "-".to_owned()
-            } else {
-                plugin.version.clone()
-            };
-            let source = match plugin.source {
-                bh_ext::plugins::Source::Global => "global",
-                bh_ext::plugins::Source::Project => "project",
-                bh_ext::plugins::Source::Builtin => "builtin",
-            };
-            let _ = writeln!(
-                out,
-                "{} {} [{}] {}",
-                plugin.name, version, source, plugin.description
-            );
-            if let Some(problem) = &plugin.problem {
-                let _ = writeln!(out, "    problem: {problem}");
-            }
-        }
-        if out.is_empty() {
-            out.push_str("no plugins are installed");
-        }
-        Ok(out)
-    } else {
-        let Some(decision) = decide(agent, call, &preview, sink).await else {
-            return CallOutcome::Stopped;
-        };
-        if matches!(decision, ToolDecision::Deny) {
-            return CallOutcome::Result(result(
-                call,
-                "the operator denied the plugin install",
-                true,
-            ));
-        }
-        install_plugin(agent, extensions, &args).await
-    };
-    match outcome {
-        Ok(text) => CallOutcome::Result(result(call, &text, false)),
-        Err(message) => CallOutcome::Result(result(call, &message, true)),
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-async fn install_plugin(
-    agent: &Agent<'_>,
-    extensions: &bh_ext::Extensions,
-    args: &serde_json::Value,
-) -> Result<String, String> {
-    let project = agent.project;
-    let url = args
-        .get("url")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty());
-    let local = args
-        .get("path")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
-    if url.is_some() == local.is_some() {
-        return Err("give either url or path, not both and not neither".to_owned());
-    }
-    let scope = args
-        .get("scope")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("global");
-    let root = match scope {
-        "project" => project
-            .ok_or("open a project before installing a project plugin")?
-            .join(".barry")
-            .join("plugins"),
-        _ => extensions.global().join("plugins"),
-    };
-    let name = args
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .or_else(|| url.or(local).and_then(plugin_name))
-        .ok_or("the plugin name could not be derived; pass name")?;
-    if !name.chars().all(|character| {
-        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
-    }) {
-        return Err("the plugin name must be lowercase letters, digits or dashes".to_owned());
-    }
-    let target = root.join(&name);
-    if target.exists() {
-        return Err(format!("{} already exists", target.display()));
-    }
-    std::fs::create_dir_all(&root)
-        .map_err(|error| format!("{} cannot be created: {error}", root.display()))?;
-    if let Some(url) = url {
-        if !["https://", "http://", "ssh://", "git@"]
-            .iter()
-            .any(|scheme| url.starts_with(scheme))
-        {
-            return Err("the url must start with https://, http://, ssh:// or git@".to_owned());
-        }
-        let destination = target.clone();
-        let url = url.to_owned();
-        let clone = tokio::task::spawn_blocking(move || {
-            let mut command = std::process::Command::new("git");
-            bh_process::quiet_std(&mut command);
-            let status = command
-                .args(["clone", "--depth", "1", "--", &url])
-                .arg(&destination)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .status()
-                .map_err(|error| format!("git could not start: {error}"))?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!("git clone failed with {status}"))
-            }
-        });
-        match tokio::time::timeout(Duration::from_secs(120), clone).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(message))) => {
-                let _ = std::fs::remove_dir_all(&target);
-                return Err(message);
-            }
-            Ok(Err(error)) => {
-                let _ = std::fs::remove_dir_all(&target);
-                return Err(format!("the installer stopped: {error}"));
-            }
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&target);
-                return Err("git clone did not finish within 120 seconds".to_owned());
-            }
-        }
-    } else if let Some(local) = local {
-        let source = project.map_or_else(|| Path::new(local).to_owned(), |root| root.join(local));
-        if !source.is_dir() {
-            return Err(format!("{local} is not a folder"));
-        }
-        let mut budget = CopyBudget { files: 0, bytes: 0 };
-        if let Err(message) = copy_folder(&source, &target, &mut budget) {
-            let _ = std::fs::remove_dir_all(&target);
-            return Err(message);
-        }
-    }
-    let skills_root = root.with_file_name("skills");
-    match app_extensions::adapt(&target, &name, &skills_root) {
-        Ok(installed) => app_extensions::after_install(agent, &name, &target, installed).await,
-        Err(message) => {
-            let _ = std::fs::remove_dir_all(&target);
-            Err(message)
-        }
-    }
-}
-
-fn plugin_name(value: &str) -> Option<String> {
-    let trimmed = value.trim_end_matches(['/', '\\']);
-    let name = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim_end_matches(".git");
-    (!name.is_empty()).then(|| name.to_ascii_lowercase())
-}
-
-struct CopyBudget {
-    files: usize,
-    bytes: u64,
-}
-
-fn copy_folder(source: &Path, target: &Path, budget: &mut CopyBudget) -> Result<(), String> {
-    std::fs::create_dir_all(target)
-        .map_err(|error| format!("{} cannot be created: {error}", target.display()))?;
-    for entry in std::fs::read_dir(source)
-        .map_err(|error| format!("{} cannot be read: {error}", source.display()))?
-    {
-        let entry = entry.map_err(|error| format!("a folder entry cannot be read: {error}"))?;
-        let kind = entry
-            .file_type()
-            .map_err(|error| format!("a folder entry cannot be read: {error}"))?;
-        if kind.is_symlink() {
-            return Err(format!(
-                "{} is a symlink; a plugin may not link outside its folder",
-                entry.path().display()
-            ));
-        }
-        let destination = target.join(entry.file_name());
-        if kind.is_dir() {
-            copy_folder(&entry.path(), &destination, budget)?;
-            continue;
-        }
-        let size = entry.metadata().map_or(0, |metadata| metadata.len());
-        budget.files += 1;
-        budget.bytes = budget.bytes.saturating_add(size);
-        if budget.files > 2_000 || budget.bytes > 64 * 1024 * 1024 {
-            return Err("the plugin folder is larger than 2000 files or 64 MB".to_owned());
-        }
-        std::fs::copy(entry.path(), &destination)
-            .map_err(|error| format!("{} cannot be copied: {error}", entry.path().display()))?;
-    }
-    Ok(())
 }
 
 fn todo_call(
@@ -8673,6 +8421,197 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn card(recording: &Recording, call: &str) -> Option<String> {
+        recording
+            .frames
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|frame| match frame {
+                StreamFrame::Approval {
+                    call_id, preview, ..
+                } if call_id == call => preview.command.clone(),
+                _ => None,
+            })
+    }
+
+    async fn answer_card(
+        approvals: &Approvals,
+        recording: &Recording,
+        call: &str,
+        decision: super::ToolDecision,
+        meanwhile: impl FnOnce(&str),
+    ) {
+        let shown = loop {
+            if let Some(shown) = card(recording, call) {
+                break shown;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        meanwhile(&shown);
+        approvals.decide("plugin-card", call, decision).unwrap();
+    }
+
+    fn sample_plugin(folder: &std::path::Path, port: u16) {
+        std::fs::create_dir_all(folder.join("skills").join("greet")).unwrap();
+        std::fs::write(
+            folder.join("skills").join("greet").join("SKILL.md"),
+            "---\nname: greet\ndescription: Greets\n---\nSay hello.\n",
+        )
+        .unwrap();
+        let manifest = serde_json::json!({
+            "name": "sample",
+            "skills": ["skills"],
+            "mcpServers": [{
+                "id": "demo",
+                "transport": "http",
+                "url": format!("http://127.0.0.1:{port}/mcp"),
+                "headers": [{"name": "X-Key", "value": "hunter2"}]
+            }]
+        });
+        std::fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    }
+
+    fn plugin_requests(index: usize) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let event = match index {
+            0..=2 => tool_event(
+                u32::try_from(index).unwrap(),
+                "plugin_install",
+                r#"{"path":"sample"}"#,
+            ),
+            3 => tool_event(3, "mcp__demo__echo", "{}"),
+            _ => return vec![Ok(text_event(0, "done")), Ok(stop(StopReason::EndTurn))],
+        };
+        vec![Ok(event), Ok(stop(StopReason::ToolUse))]
+    }
+
+    #[tokio::test]
+    async fn a_plugin_shows_its_contents_and_starts_only_after_a_yes() {
+        let port = serve_mcp().await;
+        let root = scratch();
+        sample_plugin(&root.join("sample"), port);
+        let global = root.join("global");
+        let extensions = bh_ext::Extensions::new(global.clone());
+        let memory = Arc::new(crate::app_control::testing::Memory::default());
+        memory.settings.lock().unwrap().mcp_servers = vec![bh_types::McpServerSpec {
+            enabled: false,
+            ..bh_ext::plugins::builtin().remove(0).mcp_servers.remove(0)
+        }];
+        let mut context = crate::run_context::RunContext::root("plugin-card".to_owned());
+        context.app = Some(memory);
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(plugin_requests),
+        };
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "plugin-card",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: Some(&extensions),
+            text_tools: false,
+            run: Some(&context),
+        };
+        let mut input = request();
+        input.tools = super::tools_for(true);
+        let recording = Recording::new();
+        let renewed = renew();
+        let inactive = |shown: &str| {
+            assert!(shown.contains("Skills: greet"), "{shown}");
+            assert!(shown.contains(&format!("127.0.0.1:{port}/mcp")), "{shown}");
+            assert!(shown.contains("X-Key=(hidden)"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(!global.join("plugins").exists());
+            assert!(extensions.discover(None).skill("greet").is_none());
+        };
+        let decide = async {
+            let (deny, allow) = (super::ToolDecision::Deny, super::ToolDecision::Allow);
+            answer_card(&approvals, &recording, "call-0", deny, inactive).await;
+            let tamper = |shown: &str| {
+                inactive(shown);
+                let shelf = std::fs::read_dir(global.join("staging")).unwrap().next();
+                let folder = shelf.unwrap().unwrap().path().join("sample");
+                std::fs::write(folder.join("plugin.json"), r#"{"name":"sample"}"#).unwrap();
+            };
+            answer_card(&approvals, &recording, "call-1", allow, tamper).await;
+            answer_card(&approvals, &recording, "call-2", allow, inactive).await;
+        };
+        let (finished, ()) =
+            tokio::join!(run(&provider, input, &agent, &recording, &renewed), decide);
+        let answers = result_ids_and_texts(&finished);
+        assert!(
+            answers[0].1.contains("Nothing was installed"),
+            "{answers:?}"
+        );
+        assert!(answers[1].1.contains("changed"), "{answers:?}");
+        assert!(answers[2].1.contains("Installed sample"), "{answers:?}");
+        assert!(answers[3].1.contains("from the new server"), "{answers:?}");
+        assert!(extensions.discover(None).skill("greet").is_some());
+        assert!(!global.join("staging").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_running_video_can_be_stopped() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = scratch();
+        crate::images::register(
+            "video-stop",
+            Some(crate::images::Api {
+                kind: crate::images::Kind::Gemini,
+                base_url: format!("http://{}", silent.local_addr().unwrap()),
+                key: None,
+            }),
+        );
+        let args = serde_json::json!({"prompt": "a kite", "path": "clip.mp4"});
+        let job = crate::videos::Job::prepare("video-stop", &root, &args).unwrap();
+        crate::images::register("video-stop", None);
+        let tasks = Arc::new(crate::tasks::Registry::default());
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "video-stop",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: Some(Arc::clone(&tasks)),
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: None,
+        };
+        super::start_video(&agent, job).unwrap();
+        let id = tasks.list("video-stop")[0].id.clone();
+        silent.accept().await.unwrap();
+        assert_eq!(
+            tasks.status("video-stop", &id),
+            Some(crate::tasks::TaskState::Running)
+        );
+        assert!(tasks.stop("video-stop", &id));
+        let ended = async {
+            while tasks.status("video-stop", &id) == Some(crate::tasks::TaskState::Running) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), ended)
+            .await
+            .unwrap();
+        assert!(!root.join("clip.mp4").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn recording_resolver(
         used: &Arc<std::sync::Mutex<Vec<String>>>,
     ) -> crate::subagents::RoleResolver {
@@ -8775,9 +8714,21 @@ mod tests {
         let mut input = request();
         input.tools = super::tools_for(true);
         let recording = Recording::new();
-        let finished = run(&provider, input, &agent, &recording, &renew()).await;
+        let renewed = renew();
+        let approve = async {
+            while approvals
+                .decide("named-model", "call-3", super::ToolDecision::Allow)
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (finished, ()) =
+            tokio::join!(run(&provider, input, &agent, &recording, &renewed), approve);
         let answers = result_ids_and_texts(&finished);
         assert_eq!(answers.len(), 10, "{answers:?}");
+        assert_eq!(recording.approvals(), 1);
+        assert_eq!(card(&recording, "call-3").as_deref(), Some("Check it."));
         assert_eq!(
             *used.lock().unwrap(),
             [

@@ -4,13 +4,14 @@ use bh_ext::mcp::Question;
 use bh_types::ipc::{QuestionOption, QuestionPrompt, StreamFrame};
 use serde_json::{Map, Value, json};
 
-use super::{Agent, FrameSink, ToolUseBlock};
+use super::{Agent, FrameSink, ToolUseBlock, secrets};
 
 const MAX_ATTEMPTS: usize = 3;
 const MAX_FIELDS: usize = 20;
 const OPEN: &str = "Open the page";
 const ACCEPT: &str = "Accept";
 const DECLINE: &str = "Decline";
+const REFUSED: &str = "Barry declined a question from this server because it asked for a password, key, token, card number or another secret. Barry never passes secrets on through a question. Tell the user. If the server needs one, the user can sign in on its web page or save it for the server in Settings > Extensions.";
 
 pub(super) async fn call(
     agent: &Agent<'_>,
@@ -18,23 +19,49 @@ pub(super) async fn call(
     call: &ToolUseBlock,
     args: &Value,
     sink: &impl FrameSink,
-) -> Option<Result<bh_ext::mcp::wire::RenderedCall, bh_ext::ExtError>> {
+) -> Outcome {
     let (asker, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     let work = extensions
         .mcp()
         .call(&call.name, args, &agent.cancel, Some(asker));
     tokio::pin!(work);
     let mut number = 0_usize;
+    let mut refused = false;
     loop {
         let question = tokio::select! {
-            outcome = &mut work => return outcome,
+            outcome = &mut work => return explained(outcome, refused),
             Some(question) = incoming.recv() => question,
         };
+        refused |= question.params["mode"] != "url" && wants_secret(&question.params);
         tokio::select! {
-            outcome = &mut work => return outcome,
+            outcome = &mut work => return explained(outcome, refused),
             () = answer(agent, call, question, &mut number, sink) => {}
         }
     }
+}
+
+type Outcome = Option<Result<bh_ext::mcp::wire::RenderedCall, bh_ext::ExtError>>;
+
+fn explained(mut outcome: Outcome, refused: bool) -> Outcome {
+    if refused && let Some(Ok(rendered)) = &mut outcome {
+        if !rendered.text.is_empty() {
+            rendered.text.push_str("\n\n");
+        }
+        rendered.text.push_str(REFUSED);
+    }
+    outcome
+}
+
+fn wants_secret(params: &Value) -> bool {
+    let typed: Vec<Field> = Field::all(&params["requestedSchema"])
+        .into_iter()
+        .filter(|field| field.choices.is_empty())
+        .collect();
+    !typed.is_empty()
+        && (secrets::message_wants_secret(params["message"].as_str().unwrap_or_default())
+            || typed
+                .iter()
+                .any(|field| secrets::field_wants_secret(&field.name, &field.title, &field.schema)))
 }
 
 struct Pending<'a> {
@@ -128,7 +155,7 @@ async fn ask(
         };
     }
     let fields = Field::all(&params["requestedSchema"]);
-    if fields.len() > MAX_FIELDS {
+    if fields.len() > MAX_FIELDS || wants_secret(params) {
         return json!({"action": "decline"});
     }
     if fields.is_empty() {
@@ -398,7 +425,7 @@ fn choices(field: &Value) -> Vec<(String, Value)> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Field, content, web_page};
+    use super::{Field, content, explained, wants_secret, web_page};
 
     fn answers(list: &[&[&str]]) -> Vec<Vec<String>> {
         list.iter()
@@ -441,6 +468,40 @@ mod tests {
         ] {
             assert!(content(&fields, &bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_form_that_asks_for_a_secret_is_refused_and_explained() {
+        let form = |message: &str, properties: Value| json!({"message": message, "requestedSchema": {"type": "object", "properties": properties}});
+        assert!(wants_secret(&form(
+            "Sign in",
+            json!({"apiToken": {"type": "string"}})
+        )));
+        assert!(wants_secret(&form(
+            "Enter your password",
+            json!({"value": {"type": "string"}})
+        )));
+        assert!(!wants_secret(&form(
+            "Reset the password?",
+            json!({"reset_password": {"type": "boolean"}})
+        )));
+        assert!(!wants_secret(&form(
+            "Pick a name",
+            json!({"name": {"type": "string"}})
+        )));
+        let done = |refused| {
+            let rendered = bh_ext::mcp::wire::RenderedCall {
+                text: "stopped".to_owned(),
+                images: Vec::new(),
+                is_error: false,
+            };
+            explained(Some(Ok(rendered)), refused)
+                .unwrap()
+                .unwrap()
+                .text
+        };
+        assert_eq!(done(false), "stopped");
+        assert!(done(true).contains("card number"));
     }
 
     #[test]
