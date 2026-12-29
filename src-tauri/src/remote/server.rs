@@ -46,6 +46,7 @@ pub struct ServerState {
 pub fn router(state: ServerState) -> Router {
     let open = Router::new()
         .route("/api/remote/session", get(session_info))
+        .route("/api/remote/qr.svg", get(login_qr))
         .route("/api/remote/login", post(login))
         .route("/api/remote/pair", post(pair))
         .route("/api/remote/logout", post(logout));
@@ -152,6 +153,47 @@ async fn session_info(State(state): State<ServerState>, headers: HeaderMap) -> J
         "username": auth.username(),
         "passwordSet": auth.password_set(),
     }))
+}
+
+async fn login_qr(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|host| {
+            !host.is_empty()
+                && host.len() <= 255
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+        })
+        .map(str::to_owned);
+    let loopback = host.as_deref().is_some_and(|host| {
+        let name = host.split(':').next().unwrap_or(host);
+        name.eq_ignore_ascii_case("localhost") || name == "[::1]" || name.starts_with("127.")
+    });
+    let base = if loopback {
+        crate::remote::status(&state.app).network_url
+    } else {
+        None
+    }
+    .or_else(|| host.map(|host| format!("http://{host}/")));
+    let Some(base) = base else {
+        return (StatusCode::BAD_REQUEST, "Missing host").into_response();
+    };
+    let svg = crate::remote::qr_svg(&base);
+    if svg.is_empty() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "QR code could not be created",
+        )
+            .into_response();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/svg+xml")
+        .body(Body::from(svg))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[derive(Deserialize)]

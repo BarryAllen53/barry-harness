@@ -106,7 +106,23 @@ pub struct RemoteStatus {
 pub struct PairingLink {
     pub token: String,
     pub url: String,
+    pub qr_svg: String,
     pub expires_in_secs: u64,
+}
+
+pub(crate) fn qr_svg(text: &str) -> String {
+    use qrcode::render::svg;
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else {
+        return String::new();
+    };
+    let rendered = code
+        .render::<svg::Color>()
+        .dark_color(svg::Color("#000000"))
+        .light_color(svg::Color("#ffffff"))
+        .build();
+    rendered
+        .find("<svg")
+        .map_or_else(String::new, |start| rendered[start..].to_owned())
 }
 
 fn manager(app: &AppHandle) -> tauri::State<'_, RemoteManager> {
@@ -422,9 +438,11 @@ pub fn new_pairing(app: &AppHandle) -> Result<PairingLink, ErrorEnvelope> {
         .ok_or_else(|| invalid("Too many pairing links are active. Try again in a few minutes."))?;
     let base = current.network_url.clone().unwrap_or(current.url);
     let url = format!("{base}?pair={token}");
+    let qr = qr_svg(&url);
     Ok(PairingLink {
         token,
         url,
+        qr_svg: qr,
         expires_in_secs: Auth::pairing_ttl_secs(),
     })
 }
@@ -503,7 +521,15 @@ pub fn remote_clear_pairing(app: AppHandle) -> Result<RemoteStatus, ErrorEnvelop
 
 #[cfg(test)]
 mod tests {
-    use super::{SocketAddr, listen};
+    use super::{SocketAddr, listen, qr_svg};
+
+    #[test]
+    fn the_pairing_link_becomes_a_scannable_svg_code() {
+        let svg = qr_svg("http://192.168.1.20:4891/?pair=abc");
+        assert!(svg.starts_with("<svg"));
+        assert!(svg.ends_with("</svg>"));
+        assert!(svg.contains("viewBox"));
+    }
 
     #[test]
     fn a_port_in_use_is_reported_and_a_released_one_is_taken_again() {

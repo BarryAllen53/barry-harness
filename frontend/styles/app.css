@@ -2915,6 +2915,19 @@ textarea {
   word-break: break-all;
 }
 
+.remote-qr {
+  width: min(14rem, 100%);
+  padding: 0.5rem;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+
+.remote-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .remote-login {
   position: fixed;
   inset: 0;
@@ -2976,6 +2989,21 @@ textarea {
   gap: 0.5rem;
   font-size: 0.9rem;
   color: var(--color-text-muted);
+}
+
+.remote-login-qr {
+  align-self: center;
+  width: 10rem;
+  height: 10rem;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+
+.remote-login-qr-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  text-align: center;
 }
 
 .remote-login-error {

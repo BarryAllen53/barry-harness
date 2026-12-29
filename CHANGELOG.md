@@ -6,6 +6,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Remote access can be opened with a QR code. In Settings > Remote a one-time pairing link appears as a QR code your phone's camera can scan, and the browser sign-in page shows a QR code that opens the same sign-in page on a phone.
+- Remote access lets you open Barry Harness in a browser on this computer
 - Remote access lets you open Barry Harness in a browser on this computer, your phone or another device on the same network. Turn it on under Settings > Remote, pick a user name and a password (or generate a strong one), and choose whether only this computer or the whole local network can connect. You can also create a one-time pairing link that expires after five minutes, see and sign out signed-in browsers, and change the port. Passwords are stored only as a strong hash, sign-in attempts are rate limited, and changing the password or user name signs out every browser. Everything that works in the desktop window works in the browser, including adding a project by browsing the folders on the computer; only the native folder dialog and delete confirmations fall back to the desktop window.
 - Barry now presents 262 built-in operations as 99 model tools. The 60 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
 - Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.

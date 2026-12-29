@@ -148,6 +148,20 @@
       card.appendChild(rememberLabel);
       card.appendChild(errorLine);
       card.appendChild(submit);
+
+      var qr = document.createElement("img");
+      qr.className = "remote-login-qr";
+      qr.src = "/api/remote/qr.svg";
+      qr.alt = "QR code for this sign-in page";
+      qr.width = 160;
+      qr.height = 160;
+
+      var qrHint = document.createElement("p");
+      qrHint.className = "remote-login-qr-hint";
+      qrHint.textContent = "Scan this code with your phone's camera to open this sign-in page on the phone.";
+
+      card.appendChild(qr);
+      card.appendChild(qrHint);
       overlay.appendChild(card);
       overlays.push(overlay);
       document.body.appendChild(overlay);

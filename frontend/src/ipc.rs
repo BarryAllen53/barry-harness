@@ -852,6 +852,8 @@ pub struct RemoteStatus {
 pub struct PairingLink {
     pub token: String,
     pub url: String,
+    #[serde(default)]
+    pub qr_svg: String,
     pub expires_in_secs: u64,
 }
 

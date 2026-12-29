@@ -330,6 +330,10 @@ pub fn RemotePanel() -> impl IntoView {
                     </Show>
                 </div>
                 <Show when=move || pairing.get().is_some()>
+                    <div
+                        class="remote-qr"
+                        inner_html=move || pairing.get().map_or_else(String::new, |link| link.qr_svg)
+                    ></div>
                     <label class="field">
                         <span>"Open this link once on the other device"</span>
                         <input
