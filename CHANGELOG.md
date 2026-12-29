@@ -47,6 +47,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- The branch picker in the project bar now appears only for projects linked to a GitHub repository, so local folders and other Git remotes no longer show it, including in the browser.
 - File searches now follow your project's `.gitignore`, so generated files no longer crowd the results. Folders such as `build` and `dist` are searched when your repository keeps them.
 - When a search finds nothing, Barry also looks in hidden folders such as `.github`, and says which folders it left out. Files such as `.env` are never opened by this second look.
 - Barry can search for plain text, so brackets and dots no longer need special treatment.

@@ -424,12 +424,7 @@ fn BranchPicker(
             return;
         };
         spawn_local(async move {
-            repo.set(
-                ipc::workspace_overview(&id)
-                    .await
-                    .ok()
-                    .filter(|data| data.repository),
-            );
+            repo.set(ipc::workspace_overview(&id).await.ok());
         });
     });
     let switch = move |event| {
@@ -455,7 +450,7 @@ fn BranchPicker(
     };
     move || {
         repo.get()
-            .filter(|data| !data.branches.is_empty())
+            .filter(|data| data.github.is_some() && !data.branches.is_empty())
             .map(|data| {
                 view! {
                     <span class="toolbar-label">"Branch"</span>
