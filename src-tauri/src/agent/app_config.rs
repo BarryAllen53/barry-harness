@@ -91,6 +91,41 @@ const KEYS: &[(&str, bool, &str)] = &[
         "2000 to 200000 recent tokens kept word for word",
     ),
     (
+        "compaction.filterCommands",
+        ORDINARY,
+        "condense command output",
+    ),
+    (
+        "compaction.indexResults",
+        ORDINARY,
+        "index tool results and preview large outputs",
+    ),
+    (
+        "compaction.historyTree",
+        ORDINARY,
+        "browse earlier messages through expandable summaries",
+    ),
+    (
+        "compaction.selectivePruning",
+        ORDINARY,
+        "allow selective tool summaries",
+    ),
+    (
+        "compaction.batchPruning",
+        ORDINARY,
+        "clean up earlier turns in batches of four",
+    ),
+    (
+        "compaction.previewBytes",
+        ORDINARY,
+        "2048 to 131072 bytes per preview",
+    ),
+    (
+        "compaction.protectedTurns",
+        ORDINARY,
+        "1 to 32 recent turns protected from cleanup",
+    ),
+    (
         "web_search.provider",
         ORDINARY,
         "duckduckgo, bing, searx or disabled",

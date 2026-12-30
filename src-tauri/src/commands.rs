@@ -1159,6 +1159,7 @@ async fn start_turn(
 fn manual_compaction_messages(
     stored: &[bh_store::StoredMessage],
     text_tools: bool,
+    settings: bh_config::CompactionSettings,
     keep_tokens: u64,
 ) -> Option<(Vec<bh_types::Message>, crate::context_compaction::Plan)> {
     let mut messages = crate::session::messages_from(stored);
@@ -1169,7 +1170,7 @@ fn manual_compaction_messages(
         })],
         origin: None,
     });
-    crate::context_reduction::trim_history(&mut messages, text_tools);
+    crate::context_reduction::clean_history(&mut messages, text_tools, settings);
     messages.pop();
     let plan = crate::context_compaction::forced_plan(&messages, keep_tokens)?;
     Some((messages, plan))
@@ -1223,9 +1224,12 @@ pub async fn compact_session(
     let keep_tokens = window.map_or(u64::from(settings.compaction.keep_tokens), |window| {
         u64::from(settings.compaction.keep_tokens).min(window / 4)
     });
-    let Some((messages, plan)) =
-        manual_compaction_messages(&stored, !capabilities.tools, keep_tokens)
-    else {
+    let Some((messages, plan)) = manual_compaction_messages(
+        &stored,
+        !capabilities.tools,
+        settings.compaction,
+        keep_tokens,
+    ) else {
         return Ok(CompactOutcome {
             compacted: false,
             message: "There is not enough compactable older conversation yet. Keep working and try again later.".to_owned(),
@@ -1548,8 +1552,17 @@ mod tests {
                 at: None,
             });
         }
-        let (messages, plan) =
-            super::manual_compaction_messages(&stored, true, 15_000).expect("a manual plan");
+        let (messages, plan) = super::manual_compaction_messages(
+            &stored,
+            true,
+            bh_config::CompactionSettings {
+                protected_turns: 1,
+                batch_pruning: false,
+                ..Default::default()
+            },
+            15_000,
+        )
+        .expect("a manual plan");
         let digest = crate::context_compaction::prefix_digest(&messages, plan.cut);
         let mut next = messages.clone();
         next.push(Message {

@@ -1063,10 +1063,18 @@ pub struct GeneratedPassword {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CompactionSettings {
     pub auto: bool,
     pub buffer_percent: u8,
     pub keep_tokens: u32,
+    pub filter_commands: bool,
+    pub index_results: bool,
+    pub history_tree: bool,
+    pub selective_pruning: bool,
+    pub batch_pruning: bool,
+    pub preview_bytes: u32,
+    pub protected_turns: u8,
 }
 
 impl Default for CompactionSettings {
@@ -1075,6 +1083,13 @@ impl Default for CompactionSettings {
             auto: true,
             buffer_percent: 15,
             keep_tokens: 15_000,
+            filter_commands: true,
+            index_results: true,
+            history_tree: true,
+            selective_pruning: true,
+            batch_pruning: true,
+            preview_bytes: 12288,
+            protected_turns: 2,
         }
     }
 }

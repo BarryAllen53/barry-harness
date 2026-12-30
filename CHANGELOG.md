@@ -6,6 +6,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
+- Settings > Context now controls command filtering, searchable tool previews, expandable history, selective summaries and batched cleanup. The model can recover indexed text and compare output sizes by tool during a run.
+
 - Remote supports direct HTTPS by domain, IPv4 or IPv6, plus loopback-only modes for reverse proxies, HTTPS tunnels and SSH forwarding. Server addresses are saved and used in pairing links. See [server connections](changes.md#connecting-to-a-server).
 
 - Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. See [certificate setup](changes.md#connecting-after-the-update).

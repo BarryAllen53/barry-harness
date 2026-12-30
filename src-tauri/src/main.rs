@@ -23,6 +23,7 @@ mod commands;
 mod completion;
 #[cfg(test)]
 mod conformance_tests;
+mod context_archive;
 mod context_compaction;
 mod context_reduction;
 mod errors;

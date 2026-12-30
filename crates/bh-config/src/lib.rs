@@ -46,10 +46,18 @@ pub struct ProjectEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct CompactionSettings {
     pub auto: bool,
     pub buffer_percent: u8,
     pub keep_tokens: u32,
+    pub filter_commands: bool,
+    pub index_results: bool,
+    pub history_tree: bool,
+    pub selective_pruning: bool,
+    pub batch_pruning: bool,
+    pub preview_bytes: u32,
+    pub protected_turns: u8,
 }
 
 impl CompactionSettings {
@@ -58,6 +66,8 @@ impl CompactionSettings {
             buffer_percent: self
                 .buffer_percent
                 .clamp(MIN_BUFFER_PERCENT, MAX_BUFFER_PERCENT),
+            preview_bytes: self.preview_bytes.clamp(2048, 131_072),
+            protected_turns: self.protected_turns.clamp(1, 32),
             keep_tokens: self.keep_tokens.clamp(MIN_KEEP_TOKENS, MAX_KEEP_TOKENS),
             ..self
         }
@@ -70,6 +80,13 @@ impl Default for CompactionSettings {
             auto: true,
             buffer_percent: 15,
             keep_tokens: 15_000,
+            filter_commands: true,
+            index_results: true,
+            history_tree: true,
+            selective_pruning: true,
+            batch_pruning: true,
+            preview_bytes: 12288,
+            protected_turns: 2,
         }
     }
 }
@@ -1662,11 +1679,16 @@ mod tests {
                 auto: false,
                 buffer_percent: 250,
                 keep_tokens: 10,
+                preview_bytes: 0,
+                protected_turns: 0,
+                ..super::CompactionSettings::default()
             },
             ..Settings::default()
         }
         .sanitized();
         assert!(!clamped.compaction.auto);
+        assert_eq!(clamped.compaction.preview_bytes, 2048);
+        assert_eq!(clamped.compaction.protected_turns, 1);
         assert_eq!(clamped.compaction.buffer_percent, super::MAX_BUFFER_PERCENT);
         assert_eq!(clamped.compaction.keep_tokens, super::MIN_KEEP_TOKENS);
         let directory = scratch("compaction-settings");
@@ -1678,6 +1700,10 @@ mod tests {
                     auto: true,
                     buffer_percent: 0,
                     keep_tokens: 9_000_000,
+                    protected_turns: 90,
+                    preview_bytes: 999_999,
+                    filter_commands: false,
+                    ..super::CompactionSettings::default()
                 },
                 ..Settings::default()
             })
@@ -1685,6 +1711,9 @@ mod tests {
         let loaded = Config::open_at(path).settings().compaction;
         assert_eq!(loaded.buffer_percent, super::MIN_BUFFER_PERCENT);
         assert_eq!(loaded.keep_tokens, super::MAX_KEEP_TOKENS);
+        assert_eq!(loaded.preview_bytes, 131_072);
+        assert_eq!(loaded.protected_turns, 32);
+        assert!(!loaded.filter_commands);
         std::fs::remove_dir_all(directory).ok();
     }
 

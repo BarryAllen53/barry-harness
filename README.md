@@ -64,6 +64,8 @@ Review the requested action before approving it. Some models cannot use tools; c
 
 You can attach files to a message, stop a response, or return to a previous conversation from the sidebar. The context indicator shows how much of the selected model's available conversation space has been used when that information is available.
 
+Use **Settings > Context > Tool output and history** to condense build logs, adjust the size of searchable previews and protect recent turns from cleanup. During a run, the model can search earlier results and expand the original indexed text. See [context settings and limits](changes.md#tool-output-and-history).
+
 ## Coding tools
 
 When Barry runs PowerShell, a panel opens above the message box. It shows the command, live output, exit code and elapsed time. Use **Previous** and **Next** to review up to 12 commands in the current view. **Copy** copies the command and visible output. **Hide PowerShell** keeps the command running. The panel is read-only and clears when you leave the conversation.

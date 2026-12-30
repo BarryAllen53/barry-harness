@@ -631,6 +631,70 @@ pub fn SettingsView(
                         </p>
                     </fieldset>
                     <fieldset class="settings-group">
+                        <legend>"Tool output and history"</legend>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.filter_commands
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.filter_commands = value);
+                                } />
+                            <span>"Condense test, build, Git and package manager output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.index_results
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.index_results = value);
+                                } />
+                            <span>"Index large tool results locally and send previews"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.history_tree
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.history_tree = value);
+                                } />
+                            <span>"Search and expand earlier conversation summaries"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.selective_pruning
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.selective_pruning = value);
+                                } />
+                            <span>"Allow the model to summarize selected older tool results"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.batch_pruning
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.compaction.batch_pruning = value);
+                                } />
+                            <span>"Batch older history cleanup to preserve prompt cache prefixes"</span>
+                        </label>
+                        <p class="settings-note">"The local search index lives only for the current run. The model can retrieve original text from it. Selective summaries require indexing. Cleanup batches cover four turns."</p>
+                        <label class="field">
+                            <span>"Tool preview size in bytes (2,048–131,072)"</span>
+                            <input type="number" min="2048" max="131072" step="1"
+                                prop:value=move || draft.get().compaction.preview_bytes.to_string()
+                                on:change=move |event| {
+                                    if let Ok(parsed) = event_target_value(&event).parse::<u32>() {
+                                        draft.update(|current| current.compaction.preview_bytes = parsed.clamp(2048, 131_072));
+                                    }
+                                } />
+                        </label>
+                        <label class="field">
+                            <span>"Recent turns protected from history cleanup (1–32)"</span>
+                            <input type="number" min="1" max="32" step="1"
+                                prop:value=move || draft.get().compaction.protected_turns.to_string()
+                                on:change=move |event| {
+                                    if let Ok(parsed) = event_target_value(&event).parse::<u8>() {
+                                        draft.update(|current| current.compaction.protected_turns = parsed.clamp(1, 32));
+                                    }
+                                } />
+                        </label>
+                    </fieldset>
+                    <fieldset class="settings-group">
                         <legend>"Spending limits"</legend>
                         {budget_field(draft, "Per conversation (US dollars)", |budget| &mut budget.conversation_usd)}
                         {budget_field(draft, "In any 24 hours (US dollars)", |budget| &mut budget.day_usd)}

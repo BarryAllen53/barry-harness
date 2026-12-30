@@ -349,6 +349,19 @@ pub async fn run(
             .map(|message| &mut message.blocks),
     );
     sanitize_images(&mut request.messages, true);
+    let settings = agent.run.map_or_else(
+        || bh_config::CompactionSettings {
+            protected_turns: 1,
+            batch_pruning: false,
+            ..bh_config::CompactionSettings::default()
+        },
+        |run| run.compaction,
+    );
+    if agent.run.is_none()
+        || !(settings.index_results || settings.history_tree || settings.filter_commands)
+    {
+        request.tools.retain(|tool| tool.name != "context_recall");
+    }
     let mut catalog = std::mem::take(&mut request.tools);
     let mut projected = families::project(&catalog);
     let mut native_tools = NativeTools::new(&projected, &request.messages);
@@ -464,10 +477,22 @@ pub async fn run(
                 iteration.messages.push(injected);
             }
         }
-        let trim_boundary =
-            crate::context_reduction::latest_turn_start(&iteration.messages, agent.text_tools);
-        let trimmed_bytes =
-            crate::context_reduction::trim_history(&mut iteration.messages, agent.text_tools);
+        let archive = agent
+            .run
+            .filter(|_| catalog.iter().any(|tool| tool.name == "context_recall"));
+        if let Some(run) = archive {
+            let mut index = run
+                .archive
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            index.capture(&iteration.messages, agent.text_tools, settings);
+            index.project(&mut iteration.messages, agent.text_tools);
+        }
+        let (trim_boundary, trimmed_bytes) = crate::context_reduction::clean_history(
+            &mut iteration.messages,
+            agent.text_tools,
+            settings,
+        );
         compact_if_needed(
             sink,
             provider,
@@ -480,6 +505,15 @@ pub async fn run(
         )
         .await;
         force_compaction = false;
+        if let Some(run) = archive
+            && settings.history_tree
+            && let Some((_, cut, Some(projection))) = &compacted
+        {
+            run.archive
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .checkpoint(*cut, &projection.summary);
+        }
         let saved_bytes = crate::context_reduction::deduplicate_tool_results(
             &mut iteration.messages,
             agent.text_tools,
@@ -490,11 +524,8 @@ pub async fn run(
             vision && needs_image_bridge(provider.kind()),
         );
         if saved_bytes + trimmed_bytes > 0 {
-            if trimmed_bytes > 0
-                && let Some(boundary) = trim_boundary
-                && boundary > trimmed_through
-            {
-                trimmed_through = boundary;
+            if trimmed_bytes > 0 && trim_boundary > trimmed_through {
+                trimmed_through = trim_boundary;
                 bh_tools::forget_scope(agent.conversation_scope());
             }
             tracing::debug!(
@@ -1069,6 +1100,12 @@ pub async fn run(
         if let Some((name, args)) = transition {
             match name {
                 "new_context" => {
+                    if let Some(run) = agent.run {
+                        *run.archive
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            crate::context_archive::Archive::default();
+                    }
                     context_start = messages.len();
                     let initial_prompt = original_request.get_or_insert_with(|| {
                         crate::context_reduction::latest_turn_start(
@@ -1895,7 +1932,10 @@ async fn builtin_call(
     if !bh_tools::is_builtin(&call.name) {
         return CallOutcome::Result(result(call, &repair::unknown(&call.name, catalog), true));
     }
-    let Some(root) = agent.project else {
+    let root = agent
+        .project
+        .or_else(|| (call.name == "context_recall").then(|| Path::new("")));
+    let Some(root) = root else {
         return CallOutcome::Result(result(
             call,
             "No project folder is bound to this conversation. Open a project, then try again.",
@@ -2283,6 +2323,14 @@ fn session_tool(agent: &Agent<'_>, call: &ToolUseBlock) -> Result<String, &'stat
             .filter(|s| !s.trim().is_empty())
             .ok_or("missing required text argument")
     };
+    if call.name == "context_recall" {
+        let run = agent.run.ok_or("no active run")?;
+        return run
+            .archive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .query(&args, run.compaction);
+    }
     if call.name.starts_with("conversation_") {
         let store = agent.store.ok_or("session storage unavailable")?;
         let (session, query, offset) = if call.name == "conversation_read" {
@@ -2346,6 +2394,7 @@ async fn run_tool_unhooked(
         "agent_list"
             | "agent_result"
             | "agent_cancel"
+            | "context_recall"
             | "conversation_search"
             | "conversation_read"
     ) {
@@ -3464,6 +3513,7 @@ const EVERYDAY_WORDS: &[&str] = &[
 ];
 
 const STARTING_TOOLS: &[&str] = &[
+    "context_recall",
     "browser_session",
     "browser_inspect",
     "browser_interact",
@@ -9524,6 +9574,84 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    async fn tool_previews_are_searchable_without_rewriting_the_transcript() {
+        let root = scratch();
+        let text = format!(
+            "{}uniqueSearchMarker\n{}",
+            "first line\n".repeat(160),
+            "last line\n".repeat(160)
+        );
+        std::fs::write(root.join("input.txt"), text).unwrap();
+        let provider = Capturing {
+            inner: Scripted {
+                calls: AtomicUsize::new(0),
+                script: Box::new(|step| match step {
+                    0 => vec![
+                        Ok(tool_event(0, "read_file", r#"{"path":"input.txt"}"#)),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ],
+                    1 => vec![
+                        Ok(tool_event(
+                            1,
+                            "context_recall",
+                            r#"{"operation":"search","query":"uniqueSearchMarker"}"#,
+                        )),
+                        Ok(stop(bh_types::StopReason::ToolUse)),
+                    ],
+                    _ => vec![
+                        Ok(text_event(0, "done")),
+                        Ok(stop(bh_types::StopReason::EndTurn)),
+                    ],
+                }),
+            },
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let approvals = Approvals::default();
+        let mut scope = crate::run_context::RunContext::root("recall-test".into());
+        scope.compaction.preview_bytes = 2048;
+        let agent = Agent {
+            session: "recall-test",
+            project: Some(&root),
+            permission: PermissionMode::Ask,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "test",
+            store: None,
+            tasks: None,
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&scope),
+        };
+        let mut input = request();
+        input.tools = super::tools_for(true);
+        let output = run(&provider, input, &agent, &Silent, &renew()).await;
+        std::fs::remove_dir_all(root).unwrap();
+        let seen = provider.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        let results = |messages: &[bh_types::Message]| {
+            messages
+                .iter()
+                .flat_map(|m| &m.blocks)
+                .filter_map(|b| match b {
+                    ContentBlock::ToolResult(r) => Some(super::joined_text(&r.content)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            result_ids_and_texts(&output)[0]
+                .1
+                .contains("uniqueSearchMarker")
+        );
+        let sent = results(&seen[1]);
+        assert!(sent[0].contains("context_recall") && !sent[0].contains("uniqueSearchMarker"));
+        assert!(results(&seen[2])[1].contains("uniqueSearchMarker"));
+    }
+
     struct Capturing {
         inner: Scripted,
         seen: std::sync::Mutex<Vec<Vec<bh_types::Message>>>,
@@ -9784,6 +9912,7 @@ mod tests {
             auto: false,
             buffer_percent: 15,
             keep_tokens: 15_000,
+            ..Default::default()
         };
         let agent = Agent {
             session: "auto-off-test",

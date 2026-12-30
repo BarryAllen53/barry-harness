@@ -1,4 +1,18 @@
-# Barry Harness 1.0.0 — Remote access changes
+# Barry Harness 1.0.0 — Context and remote access changes
+
+## Tool output and history
+
+Open **Settings > Context > Tool output and history**. Changes take effect on the next run. All five switches start on.
+
+- **Condense test, build, Git and package manager output** removes recognized progress lines, passing tests and unchanged diff context. Failures keep their error status. Unrecognized formats use the usual output path.
+- **Index large tool results locally and send previews** limits long text to a beginning and end with a retrieval ID. The preview defaults to 12,288 bytes and accepts 2,048 to 131,072 bytes.
+- **Search and expand earlier conversation summaries** lets the model browse groups of four sources and expand conversation checkpoints. The tree uses short excerpts and the existing compaction summaries. It adds no separate model calls.
+- **Allow the model to summarize selected older tool results** enables a shorter, reversible summary for a range of source IDs. It requires indexing. User messages stay intact.
+- **Batch older history cleanup to preserve prompt cache prefixes** processes four eligible turns together. Turn it off to clean up as each turn becomes eligible. Two recent turns are protected by default, adjustable from 1 to 32. The automatic compaction threshold and recent token allowance still apply independently.
+
+The local index is private to each run and rebuilt from the history available to that run. Starting a new context clears it. It holds up to 16 MiB of source text with a separate limit on tree nodes. If indexing is unavailable, the new filters leave the result alone. Existing tool output limits and history cleanup still apply. The index covers text received from tools, which may already be shortened. It excludes images, private reasoning and recall results.
+
+The model can use `context_recall` to list sources, search by words, describe a node, expand original text in pages, compress an eligible range or inspect statistics. Source IDs are local to the run. Statistics compare indexed tool text with its filtered previews in bytes, before general history cleanup. Provider usage and billing can differ.
 
 ## Connecting to a server
 

@@ -88,6 +88,39 @@ enum Pass {
     Retire,
 }
 
+pub fn cleanup_boundary(
+    messages: &[Message],
+    text_tools: bool,
+    settings: bh_config::CompactionSettings,
+) -> usize {
+    let starts: Vec<_> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            latest_turn_start(std::slice::from_ref(message), text_tools).map(|_| index)
+        })
+        .collect();
+    let eligible = starts
+        .len()
+        .saturating_sub(usize::from(settings.protected_turns.max(1)));
+    let boundary = if settings.batch_pruning {
+        eligible / 4 * 4
+    } else {
+        eligible
+    };
+    if boundary == 0 { 0 } else { starts[boundary] }
+}
+
+pub fn clean_history(
+    messages: &mut [Message],
+    text_tools: bool,
+    settings: bh_config::CompactionSettings,
+) -> (usize, usize) {
+    let end = cleanup_boundary(messages, text_tools, settings);
+    (end, rewrite(&mut messages[..end], text_tools, Pass::Trim))
+}
+
+#[cfg(test)]
 pub fn trim_history(messages: &mut [Message], text_tools: bool) -> usize {
     let Some(latest) = latest_turn_start(messages, text_tools) else {
         return 0;
