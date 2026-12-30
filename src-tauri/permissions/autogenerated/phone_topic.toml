@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-topic"
+description = "Enables the phone_topic command without any pre-configured scope."
+commands.allow = ["phone_topic"]
+
+[[permission]]
+identifier = "deny-phone-topic"
+description = "Denies the phone_topic command without any pre-configured scope."
+commands.deny = ["phone_topic"]

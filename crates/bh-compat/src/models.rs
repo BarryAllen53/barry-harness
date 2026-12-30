@@ -28,6 +28,7 @@ pub struct ListedModel {
     pub free: bool,
     pub tools: Option<bool>,
     pub vision: Option<bool>,
+    pub price: Option<bh_types::Price>,
 }
 
 pub fn family_of(id: &str) -> &'static str {
@@ -370,6 +371,9 @@ fn parse(
     provider: &str,
 ) -> Result<Vec<ListedModel>, ProviderError> {
     let vercel = provider == "vercel";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |passed| passed.as_secs());
     let body = serde_json::from_slice::<serde_json::Value>(body)
         .map_err(|_| unreadable("the model list answer is not JSON"))?;
     let items = body
@@ -420,6 +424,7 @@ fn parse(
                 free: is_free(item),
                 tools: tools_of(item),
                 vision: vision_of(item),
+                price: bh_types::Price::from_model_entry(item, now),
             })
         })
         .collect())
@@ -498,6 +503,7 @@ fn typed_models(spec: &ProviderSpec) -> Vec<ListedModel> {
             free: false,
             tools: None,
             vision: None,
+            price: None,
         })
         .collect()
 }
@@ -731,6 +737,7 @@ mod tests {
                 free: false,
                 tools: None,
                 vision: None,
+                price: None,
             }]
         );
     }

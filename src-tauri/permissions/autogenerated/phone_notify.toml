@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-notify"
+description = "Enables the phone_notify command without any pre-configured scope."
+commands.allow = ["phone_notify"]
+
+[[permission]]
+identifier = "deny-phone-notify"
+description = "Denies the phone_notify command without any pre-configured scope."
+commands.deny = ["phone_notify"]

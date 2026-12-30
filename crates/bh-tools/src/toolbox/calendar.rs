@@ -62,10 +62,25 @@ pub(super) fn weekday(days: i64) -> &'static str {
 pub(super) fn parse(text: &str) -> Result<i64, ToolError> {
     let bad = || {
         invalid(format!(
-            "{text:?} is not a date such as 2026-12-29 or 2026-12-29T14:30:00+03:00"
+            "{text:?} is not a date such as 2026-12-29, 29.12.2026 or 2026-12-29T14:30:00+03:00"
         ))
     };
-    let text = text.trim();
+    let turned = super::fixed(r"^(\d{1,2})[./](\d{1,2})[./](\d{4})")
+        .captures(text.trim())
+        .filter(|parts| {
+            parts[2].len() <= 2
+                && (text.contains('.') || parts[1].parse::<u8>().is_ok_and(|day| day > 12))
+        })
+        .map(|parts| {
+            format!(
+                "{}-{:0>2}-{:0>2}{}",
+                &parts[3],
+                &parts[2],
+                &parts[1],
+                &text.trim()[parts[0].len()..]
+            )
+        });
+    let text = turned.as_deref().unwrap_or(text).trim();
     if !text.is_ascii() || text.len() < 10 {
         return Err(bad());
     }

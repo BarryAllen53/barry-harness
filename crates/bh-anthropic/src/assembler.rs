@@ -99,6 +99,8 @@ struct MessageDeltaEvent {
     delta: WireMessageDelta,
     #[serde(default)]
     usage: WireUsage,
+    #[serde(default, rename = "providerMetadata", alias = "provider_metadata")]
+    provider_metadata: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +128,15 @@ pub(crate) struct WireUsage {
     cache_creation_input_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation: Option<WireCacheCreation>,
+    #[serde(default, rename = "cost", deserialize_with = "reported")]
+    cost_micros: Option<u64>,
+}
+
+fn reported<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    let cost = serde_json::Value::deserialize(deserializer)?;
+    Ok(bh_types::reported_cost(
+        &serde_json::json!({"usage": {"cost": cost}}),
+    ))
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -137,6 +148,7 @@ struct WireCacheCreation {
 impl WireUsage {
     fn merge(&mut self, update: WireUsage) {
         overwrite(&mut self.input_tokens, update.input_tokens);
+        overwrite(&mut self.cost_micros, update.cost_micros);
         overwrite(&mut self.output_tokens, update.output_tokens);
         overwrite(
             &mut self.cache_creation_input_tokens,
@@ -178,6 +190,7 @@ impl WireUsage {
             ),
             cache_write_1h_tokens: one_hour_writes,
             reasoning_tokens: 0,
+            cost_micros: self.cost_micros,
         }
     }
 }
@@ -512,6 +525,10 @@ impl Assembler {
             self.stop_reason = event.delta.stop_reason;
         }
         self.usage.merge(event.usage);
+        if let Some(metadata) = event.provider_metadata {
+            let cost = bh_types::reported_cost(&serde_json::json!({"providerMetadata": metadata}));
+            overwrite(&mut self.usage.cost_micros, cost);
+        }
         out.push_back(Ok(ProviderEvent::UsageUpdate {
             usage: self.usage.normalize(),
         }));

@@ -1,12 +1,12 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
 
-use bh_types::ipc::{TodoItem, TodoStatus};
+use bh_types::ipc::{ErrorEnvelope, TodoItem, TodoStatus};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -19,6 +19,7 @@ pub const MAX_TEXT: usize = 500;
 pub struct Todos {
     path: Option<PathBuf>,
     lists: Mutex<BTreeMap<String, Vec<TodoItem>>>,
+    edited: Mutex<BTreeSet<String>>,
     unreadable: bool,
 }
 
@@ -52,6 +53,7 @@ impl Todos {
         Self {
             path: Some(path),
             lists: Mutex::new(lists),
+            edited: Mutex::default(),
             unreadable,
         }
     }
@@ -89,6 +91,54 @@ impl Todos {
     pub fn replace(&self, session: &str, arguments: &str) -> Result<Vec<TodoItem>, String> {
         let incoming: Incoming = serde_json::from_str(arguments)
             .map_err(|_| "the task list is not the expected JSON object".to_owned())?;
+        self.store(session, incoming)
+    }
+
+    pub fn edit(&self, session: &str, items: Vec<TodoItem>) -> Result<Vec<TodoItem>, String> {
+        let items = items
+            .into_iter()
+            .map(|item| IncomingItem {
+                text: item.text,
+                status: item.status,
+            })
+            .collect();
+        let items = self.store(session, Incoming { items })?;
+        self.edited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.to_owned());
+        Ok(items)
+    }
+
+    pub fn take_edit(&self, session: &str) -> Option<String> {
+        let edited = self
+            .edited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+        if !edited {
+            return None;
+        }
+        let mut note = "The user changed the task list. This is the current list; follow it in this order, drop steps that are gone and leave finished steps alone.".to_owned();
+        let items = self.list(session);
+        if items.is_empty() {
+            note.push_str("\nThe list is empty now.");
+        }
+        for item in items {
+            let state = match item.status {
+                TodoStatus::Pending => "to do",
+                TodoStatus::InProgress => "in progress",
+                TodoStatus::Completed => "done",
+            };
+            note.push_str("\n- [");
+            note.push_str(state);
+            note.push_str("] ");
+            note.push_str(&item.text);
+        }
+        Some(note)
+    }
+
+    fn store(&self, session: &str, incoming: Incoming) -> Result<Vec<TodoItem>, String> {
         if incoming.items.len() > MAX_ITEMS {
             return Err(format!(
                 "the task list has {} items; the limit is {MAX_ITEMS}",
@@ -141,6 +191,18 @@ impl Todos {
 #[tauri::command(async)]
 pub fn todos_list(state: State<'_, AppState>, session: String) -> Vec<TodoItem> {
     state.todos().list(&session)
+}
+
+#[tauri::command(async)]
+pub fn todos_set(
+    state: State<'_, AppState>,
+    session: String,
+    items: Vec<TodoItem>,
+) -> Result<Vec<TodoItem>, ErrorEnvelope> {
+    state
+        .todos()
+        .edit(&session, items)
+        .map_err(|error| crate::errors::invalid_request(&error, "todos"))
 }
 
 #[cfg(test)]

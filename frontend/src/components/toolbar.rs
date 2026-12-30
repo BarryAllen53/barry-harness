@@ -23,8 +23,9 @@ const SHELLS: [(&str, &str); 5] = [
     ("bash", "Bash"),
 ];
 
-fn persist(
+pub fn persist(
     settings: RwSignal<Option<ipc::Settings>>,
+    project: RwSignal<Option<String>>,
     notice: RwSignal<Option<String>>,
     apply: impl FnOnce(&mut ipc::Settings),
 ) {
@@ -35,7 +36,7 @@ fn persist(
         return;
     };
     let mut current = previous.clone();
-    apply(&mut current);
+    current.change_in(project.get_untracked().as_deref(), apply);
     settings.set(Some(current.clone()));
     spawn_local(async move {
         match ipc::settings_set(&current, None).await {
@@ -56,7 +57,9 @@ fn persist(
 #[component]
 #[allow(clippy::too_many_lines)]
 pub fn ComposerToolbar(
+    stored: RwSignal<Option<ipc::Settings>>,
     settings: RwSignal<Option<ipc::Settings>>,
+    project: RwSignal<Option<String>>,
     catalog: Catalog,
     on_open_settings: Callback<()>,
 ) -> impl IntoView {
@@ -106,7 +109,9 @@ pub fn ComposerToolbar(
                 .to_owned()
         };
         if selected != current.effort {
-            persist(settings, notice, move |settings| settings.effort = selected);
+            persist(stored, project, notice, move |settings| {
+                settings.effort = selected;
+            });
         }
     });
     let warning = NodeRef::<leptos::html::Dialog>::new();
@@ -117,6 +122,23 @@ pub fn ComposerToolbar(
             current
                 .as_ref()
                 .map_or_else(String::new, |settings| settings.permission_mode.clone())
+        })
+    };
+    let known_project = move || {
+        let id = project.get();
+        stored.with(|current| {
+            current.as_ref().zip(id).is_some_and(|(settings, id)| {
+                settings.projects.iter().any(|candidate| candidate.id == id)
+            })
+        })
+    };
+    let own_rules = move || {
+        let id = project.get();
+        stored.with(|current| {
+            current
+                .as_ref()
+                .zip(id)
+                .is_some_and(|(settings, id)| settings.project_rules.contains_key(&id))
         })
     };
     let plan_mode = move || {
@@ -154,7 +176,7 @@ pub fn ComposerToolbar(
                             .find(|entry| entry.provider == provider && entry.id == model)
                             .map(|entry| entry.efforts.clone())
                     });
-                    persist(settings, notice, move |current| {
+                    persist(stored, project, notice, move |current| {
                         current.provider = provider;
                         current.model = model;
                         if let Some(efforts) = efforts {
@@ -181,7 +203,7 @@ pub fn ComposerToolbar(
                                     prop:value=move || choice.get().selected
                                     on:change=move |event| {
                                         let value = event_target_value(&event);
-                                        persist(settings, notice, move |current| current.effort = value);
+                                        persist(stored, project, notice, move |current| current.effort = value);
                                     }
                                 >
                                     {move || {
@@ -222,7 +244,7 @@ pub fn ComposerToolbar(
                             }
                             return;
                         }
-                        persist(settings, notice, move |current| current.permission_mode = value);
+                        persist(stored, project, notice, move |current| current.permission_mode = value);
                     }
                 >
                     {PERMISSIONS
@@ -242,7 +264,7 @@ pub fn ComposerToolbar(
                     <button class="button button-quiet" type="button" autofocus on:click=move |_|{if let Some(dialog)=warning.get_untracked(){dialog.close();}}>"Cancel"</button>
                     <button class="button button-primary" type="button" on:click=move |_|{
                         if let Some(dialog)=warning.get_untracked(){dialog.close();}
-                        persist(settings,notice,move |current|{
+                        persist(stored,project,notice,move |current|{
                             current.permission_mode="allow".into();
                             current.skip_full_access_warning=skip_warning.get_untracked();
                             if sandbox.get_untracked() { current.sandbox="restricted".into(); }
@@ -264,11 +286,37 @@ pub fn ComposerToolbar(
                     prop:checked=plan_mode
                     on:change=move |event| {
                         let value = event_target_checked(&event);
-                        persist(settings, notice, move |current| current.plan_mode = value);
+                        persist(stored, project, notice, move |current| current.plan_mode = value);
                     }
                 />
                 <span>"Plan"</span>
             </label>
+            <Show when=known_project>
+                <label
+                    class="toolbar-field toolbar-check"
+                    title="Keep the model, effort and permissions chosen here for this project only"
+                >
+                    <input
+                        type="checkbox"
+                        prop:checked=own_rules
+                        on:change=move |event| {
+                            let on = event_target_checked(&event);
+                            let Some(id) = project.get_untracked() else {
+                                return;
+                            };
+                            persist(stored, project, notice, move |current| {
+                                if on {
+                                    let rules = current.rules();
+                                    current.project_rules.insert(id, rules);
+                                } else {
+                                    current.project_rules.remove(&id);
+                                }
+                            });
+                        }
+                    />
+                    <span>"Own settings for this project"</span>
+                </label>
+            </Show>
             <details class="toolbar-more">
                 <summary class="toolbar-more-summary">"More"</summary>
                 <label class="toolbar-field">
@@ -277,7 +325,7 @@ pub fn ComposerToolbar(
                         prop:value=shell
                         on:change=move |event| {
                             let value = event_target_value(&event);
-                            persist(settings, notice, move |current| current.shell = value);
+                            persist(stored, project, notice, move |current| current.shell = value);
                         }
                     >
                         {SHELLS
@@ -292,7 +340,7 @@ pub fn ComposerToolbar(
                         prop:checked=auto_update
                         on:change=move |event| {
                             let value = event_target_checked(&event);
-                            persist(settings, notice, move |current| current.auto_update = value);
+                            persist(stored, project, notice, move |current| current.auto_update = value);
                         }
                     />
                     <span>"Auto deps"</span>
@@ -303,7 +351,7 @@ pub fn ComposerToolbar(
                         prop:checked=elevated
                         on:change=move |event| {
                             let value = event_target_checked(&event);
-                            persist(settings, notice, move |current| current.elevated_shell = value);
+                            persist(stored, project, notice, move |current| current.elevated_shell = value);
                         }
                     />
                     <span>"Admin"</span>

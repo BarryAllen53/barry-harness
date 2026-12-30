@@ -1,6 +1,6 @@
 # Barry Harness: Security Design
 
-Status: design target. Release 0.1.0 is a chat client without tools, so most of this document is planned. Section 9 lists the secret handling that ships today, and `implementation-status.md` maps the rest.
+Status: design target. Barry now runs tools, commands, hooks and an optional command sandbox, but not every part of this document is built. Sections 14 and 15 describe the tool layer as built, section 9 lists the secret handling, and `implementation-status.md` maps the rest. Where this document and `implementation-status.md` differ, the status page is right.
 
 Scope: a local-first desktop agent that sends the user's code and prompts to third-party model APIs and executes model-chosen tools (file edits, shell, MCP servers, network fetches, image generation) on the user's Windows 11 machine with the user's privileges. The central fact: the model is an untrusted, manipulable component whose output is data that drives powerful actions.
 
@@ -162,7 +162,7 @@ Windows has no seccomp/bubblewrap equivalent that is both strong and dependency-
 | Environment scrubbing | Yes: allowlist env (`PATH`, `SystemRoot`, `TEMP` (redirected), `USERPROFILE` unchanged, `HOME`, locale vars, `COMSPEC`); strips `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, cloud and CI variables, `ANTHROPIC_*`, `OPENAI_*` | |
 | Working directory | Yes: set to project root (or validated subdirectory) | not a jail |
 | Output caps and timeouts | Yes: stdout+stderr 1 MiB captured (rest dropped with marker), default timeout 120 s, max 600 s per policy | |
-| File system confinement | No in v1 for shell. In-process file tools are confined by path policy; shell can touch anything the user can | mitigated by approvals, hard-deny patterns, checkpoints for tracked file tools only |
+| File system confinement | Writes only, and only with `sandbox = "restricted"`: a command can then change files in the project, a temporary folder and the package caches. Reads are not limited. With the sandbox off, a command can touch anything the user can | mitigated by approvals, hard-deny patterns, checkpoints for tracked file tools only |
 | Network confinement | No at OS level in v1 for shell | mitigated by classification (`Exec` always approved unless safe-classified), egress capability prompts for known network programs, taint downgrade |
 
 This table appears in the UI's security page so users do not assume a stronger guarantee. Shell commands in `Auto` run only when classified safe (section 7.3) or matched by an explicit user allow rule; anything else asks.

@@ -176,7 +176,10 @@ fn kind(name: &str) -> &'static str {
     match name {
         "edit_file" | "write_file" | "multi_edit" | "apply_patch" | "notebook_edit"
         | "ast_replace" | "edit_symbol" | "lsp_apply_edits" => "edit",
-        "run_shell" | "execute" | "project_check" | "deps_update" | "benchmark_run" => "execute",
+        "run_shell" | "execute" | "project_check" | "deps_update" | "benchmark_run"
+        | "benchmark_profile" | "git_history_bisect" | "docker_run_in" | "remote_host_run" => {
+            "execute"
+        }
         "web_fetch" | "web_search" | "web_search_many" | "web_compare" => "fetch",
         "plan_ready" | "todo_write" => "think",
         "glob" | "grep" | "tree" | "list_dir" | "codebase_search" | "semantic_search"

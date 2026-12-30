@@ -29,11 +29,43 @@ struct Table {
 }
 
 fn separator(text: &str) -> char {
-    let head: String = text.lines().take(5).collect();
-    [',', '\t', ';', '|']
+    [';', '\t', '|', ',']
         .into_iter()
-        .max_by_key(|mark| head.matches(*mark).count())
-        .unwrap_or(',')
+        .map(|mark| {
+            let widths: Vec<usize> = records(&head(text), mark)
+                .unwrap_or_default()
+                .iter()
+                .map(Vec::len)
+                .collect();
+            let first = widths.first().copied().unwrap_or_default();
+            let same = widths.iter().filter(|width| **width == first).count();
+            (first > 1, same, first, mark)
+        })
+        .rev()
+        .max_by_key(|(several, same, first, _)| (*several, *same, *first))
+        .filter(|(several, ..)| *several)
+        .map_or(',', |(.., mark)| mark)
+}
+
+fn head(text: &str) -> String {
+    let mut head = String::new();
+    let mut quoted = false;
+    let mut lines = 0;
+    for letter in text.chars().take(64 * 1024) {
+        quoted ^= letter == '"';
+        head.push(letter);
+        if letter == '\n' && !quoted {
+            lines += 1;
+            if lines == 6 {
+                break;
+            }
+        }
+    }
+    if quoted {
+        text.lines().take(1).collect()
+    } else {
+        head
+    }
 }
 
 fn records(text: &str, mark: char) -> Result<Vec<Vec<String>>, ToolError> {
@@ -133,6 +165,11 @@ fn parse(text: &str, kind: &str) -> Result<Table, ToolError> {
     Ok(Table { columns, rows })
 }
 
+pub(super) fn rows(text: &str, kind: &str) -> Result<Vec<Vec<String>>, ToolError> {
+    let table = parse(text, kind)?;
+    Ok(std::iter::once(table.columns).chain(table.rows).collect())
+}
+
 fn load(context: &ToolContext<'_>, args: &Value, key: &str) -> Result<Table, ToolError> {
     let path = existing(context, args, key)?;
     parse(&read_text(&path)?, &extension(&path))
@@ -154,7 +191,7 @@ impl Table {
             .or_else(|| {
                 self.columns
                     .iter()
-                    .position(|column| column.eq_ignore_ascii_case(name))
+                    .position(|column| crate::finder::fold(column) == crate::finder::fold(name))
             })
             .ok_or_else(|| {
                 invalid(format!(
@@ -347,6 +384,7 @@ fn group(context: &ToolContext<'_>, args: &Value) -> Outcome {
     let value = optional_string(args, "value")?
         .map(|name| table.column(&name))
         .transpose()?;
+    let mut skipped = Vec::new();
     let mut groups: BTreeMap<Vec<&str>, (usize, Vec<f64>)> = BTreeMap::new();
     for row in table.rows.iter().filter(|row| holds(row, &wanted)) {
         let entry = groups
@@ -356,6 +394,11 @@ fn group(context: &ToolContext<'_>, args: &Value) -> Outcome {
         entry
             .1
             .extend(value.and_then(|index| number(cell(row, index))));
+        skipped.extend(
+            value
+                .map(|index| cell(row, index))
+                .filter(|text| !text.is_empty() && number(text).is_none()),
+        );
     }
     let mut found: Vec<_> = groups.into_iter().collect();
     found.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
@@ -376,7 +419,15 @@ fn group(context: &ToolContext<'_>, args: &Value) -> Outcome {
             text
         })
         .collect();
-    Ok(report("groups", &rows, limit(args, 50)?))
+    let mut text = report("groups", &rows, limit(args, 50)?);
+    if let Some(first) = skipped.first() {
+        let _ = write!(
+            text,
+            "\n{} values are not numbers and are left out of the sums, such as {first}",
+            skipped.len()
+        );
+    }
+    Ok(text)
 }
 
 fn join(context: &ToolContext<'_>, args: &Value) -> Outcome {
@@ -539,14 +590,16 @@ fn convert(context: &ToolContext<'_>, args: &Value) -> Outcome {
     let table = source(context, args)?;
     let most = limit(args, 500)?;
     let rows: Vec<&Vec<String>> = table.rows.iter().take(most).collect();
-    let object = |row: &Vec<String>| -> Value {
-        Value::Object(
-            table
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(index, name)| (name.clone(), typed(cell(row, index))))
-                .collect(),
+    let object = |row: &Vec<String>, before: &str, after: &str| -> String {
+        let fields: Vec<String> = table
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, name)| format!("{before}{}: {}", json!(name), typed(cell(row, index))))
+            .collect();
+        format!(
+            "{{{}{after}}}",
+            fields.join(if before.is_empty() { ", " } else { "," })
         )
     };
     let separated = |mark: char| -> String {
@@ -571,12 +624,15 @@ fn convert(context: &ToolContext<'_>, args: &Value) -> Outcome {
         "csv" => separated(','),
         "tsv" => separated('\t'),
         "json" => {
-            serde_json::to_string_pretty(&rows.iter().map(|row| object(row)).collect::<Vec<_>>())
-                .map_err(|error| failed(error.to_string()))?
+            let items: Vec<String> = rows
+                .iter()
+                .map(|row| format!("  {}", object(row, "\n    ", "\n  ")))
+                .collect();
+            format!("[\n{}\n]", items.join(",\n"))
         }
         "jsonl" => rows
             .iter()
-            .map(|row| object(row).to_string())
+            .map(|row| object(row, "", ""))
             .collect::<Vec<_>>()
             .join("\n"),
         "markdown" => {

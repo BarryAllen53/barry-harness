@@ -910,3 +910,17 @@ fn response_storage_and_retention_are_independent_and_scoped() {
     assert_eq!(disabled["store"], false);
     assert!(disabled.get("prompt_cache_key").is_none());
 }
+
+#[test]
+fn a_response_carries_the_cost_its_gateway_reports() {
+    let mut decoder = decoder();
+    let events = feed(
+        &mut decoder,
+        "response.completed",
+        &json!({ "response": { "status": "completed", "usage": { "input_tokens": 100, "output_tokens": 10 }, "providerMetadata": { "gateway": { "cost": "0.0045405" } } } }),
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ProviderEvent::MessageStop { usage, .. }) if usage.cost_micros == Some(4_541)
+    )));
+}

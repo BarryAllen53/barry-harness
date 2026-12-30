@@ -1,6 +1,7 @@
 use std::{
-    path::PathBuf,
-    sync::Arc,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +29,74 @@ pub fn due_indices(automations: &[AutomationSettings], now: u64) -> Vec<usize> {
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+static WATCHED: Mutex<BTreeMap<String, Seen>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    place: String,
+    stamp: u64,
+}
+
+fn note_stamp(seen: &mut BTreeMap<String, Seen>, id: &str, now: Seen) -> bool {
+    match seen.get_mut(id) {
+        Some(before) if before.place == now.place => {
+            let changed = before.stamp != now.stamp;
+            before.stamp = now.stamp;
+            changed
+        }
+        _ => {
+            seen.insert(id.to_owned(), now);
+            false
+        }
+    }
+}
+
+async fn stamp(root: &Path, pattern: &str) -> Option<Seen> {
+    let place = format!("{}\n{pattern}", root.display());
+    let (root, pattern) = (root.to_owned(), pattern.to_owned());
+    tokio::task::spawn_blocking(move || bh_tools::watch_stamp(&root, &pattern).ok())
+        .await
+        .ok()
+        .flatten()
+        .map(|stamp| Seen { place, stamp })
+}
+
+async fn files_changed(item: &AutomationSettings, settings: &bh_config::Settings) -> bool {
+    let Some(pattern) = item.watch.as_deref() else {
+        return true;
+    };
+    let Ok(Some(root)) = project_of(item, &settings.projects) else {
+        return false;
+    };
+    let Some(now) = stamp(&root, pattern).await else {
+        return false;
+    };
+    note_stamp(
+        &mut WATCHED.lock().unwrap_or_else(PoisonError::into_inner),
+        &item.id,
+        now,
+    )
+}
+
+fn forget_unwatched(automations: &[AutomationSettings]) {
+    WATCHED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|id, _| {
+            automations
+                .iter()
+                .any(|item| !item.paused && item.watch.is_some() && item.id == *id)
+        });
+}
+
+fn due_after(item: &AutomationSettings) -> u64 {
+    if item.watch.is_some() {
+        0
+    } else {
+        CONVERSATION_FIRST
+    }
 }
 
 pub fn mark_ran(item: &mut AutomationSettings, now: u64) {
@@ -137,13 +206,14 @@ pub async fn pass(state: &AppState, finished: &(dyn Fn(&str, &str, bool) + Send 
         return 0;
     };
     let now = now_secs();
-    let due: Vec<AutomationSettings> = due_indices(
-        &settings.automations,
-        now.saturating_sub(CONVERSATION_FIRST),
-    )
-    .into_iter()
-    .map(|index| settings.automations[index].clone())
-    .collect();
+    forget_unwatched(&settings.automations);
+    let mut due = Vec::new();
+    for index in due_indices(&settings.automations, now) {
+        let item = &settings.automations[index];
+        if item.due <= now.saturating_sub(due_after(item)) && files_changed(item, &settings).await {
+            due.push(item.clone());
+        }
+    }
     if due.is_empty() {
         return 0;
     }
@@ -166,6 +236,7 @@ pub async fn pass(state: &AppState, finished: &(dyn Fn(&str, &str, bool) + Send 
             }
             Err(message) => Err(message),
         };
+        files_changed(&item, &settings).await;
         if let Err(error) = &outcome {
             tracing::warn!(id = %item.id, %error, "an automation could not run");
         }
@@ -206,13 +277,15 @@ pub fn spawn(app: tauri::AppHandle) {
                 if let Err(error) = app.emit(crate::titles::SESSIONS_CHANGED, session) {
                     tracing::warn!(%error, "the session list was not told about an automation");
                 }
-                let notifications = state.settings().notifications;
+                let settings = state.settings();
+                let notifications = settings.notifications;
+                let body = if ok {
+                    "Finished. The result is saved as a new conversation."
+                } else {
+                    "Did not finish. Open the conversation to see why."
+                };
+                crate::phone::push(&settings.phone, title.to_owned(), body.to_owned());
                 if notifications.enabled {
-                    let body = if ok {
-                        "Finished. The result is saved as a new conversation."
-                    } else {
-                        "Did not finish. Open the conversation to see why."
-                    };
                     crate::notifications::notify(
                         app.clone(),
                         title.to_owned(),
@@ -251,7 +324,37 @@ mod tests {
             due,
             project: None,
             last_sent: None,
+            watch: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_watching_automation_waits_for_a_change_in_its_files() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.txt"), "one").unwrap();
+        let mut job = item("watching-test", 1, true, false);
+        job.project = Some("p".to_owned());
+        job.watch = Some("*.txt".to_owned());
+        let settings = bh_config::Settings {
+            projects: vec![bh_config::ProjectEntry {
+                id: "p".to_owned(),
+                name: "P".to_owned(),
+                path: folder.path().to_string_lossy().into_owned(),
+            }],
+            ..bh_config::Settings::default()
+        };
+        assert!(!files_changed(&job, &settings).await);
+        assert!(!files_changed(&job, &settings).await);
+        std::fs::write(folder.path().join("b.md"), "other").unwrap();
+        assert!(!files_changed(&job, &settings).await);
+        std::fs::write(folder.path().join("a.txt"), "longer").unwrap();
+        assert!(files_changed(&job, &settings).await);
+        assert!(!files_changed(&job, &settings).await);
+        job.watch = Some("*.md".to_owned());
+        assert!(!files_changed(&job, &settings).await);
+        job.project = None;
+        assert!(!files_changed(&job, &settings).await);
+        assert!(files_changed(&item("plain", 1, true, false), &settings).await);
     }
 
     #[test]

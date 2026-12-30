@@ -45,11 +45,14 @@ mod menu;
 mod messaging;
 mod navigation;
 mod notifications;
+mod phone;
+mod price_refresh;
 mod privacy;
 mod providers;
 mod publish;
 mod remote;
 mod run_context;
+mod saver;
 mod session;
 mod sessions;
 mod slash;
@@ -61,6 +64,7 @@ mod tasks;
 mod test_dir;
 mod titles;
 mod todos;
+mod tool_report;
 mod tool_text;
 mod trio;
 mod turn;
@@ -215,6 +219,7 @@ fn main() -> ExitCode {
             });
             maintenance::spawn(app.handle().clone());
             automations::spawn(app.handle().clone());
+            price_refresh::spawn(app.handle().clone());
             warming::spawn(app.handle().clone());
             notifications::register_app_id();
             updater::spawn_startup_check(app.handle().clone());
@@ -236,6 +241,7 @@ fn main() -> ExitCode {
             commands::steer_cancel,
             commands::compact_session,
             workflows::workflow,
+            workflows::compare::compare_models,
             slash::slash_list,
             logging::log_frontend,
             commands::open_external,
@@ -249,6 +255,7 @@ fn main() -> ExitCode {
             sessions::session_export,
             sessions::session_import,
             sessions::session_flag_set,
+            sessions::session_labels_set,
             sessions::session_search,
             sessions::activity_report,
             sessions::project_files,
@@ -286,7 +293,11 @@ fn main() -> ExitCode {
             tasks::task_output,
             tasks::task_stop,
             todos::todos_list,
+            todos::todos_set,
             notifications::notify,
+            phone::phone_topic,
+            phone::phone_test,
+            phone::phone_notify,
             account::settings_get,
             account::settings_revision,
             account::settings_set,
@@ -338,6 +349,8 @@ fn main() -> ExitCode {
             sessions::session_set_project,
             workspace::workspace_overview,
             workspace::workspace_diff,
+            workspace::log::workspace_history,
+            workspace::log::workspace_commit,
             publish::workspace_publish,
             figures::message_figure,
             figures::message_picture,

@@ -909,7 +909,32 @@ pub fn SettingsView(
                         {budget_field(draft, "Per conversation (US dollars)", |budget| &mut budget.conversation_usd)}
                         {budget_field(draft, "In any 24 hours (US dollars)", |budget| &mut budget.day_usd)}
                         <p class="settings-note">
-                            "Barry stops before the next request once the estimated cost reaches a limit, so a single request can go a little over. Costs come from public prices. Requests on a plan or with a model that has no known price are not counted, and neither are image and video generation. Leave a field empty for no limit."
+                            "Barry stops before the next request once the cost reaches a limit, so a single request can go a little over. Costs come from the provider when it reports them, otherwise from its prices. Requests on a plan or with a model that has no known price are not counted, and neither are image and video generation. Leave a field empty for no limit."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Cheaper model"</legend>
+                        <label class="field">
+                            <span>"Model to switch to"</span>
+                            <select on:change=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|current| current.saver.model = value);
+                            }>
+                                <option value="" selected=move || draft.with(|current| current.saver.model.is_empty())>"Off"</option>
+                                {move || cheaper_models(&catalog.models.get(), &draft.with(|current| current.saver.model.clone()))
+                                    .into_iter()
+                                    .map(|value| {
+                                        let shown = value.clone();
+                                        let chosen = value.clone();
+                                        view! { <option value=value selected=move || draft.with(|current| current.saver.model == chosen)>{shown}</option> }
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </label>
+                        {saver_toggle(draft, "For short, simple questions", |saver| &mut saver.simple_questions)}
+                        {saver_toggle(draft, "When a spending limit is close", |saver| &mut saver.near_limit)}
+                        <p class="settings-note">
+                            "Barry uses this model for that one message and says so under the answer. The model you chose stays selected."
                         </p>
                     </fieldset>
                     <fieldset class="settings-group">
@@ -2905,6 +2930,7 @@ pub fn SettingsView(
                             </p>
                         </div>
                     </fieldset>
+                    {phone_settings(draft, message)}
                 </div>
 
                 <div role="tabpanel" id="settings-panel-remote" aria-labelledby="settings-tab-remote" hidden=move || tab.get() != Tab::Remote>
@@ -3448,6 +3474,115 @@ fn compression_profile_changed(draft: RwSignal<ipc::Settings>, value: &str) {
             ipc::CompressionProfile::Custom => {}
         }
     });
+}
+
+fn cheaper_models(models: &[ipc::ModelInfo], chosen: &str) -> Vec<String> {
+    let mut list: Vec<String> = models
+        .iter()
+        .map(|model| format!("{}/{}", model.provider, model.id))
+        .collect();
+    if !chosen.is_empty() && !list.iter().any(|model| model == chosen) {
+        list.insert(0, chosen.to_owned());
+    }
+    list
+}
+
+fn saver_toggle(
+    draft: RwSignal<crate::ipc::Settings>,
+    label: &'static str,
+    field: fn(&mut crate::ipc::SaverSettings) -> &mut bool,
+) -> impl IntoView {
+    view! {
+        <label class="field field-inline">
+            <input
+                type="checkbox"
+                prop:checked=move || *field(&mut draft.get().saver)
+                disabled=move || draft.with(|current| current.saver.model.is_empty())
+                on:change=move |event| {
+                    let on = event_target_checked(&event);
+                    draft.update(|current| *field(&mut current.saver) = on);
+                }
+            />
+            <span>{label}</span>
+        </label>
+    }
+}
+
+fn phone_settings(
+    draft: RwSignal<crate::ipc::Settings>,
+    message: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let text = move |label: &'static str,
+                     hint: &'static str,
+                     field: fn(&mut crate::ipc::PhoneSettings) -> &mut String| {
+        view! {
+            <label class="field">
+                <span>{label}</span>
+                <input
+                    type="text"
+                    placeholder=hint
+                    prop:value=move || field(&mut draft.get().phone).clone()
+                    on:input=move |event| {
+                        let value = event_target_value(&event);
+                        draft.update(|current| *field(&mut current.phone) = value);
+                    }
+                />
+            </label>
+        }
+    };
+    view! {
+        <fieldset class="settings-group">
+            <legend>"On your phone"</legend>
+            <label class="field field-inline">
+                <input
+                    type="checkbox"
+                    prop:checked=move || draft.with(|current| current.phone.enabled)
+                    on:change=move |event| {
+                        let on = event_target_checked(&event);
+                        draft.update(|current| current.phone.enabled = on);
+                    }
+                />
+                <span>"Send notifications to my phone"</span>
+            </label>
+            <p class="settings-note">
+                "Install the free ntfy app on your phone and subscribe to the topic below. Anyone who knows the topic can read the messages, so use a long random name. The message text goes through the server you enter."
+            </p>
+            <div hidden=move || draft.with(|current| !current.phone.enabled)>
+                {text("Server", "https://ntfy.sh", |phone| &mut phone.server)}
+                {text("Topic", "Create one, then add it in the app", |phone| &mut phone.topic)}
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    on:click=move |_| {
+                        spawn_local(async move {
+                            match ipc::phone_topic().await {
+                                Ok(topic) => draft.update(|current| current.phone.topic = topic),
+                                Err(error) => message.set(Some(error.message)),
+                            }
+                        });
+                    }
+                >
+                    "Create a random topic"
+                </button>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    disabled=move || draft.with(|current| current.phone.topic.trim().is_empty())
+                    on:click=move |_| {
+                        let phone = draft.get_untracked().phone;
+                        spawn_local(async move {
+                            message.set(Some(match ipc::phone_test(&phone.server, &phone.topic).await {
+                                Ok(()) => "Sent. It should appear on your phone in a few seconds.".to_owned(),
+                                Err(error) => error.message,
+                            }));
+                        });
+                    }
+                >
+                    "Send a test to my phone"
+                </button>
+            </div>
+        </fieldset>
+    }
 }
 
 fn budget_field(

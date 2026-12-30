@@ -55,6 +55,7 @@ pub struct Ledger {
     pub budget: bh_config::BudgetSettings,
     price: Arc<Mutex<Option<bh_types::Price>>>,
     unkept: Arc<std::sync::atomic::AtomicU64>,
+    turn: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Ledger {
@@ -72,6 +73,7 @@ impl Ledger {
             budget,
             price: Arc::new(Mutex::new(price)),
             unkept: Arc::default(),
+            turn: Arc::default(),
         }
     }
 
@@ -88,9 +90,16 @@ impl Ledger {
 
     pub fn charge(&self, usage: bh_types::Usage) -> Option<bh_types::ipc::SessionTotals> {
         let price = *self.price.lock().unwrap_or_else(PoisonError::into_inner);
-        let cost = price.map(|price| price.cost(usage));
+        let cost = bh_types::request_cost(price, usage, crate::automations::now_secs());
+        let turn = cost.map(|cost| {
+            self.turn
+                .fetch_add(cost, Ordering::AcqRel)
+                .saturating_add(cost)
+        });
         if self.keep {
-            return self.store.add_usage(&self.session, usage, cost);
+            let mut totals = self.store.add_usage(&self.session, usage, cost)?;
+            totals.turn_micros = turn;
+            return Some(totals);
         }
         let cost = cost.unwrap_or_default();
         self.store.add_spend(cost);
@@ -391,7 +400,7 @@ mod budget_tests {
                     input: 1_000_000,
                     ..Rates::default()
                 },
-                long: None,
+                ..Price::default()
             }),
         )
     }
@@ -417,7 +426,7 @@ mod budget_tests {
                 input: 2_000_000,
                 ..Rates::default()
             },
-            long: None,
+            ..Price::default()
         }));
         child.charge(usage(200_000));
         assert!(one.over_budget().unwrap().contains("$1.00"));

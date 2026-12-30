@@ -59,7 +59,7 @@ impl Default for Call<'_> {
     }
 }
 
-fn address(raw: &str) -> Result<Url, ToolError> {
+pub(super) fn address(raw: &str) -> Result<Url, ToolError> {
     let raw = raw.trim();
     let full = if raw.contains("://") {
         raw.to_owned()
@@ -74,7 +74,7 @@ fn address(raw: &str) -> Result<Url, ToolError> {
     Ok(url)
 }
 
-fn is_local(url: &Url) -> bool {
+pub(super) fn is_local(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
         let host = host.trim_matches(['[', ']']);
         host == "localhost"
@@ -83,7 +83,7 @@ fn is_local(url: &Url) -> bool {
     })
 }
 
-async fn client(url: &Url, local: bool) -> Result<reqwest::Client, ToolError> {
+pub(super) async fn client(url: &Url, local: bool) -> Result<reqwest::Client, ToolError> {
     let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
@@ -172,6 +172,18 @@ async fn page(args: &Value) -> Result<Page, ToolError> {
         )));
     }
     Ok(found)
+}
+
+pub(super) async fn raw(url: &str) -> Outcome {
+    let found = send(address(url)?, Call::default()).await?;
+    if found.status == 200 {
+        Ok(found.body)
+    } else {
+        Err(failed(format!(
+            "{} answered with {}",
+            found.url, found.status
+        )))
+    }
 }
 
 pub(super) async fn json(url: &str, body: Option<String>) -> Result<Value, ToolError> {
@@ -644,7 +656,7 @@ async fn dns(args: &Value) -> Outcome {
     Ok(format!("{host}\n{}", rows.join("\n")))
 }
 
-async fn request(args: &Value) -> Outcome {
+pub(super) async fn request(args: &Value) -> Outcome {
     let url = address(&string_arg(args, "url")?)?;
     let method = optional_string(args, "method")?.unwrap_or_else(|| "GET".to_owned());
     let method: Method = method

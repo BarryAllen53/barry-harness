@@ -6,7 +6,7 @@ Use `tool_search` with an exact group name or original operation ID to load its 
 
 ## Grouped tools
 
-The static catalog contains 78 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
+The static catalog contains 83 groups and 40 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
 
 Pass `action` alongside the parameters for that action. For example, call `lsp_symbol` with the following arguments.
 
@@ -107,7 +107,7 @@ This table lists the full built-in set. The schema for the current session lists
 
 ## Specialised groups
 
-These 18 groups hold 190 operations that answer a question directly, so the model does not have to write a script for it. Barry offers a group when your request mentions its subject, and the model can load any of them with `tool_search`.
+These 23 groups hold 236 operations that answer a question directly, so the model does not have to write a script for it. Barry offers a group when your request mentions its subject, and the model can load any of them with `tool_search`.
 
 | Group | What it is for |
 | --- | --- |
@@ -126,9 +126,14 @@ These 18 groups hold 190 operations that answer a question directly, so the mode
 | `calculate` | Arithmetic, dates, cron times, units, versions, colour contrast, subnets |
 | `web_inspect` | Headers, redirects, broken links, forms, feeds, sitemaps and API requests |
 | `package_info` | Published versions, known vulnerabilities, duplicate versions, why a package is installed |
-| `database` | Tables and read-only queries in SQLite files and PostgreSQL |
+| `database` | Tables, diagrams and read-only queries in SQLite files, PostgreSQL, MySQL and MariaDB |
 | `debugger` | Stop a program at a line, step through it, read variables |
 | `system_info` | Installed programs, ports in use, search path |
+| `office_file` | Read and write Excel, Word and PDF files, read PowerPoint slides |
+| `code_docs` | Folder diagrams, a reference of the public API, a client from an OpenAPI description |
+| `docker` | Containers, images, logs, start and stop |
+| `remote_host` | Run a command or copy files on another computer over SSH |
+| `android` | Install and open an app, read the log, look at and control the screen |
 
 `file_change` follows the same permission rules and restore points as other edits. It refuses to overwrite a file unless told to, and line edits check that the file still holds the expected text. `web_inspect` and the online part of `package_info` ask for permission. `package_info` sends package names and versions to public package registries and the OSV vulnerability database.
 
@@ -136,7 +141,11 @@ The scans in `code_scan`, `code_measure` and `project_audit` look for known patt
 
 ### Databases
 
-`sqlite_schema` and `sqlite_query` open a file read-only. `postgres_schema` and `postgres_query` ask first and run inside a read-only transaction that is rolled back. The connection address is read from an environment variable or the project's `.env` file, `DATABASE_URL` by default, so the model never sees the password.
+`sqlite_schema` and `sqlite_query` open a file read-only. `postgres_schema`, `postgres_query`, `mysql_schema` and `mysql_query` ask first and run inside a read-only transaction that is rolled back. The connection address is read from an environment variable or the project's `.env` file, `DATABASE_URL` by default, so the model never sees the password.
+
+### Other computers and devices
+
+`docker` needs Docker, `remote_host` needs the SSH client of Windows and a key that already works, and `android` needs the Android platform tools. All of them ask first, except for listing the saved SSH host names. `remote_host` never asks for a password.
 
 ### Debugger
 
@@ -272,6 +281,10 @@ Set `BARRY_EMBED_MODEL` to an installed model served at `http://127.0.0.1:11434/
 Install FFmpeg and FFprobe for media processing and FFplay for playback. Local transcription uses the languages installed in Settings > Dictation. For other languages it requires the Whisper command and its cached base model. Windows playback capture can include sounds from other applications. Check the destination and duration before approving it.
 
 ## Schedules and notifications
+
+A schedule can wait for a change instead of a time. Enter a file, a folder or a pattern such as `docs/*.md` from the project. Barry checks it every 30 seconds while it is open, and the minutes are the shortest time between two runs. Changes that the run makes itself do not start it again. The result is always saved as a new conversation.
+
+Notifications can also go to your phone through [ntfy](https://ntfy.sh), or a server of your own that runs it. Create a topic in **Settings > Notifications** and subscribe to it in the ntfy app. Anyone who knows the topic can read the messages, and the text passes through that server. Turn off the message preview to send only the title.
 
 Use a one-time schedule to resume later. A schedule goes to the open conversation when it is idle in the same project. Otherwise Barry runs it on its own and saves the result as a new conversation. After changing a schedule, use its refreshed ID before updating or deleting it again. A stale ID fails without touching any other schedule.
 
@@ -436,7 +449,9 @@ Required inputs appear in bold. Use the runtime schema for accepted values and n
 | `/find` | Find words in the messages and answers. Ctrl+F does the same. |
 | `/pin`, `/archive` | Pin or archive the conversation. Use the command again to undo it. |
 | `/prompts` | Open your saved prompts. |
-| `/stats` | Show messages, working time, tool calls and tokens. |
+| `/stats` | Show messages, working time, tool calls, tokens and weekly spending. |
+| `/compare` | Ask two models the same question and see both answers. |
+| `/share` | Write a short summary of the conversation to copy and send. |
 | `/focus` | Hide everything except the conversation. Ctrl+Shift+F does the same. |
 | `/shortcuts` | Show the keyboard shortcuts. F1 does the same. |
 
@@ -455,6 +470,18 @@ Use `/context` to see estimated token costs for saved messages, results, instruc
 Use `/goal target` to save an objective in this conversation. At the end of a response the selected model reviews recent evidence separately. A check can mark the goal complete, ask the agent to continue or pause for input. Verification uses model requests and can be wrong. Review the actual results before relying on them. There are at most six verification rounds per invocation. Stop cancels the current turn. Use `/goal` to see the saved target, `/goal resume` to retry it and `/goal clear` to remove it.
 
 Choose an architect model in the agent role settings. Use `/architect request` to send the request, recent discussion and an available repository map to that model. The implementer receives its proposal and the original request, checks the source and performs the edits under the current permission policy. If the implementer has no model override, the active model handles editing.
+
+`/compare` sends the recent conversation and your question to both models. No tools are supplied, nothing is added to the conversation and both answers count toward your spending limits.
+
+**Branch from here** under a message opens a copy that stops before it, with its text in the message box. Under an answer, the copy ends with that answer. Both copies share the project files.
+
+### Settings for one project
+
+Tick **Own settings for this project** under the message box to keep the provider, model, effort and permissions of that project apart from the others. Changing them there then affects only that project. Clear the box to go back to the general settings.
+
+### Cheaper model
+
+In **Settings > Context > Cheaper model** you can name a model for short, simple questions, for the time when a spending limit is close, or for both. Barry decides this for each message. A message with files, code or a running task keeps the model you chose. The answer names the model that was used.
 
 ### Background work
 
@@ -492,6 +519,18 @@ barry measure --model anthropic/claude-sonnet-4-5 --repeat 3
 ```
 
 Use `--task <name>` for one task and `--json` for the full report. Models do not answer the same way every time, so repeat the tasks before you trust a small difference. The next run with the same model lists the tasks that got better or worse. Reports are kept in `%APPDATA%\BarryHarness\measurements`. The run uses your account, and spending limits apply.
+
+`barry measure --tools` checks something else: whether the tools a request needs are offered to the model. It uses 67 fixed requests, runs on this computer and does not contact a model. `barry tools` reports how often each tool was used, how often it failed and which ones were never used. Add `--days 7` to look at the last week, or `--json` for the full report.
+
+## Where costs come from
+
+Barry takes the cost of a request from the first of these that is known:
+
+1. The amount the provider reports with the answer. OpenRouter and Vercel AI Gateway do this.
+2. The provider's own price list, read together with its models. Input, output, cached input, cache writes, long requests and busy hours each have their own price.
+3. The public list at models.dev, for the same provider.
+
+If none of them has a price, the request is shown as not known. Prices are read again every half hour while Barry is open. Requests on a signed-in plan have no price. Requests that Vercel serves through Token Pass count as $0, because they use the monthly allowance of the plan.
 
 ## Editor connection
 

@@ -1,0 +1,267 @@
+[[request]]
+tool = "data_table"
+text = "query this csv and group by city"
+
+[[request]]
+tool = "data_table"
+text = "bu csv dosyasını sorgula, şehre göre grupla"
+
+[[request]]
+tool = "debugger"
+text = "debug this program with a breakpoint"
+
+[[request]]
+tool = "debugger"
+text = "bu programı kesme noktasıyla hata ayıkla"
+
+[[request]]
+tool = "code_scan"
+text = "find leaked secrets in the repository"
+
+[[request]]
+tool = "code_scan"
+text = "depoda sızmış gizli anahtarları bul"
+
+[[request]]
+tool = "git_history"
+text = "who owns this file in git history"
+
+[[request]]
+tool = "git_history"
+text = "git geçmişinde bu dosyanın sahibi kim"
+
+[[request]]
+tool = "database"
+text = "query the sqlite database"
+
+[[request]]
+tool = "database"
+text = "sqlite veritabanını sorgula"
+
+[[request]]
+tool = "lsp_edit"
+text = "rename this symbol everywhere"
+
+[[request]]
+tool = "lsp_edit"
+text = "bu fonksiyonun adını her yerde değiştir"
+
+[[request]]
+tool = "computer_inspect"
+text = "take a screenshot of my desktop"
+
+[[request]]
+tool = "computer_inspect"
+text = "masaüstümün ekran görüntüsünü al"
+
+[[request]]
+tool = "github_pr"
+text = "open a pull request"
+
+[[request]]
+tool = "github_pr"
+text = "bir pull request aç"
+
+[[request]]
+tool = "file_scan"
+text = "find duplicate files"
+
+[[request]]
+tool = "file_scan"
+text = "aynı olan dosyaları bul"
+
+[[request]]
+tool = "generate_image"
+text = "generate an image of a cat"
+
+[[request]]
+tool = "generate_image"
+text = "bir kedi resmi üret"
+
+[[request]]
+tool = "automation"
+text = "schedule this every morning"
+
+[[request]]
+tool = "automation"
+text = "bunu her sabah çalıştır"
+
+[[request]]
+tool = "package_info"
+text = "check for outdated packages"
+
+[[request]]
+tool = "package_info"
+text = "eski paketleri kontrol et"
+
+[[request]]
+tool = "log_analyze"
+text = "analyze the log errors"
+
+[[request]]
+tool = "log_analyze"
+text = "log hatalarını incele"
+
+[[request]]
+tool = "memory"
+text = "remember this for next time"
+
+[[request]]
+tool = "memory"
+text = "bunu hatırla"
+
+[[request]]
+tool = "media"
+text = "show me that picture"
+
+[[request]]
+tool = "media"
+text = "o resmi göster"
+
+[[request]]
+tool = "audio_transform"
+text = "trim this mp3"
+
+[[request]]
+tool = "audio_transform"
+text = "bu mp3 dosyasını kırp"
+
+[[request]]
+tool = "image_transform"
+text = "resize this image"
+
+[[request]]
+tool = "image_transform"
+text = "bu resmi yeniden boyutlandır"
+
+[[request]]
+tool = "git_sync"
+text = "push to the remote"
+
+[[request]]
+tool = "git_sync"
+text = "uzak depoya gönder"
+
+[[request]]
+tool = "system_info"
+text = "kill the process on port 3000"
+
+[[request]]
+tool = "system_info"
+text = "3000 portundaki süreci durdur"
+
+[[request]]
+tool = "data_json"
+text = "convert this json to yaml"
+
+[[request]]
+tool = "data_json"
+text = "bu json dosyasını yaml'a çevir"
+
+[[request]]
+tool = "github_actions"
+text = "why did the ci build fail"
+
+[[request]]
+tool = "github_actions"
+text = "ci neden başarısız oldu"
+
+[[request]]
+tool = "notify_user"
+text = "notify me when it is finished"
+
+[[request]]
+tool = "notify_user"
+text = "bitince bana bildirim gönder"
+
+[[request]]
+tool = "office_file"
+text = "read this excel file"
+
+[[request]]
+tool = "office_file"
+text = "bu excel dosyasını oku"
+
+[[request]]
+tool = "office_file"
+text = "make a pdf report"
+
+[[request]]
+tool = "office_file"
+text = "bu raporu word belgesi yap"
+
+[[request]]
+tool = "docker"
+text = "show the logs of my docker container"
+
+[[request]]
+tool = "docker"
+text = "docker konteynerlerini listele"
+
+[[request]]
+tool = "android"
+text = "install the apk on my phone"
+
+[[request]]
+tool = "android"
+text = "telefonun ekranını oku"
+
+[[request]]
+tool = "remote_host"
+text = "run a command on the server over ssh"
+
+[[request]]
+tool = "remote_host"
+text = "ssh ile sunucuya bağlan"
+
+[[request]]
+tool = "code_docs"
+text = "draw an architecture diagram"
+
+[[request]]
+tool = "code_docs"
+text = "projenin mimari diyagramını çiz"
+
+[[request]]
+tool = "data_table"
+text = "draw a bar chart from this csv"
+
+[[request]]
+tool = "data_table"
+text = "sahte test verisi üret"
+
+[[request]]
+tool = "database"
+text = "query my mysql database"
+
+[[request]]
+tool = "git_history"
+text = "find the commit that broke this"
+
+[[request]]
+tool = "git_history"
+text = "hatayı getiren commit hangisi"
+
+[[request]]
+tool = "benchmark"
+text = "is there a memory leak"
+
+[[request]]
+tool = "image_transform"
+text = "resimdeki yazıyı çıkar"
+
+[[request]]
+tool = "web_inspect"
+text = "why is this page slow to load"
+
+[[request]]
+tool = "package_info"
+text = "what changed between these package versions"
+
+[[request]]
+tool = "file_change"
+text = "resolve the merge conflict"
+
+[[request]]
+tool = "computer_inspect"
+text = "ekran kaydı al"

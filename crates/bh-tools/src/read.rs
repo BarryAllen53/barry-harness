@@ -41,6 +41,65 @@ pub fn read_external(context: &ToolContext<'_>, args: &Value) -> Result<String, 
     read_path(context, None, &path, &name, args, true)
 }
 
+fn other_encoding(
+    bytes: &[u8],
+    path: &Path,
+    name: &str,
+) -> Result<(String, &'static str), ToolError> {
+    let wide = match bytes {
+        [0xff, 0xfe, ..] => Some(encoding_rs::UTF_16LE),
+        [0xfe, 0xff, ..] => Some(encoding_rs::UTF_16BE),
+        _ => None,
+    };
+    if let Some(encoding) = wide {
+        return Ok((encoding.decode(bytes).0.into_owned(), encoding.name()));
+    }
+    let extension = path
+        .extension()
+        .map_or_default(|part| part.to_string_lossy().to_ascii_lowercase());
+    let better = match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "mp4" | "webm" | "mp3"
+        | "wav" | "ogg" => "look at it with media, action view",
+        "pdf" => "read it with read_document",
+        "xlsx" | "xls" | "docx" | "pptx" => "read it with office_file",
+        "sqlite" | "sqlite3" | "db" => "query it with database, action sqlite_query",
+        "zip" | "jar" | "apk" | "whl" => "list it with file_peek, action archive",
+        _ => "inspect it with file_peek, action identify or strings",
+    };
+    if bytes.iter().take(8_000).any(|byte| *byte == 0) || !better.starts_with("inspect") {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("{name} is not a text file; {better}"),
+        ));
+    }
+    let encoding = encoding_rs::WINDOWS_1254;
+    Ok((
+        encoding.decode(bytes).0.into_owned(),
+        "not UTF-8, probably windows-1254",
+    ))
+}
+
+fn numbered(text: &str, args: &Value) -> Result<String, ToolError> {
+    let offset = usize::try_from(number_arg(args, "offset")?.unwrap_or(1).max(1)).unwrap_or(1);
+    let limit = number_arg(args, "limit")?
+        .unwrap_or(DEFAULT_LINES)
+        .clamp(1, MAX_LINES);
+    let limit = usize::try_from(limit).unwrap_or(1);
+    let total = text.lines().count();
+    let mut shown = String::new();
+    for (index, line) in text.lines().enumerate().skip(offset - 1).take(limit) {
+        let line: String = line.chars().take(2_000).collect();
+        let _ = writeln!(shown, "{}\t{line}", index + 1);
+        if shown.len() > 100_000 {
+            break;
+        }
+    }
+    if total > offset - 1 + limit {
+        let _ = write!(shown, "[{total} lines in total; use offset to read on]");
+    }
+    Ok(shown)
+}
+
 fn read_path(
     context: &ToolContext<'_>,
     root: Option<&Path>,
@@ -51,6 +110,12 @@ fn read_path(
 ) -> Result<String, ToolError> {
     let metadata =
         std::fs::metadata(path).map_err(|error| read_failure(root, name, path, &error))?;
+    if metadata.is_dir() {
+        return Err(ToolError::new(
+            ErrorCode::InvalidRequest,
+            format!("{name} is a folder; list it with directory, action list"),
+        ));
+    }
     if !metadata.is_file() {
         return Err(ToolError::new(
             ErrorCode::InvalidRequest,
@@ -64,12 +129,16 @@ fn read_path(
         ));
     }
     let bytes = std::fs::read(path).map_err(|error| read_failure(root, name, path, &error))?;
-    let text = String::from_utf8(bytes).map_err(|_| {
-        ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            format!("{name} is not UTF-8 text"),
-        )
-    })?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let (text, encoding) = other_encoding(error.as_bytes(), path, name)?;
+            return Ok(format!(
+                "[{name} is {encoding}, shown as text. The editing tools only change UTF-8 files.]\n{}",
+                numbered(&text, args)?
+            ));
+        }
+    };
     let digest = content_digest(&text);
     let offset = number_arg(args, "offset")?.unwrap_or(1).max(1);
     let char_offset = number_arg(args, "char_offset")?.unwrap_or(0);

@@ -60,7 +60,9 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
                 "plan": "pro"
             }))
         }
-        "claude_install" | "codex_install" => Ok(serde_json::json!(null)),
+        "claude_install" | "codex_install" | "phone_test" | "phone_notify" => {
+            Ok(serde_json::json!(null))
+        }
         "codex_status" | "codex_sign_in_wait" | "codex_sign_out" => Ok(serde_json::json!({
             "installed": true,
             "signedIn": true,
@@ -74,9 +76,9 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "providers_list" => serde_json::to_value(providers()),
         "models_list" | "models_refresh" => serde_json::to_value(models()),
         "provider_status" => serde_json::to_value(provider_status()),
-        "session_list" | "session_delete" | "session_restore" | "session_flag_set" => {
-            serde_json::to_value(sessions())
-        }
+        "rewind_list" => Ok(rewind_points()),
+        "session_list" | "session_rename" | "session_delete" | "session_restore"
+        | "session_flag_set" => serde_json::to_value(sessions()),
         "session_search" => Ok(serde_json::json!([
             { "id": "preview-1", "snippet": "a message that holds the words you typed", "matches": 2 }
         ])),
@@ -94,7 +96,7 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
                 .unwrap_or("preview-1");
             serde_json::to_value(session_view(id))
         }
-        "session_new" => serde_json::to_value(session_view("preview-new")),
+        "session_new" | "session_fork" => serde_json::to_value(session_view("preview-new")),
         "compact_session" => Ok(serde_json::json!({
             "compacted": true,
             "message": "Context compacted. Your next message will use the summary instead of the older messages.",
@@ -102,11 +104,16 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
             "bytes_after": 9000
         })),
         "todos_list" => serde_json::to_value(todos()),
+        "todos_set" => Ok(payload["items"].clone()),
+        "session_labels_set" => serde_json::to_value(labelled(&payload)),
+        "phone_topic" => Ok(serde_json::json!("barry-preview-topic")),
+        "compare_models" => Ok(comparison(&payload)),
+        "workspace_history" => Ok(history(&payload)),
+        "workspace_commit" => Ok(opened_commit()),
         "tasks_list" => serde_json::to_value(tasks()),
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
-        "cancel_turn" => Ok(serde_json::json!(null)),
-        "steer_prompt" | "steer_cancel" => Ok(serde_json::json!(null)),
+        "cancel_turn" | "steer_prompt" | "steer_cancel" => Ok(serde_json::json!(null)),
         "turn_running" => serde_json::to_value(false),
         "update_status" | "update_check" => Ok(serde_json::json!({
             "current_version": env!("CARGO_PKG_VERSION"),
@@ -157,7 +164,13 @@ pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) 
 
 fn frames(prompt: &str) -> Vec<StreamFrame> {
     let text = format!("Read `a.txt` for \"{prompt}\".\n\n- **done** in three lines");
-    let mut frames = first_pass(&text);
+    let mut frames = vec![StreamFrame::Batch {
+        events: vec![UiEvent::ModelSwitched {
+            model: "anthropic/claude-haiku-5-5".to_owned(),
+            reason: "this is a simple question".to_owned(),
+        }],
+    }];
+    frames.extend(first_pass(&text));
     frames.extend(child_pass());
     frames.extend(second_pass());
     frames.push(StreamFrame::Usage(RequestUsage {
@@ -172,6 +185,9 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
             partial: true,
             cost_micros: 11_174_000,
             priced: 620,
+            reported: 412,
+            covered: 0,
+            turn_micros: Some(182_000),
         }),
         cache: None,
         usage: Some(bh_types::Usage {
@@ -380,6 +396,73 @@ fn preview_file() -> ToolPreview {
     }
 }
 
+fn logged(number: usize) -> serde_json::Value {
+    serde_json::json!({
+        "hash": format!("{:07x}", 0x00a1_b2c3 + number),
+        "subject": format!("Change number {number}"),
+        "author": "Preview",
+        "when": format!("{number} days ago")
+    })
+}
+
+fn opened_commit() -> serde_json::Value {
+    serde_json::json!({
+        "commit": logged(0),
+        "body": "Longer explanation of the change.",
+        "files": [
+            { "path": "src/app.rs", "additions": 1, "deletions": 1 },
+            { "path": "assets/logo.png", "additions": null, "deletions": null }
+        ],
+        "text": "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,2 +1,2 @@\n-old line\n+new line\n",
+        "truncated": false
+    })
+}
+
+fn history(payload: &serde_json::Value) -> serde_json::Value {
+    let skip = payload["skip"]
+        .as_u64()
+        .and_then(|skip| usize::try_from(skip).ok())
+        .unwrap_or(0);
+    let query = payload["query"].as_str().unwrap_or_default().to_lowercase();
+    let found: Vec<serde_json::Value> = (0..45)
+        .map(logged)
+        .filter(|commit| {
+            commit["subject"]
+                .as_str()
+                .is_some_and(|subject| subject.to_lowercase().contains(&query))
+        })
+        .collect();
+    let commits: Vec<&serde_json::Value> = found.iter().skip(skip).take(30).collect();
+    serde_json::json!({ "more": found.len() > skip + commits.len(), "commits": commits })
+}
+
+fn comparison(payload: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!([
+        {
+            "model": payload["models"][0], "text": "The **first** answer.", "error": null,
+            "elapsedMs": 4200, "inputTokens": 1200, "outputTokens": 240, "costMicros": 5400
+        },
+        {
+            "model": payload["models"][1], "text": null, "error": "The provider is busy.",
+            "elapsedMs": 900, "inputTokens": 0, "outputTokens": 0, "costMicros": null
+        }
+    ])
+}
+
+fn labelled(payload: &serde_json::Value) -> Vec<SessionSummary> {
+    let mut list = sessions();
+    for session in &mut list {
+        if payload["id"].as_str() == Some(&session.id) {
+            session.folder = payload["folder"]
+                .as_str()
+                .filter(|folder| !folder.is_empty())
+                .map(str::to_owned);
+            session.tags = serde_json::from_value(payload["tags"].clone()).unwrap_or_default();
+        }
+    }
+    list
+}
+
 fn activity(payload: &serde_json::Value) -> serde_json::Value {
     let offset = payload["offsetMinutes"].as_i64().unwrap_or(0);
     let now = crate::components::conversation::now_secs();
@@ -401,6 +484,11 @@ fn activity(payload: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "all": tally,
         "current": tally,
+        "weeks": (0..8).map(|week| serde_json::json!({
+            "monday": today - 49 + week * 7,
+            "cost_micros": (week * 1_370_000) % 5_100_000
+        })).collect::<Vec<_>>(),
+        "costly": [{ "id": "preview-1", "title": "Preview conversation", "cost_micros": 4_210_000 }],
         "days": days,
         "top": [{ "id": "preview-1", "title": "Preview conversation", "tokens": 8_100_000_u64 }],
         "tools": [{ "name": "read_file", "count": 180 }, { "name": "run_command", "count": 96 }]
@@ -432,6 +520,8 @@ fn sessions() -> Vec<SessionSummary> {
             assistant_messages: 1,
             pinned: false,
             archived: false,
+            folder: Some("Work".to_owned()),
+            tags: vec!["urgent".to_owned(), "api".to_owned()],
         },
         SessionSummary {
             id: "preview-2".to_owned(),
@@ -444,8 +534,24 @@ fn sessions() -> Vec<SessionSummary> {
             assistant_messages: 0,
             pinned: false,
             archived: false,
+            folder: None,
+            tags: Vec::new(),
         },
     ]
+}
+
+fn rewind_points() -> serde_json::Value {
+    session_view("preview-1")
+        .messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message.role == "user" && !message.text.starts_with("Tool results follow.")
+        })
+        .map(|(index, message)| {
+            serde_json::json!({ "index": index, "prompt": message.text, "files": 0 })
+        })
+        .collect()
 }
 
 fn session_view(id: &str) -> SessionView {

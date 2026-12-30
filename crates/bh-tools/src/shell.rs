@@ -390,21 +390,67 @@ fn shell_for(configured: Shell, command: &str) -> Shell {
     }
 }
 
+pub fn chosen_folder(root: &Path, args: &Value) -> Result<Option<PathBuf>, ToolError> {
+    let Some(raw) = crate::optional_string(args, "folder")?.filter(|raw| !raw.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let folder = crate::guard::resolve(root, &raw)?;
+    if !folder.is_dir() {
+        return Err(ToolError::new(
+            ErrorCode::ToolInvalidInput,
+            format!("folder {raw} does not exist in this project"),
+        ));
+    }
+    Ok(Some(folder))
+}
+
+fn in_folder(shell: Shell, folder: &Path, command: &str) -> Result<String, ToolError> {
+    let place = folder.display().to_string();
+    match shell {
+        Shell::Cmd => {
+            if place.contains('%') {
+                return Err(ToolError::new(
+                    ErrorCode::ToolInvalidInput,
+                    "cmd cannot open a folder whose name holds a percent sign",
+                ));
+            }
+            Ok(format!("cd /d \"{place}\" && {command}"))
+        }
+        Shell::Bash => Ok(format!(
+            "cd '{}'\n{command}",
+            place.replace('\\', "/").replace('\'', "'\\''")
+        )),
+        Shell::PowerShell | Shell::Pwsh | Shell::Auto => Ok(format!(
+            "Set-Location -LiteralPath '{}'\n{command}",
+            place.replace('\'', "''")
+        )),
+    }
+}
+
 pub async fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let command = string_arg(args, "command")?;
     let command = crate::attribution::shell_command(&command)?;
     let shell = shell_for(context.shell, &command);
+    let folder = chosen_folder(context.root, args)?;
     let cwd = working_directory(context.session, context.root);
-    if let Some(message) = crate::shell_reads::refusal(&command, context.root, shell) {
+    if let Some(message) =
+        crate::shell_reads::refusal(&command, context.root, folder.as_deref(), shell)
+    {
         return Err(ToolError::new(ErrorCode::ToolInvalidInput, message));
     }
+    let asked = command.clone();
+    let command = match &folder {
+        Some(folder) => in_folder(shell, folder, &command)?,
+        None => command.into_owned(),
+    };
     let timeout = number_arg(args, "timeout_ms")?
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
     if matches!(shell, Shell::PowerShell | Shell::Pwsh)
         && let Some(sink) = context.output
     {
-        sink.powershell_started(&command);
+        sink.powershell_started(&asked);
     }
     if !crate::elevation::enabled() && !crate::sandbox::enabled() && !cfg!(test) {
         let result = crate::shell_session::run(

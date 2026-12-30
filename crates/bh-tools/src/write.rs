@@ -63,9 +63,16 @@ impl Replacement {
                 "old_string must not be empty",
             ));
         }
+        let new = string_arg(args, "new_string")?;
+        if old == new {
+            return Err(ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                "old_string and new_string are the same, so there is nothing to change",
+            ));
+        }
         Ok(Self {
             old,
-            new: string_arg(args, "new_string")?,
+            new,
             replace_all: flag_arg(args, "replace_all"),
         })
     }

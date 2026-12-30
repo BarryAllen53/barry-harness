@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{calc::evaluate, calendar, json_data::rewrite, net, text};
+use super::{Entry, Run, all, calc::evaluate, calendar, json_data::rewrite, net, schema, text};
 use crate::{
     execute,
     tests::{clean, context, scratch},
@@ -1253,7 +1253,10 @@ fn arithmetic_follows_the_usual_rules() {
         ("max(1, 5, 3) - sqrt(16)", 1.0),
         ("2**3", 8.0),
     ] {
-        assert!((evaluate(text).unwrap() - wanted).abs() < 1e-9, "{text}");
+        assert!(
+            (evaluate(text).unwrap().real() - wanted).abs() < 1e-9,
+            "{text}"
+        );
     }
     for bad in ["", "1/0", "2+", "(1", "foo(1)", "1 2", "sqrt(-1)", "1..2"] {
         assert!(evaluate(bad).is_err(), "{bad}");
@@ -1596,4 +1599,943 @@ fn every_entry_is_described_and_writes_name_their_files() {
         super::written_paths("file_peek_tail", &json!({"path":"a"})),
         Vec::<String>::new()
     );
+}
+
+fn awkward_project() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let at = |name: &str, bytes: &[u8]| {
+        let path = root.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    at("boş.txt", b"");
+    at(
+        "a b/şğı İ.txt",
+        "ilk satır İ\r\nikinci ş 👩‍👩‍👧 ı\r\n\r\nson".as_bytes(),
+    );
+    at(
+        "bom.json",
+        "\u{feff}{\"ad\":\"İpek\",\"liste\":[1,2.5,null,{\"a/b\":1}]}".as_bytes(),
+    );
+    at("bozuk.json", b"{\"a\": [1, 2");
+    at(
+        "derin.json",
+        format!("{}{}", "[".repeat(120), "]".repeat(120)).as_bytes(),
+    );
+    at(
+        "bom.csv",
+        "\u{feff}ad;yaş\r\nİpek;30\r\n\"çok\nsatır\";-1\r\neksik\r\n".as_bytes(),
+    );
+    at("log.txt", "2026-02-30 25:61:00 ERROR ş\n2026-01-01T00:00:00Z took 99999999999999999999ms\n[ERROR] İ\n\tat x (a.js:1:2)\n".as_bytes());
+    at(
+        "ikili.bin",
+        &(0..=255u8).cycle().take(5000).collect::<Vec<_>>(),
+    );
+    at("sahte.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xff");
+    at("sahte.zip", b"PK\x03\x04garbage");
+    at("sahte.sqlite", b"SQLite format 3\0broken");
+    at("utf16.txt", &[0xff, 0xfe, 0x41, 0x00, 0x31, 0x01, 0x0a]);
+    at(
+        "kod/ş.rs",
+        "fn ğ(a: &str) { if a == \"İ{\" { todo!() } }\n// TODO: ş\nfn b() {".as_bytes(),
+    );
+    at(
+        "kod/a.py",
+        "def ş(x, *, y=1):\n    try:\n        pass\n    except:\n        pass\n".as_bytes(),
+    );
+    at(
+        "kod/a.ts",
+        "export const ş = (a: any) => { try { x() } catch {} }\nimport './b'\n".as_bytes(),
+    );
+    at("package.json", b"{\"dependencies\": [], \"scripts\": 3}");
+    at("Cargo.toml", "[package\nname = ş".as_bytes());
+    at(
+        "package-lock.json",
+        b"{\"packages\": {\"\": 1, \"node_modules/\": {}}}",
+    );
+    at("Dockerfile", "FROM\nRUN \\\n".as_bytes());
+    at(".github/workflows/a.yml", "on: [ş\njobs:\n  - x".as_bytes());
+    at("dil/en.json", b"{\"a\":{\"b\":\"x {0}\"}}");
+    at("dil/tr.json", "{\"a\":\"ş\"}".as_bytes());
+    at(
+        "index.html",
+        "<img src='ş.png'><a href=\"#İ\">x<style>.ş{</style>".as_bytes(),
+    );
+    at("uzun.txt", "ş".repeat(40_000).as_bytes());
+    root
+}
+
+const AWKWARD_FILES: [&str; 26] = [
+    "boş.txt",
+    "a b/şğı İ.txt",
+    "bom.json",
+    "bozuk.json",
+    "derin.json",
+    "bom.csv",
+    "log.txt",
+    "ikili.bin",
+    "sahte.png",
+    "sahte.zip",
+    "sahte.sqlite",
+    "utf16.txt",
+    "kod/ş.rs",
+    "kod/a.py",
+    "kod/a.ts",
+    "package.json",
+    "Cargo.toml",
+    "package-lock.json",
+    "Dockerfile",
+    "dil",
+    ".",
+    "",
+    "yok.txt",
+    "index.html",
+    "uzun.txt",
+    "../dış",
+];
+const AWKWARD_TEXT: [&str; 22] = [
+    "",
+    " ",
+    "İ",
+    "ş👩‍👩‍👧ı",
+    "(",
+    "[a",
+    "a|b\n\n|c",
+    "-0",
+    "1e999",
+    "99999999999999999999",
+    "2026-02-30",
+    "9999-12-31T23:59:59Z",
+    "-1",
+    "0x",
+    "#ş12345",
+    "*/0 * * * *",
+    "1.2.ş",
+    "$..ş[?(@.a>1)]",
+    "/a//~2",
+    "a.b.c",
+    "SELECT",
+    "10.0.0.0/33",
+];
+
+#[test]
+fn every_operation_survives_awkward_input() {
+    let root = awkward_project();
+    let root = root.path();
+    let entries: Vec<_> = all().collect();
+    let broken: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|worker| {
+                let entries = &entries;
+                scope.spawn(move || {
+                    let mine = entries.iter().skip(worker).step_by(WORKERS);
+                    mine.filter_map(|entry| awkward_failure(entry, root))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+const WORKERS: usize = 8;
+
+fn awkward_failure(entry: &Entry, root: &Path) -> Option<String> {
+    let context = context(root);
+    let Run::Local(handler) = entry.run else {
+        return None;
+    };
+    if entry.group == "debugger" || entry.group == "system_info" {
+        return None;
+    }
+    let schema = schema(entry.fields);
+    let fields = schema["properties"].as_object().unwrap();
+    for round in 0..12usize {
+        let mut args = serde_json::Map::new();
+        for (index, (name, field)) in fields.iter().enumerate() {
+            let pick = round * 7 + index * 3 + round / 5;
+            let needed = schema["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|key| key == name);
+            if !needed && pick % 3 == 0 {
+                continue;
+            }
+            let named = matches!(name.as_str(), "path" | "other" | "paths" | "schema");
+            let word = |pick: usize| {
+                if named {
+                    AWKWARD_FILES[pick % AWKWARD_FILES.len()]
+                } else {
+                    AWKWARD_TEXT[pick % AWKWARD_TEXT.len()]
+                }
+            };
+            let value = if let Some(choices) = field["enum"].as_array() {
+                choices[pick % choices.len()].clone()
+            } else {
+                match field["type"].as_str().unwrap() {
+                    "integer" => {
+                        json!([0u64, 1, 3, 1000, u64::from(u32::MAX), u64::MAX][pick % 6])
+                    }
+                    "number" => json!([0.0, -1.0, 0.5, 1e15, -1e300, 1e300][pick % 6]),
+                    "boolean" => json!(pick % 2 == 0),
+                    "array" if field["items"]["type"] == "number" => {
+                        json!([[0.0, -1.0, 1e300], [2.0, 2.0, 2.0], [1.5, 0.0, -1e300]][pick % 3])
+                    }
+                    "array" => json!([word(pick), word(pick + 1)]),
+                    "object" => json!({"ş": word(pick), "": null}),
+                    _ => json!(word(pick)),
+                }
+            };
+            args.insert(name.clone(), value);
+        }
+        let args = serde_json::Value::Object(args);
+        let started = std::time::Instant::now();
+        let ran =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&context, &args)));
+        if ran.is_err() {
+            return Some(format!("{} panicked with {args}", entry.name));
+        }
+        if started.elapsed().as_secs() >= 20 {
+            return Some(format!(
+                "{} took {:?} with {args}",
+                entry.name,
+                started.elapsed()
+            ));
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn answers_that_used_to_be_wrong_stay_right() {
+    let root = awkward_project();
+    let root = root.path();
+    put(
+        root,
+        "t.csv",
+        "şehir,yaş,tutar\nİzmir,30,1.5\nAnkara,40,2\nİzmir,50,\"1,5\"\nVan,,3\n",
+    );
+    put(root, "virgül.csv", "ad;tutar\na;1,5\nb;2,5\n");
+    put(
+        root,
+        "x.json",
+        r#"{"users":[{"name":"İpek","age":30,"tags":["a"]},{"name":"Can","age":41}]}"#,
+    );
+    put(
+        root,
+        "sayfa.html",
+        "<img src=\"yok.png\"><a href=\"index.html#x\">a</a>",
+    );
+    for (name, args, wanted) in [
+        (
+            "calculate_expression",
+            json!({"expression":"2 ** 3 ** 2"}),
+            "512",
+        ),
+        (
+            "calculate_expression",
+            json!({"expression":"-2 ** 2"}),
+            "-4",
+        ),
+        (
+            "calculate_expression",
+            json!({"expression":"2 * 3 ** 2"}),
+            "18",
+        ),
+        (
+            "calculate_expression",
+            json!({"expression":"7 / 2 + 1"}),
+            "4.5",
+        ),
+        (
+            "calculate_expression",
+            json!({"expression":"9007199254740993 + 1"}),
+            "9007199254740994",
+        ),
+        (
+            "calculate_expression",
+            json!({"expression":"15% of 200"}),
+            "30",
+        ),
+        ("calculate_expression", json!({"expression":"10 % 3"}), "1"),
+        (
+            "calculate_expression",
+            json!({"expression":"max(2, 9) - min(1.5, 3)"}),
+            "7.5",
+        ),
+        (
+            "calculate_date_difference",
+            json!({"start":"31.01.2026","end":"2026-02-01"}),
+            "1 days",
+        ),
+        (
+            "calculate_version_matches",
+            json!({"range":"~1.2 || >=3","versions":["1.2.9","1.3.0","3.0.0"]}),
+            "1.2.9: accepted\n1.3.0: refused\n3.0.0: accepted",
+        ),
+        (
+            "calculate_version_matches",
+            json!({"range":">=1.2.0 <2.0.0","versions":["1.9.0","2.0.0"]}),
+            "1.9.0: accepted\n2.0.0: refused",
+        ),
+        (
+            "calculate_version_matches",
+            json!({"range":"1.2.3 - 1.4","versions":["1.3.0","1.2.0"]}),
+            "1.3.0: accepted\n1.2.0: refused",
+        ),
+        (
+            "calculate_version_matches",
+            json!({"range":"1.x","versions":["1.9.0","2.0.0"]}),
+            "1.9.0: accepted\n2.0.0: refused",
+        ),
+        (
+            "calculate_version_matches",
+            json!({"range":"1.2.3","versions":["1.2.3","1.2.4"]}),
+            "1.2.3: accepted\n1.2.4: refused",
+        ),
+        (
+            "text_tool_change_case",
+            json!({"values":["İstanbul"],"case":"snake"}),
+            "istanbul",
+        ),
+        (
+            "text_tool_extract",
+            json!({"text":"1e3 and 5","kind":"numbers"}),
+            "1e3",
+        ),
+        (
+            "data_table_query",
+            json!({"path":"t.csv","where":["YAS >= 40"],"columns":["ŞEHİR"]}),
+            "2 rows",
+        ),
+        (
+            "data_table_group",
+            json!({"path":"t.csv","by":["şehir"],"value":"tutar"}),
+            "1 values are not numbers",
+        ),
+        (
+            "data_table_profile",
+            json!({"path":"virgül.csv"}),
+            "2 columns",
+        ),
+        (
+            "data_table_convert",
+            json!({"path":"t.csv","format":"jsonl"}),
+            "{\"şehir\": \"İzmir\", \"yaş\": 30, \"tutar\": 1.5}",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"$.users[?(@.age > 35)].name"}),
+            "1 values\nusers[1].name",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"users[?(@.name == 'İpek')].age"}),
+            "= 30",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"users[-1].name"}),
+            "Can",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"users[0:1].name"}),
+            "1 values",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"$..name"}),
+            "2 values",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"/users/0/name"}),
+            "İpek",
+        ),
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":"yok"}),
+            "The keys at the top are users",
+        ),
+        (
+            "file_change_json_set",
+            json!({"path":"bom.json","pointer":"/yeni","value":"[1]"}),
+            "Changed",
+        ),
+        ("file_peek_tail", json!({"path":"utf16.txt"}), "Aı"),
+        (
+            "file_peek_lines",
+            json!({"path":"log.txt","numbers":[1,1e300],"around":0}),
+            "1: ",
+        ),
+        (
+            "project_audit_dead_links",
+            json!({"path":"sayfa.html"}),
+            "1 links to missing files\nsayfa.html:1 yok.png",
+        ),
+        ("read_file", json!({"path":"utf16.txt"}), "1\tAı"),
+        (
+            "json_read",
+            json!({"path":"bom.json","pointer":"/ad"}),
+            "İpek",
+        ),
+        (
+            "grep",
+            json!({"pattern":"İPEK","case_sensitive":false}),
+            "bom.csv:2",
+        ),
+        (
+            "grep",
+            json!({"pattern":"ipek","case_sensitive":false}),
+            "bom.csv:2",
+        ),
+    ] {
+        let answer = good(root, name, args.clone()).await;
+        assert!(answer.contains(wanted), "{name} {args}: {answer}");
+    }
+    assert!(read(root, "bom.json").starts_with('\u{feff}'));
+    for (name, args, wanted) in [
+        (
+            "data_json_query",
+            json!({"path":"x.json","query":".users | length"}),
+            "not understood",
+        ),
+        (
+            "calculate_number_base",
+            json!({"value":"ff"}),
+            "write hex with 0x",
+        ),
+        ("read_file", json!({"path":"sahte.png"}), "media"),
+        ("read_file", json!({"path":"ikili.bin"}), "file_peek"),
+        ("read_file", json!({"path":"kod"}), "is a folder"),
+        (
+            "read_file",
+            json!({"path":"log.txt","ofset":2}),
+            "did you mean offset?",
+        ),
+        ("grep", json!({"pattern":"a\nb"}), "one line at a time"),
+    ] {
+        let error = ask(root, name, args.clone()).await.unwrap_err();
+        assert!(error.contains(wanted), "{name} {args}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn office_files_written_here_can_be_read_back() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    put(
+        root,
+        "t.csv",
+        "Şehir,Kod,Tutar\nİzmir <1>,007,12.5\n\"a & b\",x,-3\n",
+    );
+    good(
+        root,
+        "office_file_write_sheet",
+        json!({"from":"t.csv","to":"t.xlsx","sheet":"Satış/1"}),
+    )
+    .await;
+    let text = good(root, "office_file_read_sheet", json!({"path":"t.xlsx"})).await;
+    holds!(
+        text,
+        "Satış 1, 3 filled rows",
+        "2: İzmir <1> | 007 | 12.5",
+        "3: a & b | x | -3"
+    );
+    let text = good(root, "office_file_sheets", json!({"path":"t.xlsx"})).await;
+    holds!(text, "columns A to C");
+    let markdown = "# Başlık\n\nBir **kalın** söz.\n\n- ilk\n  - iç\n\n| A | B |\n|---|---|\n| 1 | x\\|y |\n\n```\nkod  <b>\n```\n";
+    good(
+        root,
+        "office_file_write_document",
+        json!({"text":markdown,"to":"d.docx"}),
+    )
+    .await;
+    let text = good(root, "office_file_read_document", json!({"path":"d.docx"})).await;
+    holds!(
+        text,
+        "# Başlık",
+        "Bir **kalın** söz.",
+        "•\tilk",
+        "| 1 | x\\|y |",
+        "kod  <b>"
+    );
+    let text = good(
+        root,
+        "office_file_write_pdf",
+        json!({"text":markdown,"to":"d.pdf"}),
+    )
+    .await;
+    holds!(text, "with 1 page");
+    for (name, args) in [
+        ("office_file_read_sheet", json!({"path":"d.docx"})),
+        (
+            "office_file_write_sheet",
+            json!({"text":"a,b","to":"t.xlsx"}),
+        ),
+        ("office_file_write_pdf", json!({"text":"a","to":"d.docx"})),
+    ] {
+        assert!(
+            super::run(name, &context(root), &args).await.is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn charts_and_test_data_come_out_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let columns = json!([
+        "id:id",
+        "ad:full_name",
+        "eposta:email",
+        "yaş:integer 18-65",
+        "durum:choice yeni,eski",
+        "gün:date 2024-2024"
+    ]);
+    let text = good(
+        root,
+        "data_table_generate",
+        json!({"columns":columns,"rows":30,"language":"tr"}),
+    )
+    .await;
+    assert_eq!(text.lines().count(), 31);
+    let again = good(
+        root,
+        "data_table_generate",
+        json!({"columns":columns,"rows":30,"language":"tr"}),
+    )
+    .await;
+    assert_eq!(text, again);
+    put(root, "t.csv", &text);
+    let profile = good(root, "data_table_profile", json!({"path":"t.csv"})).await;
+    holds!(profile, "yaş");
+    let sql = good(
+        root,
+        "data_table_generate",
+        json!({"columns":["a:last_name","b:boolean"],"rows":2,"format":"sql","table":"x"}),
+    )
+    .await;
+    holds!(sql, "INSERT INTO \"x\" (\"a\", \"b\") VALUES ('");
+    for kind in ["bar", "line", "area", "scatter", "pie"] {
+        let to = format!("{kind}.svg");
+        good(
+            root,
+            "data_table_chart",
+            json!({"from":"t.csv","kind":kind,"x":"id","y":["yaş"],"title":"Yaş & sayı","to":to}),
+        )
+        .await;
+        let svg = std::fs::read_to_string(root.join(&to)).unwrap();
+        assert!(
+            svg.starts_with("<svg") && svg.ends_with("</svg>\n") && !svg.contains("NaN"),
+            "{svg}"
+        );
+        holds!(svg, "Yaş &amp; sayı");
+    }
+}
+
+#[tokio::test]
+async fn a_parquet_file_shows_its_columns_and_rows() {
+    use parquet::{
+        data_type::{ByteArray, ByteArrayType, Int64Type},
+        file::{properties::WriterProperties, writer::SerializedFileWriter},
+        schema::parser::parse_message_type,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let schema =
+        parse_message_type("message t { required int64 id; optional binary ad (UTF8); }").unwrap();
+    let file = std::fs::File::create(root.path().join("t.parquet")).unwrap();
+    let options = WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::SNAPPY)
+        .build();
+    let mut writer = SerializedFileWriter::new(file, schema.into(), options.into()).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut column = group.next_column().unwrap().unwrap();
+    column
+        .typed::<Int64Type>()
+        .write_batch(&[7, 8], None, None)
+        .unwrap();
+    column.close().unwrap();
+    let mut column = group.next_column().unwrap().unwrap();
+    column
+        .typed::<ByteArrayType>()
+        .write_batch(&[ByteArray::from("İpek")], Some(&[1, 0]), None)
+        .unwrap();
+    column.close().unwrap();
+    group.close().unwrap();
+    writer.close().unwrap();
+    let text = good(
+        root.path(),
+        "data_table_parquet",
+        json!({"path":"t.parquet"}),
+    )
+    .await;
+    holds!(
+        text,
+        "2 rows in 1 row groups",
+        "id: ",
+        "1: id=7 | ad=İpek",
+        "2: id=8 | ad=null"
+    );
+    let text = good(
+        root.path(),
+        "data_table_parquet",
+        json!({"path":"t.parquet","columns":["ad"],"offset":1}),
+    )
+    .await;
+    lacks!(text, "id=");
+}
+
+#[tokio::test]
+async fn diagrams_and_references_follow_the_code() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    put(
+        root,
+        "web/a.ts",
+        "import { b } from '../lib/b';\nexport const a = () => b();\n",
+    );
+    put(
+        root,
+        "lib/b.ts",
+        "/** Gives one. */\nexport function b(): number { return 1; }\n",
+    );
+    put(root, "one/Cargo.toml", "[package]\nname = \"one-lib\"\n");
+    put(root, "one/src/lib.rs", "pub fn x() {}\n");
+    put(root, "two/Cargo.toml", "[package]\nname = \"two\"\n");
+    put(root, "two/src/main.rs", "fn main() { one_lib::x(); }\n");
+    let text = good(root, "code_docs_diagram", json!({"depth":1})).await;
+    holds!(text, "[\"lib\"]", "[\"web\"]", "-->|1|", "[\"one\"]");
+    good(
+        root,
+        "code_docs_api",
+        json!({"path":"lib","to":"docs/api.md"}),
+    )
+    .await;
+    let text = std::fs::read_to_string(root.join("docs/api.md")).unwrap();
+    holds!(text, "## lib/b.ts", "function b(): number", "Gives one.");
+    put(
+        root,
+        "lcov.info",
+        "SF:lib/b.ts\nDA:1,1\nDA:2,0\nDA:3,0\nDA:5,2\nend_of_record\nSF:web/a.ts\nDA:1,3\nend_of_record\n",
+    );
+    let text = good(
+        root,
+        "code_measure_coverage_map",
+        json!({"report":"lcov.info"}),
+    )
+    .await;
+    holds!(
+        text,
+        "3 of 5 lines tested, 60%",
+        "50% lib, 2 lines untested"
+    );
+    let text = good(
+        root,
+        "code_measure_coverage_map",
+        json!({"report":"lcov.info","file":"b.ts"}),
+    )
+    .await;
+    holds!(text, "2-3");
+}
+
+fn git_in(root: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+#[tokio::test]
+async fn the_commit_that_broke_a_check_is_found_without_touching_files() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    git_in(root, &["init", "-q"]);
+    for number in 0..7 {
+        put(root, "n.txt", format!("{number}\n"));
+        put(
+            root,
+            "state.txt",
+            if number < 4 { "good\n" } else { "bad\n" },
+        );
+        git_in(root, &["add", "."]);
+        git_in(root, &["commit", "-q", "-m", &format!("step {number}")]);
+        if number == 0 {
+            git_in(root, &["tag", "start"]);
+        }
+    }
+    put(root, "n.txt", "mine\n");
+    let text = good(
+        root,
+        "git_history_bisect",
+        json!({"good":"start","command":"grep -q good state.txt"}),
+    )
+    .await;
+    holds!(text, "step 4");
+    assert_eq!(
+        std::fs::read_to_string(root.join("n.txt")).unwrap(),
+        "mine\n"
+    );
+    let left = std::process::Command::new("git")
+        .args(["worktree", "list"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout).lines().count(), 1);
+    let wrong = super::run(
+        "git_history_bisect",
+        &context(root),
+        &json!({"good":"start","command":"true"}),
+    )
+    .await;
+    assert!(wrong.unwrap_err().message.contains("nothing to search"));
+}
+
+#[tokio::test]
+async fn single_changes_can_be_staged_and_taken_back() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    git_in(root, &["init", "-q"]);
+    git_in(root, &["config", "core.autocrlf", "false"]);
+    let lines = |first: &str, last: &str| {
+        let mut all: Vec<String> = (0..30).map(|n| format!("satır {n}")).collect();
+        first.clone_into(&mut all[2]);
+        last.clone_into(&mut all[27]);
+        all.join("\n") + "\n"
+    };
+    put(root, "ş.txt", lines("a", "b"));
+    git_in(root, &["add", "."]);
+    git_in(root, &["commit", "-q", "-m", "x"]);
+    put(root, "ş.txt", lines("A", "B"));
+    let text = good(root, "git_changes_hunks", json!({"path":"ş.txt"})).await;
+    holds!(text, "change 1", "change 2", "+A", "+B");
+    good(
+        root,
+        "git_workspace_stage_hunks",
+        json!({"path":"ş.txt","numbers":[2]}),
+    )
+    .await;
+    let staged = good(
+        root,
+        "git_changes_hunks",
+        json!({"path":"ş.txt","staged":true}),
+    )
+    .await;
+    holds!(staged.clone(), "+B");
+    lacks!(staged, "+A");
+    good(
+        root,
+        "git_workspace_stage_hunks",
+        json!({"path":"ş.txt","numbers":[1],"unstage":true}),
+    )
+    .await;
+    let staged = good(
+        root,
+        "git_changes_hunks",
+        json!({"path":"ş.txt","staged":true}),
+    )
+    .await;
+    holds!(staged, "no such changes");
+    git_in(root, &["branch", "done"]);
+    let text = good(
+        root,
+        "git_workspace_delete_branches",
+        json!({"names":["done","missing"]}),
+    )
+    .await;
+    holds!(text, "Deleted branch done", "missing was kept");
+}
+
+#[tokio::test]
+async fn a_table_diagram_comes_from_a_sqlite_file() {
+    let root = tempfile::tempdir().unwrap();
+    let base = rusqlite::Connection::open(root.path().join("a.db")).unwrap();
+    base.execute_batch("CREATE TABLE user(id INTEGER PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE post(id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES user(id));").unwrap();
+    let text = good(
+        root.path(),
+        "database_sqlite_diagram",
+        json!({"path":"a.db"}),
+    )
+    .await;
+    holds!(
+        text,
+        "INTEGER id PK",
+        "INTEGER user_id FK",
+        "user ||--o{ post : \"user_id\""
+    );
+}
+
+#[tokio::test]
+async fn conflicts_are_settled_one_by_one() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let half =
+        |a: &str, b: &str| format!("<<<<<<< HEAD\r\n{a}\r\n=======\r\n{b}\r\n>>>>>>> dal\r\n");
+    let file = format!(
+        "{{\r\n{}{}\"z\": 0\r\n}}\r\n",
+        half("\"a\": 1,", "\"a\": 2,"),
+        half("\"b\": 1,", "\"b\": 2,")
+    );
+    put(root, "a.json", &file);
+    let text = good(root, "git_compare_conflict_sides", json!({"path":"a.json"})).await;
+    holds!(
+        text,
+        "conflict 1 at line 2",
+        "ours (HEAD), 1 lines:",
+        "theirs (dal), 1 lines:",
+        "conflict 2 at line 7"
+    );
+    let text = good(
+        root,
+        "file_change_resolve_conflict",
+        json!({"path":"a.json","take":"theirs","numbers":[1]}),
+    )
+    .await;
+    holds!(text, "1 conflicts are left");
+    let broken = json!({"path":"a.json","take":"text","text":"\"b\" 3,"});
+    assert!(
+        ask(root, "file_change_resolve_conflict", broken)
+            .await
+            .is_err()
+    );
+    let text = good(
+        root,
+        "file_change_resolve_conflict",
+        json!({"path":"a.json","take":"text","text":"\"b\": 3,"}),
+    )
+    .await;
+    holds!(text, "No conflicts are left");
+    assert_eq!(
+        read(root, "a.json"),
+        "{\r\n\"a\": 2,\r\n\"b\": 3,\r\n\"z\": 0\r\n}\r\n"
+    );
+    put(root, "open.txt", "<<<<<<< HEAD\na\n");
+    assert!(
+        ask(
+            root,
+            "git_compare_conflict_sides",
+            json!({"path":"open.txt"})
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "uses the internet, the screen, Python and Node.js"]
+async fn live_operations_answer_on_this_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    put(root, "a.csv", "Merhaba dunya,Ikinci\nHello world,12345\n");
+    put(
+        root,
+        "slow.py",
+        "def slow():\n    return sum(i * i for i in range(400000))\nfor _ in range(6): slow()\n",
+    );
+    put(
+        root,
+        "slow.js",
+        "function slow(){let s=0;for(let i=0;i<4e7;i++)s+=Math.sqrt(i);return s}\nfor(let i=0;i<8;i++)slow();\n",
+    );
+    put(
+        root,
+        "leak.py",
+        "import time\nkeep=[]\nfor _ in range(3000):\n    keep.append(bytearray(200000)); time.sleep(0.1)\n",
+    );
+    if let Some(picture) = std::env::var_os("BH_TEXT_PICTURE") {
+        std::fs::copy(picture, root.join("t.png")).unwrap();
+    } else {
+        image::RgbImage::new(200, 100)
+            .save(root.join("t.png"))
+            .unwrap();
+    }
+    let mut leaky = std::process::Command::new("python")
+        .arg(root.join("leak.py"))
+        .spawn()
+        .unwrap();
+    let mut wrong = Vec::new();
+    for (name, args) in [
+        ("computer_inspect_record", json!({"to":"r.gif","seconds":2})),
+        ("computer_inspect_record", json!({"to":"r.mp4","seconds":2})),
+        ("image_transform_text", json!({"path":"t.png"})),
+        (
+            "image_transform_text",
+            json!({"path":"t.png","language":"xx"}),
+        ),
+        ("benchmark_profile", json!({"path":"slow.py"})),
+        ("benchmark_profile", json!({"path":"slow.js"})),
+        (
+            "benchmark_memory",
+            json!({"pid":leaky.id(),"samples":8,"interval_ms":500}),
+        ),
+        (
+            "web_inspect_speed",
+            json!({"url":"https://www.rust-lang.org/"}),
+        ),
+        (
+            "web_inspect_watch",
+            json!({"url":"https://example.com/","seconds":3,"every_ms":1000}),
+        ),
+        (
+            "package_info_upgrade_guide",
+            json!({"registry":"npm","name":"express","from":"4.18.0","to":"5.0.0"}),
+        ),
+        (
+            "package_info_upgrade_guide",
+            json!({"registry":"crates","name":"reqwest","from":"0.12.0"}),
+        ),
+        (
+            "package_info_upgrade_guide",
+            json!({"registry":"pypi","name":"requests","from":"2.31.0"}),
+        ),
+        ("system_info_port_owner", json!({"port":135})),
+        ("system_info_stop_port", json!({"port":1})),
+        ("android_devices", json!({})),
+        ("remote_host_hosts", json!({})),
+        ("docker_list", json!({})),
+        (
+            "remote_host_run",
+            json!({"host":"bh-no-such-host.invalid","command":"true"}),
+        ),
+    ] {
+        let started = std::time::Instant::now();
+        let answer = ask(root, name, args.clone()).await;
+        let took = started.elapsed().as_millis();
+        let text = answer
+            .clone()
+            .unwrap_or_else(|error| format!("ERROR {error}"));
+        println!(
+            "=== {name} {args} {took} ms\n{}\n",
+            text.chars().take(1500).collect::<String>()
+        );
+        let should_fail =
+            ["docker_list", "remote_host_run"].contains(&name) || args["language"] == "xx";
+        if answer.is_err() != should_fail {
+            wrong.push(name);
+        }
+    }
+    leaky.kill().unwrap();
+    leaky.wait().unwrap();
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

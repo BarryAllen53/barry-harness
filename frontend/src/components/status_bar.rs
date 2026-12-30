@@ -51,8 +51,8 @@ pub fn StatusBar(
                         .and_then(|request| request.totals)
                         .filter(|totals| totals.priced > 0)
                         .map(|totals| view! {
-                            <span class="status-cost" title="Estimated cost of this conversation">
-                                <span class="visually-hidden">"Estimated cost "</span>
+                            <span class="status-cost" title=cost_note(&totals)>
+                                <span class="visually-hidden">"Conversation cost "</span>
                                 {bh_types::dollars(totals.cost_micros)}
                             </span>
                         })
@@ -470,14 +470,43 @@ fn detail(meter: &ContextMeter) -> String {
     format!("{}. {}", meter.tokens_label(), meter.detail())
 }
 
+fn cost_note(totals: &bh_types::ipc::SessionTotals) -> String {
+    let mut note = "Cost of this whole conversation".to_owned();
+    if let Some(turn) = totals.turn_micros {
+        note.push_str(". Last message: ");
+        note.push_str(&bh_types::dollars(turn));
+    }
+    note.push_str(if totals.reported == totals.priced {
+        ". Amounts come from the provider."
+    } else if totals.reported > 0 {
+        ". Some amounts come from the provider, the others are estimates from its prices."
+    } else {
+        ". This is an estimate from the prices of this provider."
+    });
+    if totals.covered > 0 {
+        note.push_str(" Requests covered by your Token Pass count as $0.");
+    }
+    note
+}
+
 pub(super) fn session_totals(totals: bh_types::ipc::SessionTotals) -> impl IntoView {
     let usage = totals.usage;
     let written = usage
         .cache_write_5m_tokens
         .saturating_add(usage.cache_write_1h_tokens);
     view! {
+        {totals.turn_micros.map(|cost| view! {
+            <div>
+                <dt>"Cost of the last message"</dt>
+                <dd>{bh_types::dollars(cost)}</dd>
+            </div>
+        })}
         <div>
-            <dt>"Conversation cost (estimate)"</dt>
+            <dt>{if totals.reported == totals.priced && totals.priced > 0 {
+                "Conversation cost"
+            } else {
+                "Conversation cost (estimate)"
+            }}</dt>
             <dd>{cost_label(totals.cost_micros, totals.priced, totals.requests).unwrap_or_else(|| "Not known, or covered by a plan".to_owned())}</dd>
         </div>
         <div>

@@ -12,6 +12,8 @@ use tokio::io::AsyncReadExt;
 
 use crate::{commands::AppState, errors};
 
+pub mod log;
+
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const MAX_FILES: usize = 2000;
 const MAX_BRANCHES: usize = 100;
@@ -813,7 +815,7 @@ mod tests {
         root
     }
 
-    fn git(root: &Path, args: &[&str]) {
+    pub(super) fn git(root: &Path, args: &[&str]) {
         let output = std::process::Command::new("git")
             .current_dir(root)
             .args(args)
@@ -826,7 +828,7 @@ mod tests {
         );
     }
 
-    fn repo() -> PathBuf {
+    pub(super) fn repo() -> PathBuf {
         let root = scratch();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.name", "Test User"]);

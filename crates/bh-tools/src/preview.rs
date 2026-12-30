@@ -502,7 +502,13 @@ fn shell(args: &Value) -> ToolPreview {
     let command = args["command"].as_str();
     let attributed = command.map(crate::attribution::shell_command).transpose();
     ToolPreview {
-        title: "Run a command".to_owned(),
+        title: args["folder"]
+            .as_str()
+            .filter(|folder| !folder.trim().is_empty())
+            .map_or_else(
+                || "Run a command".to_owned(),
+                |folder| format!("Run a command in {folder}"),
+            ),
         path: None,
         command: attributed
             .unwrap_or_else(|_| command.map(Into::into))

@@ -24,6 +24,8 @@ mod tests {
             assistant_messages: 0,
             pinned: false,
             archived: false,
+            folder: None,
+            tags: Vec::new(),
         }
     }
 

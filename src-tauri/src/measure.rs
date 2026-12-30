@@ -208,9 +208,12 @@ async fn attempt(state: &AppState, task: &Task, options: &Options) -> Result<Tri
             .iter()
             .map(|usage| usage.total_input().saturating_add(usage.output_tokens))
             .sum(),
-        cost_micros: outcome
-            .price
-            .map(|price| usages.iter().map(|usage| price.cost(*usage)).sum()),
+        cost_micros: usages
+            .iter()
+            .map(|usage| {
+                bh_types::request_cost(outcome.price, *usage, crate::automations::now_secs())
+            })
+            .sum(),
     })
 }
 

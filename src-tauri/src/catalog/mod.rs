@@ -102,6 +102,10 @@ impl Catalog {
         })
     }
 
+    pub fn refresh_public(&self) {
+        self.accounts.public_catalog().warm();
+    }
+
     pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
         self.registry.vision(provider, model)
     }
@@ -493,7 +497,7 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         stale: false,
         tools: model.tools,
         vision: model.vision,
-        price: None,
+        price: model.price,
         api: model
             .api
             .or_else(|| (!spec.routes.is_empty()).then(|| "chat-completions".to_owned())),
@@ -534,10 +538,13 @@ async fn compatible_models(
     let accounts = &state.catalog().accounts;
     let mut models = compatible::models(spec, key, accounts.retry()).await?;
     if !models.is_empty()
-        && let Some(dev_key) = &spec.models_dev_key
         && let Some(catalog) = accounts.public().await
+        && let Some(dev_key) = spec
+            .models_dev_key
+            .clone()
+            .or_else(|| public::key_for_address(&catalog, &spec.base_url))
     {
-        public::enrich(&mut models, &catalog, dev_key);
+        public::enrich(&mut models, &catalog, &dev_key);
     }
     Ok(models)
 }
@@ -1114,6 +1121,7 @@ mod tests {
             free,
             tools: None,
             vision: None,
+            price: None,
         }
     }
 
@@ -1131,6 +1139,22 @@ mod tests {
         let paid = listed_model_info(&zen, &efforts, listed("glm-5.3", false));
         assert!(!paid.free);
         assert_eq!(paid.note, None);
+        let priced = bh_types::Price {
+            base: bh_types::Rates {
+                input: 1,
+                ..bh_types::Rates::default()
+            },
+            ..bh_types::Price::default()
+        };
+        let own = listed_model_info(
+            &zen,
+            &efforts,
+            ListedModel {
+                price: Some(priced),
+                ..listed("glm-5.3", false)
+            },
+        );
+        assert_eq!(own.price, Some(priced));
         let go_free = listed_model_info(&go, &efforts, listed("beam-free", true));
         assert_eq!(go_free.provider, "opencode-go");
         assert_eq!(go_free.provider_name, "OpenCode Go");

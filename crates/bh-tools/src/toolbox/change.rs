@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     Entry, Outcome, Run, ToolContext, clip, count, existing, failed, files, invalid, json_data,
-    name_of, read_text, regex, report, size, strings, tool,
+    name_of, plain_text, regex, report, size, strings, tool,
 };
 use crate::{
     flag_arg,
@@ -41,7 +41,7 @@ struct Change {
     new: String,
 }
 
-fn target(context: &ToolContext<'_>, raw: &str) -> Result<PathBuf, ToolError> {
+pub(super) fn target(context: &ToolContext<'_>, raw: &str) -> Result<PathBuf, ToolError> {
     let path = resolve(context.root, raw)?;
     crate::ignore_file::refuse(context.root, &path)?;
     let name = name_of(context, &path);
@@ -93,7 +93,7 @@ fn save(context: &ToolContext<'_>, changes: &[Change], args: &Value) -> Outcome 
         super::check(context)?;
         locked(&change.path, || {
             let known = crate::was_read(context.scope, &change.path, &change.old);
-            if read_text(&change.path)? != change.old {
+            if plain_text(&change.path)? != change.old {
                 return Err(failed(format!(
                     "{} changed while this ran. Already written: {}",
                     change.name,
@@ -111,10 +111,14 @@ fn save(context: &ToolContext<'_>, changes: &[Change], args: &Value) -> Outcome 
     Ok(format!("Changed {}", done.join(", ")))
 }
 
-fn change(context: &ToolContext<'_>, args: &Value, edit: impl FnOnce(&str) -> Outcome) -> Outcome {
+pub(super) fn change(
+    context: &ToolContext<'_>,
+    args: &Value,
+    edit: impl FnOnce(&str) -> Outcome,
+) -> Outcome {
     let path = existing(context, args, "path")?;
     target(context, &string_arg(args, "path")?)?;
-    let old = read_text(&path)?;
+    let old = plain_text(&path)?;
     let new = edit(&old)?;
     let name = name_of(context, &path);
     save(
@@ -148,7 +152,7 @@ fn named(
             )));
         }
         if seen.insert(path.clone()) {
-            let text = read_text(&path)
+            let text = plain_text(&path)
                 .map_err(|error| ToolError::new(error.code, format!("{raw}: {}", error.message)))?;
             found.push((path, raw, text));
         }
@@ -205,7 +209,11 @@ fn replace_many(context: &ToolContext<'_>, args: &Value) -> Outcome {
     Ok(text)
 }
 
-fn fresh(context: &ToolContext<'_>, args: &Value, overwrite: bool) -> Result<PathBuf, ToolError> {
+pub(super) fn fresh(
+    context: &ToolContext<'_>,
+    args: &Value,
+    overwrite: bool,
+) -> Result<PathBuf, ToolError> {
     let raw = string_arg(args, "to")?;
     let path = target(context, &raw)?;
     if path.exists() && !(overwrite && path.is_file()) {
@@ -275,7 +283,7 @@ fn append(context: &ToolContext<'_>, args: &Value) -> Outcome {
     }
     locked(&path, || {
         let old = if path.exists() {
-            read_text(&path)?
+            plain_text(&path)?
         } else {
             String::new()
         };

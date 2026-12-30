@@ -96,6 +96,7 @@ struct Progress {
     messages: Vec<Message>,
     active: Option<CancellationToken>,
     turns: u64,
+    ledger: Option<crate::run_context::Ledger>,
 }
 
 impl Session {
@@ -410,6 +411,7 @@ impl Server {
                     messages: Vec::new(),
                     active: None,
                     turns: 0,
+                    ledger: None,
                 }),
             }),
         );
@@ -502,7 +504,8 @@ impl Server {
             let state = session.state();
             (state.mode.clone(), state.messages.clone())
         };
-        let mut settings = self.app.readable_settings()?;
+        let mut settings =
+            crate::sessions::settings_in_folder(self.app.readable_settings()?, &session.root);
         if let Some(provider) = &self.provider {
             settings.provider.clone_from(provider);
         }
@@ -532,6 +535,12 @@ impl Server {
             ) => resolved
                 .map_err(|_| Failure::internal("The provider took too long to prepare."))??,
         };
+        let ledger = self.ledger(
+            session,
+            id,
+            settings.budget,
+            resolved.price(self.app.catalog(), &settings),
+        );
         crate::images::register(id, resolved.images);
         let provider = resolved.provider;
         let catalog = self.app.catalog();
@@ -576,6 +585,7 @@ impl Server {
         let mut run_context = crate::run_context::RunContext::root(id.clone());
         run_context.set_model(&settings.provider, &settings.model);
         run_context.enforce_catalog = true;
+        run_context.ledger = ledger;
         run_context.single_turn = single_turn;
         run_context.servers.clone_from(&settings.mcp_servers);
         run_context.compact_tokens = settings.compact_tokens;
@@ -625,6 +635,9 @@ impl Server {
         };
         let renew: agent::Renew = Box::new(|| Box::pin(async { None }));
         let run = agent::run(provider.as_ref(), request, &agent, &sink, &renew).await;
+        if let Some(ledger) = &run_context.ledger {
+            ledger.save();
+        }
         {
             let mut state = session.state();
             state.messages.push(user);
@@ -640,6 +653,23 @@ impl Server {
             },
         };
         Ok(json!({"stopReason": reason}))
+    }
+
+    fn ledger(
+        &self,
+        session: &Session,
+        id: &str,
+        budget: bh_config::BudgetSettings,
+        price: Option<bh_types::Price>,
+    ) -> Option<crate::run_context::Ledger> {
+        let store = self.app.history()?;
+        let mut state = session.state();
+        let ledger = state.ledger.get_or_insert_with(|| {
+            crate::run_context::Ledger::new(Arc::clone(store), id.to_owned(), false, budget, None)
+        });
+        ledger.budget = budget;
+        ledger.set_price(price);
+        Some(ledger.clone())
     }
 
     async fn close(&self) {

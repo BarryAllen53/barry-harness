@@ -477,6 +477,15 @@ pub async fn run(
                 iteration.messages.push(injected);
             }
         }
+        if let Some(note) = agent.todos.and_then(|todos| todos.take_edit(agent.session)) {
+            let edited = Message {
+                role: Role::User,
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock { text: note })],
+            };
+            messages.push(edited.clone());
+            iteration.messages.push(edited);
+        }
         let archive = agent
             .run
             .filter(|_| catalog.iter().any(|tool| tool.name == "context_recall"));
@@ -635,6 +644,13 @@ pub async fn run(
             if let Some(run) = agent.run {
                 run.set_model(&provider, &model);
             }
+            emit(
+                sink,
+                UiEvent::ModelSwitched {
+                    model: format!("{provider}/{model}"),
+                    reason: "the first model failed".to_owned(),
+                },
+            );
             if let Some(extensions) = agent.extensions {
                 extensions.use_model(
                     agent.project,
@@ -1800,6 +1816,9 @@ impl Repeats {
 fn search_tools(call: &ToolUseBlock, catalog: &[ToolSpec]) -> CallOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     if let Some(query) = args["query"].as_str() {
+        if let Some(text) = families::area(query, catalog) {
+            return CallOutcome::Result(result(call, &text, false));
+        }
         if let Some(text) = families::lookup(query, catalog) {
             return CallOutcome::Result(result(call, &text, false));
         }
@@ -3045,6 +3064,16 @@ async fn start_background(
             ms.clamp(1_000, 600_000)
         }
     };
+    let folder = match bh_tools::chosen_folder(root, &args) {
+        Ok(folder) => folder.unwrap_or_else(|| root.to_path_buf()),
+        Err(error) => {
+            return bh_tools::ToolOutcome {
+                content: error.message,
+                is_error: true,
+                media: Vec::new(),
+            };
+        }
+    };
     let Some(tasks) = agent.tasks.clone() else {
         return bh_tools::ToolOutcome {
             content: "no task list is available in this window".to_owned(),
@@ -3092,8 +3121,7 @@ async fn start_background(
             };
         }
     };
-    let mut spec =
-        bh_tools::supervise::Spec::new(program, root.to_path_buf(), Duration::from_millis(timeout));
+    let mut spec = bh_tools::supervise::Spec::new(program, folder, Duration::from_millis(timeout));
     spec.args = args;
     spec.limit = usize::MAX;
     let terminal = matches!(shell, bh_tools::Shell::PowerShell | bh_tools::Shell::Pwsh)
@@ -3478,48 +3506,35 @@ fn excerpt(text: &str, limit: usize) -> String {
     kept
 }
 
-const NATIVE_TOOL_LIMIT: usize = 40;
-const SCHEMA_BYTE_BUDGET: usize = 24 * 1024;
+const SMALL_CATALOG: usize = 40;
+const NATIVE_TOOL_LIMIT: usize = 24;
+const SCHEMA_BYTE_BUDGET: usize = 20 * 1024;
 const BROWSER_BYTE_BUDGET: usize = 20 * 1024;
 const CORE_TOOLS: &[&str] = &[
     "tool_search",
     "read_file",
-    "read_many_files",
     "write_file",
     "edit_file",
-    "apply_patch",
     "multi_edit",
     "run_shell",
     "task_background",
     "task_manage",
-    "test",
-    "project_check",
     "glob",
     "grep",
-    "directory",
     "question",
-    "request_permissions",
     "plan_ready",
     "delegate",
     "skill",
     "todo_write",
-    "git_changes",
-    "code_search",
-];
-
-const EVERYDAY_WORDS: &[&str] = &[
-    "code", "file", "files", "find", "text", "line", "lines", "project", "test", "change",
-    "changed", "check", "many", "with", "when", "from",
-];
-
-const STARTING_TOOLS: &[&str] = &[
     "context_recall",
-    "browser_session",
-    "browser_inspect",
-    "browser_interact",
     "web_query",
     "web_page",
 ];
+
+const REQUESTS_LOOKED_AT: usize = 3;
+const ALWAYS_LOADED: usize = 3;
+const RELATED_TOOLS: usize = 6;
+const RELATED_TOOLS_BEFORE: usize = 2;
 
 async fn refresh_servers(agent: &Agent<'_>, catalog: &mut Vec<ToolSpec>) -> bool {
     let Some(extensions) = agent.extensions else {
@@ -3545,10 +3560,33 @@ async fn refresh_servers(agent: &Agent<'_>, catalog: &mut Vec<ToolSpec>) -> bool
     true
 }
 
+pub fn offered_tools(text: &str) -> Vec<String> {
+    let catalog = families::project(&tools_for(true));
+    let message = Message {
+        role: Role::User,
+        blocks: vec![ContentBlock::Text(bh_types::TextBlock {
+            text: text.to_owned(),
+        })],
+        origin: None,
+    };
+    NativeTools::new(&catalog, &[message])
+        .active
+        .into_iter()
+        .map(|tool| tool.name)
+        .filter(|name| !CORE_TOOLS.contains(&name.as_str()))
+        .collect()
+}
+
+pub fn tool_names() -> Vec<String> {
+    families::project(&tools_for(true))
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
+}
+
 struct NativeTools {
     catalog: Vec<ToolSpec>,
     priority: Vec<String>,
-    guide: Vec<String>,
     active: Vec<ToolSpec>,
     index: Option<bh_types::SystemSegment>,
     browsing: bool,
@@ -3559,62 +3597,58 @@ impl NativeTools {
         let mut tools = Self {
             catalog: catalog.to_vec(),
             priority: Vec::new(),
-            guide: Vec::new(),
             active: Vec::new(),
             index: None,
             browsing: false,
         };
-        if catalog.len() <= NATIVE_TOOL_LIMIT
-            || !catalog.iter().any(|tool| tool.name == "tool_search")
+        if catalog.len() <= SMALL_CATALOG || !catalog.iter().any(|tool| tool.name == "tool_search")
         {
             tools.active.extend_from_slice(catalog);
             return tools;
         }
-        tools.guide = catalog.iter().map(families::guide).collect();
-        let requested = messages
+        let requests: Vec<&str> = messages
             .iter()
             .rev()
             .filter(|message| message.role == Role::User)
-            .flat_map(|message| &message.blocks)
-            .find_map(|block| match block {
-                ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
+            .filter_map(|message| {
+                message.blocks.iter().find_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
             })
-            .unwrap_or_default();
-        let words = requested
+            .take(REQUESTS_LOOKED_AT)
+            .collect();
+        let requested = requests.first().copied().unwrap_or_default();
+        let named = requested
             .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
             .filter(|word| !word.is_empty())
-            .map(str::to_ascii_lowercase)
+            .map(|word| families::family(&word.to_ascii_lowercase()).to_owned())
             .collect::<std::collections::HashSet<_>>();
-        let requested_families = words
-            .iter()
-            .map(|word| families::family(word))
-            .collect::<std::collections::HashSet<_>>();
-        let mut related = Vec::new();
-        for (tool, guide) in catalog.iter().zip(&tools.guide) {
-            if requested_families.contains(tool.name.as_str()) {
-                tools.priority.push(tool.name.clone());
-                continue;
-            }
-            let score = guide
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|part| part.len() >= 4 && words.contains(*part))
-                .filter(|part| !EVERYDAY_WORDS.contains(part) || !families::specialised(&tool.name))
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            if score > 0 {
-                let general = !families::specialised(&tool.name);
-                related.push((std::cmp::Reverse(score), general, tool.name.clone()));
-            }
-        }
+        tools.priority.extend(
+            catalog
+                .iter()
+                .filter(|tool| named.contains(&tool.name))
+                .map(|tool| tool.name.clone()),
+        );
         if browsing::wanted(requested) {
             tools.browsing = true;
             tools.priority.extend(browsing::tools(catalog));
         }
-        related.sort_unstable();
-        tools
-            .priority
-            .extend(related.into_iter().take(8).map(|(_, _, name)| name));
+        for (age, text) in requests.iter().enumerate() {
+            tools.priority.extend(
+                bh_tools::ranked(catalog, text)
+                    .into_iter()
+                    .filter(|(score, tool)| {
+                        bh_tools::strong(*score) && !CORE_TOOLS.contains(&tool.name.as_str())
+                    })
+                    .take(if age == 0 {
+                        RELATED_TOOLS
+                    } else {
+                        RELATED_TOOLS_BEFORE
+                    })
+                    .map(|(_, tool)| tool.name.clone()),
+            );
+        }
         for call in messages
             .iter()
             .rev()
@@ -3630,11 +3664,6 @@ impl NativeTools {
                 tools.priority.push(tool.name.clone());
             }
         }
-        for name in STARTING_TOOLS {
-            if let Some(tool) = catalog.iter().find(|tool| tool.name == *name) {
-                tools.priority.push(tool.name.clone());
-            }
-        }
         tools.refresh();
         tools
     }
@@ -3646,12 +3675,10 @@ impl NativeTools {
             .map(|tool| tool.name.clone())
             .collect();
         self.catalog = catalog.to_vec();
-        self.guide = catalog.iter().map(families::guide).collect();
         self.priority
             .retain(|name| catalog.iter().any(|tool| tool.name == *name));
         self.priority.splice(..0, fresh);
-        if catalog.len() <= NATIVE_TOOL_LIMIT
-            || !catalog.iter().any(|tool| tool.name == "tool_search")
+        if catalog.len() <= SMALL_CATALOG || !catalog.iter().any(|tool| tool.name == "tool_search")
         {
             self.active = catalog.to_vec();
             self.index = None;
@@ -3704,22 +3731,17 @@ impl NativeTools {
                 break;
             }
             let size = sizes[name.as_str()];
-            if (rank == 0 || bytes + size <= budget) && selected.insert(name.as_str()) {
+            if (rank < ALWAYS_LOADED || bytes + size <= budget) && selected.insert(name.as_str()) {
                 bytes += size;
             }
         }
-        self.active.clear();
-        let mut text = String::from(
-            "On demand: tool(actions) and standalone tools. Load the exact tool with tool_search, then call it next turn. A group shown without actions lists them once loaded; prefer these groups to a shell script. Pass action and its fields together, sub_action for an inner action. Brackets identify permission IDs.\n",
-        );
-        for (tool, guide) in self.catalog.iter().zip(&self.guide) {
-            if selected.contains(tool.name.as_str()) {
-                self.active.push(tool.clone());
-            } else {
-                text.push_str(guide);
-                text.push('\n');
-            }
-        }
+        self.active = self
+            .catalog
+            .iter()
+            .filter(|tool| selected.contains(tool.name.as_str()))
+            .cloned()
+            .collect();
+        let text = families::index(&self.catalog, &selected);
         self.index = Some(bh_types::SystemSegment {
             stability: bh_types::Stability::Session,
             text,
@@ -5478,8 +5500,8 @@ mod tests {
         assert!(!index.contains("git_push"));
         assert!(catalog.iter().all(|tool| index.contains(&tool.name)
             || tools.active.iter().any(|active| active.name == tool.name)));
-        assert!(index.contains("git_sync(fetch,pull)"));
-        assert!(!index.contains("task_manage("));
+        assert!(index.contains("git_sync"));
+        assert!(!index.contains("task_manage"));
         tools.apply(&mut request);
         for name in [
             "tool_search",
@@ -5487,8 +5509,6 @@ mod tests {
             "mcp__docs__find_159",
             "task_background",
             "task_manage",
-            "test",
-            "project_check",
         ] {
             assert!(request.tools.iter().any(|tool| tool.name == name));
         }
@@ -5553,18 +5573,9 @@ mod tests {
             "{index}"
         );
         let plain = loaded("fix the parser");
-        assert!(
-            plain
-                .active
-                .iter()
-                .any(|tool| tool.name == "browser_session")
-        );
-        assert!(
-            !plain
-                .active
-                .iter()
-                .any(|tool| tool.name.starts_with("mcp__browse"))
-        );
+        assert!(!plain.active.iter().any(|tool| {
+            tool.name.starts_with("mcp__browse") || tool.name.starts_with("browser_")
+        }));
     }
 
     fn single_turn(id: &str) -> crate::run_context::RunContext {
@@ -5708,7 +5719,7 @@ mod tests {
         let baseline = bytes(&original[..128]);
         let active = bytes(&input.tools);
         assert!(active < baseline, "{active} vs {baseline}");
-        assert!((15..=40).contains(&input.tools.len()));
+        assert!((10..=super::NATIVE_TOOL_LIMIT).contains(&input.tools.len()));
         tools.load("gh_pr_merge");
         tools.apply(&mut input);
         assert!(input.tools.iter().any(|t| t.name == "github_pr"));
@@ -5716,49 +5727,69 @@ mod tests {
     }
 
     #[test]
-    fn deferred_guide_tracks_every_permitted_action_without_repeating_active_schemas() {
+    fn the_tool_index_groups_every_waiting_tool_by_area() {
         let mut original = super::tools_for(true);
         original.retain(|tool| tool.name != "gh_pr_merge");
         let catalog = super::families::project(&original);
         let mut tools = super::NativeTools::new(&catalog, &[]);
-        let initial = &tools.index.as_ref().unwrap().text;
-        assert!(initial.contains("review.sub_action="));
-        assert!(initial.contains("edit_symbol(replace,before,after,move)"));
-        assert!(initial.contains("notebook_edit(replace,insert,delete)"));
+        assert!(tools.active.len() <= 20, "{}", tools.active.len());
         for query in ["", "github_pr", "browser_session", "gh_pr_view"] {
             if !query.is_empty() {
                 tools.load(query);
-            }
-            let guide = &tools.index.as_ref().unwrap().text;
-            for spec in &catalog {
-                let active = tools.active.iter().any(|tool| tool.name == spec.name);
-                let line = guide
-                    .lines()
-                    .find(|line| line.split(['(', ' ']).next() == Some(spec.name.as_str()));
-                assert_eq!(line.is_none(), active, "{}", spec.name);
-                let schema: serde_json::Value =
-                    serde_json::from_str(spec.input_schema.get()).unwrap();
-                if let Some(actions) = schema["properties"]["action"]["enum"].as_array()
-                    && let Some(line) = line
-                    && !super::families::specialised(&spec.name)
-                {
-                    let listed: Vec<_> = line
-                        .split_once('(')
-                        .unwrap()
-                        .1
-                        .split_once(')')
-                        .unwrap()
-                        .0
-                        .split(',')
-                        .collect();
-                    assert_eq!(serde_json::json!(listed), serde_json::json!(actions));
-                }
-            }
-            assert!(!guide.contains("github_pr(checks,comment,create,list,merge"));
-            if !query.is_empty() {
                 let family = super::families::family(query);
                 assert!(tools.active.iter().any(|tool| tool.name == family));
             }
+            let index = &tools.index.as_ref().unwrap().text;
+            assert!(index.lines().count() <= 12, "{index}");
+            for spec in &catalog {
+                let active = tools.active.iter().any(|tool| tool.name == spec.name);
+                let listed = index.lines().skip(1).any(|line| {
+                    line.split_once("): ")
+                        .is_some_and(|(_, names)| names.split(", ").any(|name| name == spec.name))
+                });
+                assert_eq!(listed, !active, "{}", spec.name);
+            }
+        }
+        let git = super::families::area("git", &catalog).unwrap();
+        assert!(git.contains("git_sync(fetch,pull,push)"), "{git}");
+        assert!(git.contains("review.sub_action="));
+        assert!(!git.contains("comment,create,list,merge"));
+        assert_eq!(super::families::area("cooking", &catalog), None);
+    }
+
+    #[test]
+    fn a_request_loads_the_tools_it_needs_in_english_and_turkish() {
+        let catalog = super::families::project(&super::tools_for(true));
+        let missing: Vec<String> = crate::tool_report::selection()
+            .into_iter()
+            .filter(|tried| !tried.passed)
+            .map(|tried| format!("{} for {}: {:?}", tried.tool, tried.text, tried.offered))
+            .collect();
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+        for idle in ["", "devam et", "tamam", "go on", "hello, how are you?"] {
+            assert!(
+                !bh_tools::ranked(&catalog, idle)
+                    .iter()
+                    .any(|(score, _)| bh_tools::strong(*score)),
+                "{idle}"
+            );
+        }
+        for (query, tool) in [
+            ("media view image screenshot", "media"),
+            ("view image file media read picture", "media"),
+            ("convert json to yaml", "data_json"),
+            ("git blame owner", "git_inspect"),
+            ("kill process port", "system_info"),
+            ("http request api", "web_inspect"),
+            ("resim göster", "media"),
+            ("veritabanı sorgula", "database"),
+        ] {
+            let found = bh_tools::matching_tools(&catalog, query);
+            assert!(
+                found.iter().take(4).any(|entry| entry.name == tool),
+                "{query}: {:?}",
+                found.iter().map(|tool| &tool.name).collect::<Vec<_>>()
+            );
         }
     }
 
@@ -5837,7 +5868,7 @@ mod tests {
             tools.active.len(),
             guide.len()
         );
-        assert!(current_bytes * 4 < previous_bytes * 3);
+        assert!(current_bytes * 10 < previous_bytes * 7);
         assert!(
             crate::tool_text::instructions(&tools.active).len() + guide.len()
                 < crate::tool_text::instructions(&catalog).len()
@@ -7002,7 +7033,7 @@ mod tests {
                 .system
                 .segments
                 .iter()
-                .any(|segment| segment.text.contains("\ndirectory\n"))
+                .any(|segment| segment.text.contains("\nglob\n"))
         );
         let first_turn = text_of(&seen[0]);
         assert!(!first_turn.contains("```tool"), "{first_turn}");

@@ -78,6 +78,8 @@ fn command_menu_filters_only_the_leading_command_token() {
         "autocompact",
         "btw",
         "fork",
+        "share",
+        "compare",
     ] {
         let result = matching_commands(&format!("/{name}"), &commands);
         assert_eq!(result[0].name, name);

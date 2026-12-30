@@ -11,6 +11,7 @@ use crate::{Session, StoredMessage, is_tool_result};
 
 const DAY_SECS: i64 = 86_400;
 const DAYS_SHOWN: i64 = 14;
+const WEEKS_SHOWN: i64 = 8;
 const TOP_CONVERSATIONS: usize = 5;
 const TOP_TOOLS: usize = 10;
 const SNIPPET_BEFORE: usize = 30;
@@ -48,6 +49,19 @@ pub struct ActiveDay {
     pub working_secs: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeekSpend {
+    pub monday: i64,
+    pub cost_micros: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationCost {
+    pub id: String,
+    pub title: String,
+    pub cost_micros: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationTokens {
     pub id: String,
@@ -59,6 +73,17 @@ pub struct ConversationTokens {
 pub struct ToolCount {
     pub name: String,
     pub count: usize,
+    #[serde(default)]
+    pub failed: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUse {
+    pub name: String,
+    pub action: Option<String>,
+    pub calls: usize,
+    pub failed: usize,
+    pub last: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,12 +92,19 @@ pub struct Activity {
     pub current: Option<Tally>,
     #[serde(default)]
     pub last_day_micros: u64,
+    #[serde(default)]
+    pub weeks: Vec<WeekSpend>,
+    #[serde(default)]
+    pub costly: Vec<ConversationCost>,
     pub days: Vec<ActiveDay>,
     pub top: Vec<ConversationTokens>,
     pub tools: Vec<ToolCount>,
+    #[serde(default)]
+    pub unused_tools: Vec<String>,
 }
 
-fn is_prompt(message: &StoredMessage) -> bool {
+#[must_use]
+pub fn is_prompt(message: &StoredMessage) -> bool {
     message.role == "user"
         && !is_tool_result(message)
         && !message.text.starts_with(TOOL_TEXT_PREFIX)
@@ -134,6 +166,49 @@ fn tool_names(message: &StoredMessage) -> impl Iterator<Item = &str> {
         })
 }
 
+pub(crate) fn tool_usage(sessions: &[Arc<Session>], since: Option<i64>) -> Vec<ToolUse> {
+    let mut uses: BTreeMap<(String, Option<String>), ToolUse> = BTreeMap::new();
+    for entry in sessions.iter().filter(|entry| entry.deleted_at.is_none()) {
+        let mut open = HashMap::new();
+        for message in &entry.messages {
+            if since.is_some_and(|since| message.at.is_none_or(|at| at < since)) {
+                continue;
+            }
+            for block in message.blocks.iter().flatten() {
+                match block {
+                    ContentBlock::ToolUse(call) => {
+                        let action =
+                            serde_json::from_str::<serde_json::Value>(call.arguments.as_str())
+                                .ok()
+                                .and_then(|args| args["action"].as_str().map(str::to_owned));
+                        let key = (call.name.clone(), action);
+                        let found = uses.entry(key.clone()).or_insert_with(|| ToolUse {
+                            name: key.0.clone(),
+                            action: key.1.clone(),
+                            ..ToolUse::default()
+                        });
+                        found.calls += 1;
+                        found.last = found.last.max(message.at);
+                        open.insert(call.call_id.clone(), key);
+                    }
+                    ContentBlock::ToolResult(result) if result.is_error => {
+                        if let Some(found) = open
+                            .remove(&result.call_id)
+                            .and_then(|key| uses.get_mut(&key))
+                        {
+                            found.failed += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut uses: Vec<ToolUse> = uses.into_values().collect();
+    uses.sort_by_key(|entry| std::cmp::Reverse(entry.calls));
+    uses
+}
+
 fn add(total: &mut Tally, part: Tally) {
     total.conversations += part.conversations;
     total.messages += part.messages;
@@ -146,6 +221,27 @@ fn add(total: &mut Tally, part: Tally) {
     total.requests = total.requests.saturating_add(part.requests);
     total.cost_micros = total.cost_micros.saturating_add(part.cost_micros);
     total.priced = total.priced.saturating_add(part.priced);
+}
+
+pub(crate) fn weeks(spent: &BTreeMap<i64, u64>, now: i64, offset_minutes: i64) -> Vec<WeekSpend> {
+    let monday = |at: i64| {
+        let day = (at - offset_minutes * 60).div_euclid(DAY_SECS);
+        day - (day + 3).rem_euclid(7)
+    };
+    let current = monday(now);
+    (0..WEEKS_SHOWN)
+        .rev()
+        .map(|back| {
+            let start = current - back * 7;
+            WeekSpend {
+                monday: start,
+                cost_micros: spent
+                    .iter()
+                    .filter(|(hour, _)| monday(**hour * 3_600) == start)
+                    .fold(0, |sum, (_, cost)| sum.saturating_add(*cost)),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn activity(
@@ -169,7 +265,6 @@ pub(crate) fn activity(
         })
         .collect();
     let mut report = Activity::default();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
     for entry in sessions.iter().filter(|entry| entry.deleted_at.is_none()) {
         if entry.messages.is_empty() {
             continue;
@@ -185,14 +280,14 @@ pub(crate) fn activity(
                 day.working_secs += end - start;
             }
         }
-        for name in entry
-            .messages
-            .iter()
-            .flat_map(|message| tool_names(message))
-        {
-            *counts.entry(name).or_default() += 1;
-        }
         let tokens = part.input_tokens.saturating_add(part.output_tokens);
+        if part.cost_micros > 0 {
+            report.costly.push(ConversationCost {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                cost_micros: part.cost_micros,
+            });
+        }
         if tokens > 0 {
             report.top.push(ConversationTokens {
                 id: entry.id.clone(),
@@ -205,13 +300,23 @@ pub(crate) fn activity(
         .top
         .sort_by_key(|entry| std::cmp::Reverse(entry.tokens));
     report.top.truncate(TOP_CONVERSATIONS);
-    report.tools = counts
-        .into_iter()
-        .map(|(name, count)| ToolCount {
-            name: name.to_owned(),
-            count,
-        })
-        .collect();
+    report
+        .costly
+        .sort_by_key(|entry| std::cmp::Reverse(entry.cost_micros));
+    report.costly.truncate(TOP_CONVERSATIONS);
+    let mut counts: BTreeMap<String, ToolCount> = BTreeMap::new();
+    for used in tool_usage(sessions, None) {
+        let entry = counts
+            .entry(used.name.clone())
+            .or_insert_with(|| ToolCount {
+                name: used.name,
+                count: 0,
+                failed: 0,
+            });
+        entry.count += used.calls;
+        entry.failed += used.failed;
+    }
+    report.tools = counts.into_values().collect();
     report.tools.sort_by(|left, right| {
         right
             .count
@@ -282,6 +387,27 @@ mod tests {
     use super::turns;
     use crate::{SessionFlag, Store, StoredMessage};
 
+    #[test]
+    fn spending_is_grouped_by_local_weeks_that_start_on_monday() {
+        let monday = 20_451;
+        let hour = |day: i64, hour: i64| day * 24 + hour;
+        let spent = [
+            (hour(monday, 1), 5),
+            (hour(monday + 6, 23), 7),
+            (hour(monday - 1, 23), 11),
+            (hour(monday - 70, 0), 13),
+        ]
+        .into();
+        let found = super::weeks(&spent, hour(monday + 2, 0) * 3_600, 0);
+        assert_eq!(found.len(), 8);
+        assert_eq!((found[7].monday, found[7].cost_micros), (monday, 12));
+        assert_eq!((found[6].monday, found[6].cost_micros), (monday - 7, 11));
+        assert_eq!(found[0].cost_micros, 0);
+        let ahead = super::weeks(&spent, hour(monday + 2, 0) * 3_600, -180);
+        assert_eq!(ahead[7].cost_micros, 16);
+        assert_eq!(ahead[6].cost_micros, 0);
+    }
+
     fn message(role: &str, text: &str, at: Option<i64>) -> StoredMessage {
         StoredMessage {
             role: role.to_owned(),
@@ -348,6 +474,46 @@ mod tests {
         assert_eq!((today.day, today.messages, today.working_secs), (11, 1, 60));
         assert_eq!(report.top[0].tokens, 105);
         assert_eq!(report.tools[0].name, "read_file");
+    }
+
+    #[test]
+    fn tool_use_is_counted_per_action_with_its_failures() {
+        let store = store();
+        let call = |id: &str, name: &str, args: &str, at: i64| {
+            let mut found = message("assistant", "", Some(at));
+            found.blocks = Some(vec![ContentBlock::ToolUse(ToolUseBlock {
+                call_id: ToolCallId::new(id.to_owned()),
+                name: name.to_owned(),
+                arguments: JsonText::new(args.to_owned()).unwrap(),
+                provider_item_id: None,
+            })]);
+            found
+        };
+        let mut failed = message("user", "", Some(21));
+        failed.blocks = Some(vec![ContentBlock::ToolResult(bh_types::ToolResultBlock {
+            call_id: ToolCallId::new("b".to_owned()),
+            content: Vec::new(),
+            is_error: true,
+        })]);
+        store
+            .import_session(
+                "One",
+                vec![
+                    call("a", "database", r#"{"action":"sqlite_query"}"#, 10),
+                    call("b", "database", r#"{"action":"sqlite_query"}"#, 20),
+                    failed,
+                    call("c", "grep", "{}", 30),
+                ],
+            )
+            .unwrap();
+        let uses = store.tool_usage(None);
+        assert_eq!(uses.len(), 2);
+        assert_eq!(uses[0].action.as_deref(), Some("sqlite_query"));
+        assert_eq!(
+            (uses[0].calls, uses[0].failed, uses[0].last),
+            (2, 1, Some(20))
+        );
+        assert_eq!(store.tool_usage(Some(25)).len(), 1);
     }
 
     #[test]

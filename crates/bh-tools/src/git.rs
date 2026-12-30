@@ -510,10 +510,10 @@ pub(crate) fn safe_range(value: &str, what: &str) -> Result<String, ToolError> {
         && value.len() <= 200
         && !value.starts_with('-')
         && value.chars().all(|character| {
-            character.is_ascii_alphanumeric()
+            character.is_alphanumeric()
                 || matches!(
                     character,
-                    '.' | '_' | '-' | '/' | '@' | '{' | '}' | '~' | '^'
+                    '.' | '_' | '-' | '/' | '@' | '{' | '}' | '~' | '^' | '#' | '+' | '='
                 )
         });
     if valid {
@@ -531,7 +531,8 @@ fn safe_name(value: &str, what: &str) -> Result<String, ToolError> {
         && value.len() <= 200
         && !value.starts_with('-')
         && value.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | '/')
+            character.is_alphanumeric()
+                || matches!(character, '.' | '_' | '-' | '/' | '#' | '+' | '=')
         });
     if valid {
         Ok(value.to_owned())

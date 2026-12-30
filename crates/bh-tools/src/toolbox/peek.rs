@@ -23,6 +23,13 @@ pub(super) const TOOLS: &[Entry] = &[
     tool!(Read "file_peek" "image", "Show image size, colour type and transparency without loading it into the chat.", "path* s Image", Run::Local(image)),
 ];
 
+fn is_wide(file: &mut std::fs::File) -> bool {
+    let mut mark = [0; 2];
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.read_exact(&mut mark).is_ok()
+        && matches!(mark, [0xff, 0xfe] | [0xfe, 0xff])
+}
+
 fn tail(context: &ToolContext<'_>, args: &Value) -> Outcome {
     const BLOCK: u64 = 64 * 1024;
     let path = existing(context, args, "path")?;
@@ -50,7 +57,14 @@ fn tail(context: &ToolContext<'_>, args: &Value) -> Outcome {
         block.append(&mut data);
         data = block;
     }
-    let text = String::from_utf8_lossy(&data);
+    let text = if start == 0 {
+        super::wide_text(&data)
+    } else if total <= super::MAX_INPUT_BYTES && is_wide(&mut file) {
+        Some(read_text(&path)?)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| String::from_utf8_lossy(&data).into_owned());
     let mut last: Vec<&str> = text.lines().rev().take(wanted).collect();
     last.reverse();
     Ok(format!(
@@ -216,7 +230,9 @@ fn lines(context: &ToolContext<'_>, args: &Value) -> Outcome {
     let mut wanted = std::collections::BTreeSet::new();
     for number in numbers(args, "numbers")?.into_iter().take(100) {
         let line = number.max(1.0) as usize;
-        wanted.extend(line.saturating_sub(around).max(1)..=(line + around).min(all.len()));
+        wanted.extend(
+            line.saturating_sub(around).max(1)..=line.saturating_add(around).min(all.len()),
+        );
     }
     if wanted.is_empty() {
         return Err(invalid(format!("the file has {} lines", all.len())));

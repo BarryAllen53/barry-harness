@@ -62,6 +62,7 @@ pub(crate) fn usage_of(breakdown: &Value) -> Usage {
         cache_write_5m_tokens: written,
         cache_write_1h_tokens: 0,
         reasoning_tokens: number(breakdown, "reasoningOutputTokens"),
+        cost_micros: None,
     }
 }
 

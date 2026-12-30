@@ -25,7 +25,7 @@ pub use message::{
     ToolResultPart, ToolUseBlock,
 };
 pub use model::{Effort, ModelRef, ProviderKind};
-pub use price::{Price, Rates, dollars};
+pub use price::{Peak, Price, Rates, Tier, dollars, reported_cost, request_cost};
 pub use prompt::{Stability, SystemPrompt, SystemSegment, ToolOrigin, ToolSpec};
 pub use provider_spec::{
     AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderRoute, ProviderSpec, ReasoningStyle,

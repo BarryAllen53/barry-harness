@@ -81,7 +81,7 @@ fn extract(context: &ToolContext<'_>, args: &Value) -> Outcome {
             fixed(r"#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(rgb|hsl)a?\([^)]*\)")
         }
         "paths" => fixed(r"([A-Za-z]:)?([\w.@~-]*[/\\])+[\w.@-]+\.\w{1,8}\b"),
-        "numbers" => fixed(r"-?\b\d+([.,]\d+)*\b"),
+        "numbers" => fixed(r"-?\b\d+([.,]\d+)*([eE][+-]?\d+)?\b"),
         "uuids" => fixed(r"\b[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b"),
         "pattern" => regex(&string_arg(args, "pattern")?)?,
         other => return Err(invalid(format!("unknown kind {other}"))),
@@ -175,7 +175,10 @@ fn parts(text: &str) -> Vec<String> {
     if !current.is_empty() {
         found.push(current);
     }
-    found.into_iter().map(|part| part.to_lowercase()).collect()
+    found
+        .into_iter()
+        .map(|part| part.to_lowercase().replace('\u{307}', ""))
+        .collect()
 }
 
 fn capital(word: &str) -> String {

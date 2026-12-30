@@ -291,7 +291,11 @@ fn open(context: &ToolContext<'_>, args: &Value) -> Result<(String, Shared), Too
     let (program, arguments) = launch(shell, command.as_deref())?;
     let mut builder = CommandBuilder::new(bh_process::resolve_program(&program));
     builder.args(&arguments);
-    builder.cwd(context.root);
+    builder.cwd(
+        crate::shell::chosen_folder(context.root, args)?
+            .as_deref()
+            .unwrap_or(context.root),
+    );
     builder.env("TERM", "xterm-256color");
     let mut credited = tokio::process::Command::new(&program);
     bh_process::attribute_commits(&mut credited);

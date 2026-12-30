@@ -384,60 +384,16 @@ pub fn codebase_search(context: &ToolContext<'_>, args: &Value) -> Result<String
         .join("\n---\n"))
 }
 
-fn term_matches(haystack: &str, term: &str) -> bool {
-    if haystack.contains(term) {
-        return true;
-    }
-    let stripped = term.strip_suffix('s').filter(|stem| stem.len() >= 3);
-    stripped.is_some_and(|stem| haystack.contains(stem))
-}
-
-pub fn matching_tools<'a>(
-    catalog: &'a [bh_types::ToolSpec],
-    query: &str,
-) -> Vec<&'a bh_types::ToolSpec> {
-    let query = query.trim().to_lowercase();
-    let terms: Vec<_> = query.split_whitespace().collect();
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut matches: Vec<_> = catalog
-        .iter()
-        .filter_map(|tool| {
-            let name = tool.name.to_lowercase();
-            let description = tool.description.to_lowercase();
-            if !terms
-                .iter()
-                .all(|term| term_matches(&name, term) || term_matches(&description, term))
-            {
-                return None;
-            }
-            Some((
-                (
-                    name != query,
-                    !name.starts_with(&query),
-                    terms
-                        .iter()
-                        .filter(|term| !term_matches(&name, term))
-                        .count(),
-                    &tool.name,
-                ),
-                tool,
-            ))
-        })
-        .collect();
-    matches.sort_by(|a, b| a.0.cmp(&b.0));
-    matches.into_iter().take(15).map(|(_, tool)| tool).collect()
-}
-
 pub fn tool_search(args: &Value, catalog: &[bh_types::ToolSpec]) -> Result<String, ToolError> {
     let query = string_arg(args, "query")?;
     if query.trim().is_empty() {
         return Err(invalid("query cannot be blank"));
     }
-    let found = matching_tools(catalog, &query);
+    let found = crate::matching_tools(catalog, &query);
     if found.is_empty() {
-        return Ok(format!("no tool matches {query}"));
+        return Ok(format!(
+            "no tool matches {query}. Try one or two plain words for the job, such as csv, rename or screenshot, or a name from the tool list."
+        ));
     }
     Ok(found
         .iter()
@@ -1178,14 +1134,14 @@ mod tests {
                 .unwrap()
                 .starts_with("web_search:")
         );
-        assert!(super::matching_tools(&catalog, "  ").is_empty());
+        assert!(crate::matching_tools(&catalog, "  ").is_empty());
     }
 
     #[test]
     fn tool_search_matches_task_words() {
         let catalog = crate::builtins();
         let names = |query: &str| {
-            super::matching_tools(&catalog, query)
+            crate::matching_tools(&catalog, query)
                 .into_iter()
                 .map(|tool| tool.name.clone())
                 .collect::<Vec<_>>()

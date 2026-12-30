@@ -79,6 +79,7 @@ fn payload_len(event: &UiEvent) -> usize {
         UiEvent::Thinking | UiEvent::Compacting { .. } | UiEvent::ToolExit { .. } => 0,
         UiEvent::PowerShellStarted { command, .. } => command.len(),
         UiEvent::PreparingTool { name } => name.len(),
+        UiEvent::ModelSwitched { model, reason } => model.len() + reason.len(),
         UiEvent::TextDelta { text, .. }
         | UiEvent::ReasoningDelta { text, .. }
         | UiEvent::ToolOutput { text, .. } => text.len(),

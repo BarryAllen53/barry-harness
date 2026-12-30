@@ -8,6 +8,8 @@ pub struct Usage {
     pub cache_write_5m_tokens: u64,
     pub cache_write_1h_tokens: u64,
     pub reasoning_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
 }
 
 impl Usage {

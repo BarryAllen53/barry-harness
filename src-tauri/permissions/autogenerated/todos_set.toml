@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-todos-set"
+description = "Enables the todos_set command without any pre-configured scope."
+commands.allow = ["todos_set"]
+
+[[permission]]
+identifier = "deny-todos-set"
+description = "Denies the todos_set command without any pre-configured scope."
+commands.deny = ["todos_set"]

@@ -63,7 +63,7 @@ impl Hunk {
 #[allow(clippy::too_many_lines)]
 pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let patch = string_arg(args, "patch")?;
-    let operations = parse(&patch).map_err(invalid)?;
+    let operations = parse(&from_unified(&patch)).map_err(invalid)?;
     if operations.is_empty() {
         return Err(invalid("the patch has no file sections"));
     }
@@ -293,6 +293,93 @@ fn staged(
             format!("{} cannot be read: {error}", path.display()),
         )),
     }
+}
+
+fn unified_name(line: &str) -> Option<String> {
+    let name = line
+        .split('\t')
+        .next()
+        .unwrap_or(line)
+        .trim()
+        .trim_matches('"');
+    (name != "/dev/null").then(|| {
+        name.strip_prefix("a/")
+            .or_else(|| name.strip_prefix("b/"))
+            .unwrap_or(name)
+            .to_owned()
+    })
+}
+
+pub fn from_unified(patch: &str) -> std::borrow::Cow<'_, str> {
+    if patch.contains(BEGIN) || !patch.contains("+++ ") || !patch.contains("@@ ") {
+        return patch.into();
+    }
+    let lines: Vec<&str> = patch
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let mut text = format!("{BEGIN}\n");
+    let mut at = 0;
+    let mut deleting = false;
+    let mut left = (0_usize, 0_usize);
+    while at < lines.len() {
+        let line = lines[at];
+        at += 1;
+        if left == (0, 0) {
+            if let (Some(old), Some(new)) = (
+                line.strip_prefix("--- "),
+                lines.get(at).and_then(|next| next.strip_prefix("+++ ")),
+            ) {
+                at += 1;
+                deleting = false;
+                match (unified_name(old), unified_name(new)) {
+                    (None, Some(new)) => text.extend([ADD, " ", &new, "\n"]),
+                    (Some(old), None) => {
+                        deleting = true;
+                        text.extend([DELETE, " ", &old, "\n"]);
+                    }
+                    (Some(old), Some(new)) => {
+                        text.extend([UPDATE, " ", &old, "\n"]);
+                        if old != new {
+                            text.extend([MOVE, " ", &new, "\n"]);
+                        }
+                    }
+                    (None, None) => return patch.into(),
+                }
+                continue;
+            }
+            if let Some(ranges) = line.strip_prefix("@@ -") {
+                let count = |range: Option<&str>| {
+                    range
+                        .and_then(|range| range.split_once(','))
+                        .map_or(Some(1), |(_, count)| count.parse().ok())
+                };
+                let mut ranges = ranges.split_whitespace();
+                let (Some(old), Some(new)) = (count(ranges.next()), count(ranges.next())) else {
+                    return patch.into();
+                };
+                left = (old, new);
+                if !deleting && old > 0 {
+                    text.push_str("@@\n");
+                }
+            }
+            continue;
+        }
+        if line.starts_with('\\') {
+            continue;
+        }
+        if !line.starts_with('+') {
+            left.0 = left.0.saturating_sub(1);
+        }
+        if !line.starts_with('-') {
+            left.1 = left.1.saturating_sub(1);
+        }
+        if !deleting {
+            text.extend([if line.is_empty() { " " } else { line }, "\n"]);
+        }
+    }
+    text.push_str(END);
+    text.into()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -614,11 +701,20 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
             start =
                 lines.len() - usize::from(lines.last().is_some_and(|line| line.text.is_empty()));
         }
-        let Some(position) = find(&lines, start, &old, hunk.at_eof) else {
-            return Err(format!(
-                "the lines below the anchor {:?} were not found; read the file again and retry",
-                hunk.anchor.as_deref().unwrap_or("")
-            ));
+        let found = find(&lines, start, &old, hunk.at_eof).or_else(|| only_place(&lines, &old));
+        let Some(position) = found else {
+            let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+            let place = hunk
+                .anchor
+                .as_ref()
+                .map_or_else(String::new, |anchor| format!(" below {anchor:?}"));
+            return Err(crate::loose_match::explain(
+                &text.join("\n"),
+                &old.join("\n"),
+                "",
+                &format!("the file{place}"),
+            )
+            .replacen("old_string was", "these patch lines were", 1));
         };
         let end = position + old.len();
         let matched = lines[position..end].to_vec();
@@ -641,6 +737,20 @@ fn apply_hunks(content: &mut String, hunks: &[Hunk]) -> Result<(), String> {
     }
     *content = join_lines(&lines, usual);
     Ok(())
+}
+
+fn only_place(lines: &[Line], wanted: &[&str]) -> Option<usize> {
+    let mut places = lines
+        .windows(wanted.len())
+        .enumerate()
+        .filter(|(_, window)| {
+            window
+                .iter()
+                .zip(wanted)
+                .all(|(line, want)| line.text == *want)
+        })
+        .map(|(start, _)| start);
+    places.next().filter(|_| places.next().is_none())
 }
 
 fn find(lines: &[Line], from: usize, wanted: &[&str], at_eof: bool) -> Option<usize> {
@@ -866,6 +976,40 @@ mod tests {
             applied("a\r\nb\r\nc\nd\r\n", hunks(update(patch))),
             "a\r\nB\r\nc\nd\r\n"
         );
+    }
+
+    #[test]
+    fn hunks_in_the_wrong_order_apply_and_a_miss_shows_the_closest_lines() {
+        let patch = |body: &str| {
+            hunks(update(&format!(
+                "*** Begin Patch\n*** Update File: f.txt\n{body}*** End Patch\n"
+            )))
+        };
+        let result = applied("a\nb\nc\nd\n", patch("@@\n-d\n+D\n@@\n-a\n+A\n"));
+        assert_eq!(result, "A\nb\nc\nD\n");
+        let mut content = "first line here\nsecond line here\n".to_owned();
+        let error = apply_hunks(&mut content, &patch("@@\n-second line hare\n+x\n")).unwrap_err();
+        assert!(error.contains("2\tsecond line here"), "{error}");
+        assert!(
+            error.starts_with("these patch lines were not found"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_unified_diff_is_understood() {
+        let diff = "diff --git a/f.txt b/g.txt\nindex 1..2 100644\n--- a/f.txt\t2026\n+++ b/g.txt\n@@ -1,3 +1,3 @@ fn x\n a\n--- b\n+++ B\n c\n\\ No newline at end of file\n--- /dev/null\n+++ b/new file.txt\n@@ -0,0 +1 @@\n+one\n--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
+        let text = super::from_unified(diff);
+        let operations = update(&text);
+        assert!(
+            matches!(&operations[1], super::Operation::Add { path, lines } if path == "new file.txt" && lines == &["one"])
+        );
+        assert!(matches!(&operations[2], super::Operation::Delete { path } if path == "old.txt"));
+        assert!(
+            matches!(&operations[0], super::Operation::Update { path, move_to: Some(to), .. } if path == "f.txt" && to == "g.txt")
+        );
+        assert_eq!(applied("a\n-- b\nc\n", hunks(operations)), "a\n++ B\nc\n");
+        assert_eq!(super::from_unified("nothing"), "nothing");
     }
 
     #[test]

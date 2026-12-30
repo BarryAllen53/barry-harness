@@ -54,8 +54,9 @@ pub fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> Result<String
         if bytes.len() as u64 > LIMIT {
             return Err(invalid("JSON exceeds 8 MiB"));
         }
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|error| invalid(&format!("invalid JSON: {error}")))?;
+        let value: Value =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+                .map_err(|error| invalid(&format!("invalid JSON: {error}")))?;
         let pointer = optional_string(args, "pointer")?.unwrap_or_default();
         let selected = value
             .pointer(&pointer)

@@ -228,7 +228,9 @@ fn capture(scope: &str, args: &Value) -> Result<(ToolOutcome, Option<PathBuf>), 
     ))
 }
 
-fn screen_capture(args: &Value) -> Result<(RgbaImage, String, Option<ScreenOrigin>), ToolError> {
+pub(crate) fn screen_capture(
+    args: &Value,
+) -> Result<(RgbaImage, String, Option<ScreenOrigin>), ToolError> {
     let monitors = xcap::Monitor::all().map_err(|error| {
         ToolError::new(
             bh_types::ErrorCode::ToolFailed,

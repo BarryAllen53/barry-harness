@@ -106,6 +106,6 @@ Two commands back the Extensions tab:
 ## Known gaps
 
 - The 2026-07-28 metadata branch is covered by unit tests only; no real server speaks it here yet.
-- MCP resources, prompts, sampling and server-initiated requests are not implemented. A server request gets a method-not-found answer.
+- Sampling is not implemented and gets a method-not-found answer. Resources, prompts, questions from a server (elicitation) and changed tool lists are supported.
 - Servers start one at a time within the sync budget, so the first slow server delays the rest.
 - The Sync button resolves the project from the active project in settings; a turn always uses the project bound to its session.

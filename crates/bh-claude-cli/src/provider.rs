@@ -155,6 +155,7 @@ fn usage_of(usage: CliUsage) -> Usage {
         cache_write_5m_tokens: usage.cache_write_tokens,
         cache_write_1h_tokens: 0,
         reasoning_tokens: 0,
+        cost_micros: None,
     }
 }
 

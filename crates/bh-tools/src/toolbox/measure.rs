@@ -295,7 +295,10 @@ fn import_target(from: &Path, raw: &str, root: &Path, known: &HashSet<PathBuf>) 
     })
 }
 
-fn cycles(context: &ToolContext<'_>, args: &Value) -> Outcome {
+pub(super) fn imports(
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<HashMap<PathBuf, BTreeSet<PathBuf>>, crate::guard::ToolError> {
     let script = fixed(
         r#"(?m)^\s*(?:import|export)\b[^'"`;]*?\bfrom\s*["']([^"']+)["']|^\s*import\s*["']([^"']+)["']|\brequire\(\s*["']([^"']+)["']\s*\)"#,
     );
@@ -326,6 +329,11 @@ fn cycles(context: &ToolContext<'_>, args: &Value) -> Outcome {
             .collect();
         graph.insert(path.clone(), targets);
     }
+    Ok(graph)
+}
+
+fn cycles(context: &ToolContext<'_>, args: &Value) -> Outcome {
+    let mut graph = imports(context, args)?;
     loop {
         let live: HashSet<PathBuf> = graph
             .iter()
@@ -440,7 +448,7 @@ fn gaps(context: &ToolContext<'_>, args: &Value) -> Outcome {
     ))
 }
 
-fn declarations(
+pub(super) fn declarations(
     path: &Path,
     text: &str,
     public: bool,

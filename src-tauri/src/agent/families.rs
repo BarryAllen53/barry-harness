@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+};
 
 use bh_types::{JsonText, ToolOrigin, ToolSpec, ToolUseBlock};
 use serde_json::{Value, json};
@@ -267,17 +270,14 @@ fn summary(description: &str) -> String {
     words
 }
 
-pub(super) fn specialised(name: &str) -> bool {
-    bh_tools::toolbox_routes().any(|(group, _, _)| group == name)
-}
-
+#[allow(clippy::too_many_lines)]
 fn hint(name: &str) -> &'static str {
     match name {
         "agent_manage" => "child agents: create, change, choose their models",
         "app_history" => "see or undo changes to Barry",
         "app_settings" => "change Barry's own settings and default model",
         "automation" => "scheduled prompts",
-        "benchmark" => "runtime measurements",
+        "benchmark" => "time, profile and memory growth of programs",
         "browser_session" => "open and use a website or local web app",
         "browser_inspect" => "read or screenshot the open website",
         "browser_interact" => "click, fill and script the open website",
@@ -287,30 +287,35 @@ fn hint(name: &str) -> &'static str {
         "code_review" => "verify changes",
         "code_trace" => "data flow or Python execution",
         "code_scan" => "find secrets, injection, swallowed errors, leftovers",
-        "code_measure" => "complexity, import cycles, untested files, API changes",
+        "code_measure" => "complexity, import cycles, coverage map, API changes",
         "project_audit" => "unused parts, routes, translations, accessibility, CI, env",
-        "git_history" => "hotspots, owners, when and why code changed",
-        "git_compare" => "compare branches, predict conflicts, big files",
+        "git_history" => "hotspots, owners, which commit broke it (bisect)",
+        "git_compare" => "compare branches, read conflicts, release notes",
         "file_scan" => "duplicates, sizes, encodings across files",
         "file_peek" => "tail, hex, archives, image facts",
-        "file_change" => "replace in many files, copy, move, lines, JSON, ZIP",
-        "data_table" => "query, group, join, check CSV and JSONL",
+        "file_change" => "replace in many files, copy, move, JSON, ZIP, settle conflicts",
+        "data_table" => "query, join, chart CSV and Parquet, make test data",
         "data_json" => "query, diff, validate, types from JSON",
         "log_analyze" => "patterns, errors, gaps, slow lines in logs",
         "text_tool" => "convert, extract and compare text",
         "calculate" => "exact math, dates, cron, units, colours",
-        "web_inspect" => "headers, links, feeds, API requests",
-        "package_info" => "real versions, vulnerabilities, why installed",
-        "system_info" => "programs, ports, PATH",
+        "web_inspect" => "API requests, page speed, uptime, headers, links",
+        "package_info" => "real versions, holes, licences, upgrade notes",
+        "system_info" => "programs, PATH, find or free a port",
         "computer_access" => "Windows accessibility",
+        "docker" => "containers and images",
+        "remote_host" => "commands and files on another computer over SSH",
+        "android" => "phone or emulator: install, log, screen, tap",
+        "office_file" => "Excel, Word, PowerPoint; make PDF",
+        "code_docs" => "architecture diagram, API reference, OpenAPI client",
         "computer_input" | "computer_inspect" => "Windows desktop",
         "conversation" => "chat history",
         "delivery" => "export or share files",
         "game" => "NVGT and BGT",
-        "git_changes" => "working or staged diff",
+        "git_changes" => "working or staged diff, single hunks",
         "git_worktree" => "linked checkouts",
-        "github_actions" => "CI workflows",
-        "github_pr" => "pull requests",
+        "github_actions" => "CI workflows and why they failed",
+        "github_pr" => "pull requests, review threads and replies",
         "github_schedule" => "remote workflow schedules",
         "instructions" => "standing rules, also per model",
         "lsp_symbol" => "symbol at file position",
@@ -342,11 +347,268 @@ fn hint(name: &str) -> &'static str {
         "submit_and_exit" => "finish with final answer",
         "report_findings" => "structured review",
         "websocket_monitor" => "live messages",
+        "audio_capture" => "record system sound, speech to text",
+        "audio_inspect" => "loudness, silence, duration",
+        "audio_transform" => "convert, trim and normalise sound",
+        "database" => "read-only SQL and diagrams: SQLite, PostgreSQL, MySQL",
+        "debugger" => "breakpoints, stepping and variables",
+        "deps_update" => "update project dependencies",
+        "enter_plan_mode" => "plan before changing files",
+        "file_inspect" => "hash, size and exact comparison",
+        "generate_image" => "draw a picture from a description",
+        "generate_video" => "make a short clip from a description",
+        "git_add" => "stage files",
+        "git_commit" => "save staged work",
+        "git_inspect" => "history, blame, branches and tags",
+        "git_sync" => "exchange commits with the remote",
+        "git_workspace" => "switch branch, stash, stage hunks, delete branches",
+        "github_issue" => "bug reports",
+        "github_release" => "published versions",
+        "github_repo" => "repository facts",
+        "image_transform" => "resize, crop, convert, read text in pictures",
+        "mcp_catalog" => "prompts and resources of MCP servers",
+        "notebook_edit" => "Jupyter cells",
+        "notify_user" => "Windows notification",
+        "nvgt_api_search" => "NVGT documentation",
+        "process" => "running programs of this session",
+        "send_message" => "write to another agent",
+        "sleep" => "wait a moment",
+        "suggest_extensions" => "offer plugins that fit the project",
         _ => "",
     }
 }
 
-pub(super) fn guide(tool: &ToolSpec) -> String {
+const AREAS: &[(&str, &str, &[&str])] = &[
+    (
+        "files",
+        "read, compare, move and change many files, archives, documents",
+        &[
+            "directory",
+            "file_change",
+            "file_inspect",
+            "file_peek",
+            "file_scan",
+            "multi_edit",
+            "apply_patch",
+            "notebook_edit",
+            "read_document",
+            "read_external",
+            "read_many_files",
+            "checkpoint",
+            "office_file",
+        ],
+    ),
+    (
+        "code",
+        "search by meaning, symbols, structure, quality and security of code",
+        &[
+            "ast_replace",
+            "ast_search",
+            "code_analysis",
+            "code_measure",
+            "code_metrics",
+            "code_review",
+            "code_scan",
+            "code_search",
+            "code_trace",
+            "context_pack",
+            "edit_symbol",
+            "lsp_edit",
+            "lsp_hierarchy",
+            "lsp_inspect",
+            "lsp_symbol",
+            "code_docs",
+        ],
+    ),
+    (
+        "build",
+        "tests, checks, debugging, speed, packages and project health",
+        &[
+            "benchmark",
+            "debugger",
+            "deps_update",
+            "package_info",
+            "project_audit",
+            "project_check",
+            "test",
+            "game",
+            "nvgt_api_search",
+        ],
+    ),
+    (
+        "git",
+        "changes, history, branches and GitHub",
+        &[
+            "git_add",
+            "git_changes",
+            "git_commit",
+            "git_compare",
+            "git_history",
+            "git_inspect",
+            "git_sync",
+            "git_workspace",
+            "git_worktree",
+            "github_actions",
+            "github_issue",
+            "github_pr",
+            "github_release",
+            "github_repo",
+            "github_schedule",
+        ],
+    ),
+    (
+        "data",
+        "tables, JSON, databases, logs, text and exact math",
+        &[
+            "calculate",
+            "data_json",
+            "data_table",
+            "database",
+            "log_analyze",
+            "text_tool",
+        ],
+    ),
+    (
+        "web",
+        "search, pages, a real browser and API requests",
+        &[
+            "browser_inspect",
+            "browser_interact",
+            "browser_session",
+            "web_inspect",
+            "web_page",
+            "web_query",
+            "websocket_monitor",
+        ],
+    ),
+    (
+        "media",
+        "pictures, sound and video",
+        &[
+            "audio_capture",
+            "audio_inspect",
+            "audio_transform",
+            "generate_image",
+            "generate_video",
+            "image_transform",
+            "media",
+        ],
+    ),
+    (
+        "system",
+        "programs, terminals, containers, devices and the Windows desktop",
+        &[
+            "computer_access",
+            "computer_input",
+            "computer_inspect",
+            "execute",
+            "process",
+            "system_info",
+            "terminal",
+            "docker",
+            "remote_host",
+            "android",
+        ],
+    ),
+    (
+        "agents",
+        "child agents, plans and long task lists",
+        &[
+            "agent_manage",
+            "code_mode",
+            "enter_plan_mode",
+            "plan_ready",
+            "send_message",
+            "sleep",
+            "tracker",
+            "workflow_run",
+            "report_findings",
+            "submit_and_exit",
+        ],
+    ),
+    (
+        "memory",
+        "notes, rules, earlier conversations and this session",
+        &[
+            "conversation",
+            "instructions",
+            "memory",
+            "record_learning",
+            "runtime_info",
+            "session_manage",
+        ],
+    ),
+    (
+        "barry",
+        "Barry's settings, plugins, skills, MCP servers and notifications",
+        &[
+            "app_history",
+            "app_settings",
+            "automation",
+            "delivery",
+            "mcp_catalog",
+            "mcp_connection",
+            "model_provider",
+            "notify_user",
+            "plugin",
+            "request_permissions",
+            "settings_profile",
+            "skill_manage",
+            "slash_command",
+            "suggest_extensions",
+        ],
+    ),
+];
+
+pub(super) fn index(catalog: &[ToolSpec], selected: &std::collections::HashSet<&str>) -> String {
+    let mut text = String::from(
+        "More tools, by area. Load one with tool_search(its name or the job in a few words), then call it next turn. tool_search with an area name lists what its tools do. Look here before writing a script.\n",
+    );
+    let waiting: Vec<&ToolSpec> = catalog
+        .iter()
+        .filter(|tool| !selected.contains(tool.name.as_str()))
+        .collect();
+    let mut placed = std::collections::HashSet::new();
+    for (area, about, members) in AREAS {
+        let names: Vec<&str> = waiting
+            .iter()
+            .filter(|tool| {
+                tool.origin == ToolOrigin::Builtin && members.contains(&tool.name.as_str())
+            })
+            .map(|tool| tool.name.as_str())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let _ = writeln!(text, "{area} ({about}): {}", names.join(", "));
+        placed.extend(names);
+    }
+    for tool in waiting {
+        if !placed.contains(tool.name.as_str()) {
+            text.push_str(&guide(tool));
+            text.push('\n');
+        }
+    }
+    text
+}
+
+pub(super) fn area(query: &str, catalog: &[ToolSpec]) -> Option<String> {
+    let wanted = query.trim().to_ascii_lowercase();
+    let (_, _, members) = AREAS.iter().find(|(name, _, _)| *name == wanted)?;
+    let lines: Vec<String> = catalog
+        .iter()
+        .filter(|tool| tool.origin == ToolOrigin::Builtin && members.contains(&tool.name.as_str()))
+        .map(guide)
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "{}\nLoad the one you need with tool_search and its name.",
+            lines.join("\n")
+        )
+    })
+}
+
+fn guide(tool: &ToolSpec) -> String {
     if tool.origin != ToolOrigin::Builtin {
         return format!("{} - {}", tool.name, summary(&tool.description));
     }
@@ -354,9 +616,7 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
     let schema: Value =
         serde_json::from_str(tool.input_schema.get()).expect("valid built-in schema");
     let properties = &schema["properties"];
-    if let Some(actions) = properties["action"]["enum"].as_array()
-        && !specialised(&tool.name)
-    {
+    if let Some(actions) = properties["action"]["enum"].as_array() {
         line.push('(');
         for (index, action) in actions.iter().enumerate() {
             if index > 0 {
@@ -664,8 +924,8 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 453);
-        assert_eq!(projected.len(), 118);
+        assert_eq!(catalog.len(), 509);
+        assert_eq!(projected.len(), 123);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
         for (group, action, name) in super::routes() {

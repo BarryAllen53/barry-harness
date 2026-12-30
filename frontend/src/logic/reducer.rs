@@ -174,6 +174,7 @@ impl SubagentView {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnView {
+    switched: Option<String>,
     activity: Option<String>,
     blocks: BTreeMap<u64, BlockBuffer>,
     tools: BTreeMap<String, ToolLine>,
@@ -283,6 +284,10 @@ impl TurnView {
                 .blocks
                 .values()
                 .any(|block| !block.text.trim().is_empty())
+    }
+
+    pub fn switched(&self) -> Option<&str> {
+        self.switched.as_deref()
     }
 
     pub fn waiting_label(&self) -> Option<&str> {
@@ -743,6 +748,9 @@ impl TurnView {
                 self.activity = Some("Running PowerShell".to_owned());
             }
             UiEvent::Thinking => self.activity = Some("Thinking".to_owned()),
+            UiEvent::ModelSwitched { model, reason } => {
+                self.switched = Some(format!("Answered by {model}, because {reason}."));
+            }
             UiEvent::PreparingTool { name } => self.activity = Some(format!("Preparing {name}")),
             UiEvent::Subagent {
                 run_id,
@@ -931,6 +939,22 @@ mod tests {
     use bh_types::ipc::{StreamFrame, ToolDecision, ToolPreview, UiEvent};
 
     use super::{ApprovalCard, SubagentView, ToolLine, ToolState, TurnView};
+
+    #[test]
+    fn a_switched_model_is_named_with_its_reason() {
+        let mut view = TurnView::default();
+        assert_eq!(view.switched(), None);
+        view.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ModelSwitched {
+                model: "openai/small".to_owned(),
+                reason: "this is a simple question".to_owned(),
+            }],
+        });
+        assert_eq!(
+            view.switched(),
+            Some("Answered by openai/small, because this is a simple question.")
+        );
+    }
 
     #[test]
     fn empty_reasoning_completion_keeps_streamed_content() {

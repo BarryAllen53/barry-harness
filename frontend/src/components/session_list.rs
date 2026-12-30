@@ -9,7 +9,7 @@ use crate::{
         background::Mark,
         clock::ago_label,
         prefs::{SessionSort, view},
-        session_rows::{Row, arrange},
+        session_rows::{Row, arrange, matches},
         session_title::title_for,
     },
     router::{Route, navigate},
@@ -26,9 +26,31 @@ pub fn set_flag(id: String, flag: &'static str, on: bool, refresh: Callback<()>)
     });
 }
 
-fn save(id: String, title: String, refresh: Callback<()>, editing: RwSignal<bool>) {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Draft {
+    title: String,
+    folder: String,
+    tags: String,
+}
+
+impl Draft {
+    fn tags(&self) -> Vec<String> {
+        self.tags
+            .split(',')
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect()
+    }
+}
+
+fn save(id: String, draft: Draft, refresh: Callback<()>, editing: RwSignal<bool>) {
     spawn_local(async move {
-        match ipc::session_rename(&id, &title).await {
+        let labels = ipc::session_labels_set(&id, Some(&draft.folder), &draft.tags()).await;
+        let saved = match labels {
+            Ok(_) => ipc::session_rename(&id, &draft.title).await,
+            Err(error) => Err(error),
+        };
+        match saved {
             Ok(_) => {
                 refresh.run(());
                 editing.set(false);
@@ -91,7 +113,38 @@ fn SessionRow(
             .unwrap_or_default()
     });
     let editing = RwSignal::new(false);
-    let draft = RwSignal::new(String::new());
+    let draft = RwSignal::new(Draft::default());
+    let tags = move || {
+        summary
+            .with(|summary| summary.as_ref().map(|summary| summary.tags.clone()))
+            .filter(|tags| !tags.is_empty())
+            .map(|tags| format!("#{}", tags.join(" #")))
+    };
+    let save_draft = move || save(id.get_value(), draft.get_untracked(), refresh, editing);
+    let field = move |label: &'static str,
+                      hint: &'static str,
+                      list: Option<&'static str>,
+                      read: fn(&Draft) -> &String,
+                      write: fn(&mut Draft) -> &mut String| {
+        view! {
+            <input
+                class="input"
+                type="text"
+                aria-label=label
+                placeholder=hint
+                list=list
+                prop:value=move || draft.with(|draft| read(draft).clone())
+                on:input=move |event| draft.update(|draft| *write(draft) = event_target_value(&event))
+                on:keydown=move |event| {
+                    match event.key().as_str() {
+                        "Enter" => save_draft(),
+                        "Escape" => editing.set(false),
+                        _ => {}
+                    }
+                }
+            />
+        }
+    };
     view! {
         <li class="session-item">
             <Show
@@ -106,6 +159,7 @@ fn SessionRow(
                         <span class="session-title">{move || title.get()}</span>
                         {move || mark.get().map(|mark| view! { <span class=mark.class()>{mark.label()}</span> })}
                         <span class="session-ago">{ago}</span>
+                        {move || tags().map(|tags| view! { <span class="session-snippet session-tags">{tags}</span> })}
                         {move || snippet().map(|snippet| view! { <span class="session-snippet">{snippet}</span> })}
                     </button>
                     <span class="session-actions">
@@ -128,13 +182,22 @@ fn SessionRow(
                     <button
                         type="button"
                         class="session-rename-open"
-                        aria-label=move || format!("Rename session {}", title.get())
+                        aria-label=move || format!("Edit the name, folder and tags of session {}", title.get())
                         on:click=move |_| {
-                            draft.set(title.get_untracked());
+                            draft.set(summary.with_untracked(|summary| Draft {
+                                title: title.get_untracked(),
+                                folder: summary
+                                    .as_ref()
+                                    .and_then(|summary| summary.folder.clone())
+                                    .unwrap_or_default(),
+                                tags: summary
+                                    .as_ref()
+                                    .map_or_default(|summary| summary.tags.join(", ")),
+                            }));
                             editing.set(true);
                         }
                     >
-                        "Rename"
+                        "Edit"
                     </button>
                     <button
                         type="button"
@@ -168,24 +231,13 @@ fn SessionRow(
                 }
             >
                 <div class="session-rename">
-                    <input
-                        class="input"
-                        type="text"
-                        aria-label="Session name"
-                        prop:value=move || draft.get()
-                        on:input=move |event| draft.set(event_target_value(&event))
-                        on:keydown=move |event| {
-                            match event.key().as_str() {
-                                "Enter" => save(id.get_value(), draft.get_untracked(), refresh, editing),
-                                "Escape" => editing.set(false),
-                                _ => {}
-                            }
-                        }
-                    />
+                    {field("Session name", "Name", None, |draft| &draft.title, |draft| &mut draft.title)}
+                    {field("Folder", "Folder", Some("session-folders"), |draft| &draft.folder, |draft| &mut draft.folder)}
+                    {field("Tags", "Tags, separated by commas", None, |draft| &draft.tags, |draft| &mut draft.tags)}
                     <button
                         type="button"
                         class="button"
-                        on:click=move |_| save(id.get_value(), draft.get_untracked(), refresh, editing)
+                        on:click=move |_| save_draft()
                     >
                         "Save"
                     </button>
@@ -348,12 +400,19 @@ pub fn SessionRail(
                 session.project == project
                     && session.archived == archived
                     && (needle.is_empty()
-                        || session.title.to_lowercase().contains(&needle)
+                        || matches(session, &needle)
                         || hits.iter().any(|hit| hit.id == session.id))
             });
         });
         let sort = prefs.with(|prefs| prefs.sort);
         arrange(list, sort, clock.get().max(now_secs()), offset_minutes())
+    });
+    let folders = Memo::new(move |_| {
+        sessions.with(|list| {
+            list.iter()
+                .filter_map(|session| session.folder.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
     });
     let on_deleted = Callback::new(move |deleted: (String, String)| {
         undo.set(Some(deleted.clone()));
@@ -395,11 +454,14 @@ pub fn SessionRail(
             <input
                 class="input session-search"
                 type="search"
-                placeholder="Search sessions"
+                placeholder="Search sessions, or #tag"
                 aria-label="Search sessions"
                 prop:value=move || query.get()
                 on:input=move |event| query.set(event_target_value(&event))
             />
+            <datalist id="session-folders">
+                {move || folders.get().into_iter().map(|folder| view! { <option value=folder></option> }).collect_view()}
+            </datalist>
             <div class="session-tools">
                 <select
                     aria-label="Sort sessions"
@@ -411,6 +473,7 @@ pub fn SessionRail(
                     <option value="recent" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Recent)>"Last used"</option>
                     <option value="created" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Created)>"Newest"</option>
                     <option value="name" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Name)>"Name"</option>
+                    <option value="folder" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Folder)>"Folder"</option>
                 </select>
                 <button
                     type="button"

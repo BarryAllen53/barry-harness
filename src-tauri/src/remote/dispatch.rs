@@ -470,6 +470,62 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             )
             .await?,
         ),
+        "workspace_history" => encode(
+            crate::workspace::log::workspace_history(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("skip"), "skip")?,
+                parse(args.get("query"), "query")?,
+            )
+            .await?,
+        ),
+        "workspace_commit" => encode(
+            crate::workspace::log::workspace_commit(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("hash"), "hash")?,
+            )
+            .await?,
+        ),
+        "compare_models" => encode(
+            crate::workflows::compare::compare_models(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("prompt"), "prompt")?,
+                parse(args.get("models"), "models")?,
+            )
+            .await?,
+        ),
+        "session_labels_set" => encode(
+            crate::sessions::session_labels_set(
+                state,
+                parse(args.get("id"), "id")?,
+                parse(args.get("folder"), "folder")?,
+                parse(args.get("tags"), "tags")?,
+            )
+            .await?,
+        ),
+        "todos_set" => encode(crate::todos::todos_set(
+            state,
+            parse(args.get("session"), "session")?,
+            parse(args.get("items"), "items")?,
+        )?),
+        "phone_topic" => encode(crate::phone::phone_topic()),
+        "phone_notify" => encode(
+            crate::phone::phone_notify(
+                state,
+                parse(args.get("title"), "title")?,
+                parse(args.get("body"), "body")?,
+            )
+            .await?,
+        ),
+        "phone_test" => encode(
+            crate::phone::phone_test(
+                parse(args.get("server"), "server")?,
+                parse(args.get("topic"), "topic")?,
+            )
+            .await?,
+        ),
         "workspace_checkout" => encode(
             crate::workspace::workspace_checkout(
                 state,

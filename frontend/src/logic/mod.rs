@@ -20,6 +20,7 @@ pub mod service_id;
 pub mod session_rows;
 pub mod session_title;
 pub mod shortcuts;
+pub mod speech;
 pub mod subagents;
 pub mod tool_text;
 pub mod transcript;

@@ -1,5 +1,7 @@
 # Barry Harness: Prompt Cache Planner
 
+Status: design target. The planner that ships is stateless and lives in `bh-anthropic`; there is no `bh-agent` crate, no `CacheState` and no OpenAI cache key planner. See `implementation-status.md`.
+
 Lives in `bh-agent::cache`. Input: the assembled request skeleton (system segments, sorted tools, projected messages) plus per-session `CacheState`. Output: `CachePlan` (contracts.md section 2.1) consumed verbatim by adapters. The planner is a pure function (`plan(&Skeleton, &CacheState, &ProviderCapabilities, &PlannerConfig) -> (CachePlan, CacheState)`), which is what makes it testable.
 
 ## 1. Goals and invariants

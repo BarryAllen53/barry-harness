@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compare-models"
+description = "Enables the compare_models command without any pre-configured scope."
+commands.allow = ["compare_models"]
+
+[[permission]]
+identifier = "deny-compare-models"
+description = "Denies the compare_models command without any pre-configured scope."
+commands.deny = ["compare_models"]

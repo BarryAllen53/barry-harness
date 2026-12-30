@@ -19,19 +19,31 @@ mod audit;
 mod calc;
 mod calendar;
 mod change;
+mod code_docs;
+mod conflicts;
 mod database;
+mod devices;
+mod figures;
 mod files;
 mod history;
 mod json_data;
+mod launch;
 mod logs;
 mod measure;
+mod mysql;
 mod net;
+mod office;
+mod openapi;
 mod packages;
+mod pdf;
 mod peek;
+mod programs;
+mod recorder;
 mod scan;
 mod system;
 mod tables;
 mod text;
+mod web_checks;
 
 const MAX_FILES: usize = 20_000;
 const MAX_SCANNED_BYTES: u64 = 2 * 1024 * 1024;
@@ -58,6 +70,7 @@ enum Run {
     },
     Web,
     Postgres,
+    Live,
 }
 
 struct Entry {
@@ -85,7 +98,7 @@ macro_rules! tool {
 }
 use tool;
 
-const MODULES: [&[Entry]; 15] = [
+const MODULES: [&[Entry]; 23] = [
     scan::TOOLS,
     measure::TOOLS,
     audit::TOOLS,
@@ -101,6 +114,14 @@ const MODULES: [&[Entry]; 15] = [
     net::TOOLS,
     system::TOOLS,
     database::TOOLS,
+    code_docs::TOOLS,
+    conflicts::TOOLS,
+    programs::TOOLS,
+    devices::TOOLS,
+    office::TOOLS,
+    figures::TOOLS,
+    web_checks::TOOLS,
+    recorder::TOOLS,
 ];
 
 static BY_NAME: LazyLock<HashMap<&'static str, &'static Entry>> = LazyLock::new(|| {
@@ -133,12 +154,12 @@ pub(crate) fn is_read_only(name: &str) -> bool {
 }
 
 pub fn written_paths(name: &str, args: &Value) -> Vec<String> {
-    if BY_NAME
+    let Some(entry) = BY_NAME
         .get(name)
-        .is_none_or(|entry| entry.effect != Effect::Write)
-    {
+        .filter(|entry| entry.effect != Effect::Read)
+    else {
         return Vec::new();
-    }
+    };
     let mut paths: Vec<String> = args["paths"]
         .as_array()
         .into_iter()
@@ -146,12 +167,15 @@ pub fn written_paths(name: &str, args: &Value) -> Vec<String> {
         .filter_map(|path| path.as_str().map(str::to_owned))
         .collect();
     let keys: &[&str] = match name {
-        "file_change_copy" | "file_change_zip" | "file_change_unzip" => &["to"],
-        _ => &["path", "to"],
+        "file_change_move" => &["path", "to"],
+        "web_inspect_save_request" => return vec![web_checks::SAVED.to_owned()],
+        _ if entry.fields.contains("to* s ") => {
+            paths.clear();
+            &["to"]
+        }
+        _ if entry.effect == Effect::Ask => return Vec::new(),
+        _ => &["path"],
     };
-    if name == "file_change_zip" {
-        paths.clear();
-    }
     paths.extend(
         keys.iter()
             .filter_map(|key| args[*key].as_str().map(str::to_owned)),
@@ -285,12 +309,24 @@ pub(crate) async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> 
         }
         Run::Postgres => tokio::select! {
             () = context.cancel.cancelled() => Err(cancelled()),
-            result = database::postgres(entry.action, context, args) => result,
+            result = database::server(entry.action, context, args) => result,
         },
+        Run::Live => {
+            let own = |tools: &[Entry]| tools.iter().any(|known| known.name == name);
+            if own(devices::TOOLS) {
+                devices::run(name, context, args).await
+            } else if own(recorder::TOOLS) {
+                recorder::run(name, context, args).await
+            } else {
+                programs::run(name, context, args).await
+            }
+        }
         Run::Web => tokio::select! {
             () = context.cancel.cancelled() => Err(cancelled()),
             result = async {
-                if name.starts_with("package_info") {
+                if web_checks::TOOLS.iter().any(|known| known.name == name) {
+                    web_checks::run(entry.action, context, args).await
+                } else if name.starts_with("package_info") {
                     packages::run(entry.action, context, args).await
                 } else {
                     net::run(entry.action, args).await
@@ -435,7 +471,31 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, ToolError> {
 }
 
 fn read_text(path: &Path) -> Result<String, ToolError> {
-    String::from_utf8(read_bytes(path)?).map_err(|_| invalid("the file is not UTF-8 text"))
+    let bytes = read_bytes(path)?;
+    if let Some(text) = wide_text(&bytes) {
+        return Ok(text);
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("the file is not UTF-8 or UTF-16 text"))
+}
+
+fn plain_text(path: &Path) -> Result<String, ToolError> {
+    String::from_utf8(read_bytes(path)?)
+        .map_err(|_| invalid("the file is not UTF-8 text, so it was not changed"))
+}
+
+fn wide_text(bytes: &[u8]) -> Option<String> {
+    let unit: fn([u8; 2]) -> u16 = match bytes {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let units: Vec<u16> = bytes[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| unit(*pair))
+        .collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 fn input(context: &ToolContext<'_>, args: &Value) -> Outcome {

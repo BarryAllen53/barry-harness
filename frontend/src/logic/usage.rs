@@ -220,6 +220,7 @@ mod tests {
             cache_write_1h_tokens: 0,
             output_tokens: 500,
             reasoning_tokens: 0,
+            cost_micros: None,
         };
         let meter = measure(Some(RequestUsage {
             totals: None,

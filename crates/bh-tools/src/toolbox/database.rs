@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 use tokio_postgres::{SimpleQueryMessage, config::SslMode};
 
-use super::{Entry, Outcome, Run, ToolContext, clip, failed, invalid, limit, tool};
+use super::{Entry, Outcome, Run, ToolContext, clip, failed, invalid, limit, mysql, tool};
 use crate::{
     debugger,
     guard::{ToolError, resolve},
@@ -14,7 +14,7 @@ use crate::{
 
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
-const DEFAULT_ROWS: usize = 50;
+pub(super) const DEFAULT_ROWS: usize = 50;
 const KNOWN_OPTIONS: [&str; 5] = [
     "application_name",
     "channel_binding",
@@ -30,6 +30,10 @@ pub(super) const TOOLS: &[Entry] = &[
     tool!(Read "database" "sqlite_query", "Run one read-only SQL statement on a SQLite file. The file is opened read-only, so nothing can change.", "path* s SQLite file; sql* s One SELECT, WITH, VALUES, EXPLAIN or PRAGMA statement; limit i Most rows, default 50", Run::Local(sqlite_query)),
     tool!(Ask "database" "postgres_schema", "List the tables, columns, keys and indexes of a PostgreSQL database.", "connection s Name of the environment variable or .env entry that holds the connection address, default DATABASE_URL; table s Only tables whose name contains this", Run::Postgres),
     tool!(Ask "database" "postgres_query", "Run one read-only SQL statement on a PostgreSQL database, inside a read-only transaction that is rolled back.", "connection s Name of the environment variable or .env entry that holds the connection address, default DATABASE_URL; sql* s One SELECT, WITH, VALUES, TABLE, SHOW or EXPLAIN statement; limit i Most rows, default 50", Run::Postgres),
+    tool!(Ask "database" "mysql_schema", "List the tables, columns and keys of a MySQL or MariaDB database.", "connection s Name of the environment variable or .env entry that holds the mysql:// address, default DATABASE_URL; table s Only tables whose name contains this", Run::Postgres),
+    tool!(Ask "database" "mysql_query", "Run one read-only SQL statement on a MySQL or MariaDB database, inside a read-only transaction.", "connection s Name of the environment variable or .env entry that holds the mysql:// address, default DATABASE_URL; sql* s One SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, VALUES or TABLE statement; limit i Most rows, default 50", Run::Postgres),
+    tool!(Read "database" "sqlite_diagram", "Draw the tables of a SQLite file and how they refer to each other as a Mermaid diagram.", "path* s SQLite file; table s Only tables whose name contains this", Run::Local(sqlite_diagram)),
+    tool!(Ask "database" "server_diagram", "Draw the tables of a PostgreSQL or MySQL database and how they refer to each other as a Mermaid diagram.", "connection s Name of the environment variable or .env entry that holds the connection address, default DATABASE_URL; table s Only tables whose name contains this", Run::Postgres),
     tool!(Ask "debugger" "start", "Start a program under a debugger, run to the first breakpoint, or stop at the start when there are none, and show where it stopped with its variables. JavaScript and TypeScript use Node, Python needs debugpy, Go needs Delve, Dart uses its SDK, compiled programs need lldb-dap or gdb.", "program* s File to run: a script, or a compiled program with debug information; args l Arguments of the program; breakpoints l Places to stop, such as src/app.py:12 or src/app.py:12 if count > 3; wait_ms i Longest wait for the first stop, default 15000; adapter l Command of another debug adapter that speaks DAP; options o Extra launch options of the debug adapter", Run::Local(debugger::start)),
     tool!(Read "debugger" "step", "Move the stopped program on and show where it stops next, with the source, variables and new output.", "action* continue|over|into|out|pause|wait What to do; wait_ms i Longest wait for the next stop, default 15000", Run::Local(debugger::step)),
     tool!(Read "debugger" "inspect", "Show the variables of a stack frame, or open one variable to see what is inside.", "frame i Frame number from the stack, default 0; variable s Variable to open; use / for its parts, such as user/address", Run::Local(debugger::inspect)),
@@ -38,7 +42,7 @@ pub(super) const TOOLS: &[Entry] = &[
     tool!(Read "debugger" "stop", "Stop the debugged program and close the debugger.", "", Run::Local(debugger::stop)),
 ];
 
-fn first_word(sql: &str) -> String {
+pub(super) fn first_word(sql: &str) -> String {
     let mut rest = sql.trim_start();
     loop {
         let after = if let Some(comment) = rest.strip_prefix("--") {
@@ -68,7 +72,7 @@ fn reading(args: &Value, allowed: &[&str]) -> Result<String, ToolError> {
     )))
 }
 
-fn table(columns: &[String], rows: &[Vec<String>], more: bool) -> String {
+pub(super) fn table(columns: &[String], rows: &[Vec<String>], more: bool) -> String {
     let mut text = columns.join(" | ");
     text.push('\n');
     for row in rows {
@@ -199,7 +203,7 @@ fn sqlite_query(context: &ToolContext<'_>, args: &Value) -> Outcome {
     result.map_err(|error| failed(error.to_string()))
 }
 
-fn stored(root: &Path, name: &str) -> Option<String> {
+pub(super) fn stored(root: &Path, name: &str) -> Option<String> {
     if let Ok(value) = std::env::var(name) {
         return Some(value);
     }
@@ -221,7 +225,11 @@ fn stored(root: &Path, name: &str) -> Option<String> {
     })
 }
 
-fn configuration(root: &Path, args: &Value) -> Result<tokio_postgres::Config, ToolError> {
+pub(super) fn address(
+    root: &Path,
+    args: &Value,
+    schemes: &[&str],
+) -> Result<(String, reqwest::Url), ToolError> {
     let name = optional_string(args, "connection")?.unwrap_or_else(|| "DATABASE_URL".to_owned());
     if name.contains("://") {
         return Err(invalid(
@@ -233,10 +241,15 @@ fn configuration(root: &Path, args: &Value) -> Result<tokio_postgres::Config, To
             "{name} is not set in the environment, .env.local or .env"
         ))
     })?;
-    let mut address = reqwest::Url::parse(&address)
+    let address = reqwest::Url::parse(&address)
         .ok()
-        .filter(|address| matches!(address.scheme(), "postgres" | "postgresql"))
-        .ok_or_else(|| invalid(format!("{name} does not hold a postgres:// address")))?;
+        .filter(|address| schemes.contains(&address.scheme()))
+        .ok_or_else(|| invalid(format!("{name} does not hold a {}:// address", schemes[0])))?;
+    Ok((name, address))
+}
+
+fn configuration(root: &Path, args: &Value) -> Result<tokio_postgres::Config, ToolError> {
+    let (name, mut address) = address(root, args, &["postgres", "postgresql"])?;
     let options: Vec<(String, String)> = address
         .query_pairs()
         .filter(|(key, _)| KNOWN_OPTIONS.contains(&key.as_ref()))
@@ -335,47 +348,158 @@ async fn read_rows(
     Ok((columns, rows, false))
 }
 
-pub(super) async fn postgres(action: &str, context: &ToolContext<'_>, args: &Value) -> Outcome {
-    let sql = if action == "postgres_query" {
-        Some(reading(
-            args,
-            &["select", "with", "values", "table", "show", "explain"],
-        )?)
-    } else {
-        None
-    };
-    let config = configuration(context.root, args)?;
+pub(super) async fn server(action: &str, context: &ToolContext<'_>, args: &Value) -> Outcome {
     let work = async {
-        let client = connect(&config).await?;
-        let wrong = |error: tokio_postgres::Error| explained(&error);
-        client
-            .batch_execute("SET statement_timeout = 25000; BEGIN READ ONLY")
-            .await
-            .map_err(wrong)?;
-        let text = if let Some(sql) = sql {
-            client.prepare(&sql).await.map_err(wrong)?;
-            let (columns, rows, more) = read_rows(&client, &sql, limit(args, DEFAULT_ROWS)?)
-                .await
-                .map_err(wrong)?;
-            table(&columns, &rows, more)
-        } else {
-            let (_, columns, cut) = read_rows(&client, COLUMNS, 20_000).await.map_err(wrong)?;
-            let (_, rules, _) = read_rows(&client, RULES, 20_000).await.map_err(wrong)?;
-            outline(
-                &columns,
-                &rules,
-                optional_string(args, "table")?.as_deref(),
-                cut,
-            )
-        };
-        Ok(text)
+        match action {
+            "mysql_schema" | "mysql_query" => mysql::run(action, context, args).await,
+            "server_diagram" => {
+                let schemes = ["postgres", "postgresql", "mysql", "mariadb"];
+                let (_, address) = address(context.root, args, &schemes)?;
+                let (columns, rules, _) = if address.scheme().starts_with("postgres") {
+                    postgres_structure(context, args).await?
+                } else {
+                    mysql::structure(context, args).await?
+                };
+                let wanted = optional_string(args, "table")?;
+                Ok(diagram(&columns, &rules, wanted.as_deref()))
+            }
+            _ => postgres(action, context, args).await,
+        }
     };
     tokio::time::timeout(TIME_LIMIT, work)
         .await
         .map_err(|_| failed("the database did not answer in time"))?
 }
 
-fn outline(
+async fn postgres_structure(
+    context: &ToolContext<'_>,
+    args: &Value,
+) -> Result<Structure, ToolError> {
+    let wrong = |error: tokio_postgres::Error| explained(&error);
+    let client = connect(&configuration(context.root, args)?).await?;
+    client
+        .batch_execute("SET statement_timeout = 25000; BEGIN READ ONLY")
+        .await
+        .map_err(wrong)?;
+    let (_, columns, cut) = read_rows(&client, COLUMNS, 20_000).await.map_err(wrong)?;
+    let (_, rules, _) = read_rows(&client, RULES, 20_000).await.map_err(wrong)?;
+    Ok((columns, rules, cut))
+}
+
+async fn postgres(action: &str, context: &ToolContext<'_>, args: &Value) -> Outcome {
+    if action == "postgres_schema" {
+        let (columns, rules, cut) = postgres_structure(context, args).await?;
+        let wanted = optional_string(args, "table")?;
+        return Ok(outline(&columns, &rules, wanted.as_deref(), cut));
+    }
+    let sql = reading(
+        args,
+        &["select", "with", "values", "table", "show", "explain"],
+    )?;
+    let wrong = |error: tokio_postgres::Error| explained(&error);
+    let client = connect(&configuration(context.root, args)?).await?;
+    client
+        .batch_execute("SET statement_timeout = 25000; BEGIN READ ONLY")
+        .await
+        .map_err(wrong)?;
+    client.prepare(&sql).await.map_err(wrong)?;
+    let (columns, rows, more) = read_rows(&client, &sql, limit(args, DEFAULT_ROWS)?)
+        .await
+        .map_err(wrong)?;
+    Ok(table(&columns, &rows, more))
+}
+
+fn sqlite_diagram(context: &ToolContext<'_>, args: &Value) -> Outcome {
+    const FIELDS: &str = "SELECT m.name, m.type, c.name || ' ' || coalesce(nullif(c.type, ''), 'any') FROM sqlite_schema m JOIN pragma_table_info(m.name) c WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, c.cid";
+    const LINKS: &str = "SELECT m.name, '', 'FOREIGN KEY (' || f.\"from\" || ') REFERENCES ' || f.\"table\" || '(' || coalesce(f.\"to\", '') || ')' FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' UNION ALL SELECT m.name, '', 'PRIMARY KEY (' || group_concat(c.name, ', ') || ')' FROM sqlite_schema m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.pk > 0 GROUP BY m.name";
+    let (connection, _) = open(context, args)?;
+    let read = |sql: &str| -> rusqlite::Result<Vec<Vec<String>>> {
+        connection
+            .prepare(sql)?
+            .query_map([], |row| Ok(vec![row.get(0)?, row.get(1)?, row.get(2)?]))?
+            .collect()
+    };
+    let wrong = |error: rusqlite::Error| failed(error.to_string());
+    let columns = read(FIELDS).map_err(wrong)?;
+    let links = read(LINKS).map_err(wrong)?;
+    Ok(diagram(
+        &columns,
+        &links,
+        optional_string(args, "table")?.as_deref(),
+    ))
+}
+
+fn diagram(columns: &[Vec<String>], rules: &[Vec<String>], wanted: Option<&str>) -> String {
+    let word = |text: &str| -> String {
+        text.trim_matches(['"', '`'])
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let shown = |table: &str| wanted.is_none_or(|wanted| table.contains(wanted));
+    let link = super::fixed(r"(?i)FOREIGN KEY \(([^)]*)\) REFERENCES ([^\s(]+)");
+    let inside = |rule: &str, name: &str| {
+        rule.split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .is_some_and(|(names, _)| names.split(',').any(|item| word(item.trim()) == word(name)))
+    };
+    let mut text = "```mermaid\nerDiagram\n".to_owned();
+    let mut last = None;
+    for row in columns.iter().filter(|row| shown(&row[0])) {
+        if last != Some(&row[0]) {
+            if last.is_some() {
+                text.push_str("  }\n");
+            }
+            let _ = writeln!(text, "  {} {{", word(&row[0]));
+            last = Some(&row[0]);
+        }
+        let (name, kind) = row[2].split_once(' ').unwrap_or((&row[2], "any"));
+        let kind = kind.split(" not null").next().unwrap_or(kind);
+        let kind = kind.split(" default ").next().unwrap_or(kind);
+        let own = || rules.iter().filter(|rule| rule[0] == row[0]);
+        let key = own().any(|rule| rule[2].starts_with("PRIMARY KEY") && inside(&rule[2], name));
+        let far = own().any(|rule| rule[2].starts_with("FOREIGN KEY") && inside(&rule[2], name));
+        let mark = match (key, far) {
+            (true, true) => " PK, FK",
+            (true, false) => " PK",
+            (false, true) => " FK",
+            (false, false) => "",
+        };
+        let _ = writeln!(text, "    {} {}{mark}", word(kind), word(name));
+    }
+    if last.is_none() {
+        return "There are no matching tables.".to_owned();
+    }
+    text.push_str("  }\n");
+    for rule in rules.iter().filter(|rule| shown(&rule[0])) {
+        if let Some(found) = link.captures(&rule[2]) {
+            let home = rule[0].rsplit_once('.').map(|(schema, _)| schema);
+            let far = &found[2];
+            let far = match home {
+                Some(schema) if !far.contains('.') => format!("{schema}.{far}"),
+                _ => far.to_owned(),
+            };
+            let _ = writeln!(
+                text,
+                "  {} ||--o{{ {} : \"{}\"",
+                word(&far),
+                word(&rule[0]),
+                found[1].replace('"', "")
+            );
+        }
+    }
+    text + "```"
+}
+
+pub(super) type Structure = (Vec<Vec<String>>, Vec<Vec<String>>, bool);
+
+pub(super) fn outline(
     columns: &[Vec<String>],
     rules: &[Vec<String>],
     wanted: Option<&str>,
@@ -414,7 +538,7 @@ fn outline(
 mod tests {
     use serde_json::json;
 
-    use super::{configuration, first_word, outline};
+    use super::{configuration, diagram, first_word, outline};
     use crate::tests::{context, scratch};
 
     #[test]
@@ -486,6 +610,28 @@ mod tests {
             assert!(!error.message.contains("a:b"), "{}", error.message);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_diagram_marks_keys_and_links() {
+        let row = |cells: [&str; 3]| cells.map(str::to_owned).to_vec();
+        let columns = [
+            row(["public.a", "table", "id integer not null default 1"]),
+            row(["public.a", "table", "b_id character varying(9)"]),
+            row(["public.b", "table", "id integer"]),
+        ];
+        let rules = [
+            row(["public.a", "", "PRIMARY KEY (id)"]),
+            row([
+                "public.a",
+                "",
+                "FOREIGN KEY (b_id) REFERENCES b(id) ON DELETE CASCADE",
+            ]),
+        ];
+        assert_eq!(
+            diagram(&columns, &rules, None),
+            "```mermaid\nerDiagram\n  public_a {\n    integer id PK\n    character_varying_9_ b_id FK\n  }\n  public_b {\n    integer id\n  }\n  public_b ||--o{ public_a : \"b_id\"\n```"
+        );
     }
 
     #[test]

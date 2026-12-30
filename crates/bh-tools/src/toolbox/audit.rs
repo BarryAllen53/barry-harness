@@ -22,7 +22,7 @@ pub(super) const TOOLS: &[Entry] = &[
     tool!(Read "project_audit" "translations", "Compare translation JSON files: missing keys, extra keys and placeholders that differ.", "path* s Folder with one JSON file or folder per language; base s Reference file name, default the one with most keys; limit i Most rows, default 100", Run::Local(translations)),
     tool!(Read "project_audit" "accessibility", "Find markup that screen readers and keyboard users cannot use: missing names, labels, alt text and languages.", SCOPE, Run::Local(accessibility)),
     tool!(Read "project_audit" "unused_styles", "Find CSS classes that no markup or script mentions.", SCOPE, Run::Local(styles)),
-    tool!(Read "project_audit" "dead_links", "Find relative links in Markdown that point to missing files.", SCOPE, Run::Local(links)),
+    tool!(Read "project_audit" "dead_links", "Find relative links in Markdown and HTML that point to missing files.", SCOPE, Run::Local(links)),
     tool!(Read "project_audit" "unused_assets", "Find images, fonts, audio and video files that no project file names.", SCOPE, Run::Local(assets)),
     tool!(Read "project_audit" "dockerfiles", "Check Dockerfiles for unpinned images, root users, cache mistakes and secrets.", SCOPE, Run::Local(dockerfiles)),
     tool!(Read "project_audit" "workflows", "Check GitHub workflows for unpinned actions, broad permissions, script injection and missing timeouts.", SCOPE, Run::Local(workflows)),
@@ -563,12 +563,15 @@ fn styles(context: &ToolContext<'_>, args: &Value) -> Outcome {
 
 fn links(context: &ToolContext<'_>, args: &Value) -> Outcome {
     let link = fixed(r"\]\(<?([^)\s>#?]+)[^)]*\)");
+    let attribute = fixed(r#"(?i)\s(?:src|href)\s*=\s*["']([^"'#?{}$<%]+)"#);
     let mut rows = Vec::new();
     let root = super::root(context)?;
     each_text(context, args, |path, name, text| {
-        if !matches!(extension(path).as_str(), "md" | "mdx" | "markdown") {
-            return;
-        }
+        let link = match extension(path).as_str() {
+            "md" | "mdx" | "markdown" => &link,
+            "html" | "htm" => &attribute,
+            _ => return,
+        };
         let mut fenced = false;
         for (index, line) in text.lines().enumerate() {
             if line.trim_start().starts_with("```") {
@@ -582,6 +585,9 @@ fn links(context: &ToolContext<'_>, args: &Value) -> Outcome {
                 if target.contains("://")
                     || target.starts_with("mailto:")
                     || target.starts_with("data:")
+                    || target.starts_with("//")
+                    || target.starts_with("javascript:")
+                    || target.starts_with("tel:")
                 {
                     continue;
                 }

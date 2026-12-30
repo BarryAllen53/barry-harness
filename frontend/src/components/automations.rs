@@ -36,6 +36,8 @@ struct Schedule {
     due: u64,
     project: Option<String>,
     last_sent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<String>,
 }
 
 #[allow(
@@ -63,6 +65,7 @@ fn rows_from(items: &[ipc::AutomationSettings], project: Option<&str>) -> Vec<Sc
             due: item.due.saturating_mul(1000),
             project: item.project.clone(),
             last_sent: item.last_sent.map(|seconds| seconds.saturating_mul(1000)),
+            watch: item.watch.clone(),
         })
         .collect()
 }
@@ -81,6 +84,7 @@ fn apply_rows(settings: &mut ipc::Settings, project: Option<&str>, rows: &[Sched
             due: whole_seconds(row.due),
             project: row.project.clone(),
             last_sent: row.last_sent.map(whole_seconds),
+            watch: row.watch.clone(),
         });
     }
 }
@@ -182,6 +186,7 @@ fn change(
         due: 0,
         project: project.map(str::to_owned),
         last_sent: None,
+        watch: None,
     });
     if let Some(v) = args.get("minutes") {
         row.minutes = v
@@ -201,10 +206,16 @@ fn change(
     if let Some(v) = args.get("paused") {
         row.paused = v.as_bool().ok_or("Invalid pause state.")?;
     }
+    if let Some(v) = args.get("watch") {
+        row.watch = watched(v.as_str().unwrap_or_default());
+    }
+    if row.watch.is_some() && project.is_none() {
+        return Err("Open a project first. Watched files belong to a project.".into());
+    }
     if !valid(&row.prompt, row.minutes) {
         return Err("Use 1 to 525600 minutes and a prompt of 1 to 4000 characters.".into());
     }
-    row.due = (whole_seconds(at) + u64::from(row.minutes) * 60) * 1000;
+    row.due = first_due(&row, at);
     let result = serde_json::json!({"id":schedule_id(index,&row),"schedule":row}).to_string();
     if creating {
         rows.push(row);
@@ -217,7 +228,9 @@ fn change(
 fn next(rows: &[Schedule], project: Option<&str>, at: u64) -> Option<usize> {
     rows.iter()
         .enumerate()
-        .filter(|(_, r)| !r.paused && r.project.as_deref() == project && r.due <= at)
+        .filter(|(_, r)| {
+            !r.paused && r.watch.is_none() && r.project.as_deref() == project && r.due <= at
+        })
         .min_by_key(|(_, r)| r.due)
         .map(|(i, _)| i)
 }
@@ -245,6 +258,38 @@ fn due_after(minutes: u32, at: u64) -> u64 {
     (whole_seconds(at) + u64::from(minutes) * 60) * 1000
 }
 
+fn watched(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(300).collect())
+}
+
+fn first_due(row: &Schedule, at: u64) -> u64 {
+    if row.watch.is_some() {
+        whole_seconds(at) * 1000
+    } else {
+        due_after(row.minutes, at)
+    }
+}
+
+fn describe(row: &Schedule, project: Option<&str>) -> String {
+    let status = if row.paused {
+        "Paused".to_owned()
+    } else if row.project.as_deref() != project {
+        "Project changed".to_owned()
+    } else if row.watch.is_some() {
+        "Watching".to_owned()
+    } else {
+        format!("Next {}", date(row.due))
+    };
+    let when = match (&row.watch, row.recurring) {
+        (Some(watch), true) => format!("When {watch} changes, at most every {} min", row.minutes),
+        (Some(watch), false) => format!("The next time {watch} changes"),
+        (None, true) => format!("Every {} min", row.minutes),
+        (None, false) => "Once".to_owned(),
+    };
+    format!("{when} \u{b7} {status}")
+}
+
 #[component]
 #[allow(clippy::too_many_lines)]
 pub fn Automations(
@@ -260,6 +305,7 @@ pub fn Automations(
     let prompt = RwSignal::new(String::new());
     let minutes = RwSignal::new("60".to_owned());
     let recurring = RwSignal::new(false);
+    let watch = RwSignal::new(String::new());
     let editing = RwSignal::new(None::<usize>);
     let checking = RwSignal::new(false);
 
@@ -398,6 +444,10 @@ pub fn Automations(
                 <label class="field">"Prompt"
                 <textarea rows="3" maxlength="4000" placeholder="Review recent changes and summarize risks" prop:value=move ||prompt.get()
                     on:input=move |ev|prompt.set(event_target_value(&ev))></textarea></label>
+                <label class="field">"Run when files change (optional)"
+                <input type="text" maxlength="300" placeholder="src, or docs/*.md" prop:value=move ||watch.get()
+                    on:input=move |ev|watch.set(event_target_value(&ev))/></label>
+                <p class="settings-note">"With a file, folder or pattern from the project, it runs when something there changes, and Minutes is the shortest time between two runs. The result is always saved as a new conversation. Changes the run makes itself do not start it again."</p>
                 <div class="automation-line">
                     <label>"Minutes "<input type="number" min="1" max="525600" prop:value=move ||minutes.get() on:input=move |ev|minutes.set(event_target_value(&ev))/></label>
                     <label><input type="checkbox" prop:checked=move ||recurring.get() on:change=move |ev|recurring.set(event_target_checked(&ev))/>" Repeat"</label>
@@ -406,36 +456,36 @@ pub fn Automations(
                         let text=prompt.get_untracked().trim().to_owned();
                         let interval=minutes.get_untracked().parse::<u32>().unwrap_or(0);
                         if !valid(&text,interval){note.set("Enter a prompt and 1–525600 whole minutes.".into());return;}
-                        let mut row=Schedule{prompt:text,minutes:interval,recurring:recurring.get_untracked(),paused:false,due:due_after(interval,now()),project:project.get_untracked(),last_sent:None};
+                        let mut row=Schedule{prompt:text,minutes:interval,recurring:recurring.get_untracked(),paused:false,due:0,project:project.get_untracked(),last_sent:None,watch:watched(&watch.get_untracked())};
+                        if row.watch.is_some()&&row.project.is_none(){note.set("Open a project first. Watched files belong to a project.".into());return;}
+                        row.due=first_due(&row,now());
                         if let Some(index)=editing.get_untracked(){
                             row.paused=list[index].paused;
-                            if !row.paused {row.due=due_after(interval,now());}
                             list[index]=row;
                         }else if list.len()<LIMIT {list.push(row);}
                         else {note.set("This conversation already has 20 schedules.".into());return;}
-                        commit(list);prompt.set(String::new());
+                        commit(list);prompt.set(String::new());watch.set(String::new());
                     }>{move ||if editing.get().is_some(){"Save changes"}else{"Schedule"}}</button>
-                    <button class="button button-quiet" type="button" hidden=move ||editing.get().is_none() on:click=move |_|{editing.set(None);prompt.set(String::new());}>"Cancel edit"</button>
+                    <button class="button button-quiet" type="button" hidden=move ||editing.get().is_none() on:click=move |_|{editing.set(None);prompt.set(String::new());watch.set(String::new());}>"Cancel edit"</button>
                 </div>
                 <p role="status" class="settings-note">{move ||note.get()}</p>
                 {move ||rows.get().into_iter().enumerate().map(|(index,row)|{
-                    let summary=if row.recurring {format!("Every {} min",row.minutes)}else{"Once".to_owned()};
-                    let status=if row.paused {"Paused".into()}else if row.project!=project.get() {"Project changed".into()}else{format!("Next {}",date(row.due))};
+                    let about=describe(&row,project.get().as_deref());
                     let body=row.prompt.clone();
                     view!{<div class="automation-item">
                         <div>{body}</div>
-                        <p class="settings-note">{format!("{summary} · {status}")}</p>
+                        <p class="settings-note">{about}</p>
                         {row.last_sent.map(|at|view!{<p class="settings-note">{format!("Last sent {}",date(at))}</p>})}
                         <div class="automation-line">
                         <button type="button" class="button button-quiet" disabled=move ||editing.get().is_some() on:click=move |_|{
                             let mut list=rows.get_untracked();
                             let item=&mut list[index];
                             item.paused= !item.paused;
-                            if !item.paused {item.due=due_after(item.minutes,now());}
+                            if !item.paused {item.due=first_due(item,now());}
                             commit(list);
                         }>{if row.paused{"Resume"}else{"Pause"}}</button>
                         <button type="button" class="button button-quiet" disabled=move ||editing.get().is_some() on:click=move |_|{
-                            editing.set(Some(index));prompt.set(row.prompt.clone());minutes.set(row.minutes.to_string());recurring.set(row.recurring);
+                            editing.set(Some(index));prompt.set(row.prompt.clone());minutes.set(row.minutes.to_string());recurring.set(row.recurring);watch.set(row.watch.clone().unwrap_or_default());
                         }>"Edit"</button>
                         <button type="button" class="button button-quiet" disabled=move ||editing.get().is_some() on:click=move |_|{
                             let mut list=rows.get_untracked();list.remove(index);commit(list);
@@ -490,6 +540,7 @@ mod tests {
                 due: 1000,
                 project: Some("p".into()),
                 last_sent: None,
+                watch: None,
             },
             Schedule {
                 prompt: "b".into(),
@@ -499,6 +550,7 @@ mod tests {
                 due: 500,
                 project: Some("q".into()),
                 last_sent: None,
+                watch: None,
             },
         ];
         assert_eq!(next(&r, Some("p"), 2000), Some(0));
@@ -507,6 +559,22 @@ mod tests {
         assert!(next(&r, Some("q"), 100).is_none());
         assert_eq!(r.len(), 2);
     }
+    #[test]
+    fn watching_schedules_need_a_project_and_wait_for_the_scheduler() {
+        let mut rows = Vec::new();
+        let create =
+            serde_json::json!({"prompt":"Run tests","minutes":5,"recurring":true,"watch":" src "});
+        assert!(change(&mut rows, None, "automation_create", &create, 5_000).is_err());
+        change(&mut rows, Some("a"), "automation_create", &create, 5_000).unwrap();
+        assert_eq!(rows[0].watch.as_deref(), Some("src"));
+        assert_eq!(rows[0].due, 5_000);
+        assert_eq!(next(&rows, Some("a"), 9_000_000), None);
+        let stop = serde_json::json!({"id":schedule_id(0,&rows[0]),"watch":""});
+        change(&mut rows, Some("a"), "automation_update", &stop, 5_000).unwrap();
+        assert_eq!(rows[0].watch, None);
+        assert_eq!(rows[0].due, 305_000);
+    }
+
     #[test]
     fn rows_round_trip_through_settings_in_whole_seconds() {
         let row = Schedule {
@@ -517,6 +585,7 @@ mod tests {
             due: 1_700_000_000_000,
             project: Some("p".into()),
             last_sent: Some(1_699_999_000_000),
+            watch: Some("src".into()),
         };
         let mut settings = ipc::Settings::default();
         apply_rows(&mut settings, Some("p"), std::slice::from_ref(&row));

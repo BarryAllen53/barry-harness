@@ -30,6 +30,9 @@ encoding_rs = "0.8"
 futures-util.workspace = true
 globset.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+lopdf = { version = "0.42", default-features = false }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "aws-lc-rs", "tls12"] }
+parquet = { version = "60.3", default-features = false, features = ["snap", "zstd", "lz4", "brotli", "flate2-zlib-rs"] }
 pdf-extract = "0.12"
 portable-pty = "0.9"
 regex.workspace = true
@@ -38,8 +41,11 @@ rusqlite.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 semver.workspace = true
+serde_yaml_ng = "0.10"
+subsetter = { version = "0.2", default-features = false }
 serde_json.workspace = true
 sha2.workspace = true
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }

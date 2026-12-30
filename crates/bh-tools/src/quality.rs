@@ -14,7 +14,7 @@ const MAX_OUTPUT_CHARS: usize = 30_000;
 const HEAD_CHARS: usize = 10_000;
 const TAIL_CHARS: usize = 20_000;
 const NESTED_DEPTH: usize = 4;
-const NO_PROJECT: &str = "no Cargo.toml, build.gradle, package.json, pubspec.yaml, go.mod, pyproject.toml or requirements.txt was found in the project or its subfolders";
+const NO_PROJECT: &str = "no project type with known checks was found here or in the subfolders. Put the command in .barry/checks.json, for example {\"test\":\"make test\"}, or run it with run_shell";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -51,6 +51,12 @@ enum Ecosystem {
     Flutter,
     Dart,
     Nvgt,
+    Dotnet,
+    Maven,
+    Php,
+    Ruby,
+    Elixir,
+    Cmake,
     None,
 }
 
@@ -81,8 +87,68 @@ fn ecosystem(root: &Path) -> Ecosystem {
     {
         Ecosystem::Nvgt
     } else {
-        Ecosystem::None
+        MANIFESTS
+            .iter()
+            .find(|(name, _)| root.join(name).is_file())
+            .map_or_else(
+                || {
+                    if has_dotnet(root) {
+                        Ecosystem::Dotnet
+                    } else {
+                        Ecosystem::None
+                    }
+                },
+                |(_, found)| *found,
+            )
     }
+}
+
+const MANIFESTS: [(&str, Ecosystem); 5] = [
+    ("pom.xml", Ecosystem::Maven),
+    ("composer.json", Ecosystem::Php),
+    ("Gemfile", Ecosystem::Ruby),
+    ("mix.exs", Ecosystem::Elixir),
+    ("CMakeLists.txt", Ecosystem::Cmake),
+];
+
+fn has_dotnet(root: &Path) -> bool {
+    std::fs::read_dir(root).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            entry.path().extension().is_some_and(|extension| {
+                ["sln", "slnx", "csproj", "fsproj", "vbproj"]
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+        })
+    })
+}
+
+fn further(ecosystem: Ecosystem, kind: Kind) -> Option<Vec<String>> {
+    let parts: &[&str] = match (ecosystem, kind) {
+        (Ecosystem::Dotnet, Kind::Fmt) => &["dotnet", "format", "--verify-no-changes"],
+        (Ecosystem::Dotnet, Kind::Lint) => &["dotnet", "build", "-warnaserror"],
+        (Ecosystem::Dotnet, Kind::Test) => &["dotnet", "test"],
+        (Ecosystem::Dotnet, Kind::Outdated) => &["dotnet", "list", "package", "--outdated"],
+        (Ecosystem::Maven, Kind::Lint) => &["mvn", "-q", "compile"],
+        (Ecosystem::Maven, Kind::Test) => &["mvn", "-q", "test"],
+        (Ecosystem::Maven, Kind::Unused) => &["mvn", "dependency:analyze"],
+        (Ecosystem::Maven, Kind::Outdated) => &["mvn", "versions:display-dependency-updates"],
+        (Ecosystem::Php, Kind::Lint) => &["composer", "validate"],
+        (Ecosystem::Php, Kind::Test) => &["composer", "test"],
+        (Ecosystem::Php, Kind::Outdated) => &["composer", "outdated"],
+        (Ecosystem::Ruby, Kind::Fmt | Kind::Lint) => &["bundle", "exec", "rubocop"],
+        (Ecosystem::Ruby, Kind::Test) => &["bundle", "exec", "rake", "test"],
+        (Ecosystem::Ruby, Kind::Outdated) => &["bundle", "outdated"],
+        (Ecosystem::Elixir, Kind::Fmt) => &["mix", "format", "--check-formatted"],
+        (Ecosystem::Elixir, Kind::Lint) => &["mix", "compile", "--warnings-as-errors"],
+        (Ecosystem::Elixir, Kind::Test) => &["mix", "test"],
+        (Ecosystem::Elixir, Kind::Unused) => &["mix", "deps.unlock", "--check-unused"],
+        (Ecosystem::Elixir, Kind::Outdated) => &["mix", "hex.outdated"],
+        (Ecosystem::Cmake, Kind::Lint) => &["cmake", "--build", "build"],
+        (Ecosystem::Cmake, Kind::Test) => &["ctest", "--test-dir", "build", "--output-on-failure"],
+        _ => return None,
+    };
+    Some(cmd(parts))
 }
 
 fn nested(root: &Path) -> Vec<PathBuf> {
@@ -447,10 +513,6 @@ pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "no Gradle formatter is configured; add spotless and run spotlessCheck with run_shell",
         )),
-        (Ecosystem::Gradle, Kind::Unused) => Err(ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            "no unused dependency checker is configured for Gradle projects",
-        )),
         (Ecosystem::Gradle, Kind::Outdated) => Err(ToolError::new(
             ErrorCode::ToolInvalidInput,
             "no Gradle dependency report is configured; run the dependency task with run_shell",
@@ -468,12 +530,14 @@ pub fn argv(kind: Kind, root: &Path) -> Result<Vec<String>, ToolError> {
         (Ecosystem::Dart, Kind::Lint) => Ok(cmd(&["dart", "analyze"])),
         (Ecosystem::Dart, Kind::Test) => Ok(cmd(&["dart", "test"])),
         (Ecosystem::Dart, Kind::Outdated) => Ok(cmd(&["dart", "pub", "outdated"])),
-        (Ecosystem::Flutter | Ecosystem::Dart, Kind::Unused) => Err(ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            "no unused dependency checker is configured for Flutter and Dart projects",
-        )),
         (Ecosystem::Nvgt, kind) => nvgt(root, kind),
         (Ecosystem::None, _) => Err(ToolError::new(ErrorCode::ToolInvalidInput, NO_PROJECT)),
+        (ecosystem, kind) => further(ecosystem, kind).ok_or_else(|| {
+            input_error(format!(
+                "there is no usual {} command for a {ecosystem:?} project; put one in .barry/checks.json",
+                kind_name(kind)
+            ))
+        }),
     }
 }
 
@@ -492,10 +556,14 @@ pub fn update_argv(root: &Path) -> Result<Vec<String>, ToolError> {
             ErrorCode::ToolInvalidInput,
             "automatic updates are not supported for Gradle projects; update the versions in the build file",
         )),
-        Ecosystem::Nvgt => Err(ToolError::new(
-            ErrorCode::ToolInvalidInput,
-            "automatic updates are not supported for NVGT projects",
-        )),
+        Ecosystem::Php => Ok(cmd(&["composer", "update"])),
+        Ecosystem::Ruby => Ok(cmd(&["bundle", "update"])),
+        Ecosystem::Elixir => Ok(cmd(&["mix", "deps.update", "--all"])),
+        Ecosystem::Nvgt | Ecosystem::Dotnet | Ecosystem::Maven | Ecosystem::Cmake => {
+            Err(input_error(
+                "automatic updates are not supported for this kind of project; change the versions in its project file",
+            ))
+        }
         Ecosystem::None => Err(ToolError::new(ErrorCode::ToolInvalidInput, NO_PROJECT)),
     }
 }

@@ -180,6 +180,19 @@ impl AppState {
             .clone()
     }
 
+    pub fn settings_for(&self, session: &str) -> Settings {
+        let settings = self.settings();
+        if settings.project_rules.is_empty() {
+            return settings;
+        }
+        match project_context(self, session) {
+            ProjectContext::Open(entry) | ProjectContext::Unreadable(entry) => {
+                settings.for_project(Some(&entry.id))
+            }
+            ProjectContext::Absent => settings,
+        }
+    }
+
     pub fn readable_settings(&self) -> Result<Settings, ErrorEnvelope> {
         let current = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
         if current.is_unreadable() {
@@ -720,6 +733,29 @@ pub(crate) async fn send_prompt_from(
     result
 }
 
+async fn cheaper_model(
+    state: &AppState,
+    settings: &Settings,
+    session: &str,
+    prompt: &str,
+    attachments: bool,
+) -> Option<(Settings, providers::Resolved, &'static str)> {
+    if crate::slash::split(prompt).is_some() {
+        return None;
+    }
+    let switch = crate::saver::choose(settings, state.history()?, session, prompt, attachments)?;
+    let mut settings = settings.clone();
+    settings.provider = switch.provider;
+    settings.model = switch.model;
+    match providers::resolve(state, &settings, session).await {
+        Ok(resolved) => Some((settings, resolved, switch.reason)),
+        Err(error) => {
+            tracing::warn!(error = %error.message, "the cheaper model is not ready, so the chosen model answers");
+            None
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 async fn start_turn(
     window: WebviewWindow,
@@ -745,7 +781,7 @@ async fn start_turn(
         ));
     }
     let typed = prompt.clone();
-    let mut settings = state.settings();
+    let mut settings = state.settings_for(&session);
     if let Some(("architect", _)) = crate::slash::split(&prompt) {
         crate::workflows::select_role(&mut settings, "implementer")
             .map_err(|e| errors::invalid_request(&e, "architect"))?;
@@ -763,7 +799,27 @@ async fn start_turn(
         let _ = store.set_pending_question(&session, None);
     }
     let title_settings = settings.clone();
-    let resolved = providers::resolve(state.inner(), &settings, &session).await?;
+    let cheaper = cheaper_model(
+        state.inner(),
+        &settings,
+        &session,
+        &typed,
+        !attachments.is_empty(),
+    )
+    .await;
+    let resolved = match cheaper {
+        Some((switched, resolved, reason)) => {
+            let _ = on_frame.send(StreamFrame::Batch {
+                events: vec![bh_types::ipc::UiEvent::ModelSwitched {
+                    model: format!("{}/{}", switched.provider, switched.model),
+                    reason: reason.to_owned(),
+                }],
+            });
+            settings = switched;
+            resolved
+        }
+        None => providers::resolve(state.inner(), &settings, &session).await?,
+    };
     let resolved_ms = preparing.elapsed().as_millis();
     crate::images::register(&session, resolved.images.clone());
     let price = resolved.price(state.catalog(), &settings);
@@ -1211,7 +1267,7 @@ pub async fn compact_session(
             bytes_after: None,
         });
     }
-    let settings = state.settings();
+    let settings = state.settings_for(&session);
     let resolved = providers::resolve(&state, &settings, &session).await?;
     let capabilities = resolved.provider.capabilities(&settings.model);
     let window = state

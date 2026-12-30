@@ -105,29 +105,185 @@ pub(super) fn flatten(value: &Value) -> Vec<(String, &Value)> {
     found
 }
 
-fn steps(query: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut current = String::new();
-    let mut quote = None;
-    for c in query.trim_start_matches('$').chars() {
-        match (quote, c) {
-            (Some(open), _) if c == open => quote = None,
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '.' | '[' | ']') => {
-                if !current.is_empty() {
-                    found.push(std::mem::take(&mut current));
-                }
-            }
-            _ => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        found.push(current);
-    }
-    found
+enum Step {
+    Key(String),
+    Any,
+    Deep,
+    Last(usize),
+    Between(usize, usize),
+    Filter(Vec<Step>, String, Option<Value>),
 }
 
-fn pick<'a>(value: &'a Value, path: &str, steps: &[String], found: &mut Vec<(String, &'a Value)>) {
+fn unknown_query(part: &str) -> ToolError {
+    invalid(format!(
+        "{part} is not understood. A query is a path such as users[0].name, users[*].name, users[-1], users[0:5], **.id or users[?(@.age > 30)].name"
+    ))
+}
+
+fn steps(query: &str) -> Result<Vec<Step>, ToolError> {
+    let query = query.trim();
+    if let Some(pointer) = query.strip_prefix('/') {
+        return Ok(pointer
+            .split('/')
+            .map(|key| Step::Key(key.replace("~1", "/").replace("~0", "~")))
+            .collect());
+    }
+    let letters: Vec<char> = query.trim_start_matches(['$', '@']).chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < letters.len() {
+        match letters[at] {
+            '.' => {
+                if letters.get(at + 1) == Some(&'.') {
+                    found.push(Step::Deep);
+                    at += 1;
+                }
+                at += 1;
+            }
+            '[' => {
+                let end = closing(&letters, at).ok_or_else(|| unknown_query(query))?;
+                let inside: String = letters[at + 1..end].iter().collect();
+                found.push(bracket(inside.trim())?);
+                at = end + 1;
+            }
+            open @ ('"' | '\'') => {
+                let length = letters[at + 1..]
+                    .iter()
+                    .position(|letter| *letter == open)
+                    .ok_or_else(|| unknown_query(query))?;
+                found.push(Step::Key(letters[at + 1..=at + length].iter().collect()));
+                at += length + 2;
+            }
+            _ => {
+                let length = letters[at..]
+                    .iter()
+                    .take_while(|letter| !matches!(letter, '.' | '['))
+                    .count();
+                let key: String = letters[at..at + length].iter().collect();
+                if key.contains(['|', '(', ')', '?']) {
+                    return Err(unknown_query(key.trim()));
+                }
+                found.push(match key.as_str() {
+                    "*" => Step::Any,
+                    "**" => Step::Deep,
+                    _ => Step::Key(key),
+                });
+                at += length;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn closing(letters: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut quote = None;
+    for (at, letter) in letters.iter().enumerate().skip(open) {
+        match (quote, letter) {
+            (Some(mark), _) if letter == mark => quote = None,
+            (None, '"' | '\'') => quote = Some(letter),
+            (None, '[') => depth += 1,
+            (None, ']') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn bracket(text: &str) -> Result<Step, ToolError> {
+    if text == "*" {
+        return Ok(Step::Any);
+    }
+    for quote in ['"', '\''] {
+        if let Some(key) = text
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return Ok(Step::Key(key.to_owned()));
+        }
+    }
+    if let Some(back) = text.strip_prefix('-') {
+        return back
+            .parse()
+            .ok()
+            .filter(|back| *back > 0)
+            .map(Step::Last)
+            .ok_or_else(|| unknown_query(text));
+    }
+    if let Some(filter) = text.strip_prefix('?') {
+        let filter = filter.trim();
+        let filter = filter
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or(filter);
+        let signs = ["==", "!=", ">=", "<=", ">", "<"];
+        let split = signs
+            .iter()
+            .filter_map(|sign| filter.find(sign).map(|at| (at, *sign)))
+            .min_by_key(|(at, sign)| (*at, std::cmp::Reverse(sign.len())));
+        let Some((at, sign)) = split else {
+            return Ok(Step::Filter(steps(filter)?, String::new(), None));
+        };
+        let raw = filter[at + sign.len()..].trim();
+        let value = raw
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .map_or_else(
+                || serde_json::from_str(raw).map_err(|_| unknown_query(raw)),
+                |text| Ok(Value::String(text.to_owned())),
+            )?;
+        return Ok(Step::Filter(
+            steps(&filter[..at])?,
+            sign.to_owned(),
+            Some(value),
+        ));
+    }
+    if let Some((from, to)) = text.split_once(':') {
+        let edge = |text: &str, usual| {
+            if text.is_empty() {
+                Ok(usual)
+            } else {
+                text.parse().map_err(|_| unknown_query(text))
+            }
+        };
+        return Ok(Step::Between(edge(from, 0)?, edge(to, usize::MAX)?));
+    }
+    if text.is_empty() || text.contains([',', '(', ')']) {
+        return Err(unknown_query(text));
+    }
+    Ok(Step::Key(text.to_owned()))
+}
+
+fn passes(item: &Value, inner: &[Step], sign: &str, wanted: Option<&Value>) -> bool {
+    let mut found = Vec::new();
+    pick(item, "", inner, &mut found);
+    let Some((_, value)) = found.first() else {
+        return false;
+    };
+    let Some(wanted) = wanted else {
+        return true;
+    };
+    let order = match (value, wanted) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64().partial_cmp(&right.as_f64()),
+        (Value::String(left), Value::String(right)) => Some(left.cmp(right)),
+        _ => None,
+    };
+    match sign {
+        "==" => *value == wanted || order.is_some_and(std::cmp::Ordering::is_eq),
+        "!=" => *value != wanted && !order.is_some_and(std::cmp::Ordering::is_eq),
+        ">" => order.is_some_and(std::cmp::Ordering::is_gt),
+        "<" => order.is_some_and(std::cmp::Ordering::is_lt),
+        ">=" => order.is_some_and(std::cmp::Ordering::is_ge),
+        _ => order.is_some_and(std::cmp::Ordering::is_le),
+    }
+}
+
+fn pick<'a>(value: &'a Value, path: &str, steps: &[Step], found: &mut Vec<(String, &'a Value)>) {
     if found.len() >= 10_000 {
         return;
     }
@@ -137,7 +293,7 @@ fn pick<'a>(value: &'a Value, path: &str, steps: &[String], found: &mut Vec<(Str
         }
         return;
     };
-    let deep = step == "**";
+    let deep = matches!(step, Step::Deep);
     if deep {
         pick(value, path, &steps[1..], found);
     }
@@ -145,14 +301,27 @@ fn pick<'a>(value: &'a Value, path: &str, steps: &[String], found: &mut Vec<(Str
     match value {
         Value::Object(fields) => {
             for (key, item) in fields {
-                if deep || step == "*" || step == key {
+                let wanted = match step {
+                    Step::Key(name) => name == key,
+                    Step::Any | Step::Deep => true,
+                    Step::Filter(inner, sign, wanted) => passes(item, inner, sign, wanted.as_ref()),
+                    Step::Last(_) | Step::Between(..) => false,
+                };
+                if wanted {
                     pick(item, &child(path, key), rest, found);
                 }
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                if deep || step == "*" || *step == index.to_string() {
+                let wanted = match step {
+                    Step::Key(name) => *name == index.to_string(),
+                    Step::Any | Step::Deep => true,
+                    Step::Last(back) => index + back == items.len(),
+                    Step::Between(from, to) => (*from..*to).contains(&index),
+                    Step::Filter(inner, sign, wanted) => passes(item, inner, sign, wanted.as_ref()),
+                };
+                if wanted {
                     pick(item, &format!("{path}[{index}]"), rest, found);
                 }
             }
@@ -164,7 +333,24 @@ fn pick<'a>(value: &'a Value, path: &str, steps: &[String], found: &mut Vec<(Str
 fn query(context: &ToolContext<'_>, args: &Value) -> Outcome {
     let value = source(context, args)?;
     let mut found = Vec::new();
-    pick(&value, "", &steps(&string_arg(args, "query")?), &mut found);
+    pick(&value, "", &steps(&string_arg(args, "query")?)?, &mut found);
+    if found.is_empty() {
+        let keys: Vec<&str> = match &value {
+            Value::Object(fields) => fields.keys().take(30).map(String::as_str).collect(),
+            _ => Vec::new(),
+        };
+        return Ok(if let Value::Array(items) = &value {
+            format!(
+                "No values found. The top is a list with {} items.",
+                items.len()
+            )
+        } else {
+            format!(
+                "No values found. The keys at the top are {}.",
+                keys.join(", ")
+            )
+        });
+    }
     let rows: Vec<String> = found
         .iter()
         .map(|(path, item)| {
@@ -921,6 +1107,9 @@ fn span(text: &str, start: usize) -> Span {
 }
 
 pub(super) fn rewrite(text: &str, pointer: &str, value: Option<&str>) -> Outcome {
+    if let Some(plain) = text.strip_prefix('\u{feff}') {
+        return rewrite(plain, pointer, value).map(|new| format!("\u{feff}{new}"));
+    }
     serde_json::from_str::<Value>(text)
         .map_err(|error| invalid(format!("the file is not plain JSON: {error}")))?;
     let keys: Vec<String> = pointer

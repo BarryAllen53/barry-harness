@@ -48,6 +48,21 @@ const KEYS: &[(&str, bool, &str)] = &[
         "list of provider/model tried when the chosen model fails",
     ),
     (
+        "saver.model",
+        ORDINARY,
+        "cheaper provider/model for the saver switches, or empty",
+    ),
+    (
+        "saver.simpleQuestions",
+        ORDINARY,
+        "answer short simple questions with the cheaper model",
+    ),
+    (
+        "saver.nearLimit",
+        ORDINARY,
+        "use the cheaper model once 80% of a spending limit is used",
+    ),
+    (
         "enabled_providers",
         ORDINARY,
         "list of provider ids that are switched on",
@@ -266,6 +281,14 @@ const ELSEWHERE: &[(&str, &str)] = &[
     (
         "projects",
         "Only the user can add a folder, with Add project in the window.",
+    ),
+    (
+        "project_rules",
+        "Only the user can change this, with Own settings for this project under the message box.",
+    ),
+    (
+        "phone",
+        "Only the user can change this, in Settings > Notifications.",
     ),
     (
         "custom_providers",

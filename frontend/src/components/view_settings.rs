@@ -61,6 +61,11 @@ pub fn ViewSettings() -> impl IntoView {
                 |prefs| prefs.send_with_ctrl,
                 |prefs, on| prefs.send_with_ctrl = on,
             )}
+            {toggle(
+                "Read replies aloud when they finish",
+                |prefs| prefs.read_replies,
+                |prefs, on| prefs.read_replies = on,
+            )}
             <p class="settings-note">"These choices apply right away and are kept on this device."</p>
         </fieldset>
     }

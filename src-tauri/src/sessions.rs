@@ -1,9 +1,12 @@
 #![allow(clippy::needless_pass_by_value, clippy::unused_async)]
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use bh_config::{ProjectEntry, Settings};
-use bh_store::{SessionSummary, SessionView, Store, StoreError};
+use bh_store::{SessionSummary, SessionView, Store, StoreError, StoredMessage};
 use bh_types::{ErrorCode, ipc::ErrorEnvelope};
 use tauri::State;
 
@@ -45,6 +48,22 @@ pub fn turn_project(store: &Store, settings: &Settings, session: &str) -> Projec
         Some(entry) => ProjectContext::Unreadable(entry.clone()),
         None => ProjectContext::Absent,
     }
+}
+
+pub fn settings_in_folder(settings: Settings, folder: &Path) -> Settings {
+    let Ok(folder) = folder.canonicalize() else {
+        return settings;
+    };
+    let project = settings
+        .projects
+        .iter()
+        .find(|project| {
+            Path::new(&project.path)
+                .canonicalize()
+                .is_ok_and(|path| path == folder)
+        })
+        .map(|project| project.id.clone());
+    settings.for_project(project.as_deref())
 }
 
 fn adopt(store: &Store, settings: &Settings, session: &str) {
@@ -239,17 +258,20 @@ pub async fn rewind_list(
     let messages = open(&state)?
         .messages(&session)
         .map_err(|error| store_error(&error))?;
-    let counts = crate::checkpoints::counts(&session);
-    Ok(messages
+    Ok(points(&messages, &crate::checkpoints::counts(&session)))
+}
+
+fn points(messages: &[StoredMessage], counts: &HashMap<usize, usize>) -> Vec<RewindPoint> {
+    messages
         .iter()
         .enumerate()
-        .filter(|(_, message)| message.role == "user")
+        .filter(|(_, message)| bh_store::is_prompt(message))
         .map(|(index, message)| RewindPoint {
             index,
             prompt: message.text.chars().take(160).collect(),
             files: counts.get(&index).copied().unwrap_or(0),
         })
-        .collect())
+        .collect()
 }
 
 #[tauri::command]
@@ -271,7 +293,10 @@ pub async fn rewind_apply(
     let messages = store
         .messages(&session)
         .map_err(|error| store_error(&error))?;
-    let Some(target) = messages.get(index).filter(|message| message.role == "user") else {
+    let Some(target) = messages
+        .get(index)
+        .filter(|message| bh_store::is_prompt(message))
+    else {
         return Err(invalid("That message is no longer in this conversation."));
     };
     let prompt = target.text.clone();
@@ -370,6 +395,20 @@ pub async fn session_flag_set(
 }
 
 #[tauri::command]
+pub async fn session_labels_set(
+    state: State<'_, AppState>,
+    id: String,
+    folder: Option<String>,
+    tags: Vec<String>,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    store
+        .set_labels(&id, folder.as_deref(), &tags)
+        .map_err(|error| store_error(&error))?;
+    list(&store, u32::MAX)
+}
+
+#[tauri::command]
 pub async fn session_search(
     state: State<'_, AppState>,
     query: String,
@@ -388,9 +427,13 @@ pub async fn activity_report(
 ) -> Result<bh_store::Activity, ErrorEnvelope> {
     let store = std::sync::Arc::clone(&open(&state)?);
     let offset = offset_minutes.clamp(-1_440, 1_440);
-    tokio::task::spawn_blocking(move || store.activity(session.as_deref(), offset))
-        .await
-        .map_err(|error| invalid(&error.to_string()))
+    tokio::task::spawn_blocking(move || {
+        let mut report = store.activity(session.as_deref(), offset);
+        report.unused_tools = crate::tool_report::unused(&store.tool_usage(None));
+        report
+    })
+    .await
+    .map_err(|error| invalid(&error.to_string()))
 }
 
 #[tauri::command]
@@ -635,7 +678,7 @@ fn remember_project(state: &AppState, project: Option<String>) -> Result<(), Err
     state.replace_settings(settings)
 }
 
-fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {
+pub(crate) fn open(state: &AppState) -> Result<std::sync::Arc<Store>, ErrorEnvelope> {
     state.history().cloned().ok_or_else(|| {
         invalid(
             state
@@ -757,6 +800,44 @@ mod tests {
             path: folder.display().to_string(),
         });
         settings
+    }
+
+    #[test]
+    fn only_written_messages_can_be_rewound_to() {
+        let message = |role: &str, text: &str| bh_store::StoredMessage {
+            role: role.to_owned(),
+            text: text.to_owned(),
+            blocks: None,
+            at: None,
+        };
+        let result = bh_store::StoredMessage {
+            blocks: Some(vec![bh_types::ContentBlock::ToolResult(
+                bh_types::ToolResultBlock {
+                    call_id: bh_types::ToolCallId::new("a".to_owned()),
+                    content: vec![bh_types::ToolResultPart::Text {
+                        text: "one".to_owned(),
+                    }],
+                    is_error: false,
+                },
+            )]),
+            ..message("user", "")
+        };
+        let messages = [
+            message("user", "First"),
+            message("assistant", "Reading"),
+            result,
+            message("user", "Tool results follow. Data"),
+            message("user", "Second"),
+        ];
+        let counts = std::collections::HashMap::from([(4, 2)]);
+        let found: Vec<(usize, String, usize)> = super::points(&messages, &counts)
+            .into_iter()
+            .map(|point| (point.index, point.prompt, point.files))
+            .collect();
+        assert_eq!(
+            found,
+            [(0, "First".to_owned(), 0), (4, "Second".to_owned(), 2)]
+        );
     }
 
     #[test]

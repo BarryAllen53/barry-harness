@@ -22,8 +22,13 @@ The main changes in each version are listed below. For the latest download, visi
 
 - Barry can work in several conversations at once. Start a task, open another conversation and carry on there. The sidebar shows which ones are working, waiting for you or finished.
 - Commit, push, pull and open a pull request from the Workspace panel. Pick the files, write a message and choose a new branch if you want one. Barry never force-pushes. Pull requests use the GitHub CLI, or open in your browser when it is not installed.
-- See what a conversation costs. The status bar shows an estimate from public prices, and the statistics window adds the last 24 hours. Requests on a plan such as Claude or ChatGPT are not counted.
-- Set a spending limit per conversation or for any 24 hours in Settings > Context. Barry stops before the next request once a limit is reached. Limits also cover `barry exec`, `barry measure` and scheduled prompts.
+- See what a conversation costs. The status bar shows the total of the whole conversation, and pointing at it shows what the last message cost. The statistics window adds the last 24 hours. Requests on a plan such as Claude, ChatGPT or Vercel Token Pass are not counted.
+- Costs now follow the prices of the provider you use:
+  - When the provider reports what a request cost, as OpenRouter and Vercel AI Gateway do, Barry shows that amount.
+  - Otherwise Barry uses the provider's own price list, with separate prices for input, output, cached input, cache writes and long requests. If the provider publishes no prices, a public list is used.
+  - Higher prices at busy hours, such as those of OpenCode Go, are counted.
+  - Prices are checked again every half hour while Barry is open.
+- Set a spending limit per conversation or for any 24 hours in Settings > Context. Barry stops before the next request once a limit is reached. Limits also cover `barry exec`, `barry measure`, scheduled prompts, side questions with `/btw` and work done through a code editor.
 - Pictures show up in the conversation: the ones you attach, screenshots and other pictures tools return, and picture files a reply points to. Pictures from the internet are still not loaded.
 - Mermaid diagrams and mathematical formulas in replies are drawn instead of shown as code.
 - Keep Barry running next to the clock when you close the window, or let it start with Windows. Automations then run even when no conversation is open. Each result is saved as a new conversation, and you get a notification.
@@ -31,6 +36,37 @@ The main changes in each version are listed below. For the latest download, visi
 - Barry can debug programs: it stops at a line, steps through and reads variables. It works with JavaScript, TypeScript, Python, Go, Dart and compiled programs. Apart from JavaScript, TypeScript and Dart, the debugger for the language has to be installed.
 - Barry can look into SQLite files and PostgreSQL databases. It can only read, so your data does not change.
 - Hooks can now also run when a conversation or child agent starts, when Barry is about to ask for permission, when a turn or child agent ends, and before and after older messages are summarised. See [hooks](docs/tool-workflows.md#hooks).
+- `barry tools` shows how often each tool was used and how often it failed, and lists the ones that were never used. Add `--days 7` for the last week. The statistics window lists unused tools too.
+- `barry measure --tools` checks whether Barry offers the right tools for 67 example requests in English and Turkish. It runs on your computer and costs nothing.
+- When a command does something a built-in tool does better, Barry tells the model which tool to use. When a call fails, the answer names the missing field or suggests a fix.
+- Barry finds the right tool more often. It now understands what your request is about, in English and Turkish, and offers the model only the tools that fit. The others stay one search away, so a long tool list no longer gets in the way.
+- Barry can work with more kinds of files and programs:
+  - Read and write Excel, Word and PDF files, and read PowerPoint slides and Parquet tables.
+  - Draw charts from tables, and diagrams of a database or of how the folders of a project depend on each other.
+  - Read and query MySQL and MariaDB databases. As with the others, your data does not change.
+  - Look at Docker containers and their logs, and start or stop them.
+  - Run commands and copy files on another computer over SSH, with a key you already set up.
+  - Install, open and try an app on an Android phone or emulator.
+  - Record the screen, and read the text in a picture.
+- Barry can help more with finding problems:
+  - Find the commit that broke something, without touching your files.
+  - Show which functions take the most time and whether a program keeps using more memory.
+  - Explain why a GitHub workflow failed, and read and answer review comments on a pull request.
+  - Measure how fast a page loads and watch whether an address stays up.
+  - Settle merge conflicts one at a time, and stage only some of the changes in a file.
+  - Show what changed between two versions of a package, and the licences of all packages.
+- See the whole Git history in Workspace > History. Search the messages, open a commit and read what it changed.
+- Branch a conversation from any message or answer. The original stays as it is.
+- Ask two models the same question and see the answers side by side, with time, tokens and cost. Use `/compare` or the command palette.
+- Let Barry use a cheaper model for short, simple questions or when a spending limit is close. You choose the model in Settings > Context, and the answer says when it was used.
+- Put conversations in folders and give them tags. Sort the list by folder, or type `#` and a tag in the search box.
+- Have an answer read aloud, or let Barry read every answer when it finishes. It uses the voices installed in Windows.
+- `/share` writes a short summary of the conversation that you can copy and send. Folder names of your computer are left out.
+- Give a project its own model, effort and permissions. Tick "Own settings for this project" under the message box.
+- Get notifications on your phone through the free ntfy app. Set it up in Settings > Notifications.
+- Change the task list yourself: add, edit, reorder or remove steps, even while Barry is working.
+- Run an automation when a file or folder changes, not only at set times.
+- The statistics window shows what you spent in each of the last eight weeks and which conversations cost the most.
 - `barry measure` gives a model twelve small tasks with known answers and compares the result with the last time. Use it to see whether a model or a change made things better or worse. See [measuring a model](docs/tool-workflows.md#measuring-a-model).
 - When a reply finishes, its thinking, commands and other steps now fold into one closed row that says how long Barry worked, how many tools it used and how many files it changed. While Barry is still working, the row stays open and counts the time. The final answer stays in view below it. You can keep the steps open in Settings > Appearance.
 - Reading a conversation is easier:
@@ -56,15 +92,15 @@ The main changes in each version are listed below. For the latest download, visi
 - The window title shows when Barry is working or needs your answer.
 - A statistics window shows messages, working time, tool calls and tokens, for this conversation and for all of them, with the last 14 days and the most used tools.
 - Export a conversation as a web page or as JSON as well as Markdown, and import a JSON export as a new conversation.
-- New commands: `/import`, `/copy`, `/find`, `/pin`, `/archive`, `/prompts`, `/stats`, `/focus` and `/shortcuts`. If you made your own command with one of these names, rename its file. See [conversation commands](docs/tool-workflows.md#conversation-commands).
-- Barry has 180 new built-in operations in 16 groups, so it can answer many questions directly and does not need to write a script first. See [specialised groups](docs/tool-workflows.md#specialised-groups).
+- New commands: `/compare`, `/share`, `/import`, `/copy`, `/find`, `/pin`, `/archive`, `/prompts`, `/stats`, `/focus` and `/shortcuts`. If you made your own command with one of these names, rename its file. See [conversation commands](docs/tool-workflows.md#conversation-commands).
+- Barry has more than 230 new built-in operations in 23 groups, so it can answer many questions directly and does not need to write a script first. See [specialised groups](docs/tool-workflows.md#specialised-groups).
   - Code and projects: find leaked secrets, injection risks and swallowed errors, spot files without tests, circular imports, unused packages, missing translations and accessibility problems.
   - Git: see which files change most and who knows them, find when a line appeared, and check whether a merge would conflict before you start it.
   - Files: replace text in many files at once, move or sort lines, change one JSON value without touching the rest, find duplicates, look inside ZIP files and read the end of a very large log.
   - Data, logs and text: filter, join and compare tables, query and validate JSON, YAML and TOML, group repeated log messages, test patterns and convert text.
   - Web and packages: check headers, broken links and API responses, look up real package versions and known vulnerabilities. These ask for permission before they go online.
   - Exact answers for arithmetic, dates, schedules, units, versions and colour contrast.
-- Barry now presents 452 built-in operations as 117 model tools. The 78 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
+- Barry now presents 509 built-in operations as 123 model tools. The 83 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
 - Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.
 
 - Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
@@ -157,6 +193,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Editing the port or user name survives status refreshes. Pairing links count down and disappear when used, replaced or expired.
 
 - Rewinding a conversation now also undoes files that commands changed, not only the ones Barry edited itself. Files your `.gitignore` leaves out and files over 10 MB are not covered.
+- The `/rewind` list shows only the messages you wrote. Before, the results of tools were listed there as if you had typed them.
 - The command sandbox now really keeps commands inside the project. A command can read other files, but it can only change files in the project, a temporary folder and a few package caches.
 - History is kept in a real database, so long conversations save faster and a crash no longer risks the whole file. Your old history is moved over the first time you start this version.
 - Automations that ran after sign-in no longer lock your history while Barry is open.

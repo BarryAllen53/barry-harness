@@ -15,6 +15,7 @@ use crate::{
         pictures::{Attached, Picture},
         prefs::view as view_prefs,
         reducer::{QuestionCard, Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
+        speech::Reader,
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
     },
 };
@@ -262,6 +263,8 @@ struct Actions {
     retry: Callback<()>,
     edit: Callback<String>,
     quote: Callback<String>,
+    branch: Callback<(u64, bool)>,
+    reader: Reader,
     clock: RwSignal<u64>,
 }
 
@@ -273,6 +276,8 @@ pub fn Conversation(
     retry: Callback<()>,
     on_edit: Callback<String>,
     on_quote: Callback<String>,
+    on_branch: Callback<(u64, bool)>,
+    reader: Reader,
     find_open: RwSignal<bool>,
     generating: Signal<bool>,
 ) -> impl IntoView {
@@ -296,6 +301,8 @@ pub fn Conversation(
         retry,
         edit: on_edit,
         quote: on_quote,
+        branch: on_branch,
+        reader,
         clock,
     };
     let log = NodeRef::<Div>::new();
@@ -427,6 +434,9 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, actions: Action
                     <button type="button" class="button button-quiet"
                         title="Put this message back in the message box"
                         on:click=move |_| actions.edit.run(source.get_value())>"Edit and resend"</button>
+                    <button type="button" class="button button-quiet"
+                        title="Open a copy that stops before this message, with this text in the message box"
+                        on:click=move |_| actions.branch.run((id, false))>"Branch from here"</button>
                 </div>
             </article>
             }
@@ -487,14 +497,15 @@ fn assistant_article(
             <Show when=move || busy()>
                 {move || approval_section(state, session)}
             </Show>
+            {move || state.with(|current| current.view.switched().map(|note| view! { <p class="settings-note">{note.to_owned()}</p> }))}
             {move || state.with(final_ending)}
-            {move || message_actions(state, actions)}
+            {move || message_actions(id, state, actions)}
         </article>
     }
     .into_any()
 }
 
-fn message_actions(state: RwSignal<AssistantState>, actions: Actions) -> Option<AnyView> {
+fn message_actions(id: u64, state: RwSignal<AssistantState>, actions: Actions) -> Option<AnyView> {
     let failed = state.with(|current| {
         matches!(
             current
@@ -539,6 +550,22 @@ fn message_actions(state: RwSignal<AssistantState>, actions: Actions) -> Option<
                                 }
                             >
                                 "Quote"
+                            </button>
+                            <button
+                                type="button"
+                                class="button button-quiet"
+                                aria-pressed=move || actions.reader.reading(id).to_string()
+                                on:click=move |_| actions.reader.toggle(id, &text.get_value())
+                            >
+                                {move || if actions.reader.reading(id) { "Stop reading" } else { "Read aloud" }}
+                            </button>
+                            <button
+                                type="button"
+                                class="button button-quiet"
+                                title="Open a copy that ends with this answer"
+                                on:click=move |_| actions.branch.run((id, true))
+                            >
+                                "Branch from here"
                             </button>
                         }
                     })}

@@ -225,7 +225,7 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, ToolError> {
             _ => {
                 return Err(ToolError::new(
                     ErrorCode::InvalidRequest,
-                    "the path cannot be resolved",
+                    "the path cannot be resolved; Windows does not allow : * ? \" < > | in names",
                 ));
             }
         }

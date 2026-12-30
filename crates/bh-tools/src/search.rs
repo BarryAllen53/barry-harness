@@ -151,13 +151,31 @@ struct Query {
 impl Query {
     fn from_args(args: &Value, pattern: &str) -> Result<Self, ToolError> {
         let literal = bool_arg(args, "literal").unwrap_or(false);
+        let ignore_case = !bool_arg(args, "case_sensitive").unwrap_or(true);
+        if pattern.trim_end_matches(['\r', '\n']).contains('\n') {
+            return Err(ToolError::new(
+                ErrorCode::ToolInvalidInput,
+                "grep looks at one line at a time, so a pattern with a line break never matches; search for one of the lines and use context_lines",
+            ));
+        }
         let source = if literal {
             regex::escape(pattern)
         } else {
             pattern.to_owned()
         };
+        let source = if ignore_case && (literal || !source.contains(['\\', '[', '('])) {
+            source
+                .chars()
+                .map(|letter| match letter {
+                    'i' | 'I' | 'ı' | 'İ' => "[iIıİ]".to_owned(),
+                    other => other.to_string(),
+                })
+                .collect()
+        } else {
+            source
+        };
         let regex = RegexBuilder::new(&source)
-            .case_insensitive(!bool_arg(args, "case_sensitive").unwrap_or(true))
+            .case_insensitive(ignore_case)
             .build()
             .map_err(|error| {
                 ToolError::new(

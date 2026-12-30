@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{Shell, guard::resolve};
 
@@ -86,17 +86,129 @@ const SEARCH_HINT: &str = "Use grep with pattern, path and include instead.";
 const LIST_HINT: &str =
     "Use list_dir for one folder, glob for a pattern or tree for a recursive layout instead.";
 
-pub(crate) fn refusal(command: &str, root: &Path, shell: Shell) -> Option<String> {
-    analyze(command, root, shell, 0).map(|hint| {
+pub(crate) fn refusal(
+    command: &str,
+    root: &Path,
+    folder: Option<&Path>,
+    shell: Shell,
+) -> Option<String> {
+    let place = Place {
+        root,
+        folder: folder.unwrap_or(root).to_path_buf(),
+    };
+    analyze(without_formatting(command), &place, shell, 0).map(|hint| {
         format!("this command only reads or lists project files, so it was not run. {hint}")
     })
 }
 
-fn analyze(command: &str, root: &Path, shell: Shell, depth: usize) -> Option<&'static str> {
+#[derive(Clone)]
+struct Place<'a> {
+    root: &'a Path,
+    folder: PathBuf,
+}
+
+impl Place<'_> {
+    fn resolve(&self, raw: &str) -> Option<PathBuf> {
+        let named = Path::new(raw);
+        if named.is_absolute() || self.folder == self.root {
+            return resolve(self.root, raw).ok();
+        }
+        resolve(self.root, &self.folder.join(named).to_string_lossy()).ok()
+    }
+
+    fn enter(&mut self, arguments: &[String], shell: Shell) -> bool {
+        let named = operands(arguments, shell);
+        let [folder] = named.as_slice() else {
+            return named.is_empty();
+        };
+        match self.resolve(folder).filter(|folder| folder.is_dir()) {
+            Some(folder) => {
+                self.folder = folder;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+const FORMATTING: [&str; 19] = [
+    "_",
+    "path",
+    "filename",
+    "line",
+    "linenumber",
+    "trim",
+    "trimstart",
+    "trimend",
+    "tostring",
+    "substring",
+    "math",
+    "min",
+    "length",
+    "f",
+    "context",
+    "precontext",
+    "postcontext",
+    "system",
+    "matches",
+];
+
+fn without_formatting(command: &str) -> &str {
+    let trimmed = command.trim_end();
+    let Some(inner) = trimmed.strip_suffix('}') else {
+        return command;
+    };
+    let Some((stage, block)) = inner.match_indices('{').rev().find_map(|(at, _)| {
+        let head = inner[..at].trim_end();
+        let name = head.rsplit(['|', ' ']).next().unwrap_or_default();
+        if !["foreach-object", "foreach", "%"].contains(&name.to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        let stage = head[..head.len() - name.len()]
+            .trim_end()
+            .strip_suffix('|')?;
+        Some((stage, &inner[at + 1..]))
+    }) else {
+        return command;
+    };
+    let mut bare = String::new();
+    let mut quote = None;
+    for letter in block.chars() {
+        match quote {
+            Some(open) if letter == open => quote = None,
+            Some(_) => {
+                if letter == '$' {
+                    return command;
+                }
+            }
+            None if matches!(letter, '"' | '\'') => quote = Some(letter),
+            None => bare.push(letter),
+        }
+    }
+    let only_formats = quote.is_none()
+        && bare.contains("$_")
+        && !bare.contains(['=', ';', '|', '&', '>', '<'])
+        && bare
+            .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .filter(|word| !word.is_empty())
+            .all(|word| {
+                word.chars().all(|letter| letter.is_ascii_digit())
+                    || FORMATTING.contains(&word.to_ascii_lowercase().as_str())
+            });
+    if only_formats {
+        &command[..stage.len()]
+    } else {
+        command
+    }
+}
+
+fn analyze(command: &str, start: &Place<'_>, shell: Shell, depth: usize) -> Option<&'static str> {
     if depth > 3 {
         return None;
     }
     let stages = split_stages(command)?;
+    let mut place = start.clone();
+    let root = &mut place;
     let mut found = None;
     for (index, stage) in stages.iter().enumerate() {
         if let Some(inner) = shell_wrapper(stage) {
@@ -111,7 +223,13 @@ fn analyze(command: &str, root: &Path, shell: Shell, depth: usize) -> Option<&'s
             Stage::Read => found = found.or(Some(READ_HINT)),
             Stage::Search => found = found.or(Some(SEARCH_HINT)),
             Stage::List => found = found.or(Some(LIST_HINT)),
-            Stage::Slice | Stage::Navigate => {}
+            Stage::Slice => {}
+            Stage::Navigate => {
+                let first = usize::from(stage.first().is_some_and(|token| token == "&"));
+                if !root.enter(&stage[first + 1..], shell) {
+                    return None;
+                }
+            }
         }
     }
     found
@@ -127,7 +245,7 @@ enum Stage {
     Other,
 }
 
-fn classify(stage: &[String], root: &Path, shell: Shell, piped: bool) -> Stage {
+fn classify(stage: &[String], root: &Place<'_>, shell: Shell, piped: bool) -> Stage {
     let start = usize::from(stage.first().is_some_and(|token| token == "&"));
     let Some(program) = stage.get(start) else {
         return Stage::Other;
@@ -155,7 +273,7 @@ fn classify(stage: &[String], root: &Path, shell: Shell, piped: bool) -> Stage {
 fn read_stage(
     arguments: &[String],
     program: &str,
-    root: &Path,
+    root: &Place<'_>,
     shell: Shell,
     piped: bool,
 ) -> Stage {
@@ -196,7 +314,7 @@ fn read_stage(
 fn search_stage(
     arguments: &[String],
     program: &str,
-    root: &Path,
+    root: &Place<'_>,
     shell: Shell,
     piped: bool,
 ) -> Stage {
@@ -222,7 +340,7 @@ fn search_stage(
     }
 }
 
-fn list_stage(arguments: &[String], program: &str, root: &Path, shell: Shell) -> Stage {
+fn list_stage(arguments: &[String], program: &str, root: &Place<'_>, shell: Shell) -> Stage {
     if program == "ls"
         && arguments
             .iter()
@@ -387,11 +505,11 @@ fn is_flag(token: &str, _shell: Shell) -> bool {
     token.starts_with('-') || (token.starts_with('/') && (token.len() <= 3 || token.contains(':')))
 }
 
-fn is_readable_text(root: &Path, token: &str) -> bool {
+fn is_readable_text(root: &Place<'_>, token: &str) -> bool {
     if token.contains(['*', '?', '$', '%']) {
         return false;
     }
-    let Ok(path) = resolve(root, token) else {
+    let Some(path) = root.resolve(token) else {
         return false;
     };
     let Ok(metadata) = std::fs::metadata(&path) else {
@@ -402,20 +520,19 @@ fn is_readable_text(root: &Path, token: &str) -> bool {
         && std::fs::read(&path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok())
 }
 
-fn is_searchable(root: &Path, token: &str) -> bool {
+fn is_searchable(root: &Place<'_>, token: &str) -> bool {
     if token.contains(['$', '%']) {
         return false;
     }
     if token.contains(['*', '?']) {
         return exists_in_project(root, token);
     }
-    resolve(root, token)
-        .ok()
+    root.resolve(token)
         .and_then(|path| std::fs::metadata(path).ok())
         .is_some_and(|metadata| metadata.is_dir() || metadata.len() <= 2 * 1024 * 1024)
 }
 
-fn exists_in_project(root: &Path, token: &str) -> bool {
+fn exists_in_project(root: &Place<'_>, token: &str) -> bool {
     if token.contains(['$', '%']) {
         return false;
     }
@@ -423,9 +540,9 @@ fn exists_in_project(root: &Path, token: &str) -> bool {
         let parent = token
             .rfind(['/', '\\'])
             .map_or(".", |index| &token[..index.max(1)]);
-        return resolve(root, parent).is_ok_and(|path| path.is_dir());
+        return root.resolve(parent).is_some_and(|path| path.is_dir());
     }
-    resolve(root, token).is_ok_and(|path| path.exists())
+    root.resolve(token).is_some_and(|path| path.exists())
 }
 
 fn split_stages(command: &str) -> Option<Vec<Vec<String>>> {
@@ -527,7 +644,7 @@ mod tests {
     }
 
     fn hint(root: &std::path::Path, command: &str) -> Option<String> {
-        refusal(command, root, Shell::Pwsh)
+        refusal(command, root, None, Shell::Pwsh)
     }
 
     fn assert_refused(root: &std::path::Path, command: &str, expected: &str) {
@@ -607,7 +724,7 @@ mod tests {
             "cargo test --workspace",
             "git diff src/a.rs",
             "graphify query \"find main\" --budget 1800",
-            "cat src/a.rs | ForEach-Object { $_ }",
+            "cat src/a.rs | ForEach-Object { node $_ }",
             "cat src/a.rs > copy.txt",
             "cat src/a.rs && cargo build",
             "cat src/a.rs; cargo build",
@@ -630,10 +747,35 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_change_and_a_formatted_result_do_not_hide_a_read() {
+        let root = project();
+        for command in [
+            "cd src; Get-Content a.rs",
+            "Set-Location src; Select-String -Path a.rs -Pattern main",
+            "cd src; Select-String -Path a.rs -Pattern main | Select-Object -First 5 | ForEach-Object { '{0}: {1}' -f $_.LineNumber, $_.Line.Trim() }",
+            "Select-String -Path src/a.rs -Pattern main | % { $_.Line }",
+        ] {
+            assert!(hint(&root, command).is_some(), "{command} was allowed");
+        }
+        for command in [
+            "cd src; Get-Content notes.txt",
+            "cd missing; Get-Content notes.txt",
+            "cd src; cargo test",
+            "Get-Content notes.txt | ForEach-Object { Remove-Item $_ }",
+            "Get-Content notes.txt | ForEach-Object { \"$(Remove-Item x)\" }",
+            "Get-Content notes.txt | ForEach-Object { $_.Trim() > other.txt }",
+        ] {
+            assert_allowed(&root, command);
+        }
+        assert!(refusal("cat a.rs", &root, Some(&root.join("src")), Shell::Pwsh).is_some());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn type_in_bash_is_the_builtin_and_is_left_alone() {
         let root = project();
-        assert!(refusal("type notes.txt", &root, Shell::Bash).is_none());
-        assert!(refusal("type notes.txt", &root, Shell::Cmd).is_some());
+        assert!(refusal("type notes.txt", &root, None, Shell::Bash).is_none());
+        assert!(refusal("type notes.txt", &root, None, Shell::Cmd).is_some());
         std::fs::remove_dir_all(root).ok();
     }
 }

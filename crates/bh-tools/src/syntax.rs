@@ -5,6 +5,9 @@ use bh_types::ErrorCode;
 use crate::guard::ToolError;
 
 pub fn check(path: &Path, content: &str) -> Result<(), ToolError> {
+    if has_conflict(content) {
+        return Ok(());
+    }
     let extension = extension(path);
     match extension.as_deref() {
         Some("json") => check_json(content),
@@ -14,6 +17,13 @@ pub fn check(path: &Path, content: &str) -> Result<(), ToolError> {
         ) => check_delimiters(content, Rules::for_extension(extension.as_deref())),
         _ => Ok(()),
     }
+}
+
+fn has_conflict(content: &str) -> bool {
+    let mut lines = content.lines();
+    lines.any(|line| line.starts_with("<<<<<<< "))
+        && lines.any(|line| line == "=======")
+        && lines.any(|line| line.starts_with(">>>>>>> "))
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -574,6 +584,13 @@ mod tests {
 
     fn run(name: &str, content: &str) -> Result<(), String> {
         check(Path::new(name), content).map_err(|error| error.message)
+    }
+
+    #[test]
+    fn a_file_with_open_conflicts_may_be_settled_step_by_step() {
+        let half = "{\n<<<<<<< HEAD\n\"a\": 1\n=======\n\"a\": 2\n>>>>>>> other\n}\n";
+        assert!(check(Path::new("a.json"), half).is_ok());
+        assert!(check(Path::new("a.json"), "{\n<<<<<<< HEAD\n\"a\": 1\n}").is_err());
     }
 
     #[test]

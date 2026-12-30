@@ -48,6 +48,7 @@ pub enum SessionSort {
     Recent,
     Created,
     Name,
+    Folder,
 }
 
 impl SessionSort {
@@ -55,6 +56,7 @@ impl SessionSort {
         match value {
             "created" => Self::Created,
             "name" => Self::Name,
+            "folder" => Self::Folder,
             _ => Self::Recent,
         }
     }
@@ -62,12 +64,14 @@ impl SessionSort {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct View {
     pub width: Width,
     pub sort: SessionSort,
     pub keep_work_open: bool,
     pub wrap_code: bool,
     pub send_with_ctrl: bool,
+    pub read_replies: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

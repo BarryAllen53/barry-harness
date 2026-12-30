@@ -34,7 +34,20 @@ const ALIASES: &[(&str, &str)] = &[
 const FIELDS: &[(&str, &str)] = &[
     ("file_path", "path"),
     ("filename", "path"),
+    ("file", "path"),
+    ("filepath", "path"),
+    ("dir", "path"),
     ("cmd", "command"),
+    ("cwd", "folder"),
+    ("workdir", "folder"),
+    ("working_directory", "folder"),
+    ("directory", "folder"),
+    ("regex", "pattern"),
+    ("query", "pattern"),
+    ("commit", "rev"),
+    ("revision", "rev"),
+    ("ref", "rev"),
+    ("glob", "include"),
 ];
 
 fn alias(name: &str, catalog: &[ToolSpec]) -> Option<String> {
@@ -110,6 +123,11 @@ pub(super) fn call(call: &mut ToolUseBlock, catalog: &[ToolSpec]) {
     {
         rename(fields, &schema);
         fixed = arguments(fixed, &schema, 0);
+        if call.name == "apply_patch"
+            && let Some(patch) = fixed["patch"].as_str().map(str::to_owned)
+        {
+            fixed["patch"] = bh_tools::from_unified(&patch).into();
+        }
     }
     if fixed != value
         && let Ok(text) = JsonText::new(fixed.to_string())

@@ -11,6 +11,8 @@ Usage:
   barry audit [--lines <n>]
   barry scheduler
   barry measure [--model <provider/model>] [--task <name>] [--repeat <n>] [--json]
+  barry measure --tools [--json]
+  barry tools [--days <n>] [--json]
   barry serve [--port <port>]
   barry acp [--model <provider/model>]";
 
@@ -21,6 +23,7 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
         "completions" => Some(completions(&args[1..])),
         "audit" => Some(audit(&args[1..])),
         "scheduler" => Some(run_async(scheduler())),
+        "tools" => Some(run_async(async { tools(&args[1..]) })),
         "measure" => Some(run_async(measure(args[1..].to_vec()))),
         "acp" => Some(run_async(editor(&args[1..]))),
         _ => None,
@@ -194,7 +197,7 @@ async fn exec(args: &[String]) -> Result<(), String> {
     }
 }
 
-const SUBCOMMANDS: &str = "exec completions audit scheduler measure serve acp";
+const SUBCOMMANDS: &str = "exec completions audit scheduler measure tools serve acp";
 const EXEC_OPTIONS: &str = "--project --model --json --stream-json --allow-tool --help";
 const SHELLS: [&str; 5] = ["powershell", "bash", "zsh", "fish", "elvish"];
 
@@ -390,7 +393,45 @@ fn parse_measure(args: &[String]) -> Result<crate::measure::Options, String> {
     Ok(options)
 }
 
+fn parse_tools(args: &[String]) -> Result<crate::tool_report::Options, String> {
+    let mut options = crate::tool_report::Options {
+        days: None,
+        json: false,
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--days" => {
+                let days = rest
+                    .next()
+                    .and_then(|raw| raw.parse().ok())
+                    .filter(|days| (1..=3650).contains(days))
+                    .ok_or("--days needs a number from 1 to 3650.")?;
+                options.days = Some(days);
+            }
+            "--json" => options.json = true,
+            other => return Err(format!("Unknown option: {other}\n{USAGE}")),
+        }
+    }
+    Ok(options)
+}
+
+fn tools(args: &[String]) -> Result<(), String> {
+    let options = parse_tools(args)?;
+    crate::tool_report::run(&AppState::from_environment(), &options)
+}
+
 async fn measure(args: Vec<String>) -> Result<(), String> {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--tools"] => return crate::tool_report::measure(false),
+        ["--tools", "--json"] => return crate::tool_report::measure(true),
+        _ => {}
+    }
     let options = parse_measure(&args)?;
     crate::measure::run(&AppState::from_environment(), options).await
 }

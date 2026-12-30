@@ -16,7 +16,10 @@ use bh_types::{
 mod database;
 mod report;
 use database::Found;
-pub use report::{ActiveDay, Activity, ConversationTokens, SearchHit, Tally, ToolCount};
+pub use report::{
+    ActiveDay, Activity, ConversationCost, ConversationTokens, SearchHit, Tally, ToolCount,
+    ToolUse, WeekSpend, is_prompt,
+};
 
 const MAX_INBOX_MESSAGES: usize = 32;
 
@@ -97,6 +100,10 @@ pub struct SessionSummary {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,6 +167,10 @@ struct Session {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     deleted_at: Option<i64>,
     #[serde(default, skip_serializing)]
     messages: Vec<Arc<StoredMessage>>,
@@ -216,7 +227,7 @@ impl Data {
             return;
         }
         let hour = now().div_euclid(HOUR_SECS);
-        self.spent.retain(|at, _| *at > hour - 48);
+        self.spent.retain(|at, _| *at > hour - SPENT_HOURS);
         let sum = self.spent.entry(hour).or_default();
         *sum = sum.saturating_add(cost);
         self.spent_changed = true;
@@ -265,6 +276,20 @@ pub struct Store {
 }
 
 const HOUR_SECS: i64 = 3_600;
+const SPENT_HOURS: i64 = 24 * 7 * 9;
+const LABEL_CHARS: usize = 40;
+const MAX_TAGS: usize = 10;
+
+fn label(text: &str) -> Option<String> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label: String = words
+        .trim_start_matches('#')
+        .chars()
+        .take(LABEL_CHARS)
+        .collect();
+    let label = label.trim().to_owned();
+    (!label.is_empty()).then_some(label)
+}
 
 fn version() -> u32 {
     1
@@ -424,6 +449,8 @@ impl Store {
         if let Some(cost) = cost {
             totals.cost_micros = totals.cost_micros.saturating_add(cost);
             totals.priced += 1;
+            totals.covered += u64::from(usage.cost_micros == Some(0));
+            totals.reported += u64::from(usage.cost_micros.is_some());
         }
         let totals = *totals;
         data.unsaved.insert(session.to_owned());
@@ -526,6 +553,8 @@ impl Store {
             detached: false,
             pinned: false,
             archived: false,
+            folder: None,
+            tags: Vec::new(),
             deleted_at: None,
             messages: Vec::new(),
             usage: None,
@@ -838,6 +867,39 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn set_labels(
+        &self,
+        session: &str,
+        folder: Option<&str>,
+        tags: &[String],
+    ) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let change = data.next_change();
+        let Some(entry) = data
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_none())
+        else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        entry.folder = folder.and_then(label);
+        entry.tags.clear();
+        for tag in tags.iter().filter_map(|tag| label(tag)) {
+            let known = entry
+                .tags
+                .iter()
+                .any(|kept| kept.to_lowercase() == tag.to_lowercase());
+            if !known && entry.tags.len() < MAX_TAGS {
+                entry.tags.push(tag);
+            }
+        }
+        entry.change = change;
+        self.commit(&mut data, previous)
+    }
+
     pub fn import_session(
         &self,
         title: &str,
@@ -864,11 +926,17 @@ impl Store {
         report::search(&self.lock().sessions, query, limit)
     }
 
+    pub fn tool_usage(&self, since: Option<i64>) -> Vec<report::ToolUse> {
+        report::tool_usage(&self.lock().sessions, since)
+    }
+
     pub fn activity(&self, session: Option<&str>, offset_minutes: i64) -> report::Activity {
         let last_day = self.spent_last_day();
+        let data = self.lock();
         report::Activity {
             last_day_micros: last_day,
-            ..report::activity(&self.lock().sessions, session, now(), offset_minutes)
+            weeks: report::weeks(&data.spent, now(), offset_minutes),
+            ..report::activity(&data.sessions, session, now(), offset_minutes)
         }
     }
 
@@ -933,6 +1001,8 @@ impl Store {
             detached,
             pinned: false,
             archived: false,
+            folder: None,
+            tags: Vec::new(),
             deleted_at: None,
             messages,
             usage: None,
@@ -1289,6 +1359,8 @@ fn summarize(entry: &Session) -> SessionSummary {
         project: entry.project.clone(),
         pinned: entry.pinned,
         archived: entry.archived,
+        folder: entry.folder.clone(),
+        tags: entry.tags.clone(),
     }
 }
 
@@ -1322,6 +1394,8 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         detached: false,
         pinned: false,
         archived: false,
+        folder: None,
+        tags: Vec::new(),
         deleted_at: None,
         messages: Vec::new(),
         usage: None,
@@ -2207,6 +2281,14 @@ mod tests {
         let totals = store.view("s-1").unwrap().unwrap().usage.unwrap().totals;
         let totals = totals.unwrap();
         assert_eq!((totals.requests, totals.priced), (2, 1));
+        assert_eq!(
+            store
+                .activity(None, 0)
+                .weeks
+                .last()
+                .map(|week| week.cost_micros),
+            Some(745)
+        );
         store.lock().spent = [(1, 1_000_000)].into();
         assert_eq!(store.spent_last_day(), 0);
         store.add_spend(9);
@@ -2474,6 +2556,27 @@ mod tests {
         drop(store);
         discard(&path);
     }
+
+    #[test]
+    fn labels_are_cleaned_and_survive_a_restart() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("one", "One", None).unwrap();
+        let tags = [" #Urgent ", "urgent", "", "back  end"].map(str::to_owned);
+        store.set_labels("one", Some("  Work "), &tags).unwrap();
+        assert!(store.set_labels("missing", None, &[]).is_err());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let kept = store.list(5).unwrap().remove(0);
+        assert_eq!(kept.folder.as_deref(), Some("Work"));
+        assert_eq!(kept.tags, ["Urgent", "back end"]);
+        store.set_labels("one", Some(" "), &[]).unwrap();
+        let cleared = store.list(5).unwrap().remove(0);
+        assert_eq!((cleared.folder, cleared.tags.len()), (None, 0));
+        drop(store);
+        discard(&path);
+    }
+
     #[test]
     fn history_stays_inside_the_active_project() {
         let path = scratch();

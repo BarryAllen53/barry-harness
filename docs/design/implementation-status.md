@@ -1,6 +1,6 @@
 # Implementation status
 
-The documents in `docs/design/` describe the full target architecture. This page maps them to what the workspace implements in release 0.1.0 and lists the parts that are designed but not built yet. Crates named in the designs that do not exist in the workspace (`bh-agent`, `bh-policy`, `bh-sandbox`, `bh-media`) are planned components; the MCP client the designs call `bh-mcp` lives in `bh-ext`.
+The documents in `docs/design/` describe the full target architecture. This page maps them to what the workspace implements and lists the parts that are designed but not built yet. Crates named in the designs that do not exist in the workspace (`bh-agent`, `bh-policy`, `bh-media`) are planned components; the MCP client the designs call `bh-mcp` lives in `bh-ext`.
 
 ## Implemented
 
@@ -37,7 +37,13 @@ The documents in `docs/design/` describe the full target architecture. This page
 | Automatic formatting | `bh-tools/src/format.rs` | `auto_format` runs the formatter for each touched file after `write_file`, `edit_file`, `multi_edit` and `apply_patch`. Built-in formatter commands plus `formatter.json` overrides; a missing formatter is skipped. |
 | Idle cache warming | `src-tauri/src/warming.rs`, `agent.rs` | `idle_warming` refreshes the cached prompt prefix after the configured idle interval while the app is open. Stopped when zero data retention is on. |
 | Git and pull requests | `src-tauri/src/publish.rs`, `frontend/src/components/publish.rs` | Commit chosen files, push, fast-forward pull and open a pull request from the Workspace panel. Refused while a turn runs in the conversation. |
-| Cost and budget | `bh-types/src/price.rs`, `src-tauri/src/run_context.rs` | Prices come from models.dev. The ledger prices every request of a turn, its child agents, titles and warming, and the agent loop stops before the next request when a limit is reached. Runs through `barry acp` have no ledger, so limits do not apply there. |
+| Cost and budget | `bh-types/src/price.rs`, `src-tauri/src/run_context.rs` | A cost reported by the provider comes first, then the provider's own price list, then models.dev. The ledger prices every request of a turn, its child agents, titles, warming, side questions and comparisons, and the agent loop stops before the next request when a limit is reached. Runs through `barry acp` use the same ledger. |
+| Settings per project | `bh-config` (`ProjectRules`), `src-tauri/src/commands.rs` | `project_rules` keeps the provider, model, effort and permission mode of a project. `settings_for` applies them to turns, compaction, warming and headless runs. |
+| Cheaper model | `src-tauri/src/saver.rs` | Picks the model for one turn when the question is short and simple or a spending limit is close, and sends `ModelSwitched` to the interface. |
+| Phone notifications | `src-tauri/src/phone.rs` | Sends the title and, when the preview is on, the text to an ntfy topic. |
+| File-watching schedules | `src-tauri/src/automations.rs`, `bh-tools/src/project_files.rs` | A schedule with `watch` runs when the stamp of the matching files changes. The stamp is taken again after the run. |
+| Model comparison | `src-tauri/src/workflows/compare.rs` | Asks two models at the same time without tools and without changing the conversation. |
+| Commit history | `src-tauri/src/workspace/log.rs` | Pages of commits with search, and one commit with its files and text. |
 | Model measurement | `src-tauri/src/measure.rs`, `src-tauri/measure/tasks.toml` | `barry measure` runs fixed tasks through the headless runner and checks the files and answers. |
 | One-off CLI and completions | `src-tauri/src/cli.rs`, `headless.rs` | `barry exec [--project] [--model provider/model] [--allow-tool] [--json] [--stream-json] <prompt>`, `barry completions <shell>` and `barry audit`. |
 | Instruction files | `bh-ext/src/agents.rs` | Reads `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` from the project walk and the global instructions folder. |
@@ -52,7 +58,7 @@ The documents in `docs/design/` describe the full target architecture. This page
 | `caching.md` | Stateful cache planning in the agent (`CacheState`, epochs, idle expiry) and the OpenAI cache key planner. The stateless Anthropic planner exists and now sees tool specs and images. |
 | `security.md` | Hooks, the restricted-token sandbox, the audit log, outbound secret scanning and web egress rules are built as described under "Implemented in release 1.0.0". The sandbox is a restricted Windows token and not an operating-system filesystem jail; `run_shell` runs with the app's own rights when the sandbox is off, controlled by the approval card (section 4.3 of `security.md`). Network egress rules for provider clients and OS-level firewall or proxy enforcement are not built. Secret handling covers keyring storage, the `ApiKey` wrapper, sensitive headers and redaction of keys in error messages. |
 | `storage.md` | The append-only event log and its projections. Sessions are stored in SQLite with blocks per message. Task records and the task list live in memory for the life of the app, so a restart drops them. |
-| `ipc.md`, `ux.md`, `design-system.md`, `icons.md` | The command palette and media galleries. Tool call, diff, approval and session views are built. |
+| `ipc.md`, `ux.md`, `design-system.md`, `icons.md` | Media galleries. The command palette and the tool call, diff, approval and session views are built. |
 | Provider tool parity | Anthropic, Gemini and Cloud Code carry the full arc: declarations, calls, results and the tool-use stop reason. The OpenAI chat and responses routes carry it too and report tool support for known families (gpt-4, gpt-5, gpt-3.5, chatgpt-4, o3, o4); anything else stays false. Every model in the catalog now carries a `tools` flag filled from the provider's own list, from models.dev or from a known family rule, and null where nothing establishes it. Compatible providers keep the flag of the protocol they are configured with. |
 | GitHub API | The `gh` CLI tools cover pull requests including checks, reviews and merges, issues, workflow runs, releases and the repository view, using the sign-in `gh` already holds. A built-in REST client is not built. |
 

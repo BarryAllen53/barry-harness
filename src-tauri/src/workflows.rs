@@ -1,3 +1,5 @@
+pub mod compare;
+
 use crate::{
     agent::PermissionMode,
     commands::{self, AppState},
@@ -101,6 +103,15 @@ async fn answer(
     ledger: Option<&Ledger>,
     cancel: CancellationToken,
 ) -> Result<String, String> {
+    answer_into(provider, request, &Charged(ledger), cancel).await
+}
+
+async fn answer_into(
+    provider: &dyn Provider,
+    request: ProviderRequest,
+    sink: &impl turn::FrameSink,
+    cancel: CancellationToken,
+) -> Result<String, String> {
     let cancel = cancel.child_token();
     let _guard = cancel.clone().drop_guard();
     let run = tokio::time::timeout(
@@ -110,7 +121,7 @@ async fn answer(
             request,
             cancel,
             "workflow",
-            &Charged(ledger),
+            sink,
             async || -> Option<Arc<dyn Provider>> { None },
         ),
     )
@@ -223,6 +234,85 @@ fn evidence(messages: &[Message], limit: usize) -> Result<String, String> {
     Ok(evidence.join("\n"))
 }
 
+fn ledger(
+    state: &AppState,
+    id: &str,
+    settings: &bh_config::Settings,
+    price: Option<bh_types::Price>,
+) -> Result<Ledger, String> {
+    let ledger = Ledger::new(
+        Arc::clone(state.history().ok_or("History unavailable.")?),
+        id.to_owned(),
+        !crate::privacy::zero_data_retention(),
+        settings.budget,
+        price,
+    );
+    ledger.over_budget().map_or(Ok(ledger), Err)
+}
+
+fn reference(state: &AppState, id: &str) -> Result<String, String> {
+    let store = state.history().ok_or("History unavailable.")?;
+    let mut lines = Vec::new();
+    let mut remaining = 32000;
+    for m in store.messages(id).unwrap_or_default().iter().rev() {
+        let text = tail(&m.text, remaining);
+        lines.push(format!("{}: {text}", m.role));
+        remaining = remaining.saturating_sub(text.len() + 16);
+        if remaining == 0 {
+            break;
+        }
+    }
+    lines.reverse();
+    Ok(lines.join("\n"))
+}
+
+fn without_places(text: &str, places: &[(PathBuf, &str)]) -> String {
+    let mut text = crate::privacy::scrub(text).unwrap_or_else(|| text.to_owned());
+    for (place, name) in places {
+        let place = place.to_string_lossy();
+        let place = place.trim_start_matches(r"\\?\");
+        for written in [place.to_owned(), place.replace('\\', "/")] {
+            if written.len() > 3 {
+                text = text.replace(&written, name);
+            }
+        }
+    }
+    text
+}
+
+async fn share(state: &AppState, id: &str, wish: &str) -> Result<Value, String> {
+    let kept = state
+        .history()
+        .ok_or("History unavailable.")?
+        .messages(id)
+        .unwrap_or_default();
+    if kept.is_empty() {
+        return Err("There is nothing to summarize yet.".into());
+    }
+    let task = if wish.is_empty() {
+        "Write the summary in the language the user writes in."
+    } else {
+        wish
+    };
+    let text = consult(
+        state,
+        id,
+        "Write a summary of the conversation that the user can send to someone who was not there. Say what was asked, what was found or decided, what was done and what is still open, in short Markdown paragraphs or lists. Use only what the conversation supports and do not make unfinished work sound finished. Leave out passwords, keys, tokens, email addresses, private folder paths and people's names. Reply with the summary only.",
+        task,
+        false,
+        false,
+    )
+    .await?;
+    let mut places = Vec::new();
+    if let Some(root) = commands::project_context(state, id).root() {
+        places.push((root, "the project"));
+    }
+    if let Some(home) = std::env::home_dir() {
+        places.push((home, "~"));
+    }
+    Ok(json!({"message": without_places(&text, &places), "copy": true}))
+}
+
 async fn consult(
     state: &AppState,
     id: &str,
@@ -234,24 +324,11 @@ async fn consult(
     if task.trim().is_empty() || task.len() > 32000 {
         return Err("Provide a request of up to 32,000 bytes.".into());
     }
-    let mut settings = state.settings();
+    let mut settings = state.settings_for(id);
     if architect {
         select_role(&mut settings, "architect")?;
     }
-    let store = state.history().ok_or("History unavailable.")?;
-    let messages = store.messages(id).map_err(|e| e.to_string())?;
-    let mut lines = Vec::new();
-    let mut remaining = 32000;
-    for m in messages.iter().rev() {
-        let text = tail(&m.text, remaining);
-        lines.push(format!("{}: {text}", m.role));
-        remaining = remaining.saturating_sub(text.len() + 16);
-        if remaining == 0 {
-            break;
-        }
-    }
-    lines.reverse();
-    let mut context = lines.join("\n");
+    let mut context = reference(state, id)?;
     if project
         && settings.permission_mode != "deny"
         && let Some(root) = commands::project_context(state, id).root()
@@ -273,6 +350,12 @@ async fn consult(
     )
     .await
     .map_err(|e| e.message)?;
+    let ledger = ledger(
+        state,
+        id,
+        &settings,
+        resolved.price(state.catalog(), &settings),
+    )?;
     let provider = resolved.provider.as_ref();
     let request = question(
         system,
@@ -280,7 +363,9 @@ async fn consult(
         settings.model,
         provider,
     );
-    answer(provider, request, None, CancellationToken::new()).await
+    let answered = answer(provider, request, Some(&ledger), CancellationToken::new()).await;
+    ledger.save();
+    answered
 }
 pub async fn plan(
     state: &AppState,
@@ -344,7 +429,7 @@ async fn batch(
     arg: &str,
     root: PathBuf,
 ) -> Result<Value, String> {
-    if state.settings().permission_mode == "deny" {
+    if state.settings_for(id).permission_mode == "deny" {
         return Err("Project tools are disabled.".into());
     }
     if arg == "cancel" {
@@ -543,7 +628,7 @@ fn watch(flows: &Workflows, id: &str, arg: &str, root: PathBuf) -> Result<Value,
 }
 
 async fn inspect(state: &AppState, id: &str) -> Result<String, String> {
-    let settings = state.settings();
+    let settings = state.settings_for(id);
     let project = commands::project_context(state, id);
     let root = project.root();
     let (tools, _, system) = commands::turn_tools(
@@ -709,6 +794,7 @@ async fn execute(
         "btw" => Ok(
             json!({"message":consult(&state,id,&format!("{} Answer the side question using the conversation for context. Do not perform actions.",source.context()),arg,false,false).await?}),
         ),
+        "share" => share(&state, id, arg).await,
         "context" => Ok(json!({"message":inspect(&state,id).await?})),
         "autocompact" => {
             let rev = state.settings_revision();

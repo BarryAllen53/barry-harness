@@ -3,7 +3,10 @@ use std::time::Duration;
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    components::publish::{Publishing, commit_form, file_choice, pull_request_form},
+    components::{
+        commit_log::CommitLog,
+        publish::{Publishing, commit_form, file_choice, pull_request_form},
+    },
     ipc::{
         self, Settings, TaskState, TaskView, TodoItem, TodoStatus, WorkspaceCommit, WorkspaceDiff,
         WorkspaceFile, WorkspaceOverview,
@@ -156,6 +159,7 @@ pub fn WorkspacePanel(
     let diff = RwSignal::new(None::<WorkspaceDiff>);
     let diff_error = RwSignal::new(None::<String>);
     let expanded_diff = RwSignal::new(false);
+    let log = CommitLog::new(session);
     let publishing = Publishing::new(session, overview, selected, generating);
     let revision = StoredValue::new(0_u64);
     let diff_revision = StoredValue::new(0_u64);
@@ -212,6 +216,7 @@ pub fn WorkspacePanel(
             overview.set(None);
             error.set(None);
             publishing.clear();
+            log.clear();
             filter.set(Filter::All);
             section.set(Section::Overview);
         }
@@ -244,6 +249,15 @@ pub fn WorkspacePanel(
         diff.set(None);
         diff_error.set(None);
         expanded_diff.set(false);
+    });
+    Effect::new(move || {
+        let _ = overview.with(|data| {
+            data.as_ref()
+                .map(|data| data.commits.first().map(|commit| commit.hash.clone()))
+        });
+        if section.get() == Section::History && open.get() {
+            log.load(false);
+        }
     });
     let last_diff = StoredValue::new(None::<String>);
     Effect::new(move || {
@@ -356,7 +370,7 @@ pub fn WorkspacePanel(
                             Some(data) => match current {
                                 Section::Overview => overview_section(data, section, selected, open_file),
                                 Section::Changes => changes_section(data, filter, publishing, diff, diff_error, expanded_diff, open_file),
-                                Section::History => history_section(data),
+                                Section::History => history_section(data, log),
                                 Section::Branches => branches_section(data),
                                 Section::GitHub => github_section(data, publishing),
                                 Section::Activity | Section::Session => view! { <p class="workspace-message">"Choose a section."</p> }.into_any(),
@@ -603,7 +617,7 @@ fn changes_section(
     .into_any()
 }
 
-fn history_section(data: &WorkspaceOverview) -> AnyView {
+fn history_section(data: &WorkspaceOverview, log: CommitLog) -> AnyView {
     let sync = sync_label(data);
     let upstream = data
         .upstream
@@ -618,11 +632,7 @@ fn history_section(data: &WorkspaceOverview) -> AnyView {
                 <span class="workspace-muted">{upstream}</span>
             </div>
             {compare.map(|url| view! { <a class="workspace-link" href=url target="_blank" rel="noopener noreferrer">"Compare with upstream"</a> })}
-            <h3>"Recent commits"</h3>
-            {data.commits.is_empty().then(|| view! { <p class="workspace-muted">"No commits yet."</p> })}
-            <ol class="workspace-commits">
-                {data.commits.iter().map(commit_row).collect_view()}
-            </ol>
+            {log.view()}
         </div>
     }
     .into_any()
@@ -1042,7 +1052,7 @@ fn commit_row(commit: &WorkspaceCommit) -> AnyView {
     .into_any()
 }
 
-fn diff_view(text: String) -> AnyView {
+pub(crate) fn diff_view(text: String) -> AnyView {
     if text.lines().take(2001).count() > 2000 {
         return view! { <pre class="workspace-diff-text" tabindex="0">{text}</pre> }.into_any();
     }

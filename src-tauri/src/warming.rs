@@ -164,7 +164,7 @@ pub async fn pass(state: &AppState) -> usize {
     let price = std::sync::Mutex::new(None);
     let price = &price;
     let resolve = |session: &str| -> ResolveFuture<'_> {
-        let settings = settings.clone();
+        let settings = state.settings_for(session);
         let session = session.to_owned();
         Box::pin(async move {
             let resolved = tokio::time::timeout(
@@ -181,10 +181,9 @@ pub async fn pass(state: &AppState) -> usize {
     };
     let note = |session: &str, usage| {
         if let Some(store) = state.history() {
-            let cost = price
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .map(|price: bh_types::Price| price.cost(usage));
+            let price: Option<bh_types::Price> =
+                *price.lock().unwrap_or_else(PoisonError::into_inner);
+            let cost = bh_types::request_cost(price, usage, crate::automations::now_secs());
             store.add_usage(session, usage, cost);
         }
     };

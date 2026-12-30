@@ -493,10 +493,15 @@ fn text(value: Option<&Value>, key: &str) -> String {
 }
 
 fn usage(response: Option<&Value>) -> Usage {
+    let cost_micros = response.and_then(bh_types::reported_cost);
     let Some(usage) = response.and_then(|value| value.get("usage")) else {
-        return Usage::default();
+        return Usage {
+            cost_micros,
+            ..Usage::default()
+        };
     };
     Usage {
+        cost_micros,
         output_tokens: number(usage, "output_tokens"),
         reasoning_tokens: usage
             .get("output_tokens_details")

@@ -78,6 +78,9 @@ pub async fn run_once(
         return Err("Provide a prompt.".to_owned());
     }
     let mut settings = state.readable_settings().map_err(|error| error.message)?;
+    if let Some(path) = &options.project {
+        settings = crate::sessions::settings_in_folder(settings, path);
+    }
     if let Some(provider) = &options.provider {
         settings.provider = provider.clone();
     }

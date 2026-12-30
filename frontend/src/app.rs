@@ -11,6 +11,7 @@ use crate::{
         activity::ActivityOverlay,
         announcer::{Announcements, AnnouncerRegion},
         catalog::Catalog,
+        compare::CompareOverlay,
         composer::{Composer, read_text},
         conversation::{
             AssistantState, Conversation as ConversationView, Entry, Stamp, copy_text,
@@ -31,7 +32,7 @@ use crate::{
         terminal::{PowerShellPanel, Terminal},
         theme::ThemePicker,
         todo_panel::TodoPanel,
-        toolbar::{ComposerToolbar, ProjectBar},
+        toolbar::{ComposerToolbar, ProjectBar, persist},
         update_banner::{UpdateBanner, Updates},
         workspace::WorkspacePanel,
     },
@@ -50,6 +51,7 @@ use crate::{
         reducer::TurnView,
         session_rows::{arrange, neighbour},
         shortcuts::{Chord, Modifiers, Shortcut},
+        speech::Reader,
         subagents::Agent,
         transcript::{Ending, FinalMessage},
         usage::Throughput,
@@ -58,6 +60,7 @@ use crate::{
 };
 
 mod background;
+mod branches;
 mod workflows;
 
 use background::Parked;
@@ -134,6 +137,8 @@ struct Chat {
     last: StoredValue<Option<(String, Vec<Attachment>)>>,
     owner: StoredValue<Owner, LocalStorage>,
     notifications: StoredValue<ipc::NotificationsSettings>,
+    reader: Reader,
+    view: RwSignal<prefs::View>,
     announcements: Announcements,
 }
 
@@ -236,6 +241,15 @@ impl Chat {
     fn alert(self, kind: alerts::Kind, detail: &str, out_of_sight: bool) {
         let settings = self.notifications.get_value();
         let focused = !out_of_sight && leptos::prelude::document().has_focus().unwrap_or(false);
+        let wanted = ipc::NotificationsSettings {
+            enabled: true,
+            ..settings.clone()
+        };
+        if let Some(sent) = alerts::alert(kind, &wanted, focused, detail) {
+            spawn_local(async move {
+                let _ = ipc::phone_notify(sent.title, &sent.body).await;
+            });
+        }
         let Some(shown) = alerts::alert(kind, &settings, focused, detail) else {
             return;
         };
@@ -380,6 +394,7 @@ impl Chat {
                         .filter(|v| !v.trim().is_empty() && v.len() <= 2000)
                     {
                         Some(body) if settings.enabled => {
+                            let _ = ipc::phone_notify("Barry Harness", body).await;
                             ipc::notify("Barry Harness", body, settings.sound)
                                 .await
                                 .map(|()| "Notification requested.".to_owned())
@@ -579,14 +594,35 @@ impl Chat {
             match &message.ending {
                 Ending::Failed(error) => self.alert(alerts::Kind::Error, &error.message, false),
                 Ending::Stopped => {}
-                _ => self.alert(alerts::Kind::Reply, &message.paragraphs.join(" "), false),
+                _ => {
+                    self.alert(alerts::Kind::Reply, &message.paragraphs.join(" "), false);
+                    self.read_reply(state, &message.paragraphs.join("\n\n"));
+                }
             }
             let announcements = self.announcements;
             request_animation_frame(move || announcements.say(text, Urgency::Terminal));
         }
     }
 
+    fn read_reply(self, state: RwSignal<AssistantState>, text: &str) {
+        if !self.view.with_untracked(|view| view.read_replies) {
+            return;
+        }
+        let id = self.entries.with_untracked(|entries| {
+            entries.iter().rev().find_map(|entry| match entry {
+                Entry::Assistant {
+                    id, state: shown, ..
+                } if *shown == state => Some(*id),
+                _ => None,
+            })
+        });
+        if let Some(id) = id {
+            self.reader.read(id, text);
+        }
+    }
+
     fn leave(self) {
+        self.reader.stop();
         self.loading.set(true);
         self.turn.set_value(self.next_turn());
         self.last.set_value(None);
@@ -780,6 +816,8 @@ pub fn App() -> impl IntoView {
         last: StoredValue::new(None),
         owner: StoredValue::new_local(Owner::current().expect("the app runs inside an owner")),
         notifications: StoredValue::new(ipc::NotificationsSettings::default()),
+        reader: Reader::new(),
+        view: view_prefs,
         announcements: Announcements::default(),
     };
     let busy = Memo::new(move |_| {
@@ -1396,6 +1434,15 @@ pub fn App() -> impl IntoView {
             .get()
             .and_then(|id| sessions.get().into_iter().find(|session| session.id == id))
     });
+    let effective = RwSignal::new(None::<ipc::Settings>);
+    Effect::new(move |_| {
+        let project = session_project.get();
+        effective.set(settings.with(|current| {
+            current
+                .as_ref()
+                .map(|current| current.for_project(project.as_deref()))
+        }));
+    });
     let list_project = Memo::new(move |_| {
         if active.get().is_some() {
             session_project.get()
@@ -1530,6 +1577,19 @@ pub fn App() -> impl IntoView {
     let palette_open = RwSignal::new(false);
     let shortcuts_open = RwSignal::new(false);
     let activity_open = RwSignal::new(false);
+    let compare_open = RwSignal::new(false);
+    let model_note = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if let Some(note) = model_note.get() {
+            workflow.say(note);
+        }
+    });
+    let use_model = Callback::new(move |(provider, model): (String, String)| {
+        persist(settings, session_project, model_note, move |current| {
+            current.provider = provider;
+            current.model = model;
+        });
+    });
     let focus_mode = RwSignal::new(false);
     let import_input = NodeRef::<leptos::html::Input>::new();
     Effect::new(move |_| {
@@ -1547,6 +1607,39 @@ pub fn App() -> impl IntoView {
             draft.push_str(&text);
         });
         focus_input();
+    });
+    let branch = Callback::new(move |(entry, after): (u64, bool)| {
+        let Some(session) = active.get_untracked() else {
+            return;
+        };
+        let spots = branches::spots(&chat.entries.get_untracked());
+        spawn_local(async move {
+            let points = match ipc::rewind_list(&session).await {
+                Ok(points) => points,
+                Err(error) => {
+                    workflow.say(error.message);
+                    return;
+                }
+            };
+            let Some(spot) = branches::find(&spots, &points, entry, after) else {
+                workflow.say("This message is not saved yet. Wait for the reply to finish, or open the conversation again.".to_owned());
+                return;
+            };
+            match ipc::session_fork(&session, spot.index).await {
+                Ok(view) => {
+                    if let Some(text) = spot.text {
+                        drafts.update_value(|drafts| {
+                            drafts.insert(view.id.clone(), text);
+                        });
+                    }
+                    navigate(route, Route::Conversation(view.id));
+                    refresh_sessions();
+                    chat.announcements
+                        .say("Continued in a new conversation.", Urgency::Terminal);
+                }
+                Err(error) => workflow.say(error.message),
+            }
+        });
     });
     let refresh_list = Callback::new(move |()| refresh_sessions());
     let export = move |format: &'static str| {
@@ -1599,6 +1692,7 @@ pub fn App() -> impl IntoView {
             "find" => find_open.set(true),
             "prompts" => prompts_open.set(true),
             "stats" => activity_open.set(true),
+            "compare" => compare_open.set(true),
             "shortcuts" => shortcuts_open.set(true),
             "focus" => focus_mode.update(|on| *on = !*on),
             "pin" => flip("pinned"),
@@ -1643,7 +1737,7 @@ pub fn App() -> impl IntoView {
             "compact" => compact.run(()),
             "rewind" => rewind_open.set(true),
             "fork" => spawn_local(async move {
-                match ipc::session_fork(&session).await {
+                match ipc::session_fork(&session, None).await {
                     Ok(view) => {
                         navigate(route, Route::Conversation(view.id));
                         refresh_sessions();
@@ -1726,6 +1820,7 @@ pub fn App() -> impl IntoView {
             action("Compact this conversation", "/compact", "compact"),
             action("Saved prompts", "/prompts", "prompts"),
             action("Statistics", "/stats", "stats"),
+            action("Compare two models", "/compare", "compare"),
             action("Focus mode", "Ctrl+Shift+F", "focus"),
             action("Keyboard shortcuts", "F1", "shortcuts"),
             Command::new("Keep steps open after a reply", "On or off", move || {
@@ -1860,6 +1955,29 @@ pub fn App() -> impl IntoView {
         <Palette open=palette_open commands=palette_commands />
         <ShortcutsOverlay open=shortcuts_open />
         <ActivityOverlay open=activity_open session=active route=route />
+        <CompareOverlay
+            open=compare_open
+            session=active
+            settings=effective
+            catalog=catalog
+            question=Callback::new(move |()| {
+                let typed = draft.get_untracked();
+                if !typed.trim().is_empty() {
+                    return typed;
+                }
+                chat.entries.with_untracked(|entries| {
+                    entries
+                        .iter()
+                        .rev()
+                        .find_map(|entry| match entry {
+                            Entry::User { text, .. } => Some(text.clone()),
+                            Entry::Assistant { .. } | Entry::Notice { .. } => None,
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            on_pick=use_model
+        />
         <input
             type="file"
             accept=".json,application/json"
@@ -2077,6 +2195,8 @@ pub fn App() -> impl IntoView {
                                     retry=retry
                                     on_edit=add_to_draft
                                     on_quote=add_to_draft
+                                    on_branch=branch
+                                    reader=chat.reader
                                     find_open=find_open
                                     generating=chat.generating.into()
                                 />
@@ -2245,16 +2365,18 @@ pub fn App() -> impl IntoView {
                                 </Show>
                                 <RewindPanel session=active open=rewind_open on_done=rewound />
                                 <ComposerToolbar
-                                    settings=settings
+                                    stored=settings
+                                    settings=effective
+                                    project=session_project
                                     catalog=catalog
                                     on_open_settings=Callback::new(move |()| open_settings())
                                 />
-                                <StatusBar codex_revision=catalog.codex_revision usage=chat.usage throughput=chat.throughput settings=settings summary=session_summary.into() compacting=compacting.into() on_compact=compact />
-                                <TodoPanel todos=todos />
+                                <StatusBar codex_revision=catalog.codex_revision usage=chat.usage throughput=chat.throughput settings=effective summary=session_summary.into() compacting=compacting.into() on_compact=compact />
+                                <TodoPanel todos=todos session=active generating=chat.generating.into() />
                                 <TasksPanel tasks=tasks session=active />
                             </Show>
                         </main>
-                        <WorkspacePanel session=active project=session_project generating=chat.generating.into() open=workspace_open settings=settings tasks=tasks todos=todos usage=chat.usage summary=session_summary.into() />
+                        <WorkspacePanel session=active project=session_project generating=chat.generating.into() open=workspace_open settings=effective tasks=tasks todos=todos usage=chat.usage summary=session_summary.into() />
                         </div>
                         }
                     }

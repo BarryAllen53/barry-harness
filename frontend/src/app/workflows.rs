@@ -19,6 +19,7 @@ pub(super) struct Panel {
     refresh: Callback<()>,
     jobs: RwSignal<Vec<Job>>,
     notice: RwSignal<String>,
+    copyable: RwSignal<Option<String>>,
     watching: RwSignal<Option<String>>,
     pub(super) recording: RwSignal<Option<String>>,
     checking: StoredValue<bool>,
@@ -30,7 +31,7 @@ fn command(text: &str) -> Option<(&str, &str)> {
     let (token, arg) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
     let arg = arg.trim();
     match token {
-        "btw" | "goal" | "batch" | "watch" | "voice" | "context" | "autocompact" => {
+        "btw" | "goal" | "batch" | "watch" | "voice" | "context" | "autocompact" | "share" => {
             Some((token, arg))
         }
         "fork" if !arg.is_empty() => Some((token, arg)),
@@ -53,6 +54,7 @@ impl Panel {
             refresh,
             jobs: RwSignal::new(Vec::new()),
             notice: RwSignal::new(String::new()),
+            copyable: RwSignal::new(None),
             watching: RwSignal::new(None),
             recording: RwSignal::new(None),
             checking: StoredValue::new(false),
@@ -181,6 +183,11 @@ impl Panel {
             self.recording.set(None);
         });
     }
+    pub(super) fn say(self, text: String) {
+        self.copyable.set(None);
+        self.notice.set(text);
+    }
+
     pub(super) fn poll(self) {
         if self.polling.get_value()
             || self.busy.get_untracked()
@@ -235,6 +242,7 @@ impl Panel {
             return;
         }
         if let Some(message) = response.message {
+            self.copyable.set(response.copy.then(|| message.clone()));
             self.notice.set(message);
         }
         if let Some(enabled) = response.watch {
@@ -343,6 +351,9 @@ impl Panel {
                 hidden=move||self.notice.with(String::is_empty)&&self.jobs.with(Vec::is_empty)&&self.watching.get().is_none()>
                 <div role="status">{move||self.notice.get()}</div>
                 <Show when=move||!self.notice.with(String::is_empty)>
+                    <Show when=move||self.copyable.with(|text|text.as_ref()==Some(&self.notice.get()))>
+                        <button type="button" class="button" on:click=move |_|crate::components::conversation::copy_text(self.notice.get_untracked())>"Copy summary"</button>
+                    </Show>
                     <button type="button" class="button button-quiet" on:click=move |_|self.notice.set(String::new())>"Dismiss message"</button>
                 </Show>
                 <Show when=move||self.watching.get().is_some()>

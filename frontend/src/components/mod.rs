@@ -2,6 +2,8 @@ pub mod activity;
 pub mod announcer;
 pub mod automations;
 pub mod catalog;
+pub mod commit_log;
+pub mod compare;
 pub mod composer;
 pub mod conversation;
 pub mod find;

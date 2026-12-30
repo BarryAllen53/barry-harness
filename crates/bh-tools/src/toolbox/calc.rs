@@ -10,7 +10,7 @@ use super::{
 use crate::{guard::ToolError, optional_string, string_arg};
 
 pub(super) const TOOLS: &[Entry] = &[
-    tool!(Read "calculate" "expression", "Work out arithmetic exactly instead of guessing: + - * / % ^, brackets, sqrt, abs, round, floor, ceil, ln, log, log2, exp, sin, cos, tan, min, max, pi and e.", "expression* s Such as (1024 * 3) / 7", Run::Local(expression)),
+    tool!(Read "calculate" "expression", "Work out arithmetic exactly instead of guessing: + - * / % ^ or **, 15% of 200, brackets, sqrt, abs, round, floor, ceil, ln, log, log2, exp, sin, cos, tan, min, max, pi and e.", "expression* s Such as (1024 * 3) / 7", Run::Local(expression)),
     tool!(Read "calculate" "number_base", "Show a number in decimal, hex, octal and binary.", "value* s Such as 255, 0xff, 0o17 or 0b1010", Run::Local(base)),
     tool!(Read "calculate" "date_difference", "Count the time between two dates, with weekdays and working days.", "start* s Date; end* s Date", Run::Local(difference)),
     tool!(Read "calculate" "date_add", "Add or take away time from a date.", "start* s Date; years n Years; months n Months; days n Days; hours n Hours; minutes n Minutes", Run::Local(add)),
@@ -47,7 +47,7 @@ impl Parser<'_> {
         found
     }
 
-    fn sum(&mut self) -> Result<f64, ToolError> {
+    fn sum(&mut self) -> Result<Number, ToolError> {
         self.depth += 1;
         if self.depth > 100 {
             return Err(invalid("too many brackets"));
@@ -55,9 +55,11 @@ impl Parser<'_> {
         let mut value = self.product()?;
         loop {
             if self.take(b'+') {
-                value += self.product()?;
+                let other = self.product()?;
+                value = value.with(other, i128::checked_add, |a, b| a + b);
             } else if self.take(b'-') {
-                value -= self.product()?;
+                let other = self.product()?;
+                value = value.with(other, i128::checked_sub, |a, b| a - b);
             } else {
                 self.depth -= 1;
                 return Ok(value);
@@ -65,46 +67,54 @@ impl Parser<'_> {
         }
     }
 
-    fn product(&mut self) -> Result<f64, ToolError> {
+    fn product(&mut self) -> Result<Number, ToolError> {
         let mut value = self.signed()?;
         loop {
             if self.take(b'*') {
-                if self.take(b'*') {
-                    value = value.powf(self.signed()?);
-                } else {
-                    value *= self.signed()?;
-                }
+                let other = self.signed()?;
+                value = value.with(other, i128::checked_mul, |a, b| a * b);
             } else if self.take(b'/') {
-                let by = self.signed()?;
-                if by == 0.0 {
-                    return Err(invalid("division by zero"));
-                }
-                value /= by;
+                let by = self.divisor()?;
+                let exact = |a: i128, b: i128| (a % b == 0).then(|| a / b);
+                value = value.with(by, exact, |a, b| a / b);
             } else if self.take(b'%') {
-                let by = self.signed()?;
-                if by == 0.0 {
-                    return Err(invalid("division by zero"));
-                }
-                value %= by;
+                let by = self.divisor()?;
+                value = value.with(by, i128::checked_rem, |a, b| a % b);
             } else {
                 return Ok(value);
             }
         }
     }
 
-    fn signed(&mut self) -> Result<f64, ToolError> {
+    fn divisor(&mut self) -> Result<Number, ToolError> {
+        let by = self.signed()?;
+        if by.real() == 0.0 {
+            return Err(invalid("division by zero"));
+        }
+        Ok(by)
+    }
+
+    fn power(&mut self) -> bool {
+        self.peek();
+        let double = self.text[self.at..].starts_with(b"**");
+        self.at += 2 * usize::from(double);
+        double || self.take(b'^')
+    }
+
+    fn signed(&mut self) -> Result<Number, ToolError> {
         self.depth += 1;
         if self.depth > 100 {
             return Err(invalid("too many signs or brackets"));
         }
         let value = if self.take(b'-') {
-            -self.signed()?
+            Number::Whole(0).with(self.signed()?, i128::checked_sub, |_, b| -b)
         } else if self.take(b'+') {
             self.signed()?
         } else {
             let value = self.atom()?;
-            if self.take(b'^') {
-                value.powf(self.signed()?)
+            if self.power() {
+                let raise = |a: i128, b: i128| u32::try_from(b).ok().and_then(|b| a.checked_pow(b));
+                value.with(self.signed()?, raise, f64::powf)
             } else {
                 value
             }
@@ -113,7 +123,7 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn atom(&mut self) -> Result<f64, ToolError> {
+    fn atom(&mut self) -> Result<Number, ToolError> {
         if self.take(b'(') {
             let value = self.sum()?;
             return if self.take(b')') {
@@ -150,14 +160,18 @@ impl Parser<'_> {
         }
         self.at += length;
         let text = String::from_utf8_lossy(&rest[..length]).replace('_', "");
+        if let Ok(whole) = text.parse() {
+            return Ok(Number::Whole(whole));
+        }
         text.parse()
+            .map(Number::Real)
             .map_err(|_| invalid(format!("expected a number at character {}", start + 1)))
     }
 
-    fn named(&mut self, name: &str) -> Result<f64, ToolError> {
+    fn named(&mut self, name: &str) -> Result<Number, ToolError> {
         match name {
-            "pi" => return Ok(std::f64::consts::PI),
-            "e" => return Ok(std::f64::consts::E),
+            "pi" => return Ok(Number::Real(std::f64::consts::PI)),
+            "e" => return Ok(Number::Real(std::f64::consts::E)),
             _ => {}
         }
         if !self.take(b'(') {
@@ -170,8 +184,31 @@ impl Parser<'_> {
         if !self.take(b')') {
             return Err(invalid("a bracket is not closed"));
         }
+        if let [Number::Whole(value)] = values[..]
+            && matches!(name, "abs" | "round" | "floor" | "ceil")
+        {
+            return Ok(Number::Whole(if name == "abs" {
+                value.abs()
+            } else {
+                value
+            }));
+        }
+        let least = matches!(name, "min" | "max");
+        if least && values.iter().all(|value| matches!(value, Number::Whole(_))) {
+            let whole = values.iter().filter_map(|value| match value {
+                Number::Whole(value) => Some(*value),
+                Number::Real(_) => None,
+            });
+            let picked = if name == "min" {
+                whole.min()
+            } else {
+                whole.max()
+            };
+            return Ok(Number::Whole(picked.unwrap_or_default()));
+        }
+        let values: Vec<f64> = values.into_iter().map(Number::real).collect();
         let first = values[0];
-        Ok(match (name, values.len()) {
+        Ok(Number::Real(match (name, values.len()) {
             ("min", _) => values.into_iter().fold(f64::INFINITY, f64::min),
             ("max", _) => values.into_iter().fold(f64::NEG_INFINITY, f64::max),
             ("sqrt", 1) => first.sqrt(),
@@ -192,11 +229,43 @@ impl Parser<'_> {
                     values.len()
                 )));
             }
-        })
+        }))
     }
 }
 
-pub(super) fn evaluate(text: &str) -> Result<f64, ToolError> {
+#[derive(Clone, Copy)]
+pub(super) enum Number {
+    Whole(i128),
+    Real(f64),
+}
+
+impl Number {
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn real(self) -> f64 {
+        match self {
+            Self::Whole(value) => value as f64,
+            Self::Real(value) => value,
+        }
+    }
+
+    fn with(
+        self,
+        other: Self,
+        whole: impl Fn(i128, i128) -> Option<i128>,
+        real: impl Fn(f64, f64) -> f64,
+    ) -> Self {
+        if let (Self::Whole(left), Self::Whole(right)) = (self, other)
+            && let Some(value) = whole(left, right)
+        {
+            return Self::Whole(value);
+        }
+        Self::Real(real(self.real(), other.real()))
+    }
+}
+
+pub(super) fn evaluate(text: &str) -> Result<Number, ToolError> {
+    let share = fixed(r"(\d+(?:\.\d+)?)\s*%\s*of\b").replace_all(text, "$1/100*");
+    let text = share.as_ref();
     let mut parser = Parser {
         text: text.as_bytes(),
         at: 0,
@@ -209,7 +278,7 @@ pub(super) fn evaluate(text: &str) -> Result<f64, ToolError> {
             parser.at + 1
         )));
     }
-    if value.is_finite() {
+    if value.real().is_finite() {
         Ok(value)
     } else {
         Err(invalid("the result is not a finite number"))
@@ -235,7 +304,10 @@ fn neat(value: f64) -> String {
 }
 
 fn expression(_: &ToolContext<'_>, args: &Value) -> Outcome {
-    Ok(neat(evaluate(&string_arg(args, "expression")?)?))
+    Ok(match evaluate(&string_arg(args, "expression")?)? {
+        Number::Whole(value) => value.to_string(),
+        Number::Real(value) => neat(value),
+    })
 }
 
 fn base(_: &ToolContext<'_>, args: &Value) -> Outcome {
@@ -250,7 +322,11 @@ fn base(_: &ToolContext<'_>, args: &Value) -> Outcome {
         .into_iter()
         .find_map(|(mark, radix)| Some((radix, digits.strip_prefix(mark)?)))
         .unwrap_or((10, digits));
-    let value = u128::from_str_radix(digits, radix).map_err(|error| invalid(error.to_string()))?;
+    let value = u128::from_str_radix(digits, radix).map_err(|_| {
+        invalid(format!(
+            "{text} is not a whole number up to 128 bits; write hex with 0x, octal with 0o and binary with 0b"
+        ))
+    })?;
     let sign = if negative { "-" } else { "" };
     Ok(format!(
         "decimal {sign}{value}\nhex {sign}0x{value:x}\noctal {sign}0o{value:o}\nbinary {sign}0b{value:b}\n{} bits",
@@ -578,7 +654,7 @@ fn statistics(_: &ToolContext<'_>, args: &Value) -> Outcome {
     ))
 }
 
-fn version(text: &str) -> Result<semver::Version, ToolError> {
+pub(super) fn version(text: &str) -> Result<semver::Version, ToolError> {
     let plain = text.trim().trim_start_matches(['v', 'V']);
     let split = plain.find(['-', '+']).unwrap_or(plain.len());
     let (numbers, rest) = plain.split_at(split);
@@ -600,15 +676,40 @@ fn versions(_: &ToolContext<'_>, args: &Value) -> Outcome {
     Ok(format!("oldest to newest: {}", names.join(" < ")))
 }
 
+fn accepted_range(text: &str) -> Result<semver::VersionReq, ToolError> {
+    let text = text.trim();
+    let text = if let Some((low, high)) = text.split_once(" - ") {
+        format!(">={}, <={}", low.trim(), high.trim())
+    } else {
+        fixed(r"([\w.*+-])\s+([<>=^~\dv])")
+            .replace_all(&fixed(r"([<>=^~])\s+").replace_all(text, "$1"), "$1, $2")
+            .into_owned()
+    };
+    let plain = fixed(r"(^|[<>=^~, ])v(\d)").replace_all(&text, "$1$2");
+    let exact = if fixed(r"^\d+\.\d+\.\d+").is_match(&plain) {
+        format!("={plain}")
+    } else {
+        plain.replace(['x', 'X'], "*")
+    };
+    semver::VersionReq::parse(if exact.is_empty() { "*" } else { &exact })
+        .map_err(|error| invalid(format!("{text}: {error}")))
+}
+
+fn accepts(ranges: &[semver::VersionReq], version: &semver::Version) -> bool {
+    ranges.iter().any(|range| range.matches(version))
+}
+
 fn matches(_: &ToolContext<'_>, args: &Value) -> Outcome {
-    let range = semver::VersionReq::parse(&string_arg(args, "range")?)
-        .map_err(|error| invalid(error.to_string()))?;
+    let ranges = string_arg(args, "range")?
+        .split("||")
+        .map(accepted_range)
+        .collect::<Result<Vec<_>, _>>()?;
     let rows = strings(args, "versions")
         .iter()
         .map(|text| {
             Ok(format!(
                 "{text}: {}",
-                if range.matches(&version(text)?) {
+                if accepts(&ranges, &version(text)?) {
                     "accepted"
                 } else {
                     "refused"

@@ -14,7 +14,7 @@ const MAX_NEW_BYTES: u64 = 512 * 1024 * 1024;
 const GIT_LIMIT: Duration = Duration::from_secs(20);
 const MAX_AGE: Duration = Duration::from_hours(30 * 24);
 const ATTRIBUTES: &str = "* -text -filter -ident -working-tree-encoding\n";
-const RUNS_COMMANDS: [&str; 16] = [
+const RUNS_COMMANDS: [&str; 18] = [
     "run_shell",
     "task_background",
     "terminal_send",
@@ -31,6 +31,8 @@ const RUNS_COMMANDS: [&str; 16] = [
     "git_checkout",
     "git_stash",
     "git_pull",
+    "benchmark_profile",
+    "docker_run_in",
 ];
 
 #[derive(Default)]

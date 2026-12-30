@@ -1175,3 +1175,35 @@ fn gateway_markers_follow_the_model_and_endpoint() {
     assert!(encode(&input).get("providerOptions").is_none());
     assert_eq!(payload(&input)["messages"][0]["content"], "project rules");
 }
+
+#[test]
+fn the_cost_a_gateway_reports_is_kept_even_when_it_arrives_last() {
+    let last = |chunks: &[Value]| {
+        let mut decoder = decoder();
+        for chunk in chunks {
+            feed(&mut decoder, chunk);
+        }
+        decoder
+            .end_of_stream()
+            .iter()
+            .find_map(|event| match event {
+                Ok(ProviderEvent::MessageStop { usage, .. }) => Some(*usage),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let usage = json!({ "prompt_tokens": 100, "completion_tokens": 12 });
+    let vercel = last(&[
+        json!({ "choices": [{ "delta": { "content": "answer" } }], "usage": usage }),
+        json!({ "choices": [{ "finish_reason": "stop", "delta": { "provider_metadata": { "gateway": { "cost": "0.0045" } } } }] }),
+    ]);
+    assert_eq!(
+        (vercel.cost_micros, vercel.input_tokens),
+        (Some(4_500), 100)
+    );
+    let router = last(&[
+        json!({ "choices": [{ "finish_reason": "stop", "delta": { "content": "answer" } }] }),
+        json!({ "choices": [{ "finish_reason": "stop", "delta": {} }], "usage": { "prompt_tokens": 100, "completion_tokens": 12, "cost": 0.002 } }),
+    ]);
+    assert_eq!(router.cost_micros, Some(2_000));
+}

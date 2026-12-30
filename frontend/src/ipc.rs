@@ -226,6 +226,8 @@ pub struct WorkflowReply {
     pub prompt: Option<String>,
     pub watch: Option<bool>,
     #[serde(default)]
+    pub copy: bool,
+    #[serde(default)]
     pub jobs: Vec<BackgroundJob>,
 }
 pub async fn record_browser_voice(
@@ -276,6 +278,10 @@ pub struct SessionSummary {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -320,6 +326,8 @@ pub struct ConversationTokens {
 pub struct ToolCount {
     pub name: String,
     pub count: usize,
+    #[serde(default)]
+    pub failed: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -328,9 +336,28 @@ pub struct Activity {
     pub current: Option<Tally>,
     #[serde(default)]
     pub last_day_micros: u64,
+    #[serde(default)]
+    pub weeks: Vec<WeekSpend>,
+    #[serde(default)]
+    pub costly: Vec<ConversationCost>,
     pub days: Vec<ActiveDay>,
     pub top: Vec<ConversationTokens>,
     pub tools: Vec<ToolCount>,
+    #[serde(default)]
+    pub unused_tools: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct WeekSpend {
+    pub monday: i64,
+    pub cost_micros: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ConversationCost {
+    pub id: String,
+    pub title: String,
+    pub cost_micros: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -389,6 +416,52 @@ pub struct WorkspaceCommit {
     pub hash: String,
     pub subject: String,
     pub when: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggedCommit {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    pub when: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitHistory {
+    pub commits: Vec<LoggedCommit>,
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitFile {
+    pub path: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetail {
+    pub commit: LoggedCommit,
+    pub body: String,
+    pub files: Vec<CommitFile>,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub model: String,
+    pub text: Option<String>,
+    pub error: Option<String>,
+    pub elapsed_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_micros: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -514,6 +587,38 @@ pub async fn workspace_diff(session: &str, path: &str) -> Result<WorkspaceDiff, 
     .await
 }
 
+pub async fn workspace_history(
+    session: &str,
+    skip: usize,
+    query: &str,
+) -> Result<CommitHistory, ErrorEnvelope> {
+    invoke_value(
+        "workspace_history",
+        &serde_json::json!({ "session": session, "skip": skip, "query": query }),
+    )
+    .await
+}
+
+pub async fn workspace_commit(session: &str, hash: &str) -> Result<CommitDetail, ErrorEnvelope> {
+    invoke_value(
+        "workspace_commit",
+        &serde_json::json!({ "session": session, "hash": hash }),
+    )
+    .await
+}
+
+pub async fn compare_models(
+    session: &str,
+    prompt: &str,
+    models: &[String],
+) -> Result<Vec<Comparison>, ErrorEnvelope> {
+    invoke_value(
+        "compare_models",
+        &serde_json::json!({ "session": session, "prompt": prompt, "models": models }),
+    )
+    .await
+}
+
 pub async fn session_new(project: Option<&str>) -> Result<SessionView, ErrorEnvelope> {
     invoke_value("session_new", &serde_json::json!({ "project": project })).await
 }
@@ -584,6 +689,15 @@ pub struct TodoItem {
 pub async fn todos_list(session: &str) -> Result<Vec<TodoItem>, ErrorEnvelope> {
     invoke_value("todos_list", &serde_json::json!({ "session": session })).await
 }
+
+pub async fn todos_set(session: &str, items: &[TodoItem]) -> Result<Vec<TodoItem>, ErrorEnvelope> {
+    invoke_value(
+        "todos_set",
+        &serde_json::json!({ "session": session, "items": items }),
+    )
+    .await
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
@@ -699,10 +813,10 @@ pub async fn rewind_apply(
     .await
 }
 
-pub async fn session_fork(id: &str) -> Result<SessionView, ErrorEnvelope> {
+pub async fn session_fork(id: &str, index: Option<usize>) -> Result<SessionView, ErrorEnvelope> {
     invoke_value(
         "session_fork",
-        &serde_json::json!({ "id": id, "index": serde_json::Value::Null }),
+        &serde_json::json!({ "id": id, "index": index }),
     )
     .await
 }
@@ -727,6 +841,18 @@ pub async fn session_flag_set(
     invoke_value(
         "session_flag_set",
         &serde_json::json!({ "id": id, "flag": flag, "on": on }),
+    )
+    .await
+}
+
+pub async fn session_labels_set(
+    id: &str,
+    folder: Option<&str>,
+    tags: &[String],
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value(
+        "session_labels_set",
+        &serde_json::json!({ "id": id, "folder": folder, "tags": tags }),
     )
     .await
 }
@@ -981,6 +1107,12 @@ pub struct Settings {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
+    #[serde(default)]
+    pub project_rules: std::collections::BTreeMap<String, ProjectRules>,
+    #[serde(default)]
+    pub saver: SaverSettings,
+    #[serde(default)]
+    pub phone: PhoneSettings,
     #[serde(default)]
     pub custom_providers: Vec<serde_json::Value>,
     #[serde(default)]
@@ -1345,6 +1477,85 @@ pub struct AutomationSettings {
     pub due: u64,
     pub project: Option<String>,
     pub last_sent: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectRules {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub permission_mode: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SaverSettings {
+    pub model: String,
+    pub simple_questions: bool,
+    pub near_limit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PhoneSettings {
+    pub enabled: bool,
+    pub server: String,
+    pub topic: String,
+}
+
+impl Default for PhoneSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server: "https://ntfy.sh".to_owned(),
+            topic: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    #[must_use]
+    pub fn for_project(&self, project: Option<&str>) -> Self {
+        let mut settings = self.clone();
+        if let Some(rules) = project.and_then(|id| self.project_rules.get(id)) {
+            settings.provider.clone_from(&rules.provider);
+            settings.model.clone_from(&rules.model);
+            settings.effort.clone_from(&rules.effort);
+            settings.permission_mode.clone_from(&rules.permission_mode);
+        }
+        settings
+    }
+
+    #[must_use]
+    pub fn rules(&self) -> ProjectRules {
+        ProjectRules {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            permission_mode: self.permission_mode.clone(),
+        }
+    }
+
+    pub fn change_in(&mut self, project: Option<&str>, apply: impl FnOnce(&mut Self)) {
+        let Some(id) = project.filter(|id| self.project_rules.contains_key(*id)) else {
+            apply(self);
+            return;
+        };
+        let general = self.rules();
+        let mut changed = self.for_project(Some(id));
+        apply(&mut changed);
+        if changed.project_rules.contains_key(id) {
+            changed.project_rules.insert(id.to_owned(), changed.rules());
+        }
+        changed.provider = general.provider;
+        changed.model = general.model;
+        changed.effort = general.effort;
+        changed.permission_mode = general.permission_mode;
+        *self = changed;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1601,6 +1812,9 @@ impl Default for Settings {
             dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,
+            project_rules: std::collections::BTreeMap::new(),
+            saver: SaverSettings::default(),
+            phone: PhoneSettings::default(),
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
@@ -2342,6 +2556,26 @@ pub async fn notify(title: &str, body: &str, sound: bool) -> Result<(), ErrorEnv
     .await
 }
 
+pub async fn phone_notify(title: &str, body: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "phone_notify",
+        &serde_json::json!({ "title": title, "body": body }),
+    )
+    .await
+}
+
+pub async fn phone_topic() -> Result<String, ErrorEnvelope> {
+    invoke_value("phone_topic", &()).await
+}
+
+pub async fn phone_test(server: &str, topic: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "phone_test",
+        &serde_json::json!({ "server": server, "topic": topic }),
+    )
+    .await
+}
+
 pub async fn models_list() -> Result<Vec<ModelInfo>, ErrorEnvelope> {
     invoke_value("models_list", &()).await
 }
@@ -2481,6 +2715,29 @@ pub async fn project_remove(id: &str) -> Result<Vec<ProjectEntry>, ErrorEnvelope
 #[cfg(test)]
 mod tests {
     use super::{Settings, UpdatePhase, UpdateStatus};
+
+    #[test]
+    fn a_change_inside_a_project_stays_in_its_own_rules() {
+        let mut settings = Settings {
+            model: "big".to_owned(),
+            ..Settings::default()
+        };
+        settings.change_in(Some("a"), |settings| settings.model = "mid".to_owned());
+        assert_eq!(settings.model, "mid");
+        settings
+            .project_rules
+            .insert("a".to_owned(), settings.rules());
+        settings.change_in(Some("a"), |settings| {
+            settings.model = "small".to_owned();
+            settings.plan_mode = true;
+        });
+        assert_eq!(settings.model, "mid");
+        assert!(settings.plan_mode);
+        assert_eq!(settings.for_project(Some("a")).model, "small");
+        assert_eq!(settings.for_project(Some("b")).model, "mid");
+        settings.change_in(Some("a"), |settings| settings.project_rules.clear());
+        assert_eq!(settings.for_project(Some("a")).model, "mid");
+    }
 
     #[test]
     fn extensions_resolve_project_ids_and_legacy_paths() {

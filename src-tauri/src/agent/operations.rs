@@ -9,12 +9,12 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     (
         "automation_create",
         "Schedule a prompt after a delay in minutes while this session is open and idle. Set recurring for repetition.",
-        "prompt minutes ?recurring",
+        "prompt minutes ?recurring ?watch",
     ),
     (
         "automation_update",
         "Edit, pause or resume a listed schedule. Editing restarts the delay.",
-        "id ?minutes ?prompt ?paused ?recurring",
+        "id ?minutes ?prompt ?paused ?recurring ?watch",
     ),
     (
         "automation_delete",
@@ -190,6 +190,9 @@ fn field_schema(key: &str) -> Value {
             json!({"type":"string","description":"Current schedule ID from automation_list. Refresh after changes."})
         }
         "minutes" => json!({"type":"integer","minimum":1,"maximum":525_600}),
+        "watch" => {
+            json!({"type":"string","maxLength":300,"description":"A project file, folder or pattern. The prompt then runs when something there changes, with minutes as the shortest time between two runs. An empty value turns this off."})
+        }
         "seconds" => json!({"type":"integer","minimum":1,"maximum":120}),
         "paused" | "recurring" => json!({"type":"boolean"}),
         "suggestions" => json!({"type":"array","minItems":1,"maxItems":10,"items":{

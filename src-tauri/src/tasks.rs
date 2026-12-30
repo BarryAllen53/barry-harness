@@ -896,14 +896,19 @@ impl Registry {
         } else {
             String::new()
         };
-        if tail == 0 || task.output.len() <= tail {
-            return Ok(format!("{note}{}", task.output));
+        let shown = if advance {
+            bh_tools::plain_terminal_text(&task.output)
+        } else {
+            std::borrow::Cow::Borrowed(task.output.as_str())
+        };
+        if tail == 0 || shown.len() <= tail {
+            return Ok(format!("{note}{shown}"));
         }
-        let mut cut = task.output.len() - tail;
-        while cut < task.output.len() && !task.output.is_char_boundary(cut) {
+        let mut cut = shown.len() - tail;
+        while cut < shown.len() && !shown.is_char_boundary(cut) {
             cut += 1;
         }
-        Ok(format!("{note}{}", &task.output[cut..]))
+        Ok(format!("{note}{}", &shown[cut..]))
     }
 
     pub fn read_delta(&self, session: &str, id: &str) -> Result<TaskDelta, ReadMiss> {
@@ -917,7 +922,7 @@ impl Registry {
         if task.read_offset > task.output.len() {
             task.read_offset = 0;
         }
-        let text = task.output[task.read_offset..].to_owned();
+        let text = bh_tools::plain_terminal_text(&task.output[task.read_offset..]).into_owned();
         let dropped = if task.read_offset == 0 {
             task.dropped
         } else {

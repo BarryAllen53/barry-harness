@@ -83,6 +83,10 @@ impl ChatDecoder {
             self.usage = usage_of(usage, self.usage);
             out.push(Ok(ProviderEvent::UsageUpdate { usage: self.usage }));
         }
+        if let Some(cost) = bh_types::reported_cost(data) {
+            self.usage.cost_micros = Some(cost);
+            out.push(Ok(ProviderEvent::UsageUpdate { usage: self.usage }));
+        }
         let Some(choice) = data
             .get("choices")
             .and_then(Value::as_array)

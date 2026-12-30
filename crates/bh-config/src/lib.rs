@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -35,6 +35,8 @@ const MAX_FALLBACKS: usize = 5;
 pub const SHELLS: [&str; 5] = ["auto", "powershell", "pwsh", "cmd", "bash"];
 pub const SANDBOX_MODES: [&str; 2] = ["off", "restricted"];
 const MAX_AUTOMATIONS: usize = 20;
+const MAX_WATCH_CHARS: usize = 300;
+pub const PHONE_SERVER: &str = "https://ntfy.sh";
 const MAX_EGRESS_HOSTS: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +89,60 @@ impl CompressionProfile {
             "custom" => Some(Self::Custom),
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRules {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub permission_mode: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SaverSettings {
+    pub model: String,
+    pub simple_questions: bool,
+    pub near_limit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PhoneSettings {
+    pub enabled: bool,
+    pub server: String,
+    pub topic: String,
+}
+
+impl Default for PhoneSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server: PHONE_SERVER.to_owned(),
+            topic: String::new(),
+        }
+    }
+}
+
+impl PhoneSettings {
+    fn sanitized(mut self) -> Self {
+        let server = self.server.trim().trim_end_matches('/').to_owned();
+        self.server = if server.starts_with("https://") || server.starts_with("http://") {
+            server.chars().take(300).collect()
+        } else {
+            PHONE_SERVER.to_owned()
+        };
+        self.topic = self
+            .topic
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(64)
+            .collect();
+        self
     }
 }
 
@@ -288,6 +344,12 @@ pub struct Settings {
     pub projects: Vec<ProjectEntry>,
     #[serde(default)]
     pub active_project: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_rules: BTreeMap<String, ProjectRules>,
+    #[serde(default)]
+    pub saver: SaverSettings,
+    #[serde(default)]
+    pub phone: PhoneSettings,
     #[serde(
         default,
         deserialize_with = "lenient_list",
@@ -600,6 +662,8 @@ pub struct AutomationSettings {
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<String>,
 }
 
 impl Default for AutomationSettings {
@@ -613,6 +677,7 @@ impl Default for AutomationSettings {
             due: 0,
             project: None,
             last_sent: None,
+            watch: None,
         }
     }
 }
@@ -845,6 +910,9 @@ impl Default for Settings {
             dictation: bh_types::ipc::DictationSettings::default(),
             projects: Vec::new(),
             active_project: None,
+            project_rules: BTreeMap::new(),
+            saver: SaverSettings::default(),
+            phone: PhoneSettings::default(),
             custom_providers: Vec::new(),
             enabled_providers: Vec::new(),
             disabled_providers: Vec::new(),
@@ -923,6 +991,35 @@ impl Settings {
             .filter(automation_valid)
             .take(MAX_AUTOMATIONS)
             .collect();
+        self = self.with_known_projects();
+        self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
+        self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
+        self.remote = self.remote.sanitized();
+        let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
+        for (index, reason) in refused {
+            tracing::warn!(index, %reason, "dropping an mcp server entry");
+        }
+        self.mcp_servers = servers;
+        if !self.defines_provider(&self.provider) {
+            tracing::warn!("the selected provider is not defined, falling back to the default");
+            DEFAULT_PROVIDER.clone_into(&mut self.provider);
+        }
+        self
+    }
+
+    fn with_known_projects(mut self) -> Self {
+        self.phone = self.phone.sanitized();
+        self.saver.model = match fallback_target(self.saver.model.trim()) {
+            Some((provider, model)) => format!("{provider}/{model}"),
+            None => String::new(),
+        };
+        let known: HashSet<&str> = self
+            .projects
+            .iter()
+            .map(|project| project.id.as_str())
+            .collect();
+        self.project_rules
+            .retain(|id, rules| known.contains(id.as_str()) && !rules.model.trim().is_empty());
         self.enterprise.sso_issuer = self
             .enterprise
             .sso_issuer
@@ -944,18 +1041,20 @@ impl Settings {
             .take(20)
             .collect::<Vec<_>>()
             .join(" ");
-        self.enabled_providers = sanitized_enabled_providers(self.enabled_providers);
-        self.disabled_providers = sanitized_enabled_providers(self.disabled_providers);
-        self.remote = self.remote.sanitized();
-        let (servers, refused) = sanitized_mcp_servers(self.mcp_servers);
-        for (index, reason) in refused {
-            tracing::warn!(index, %reason, "dropping an mcp server entry");
+        self
+    }
+
+    #[must_use]
+    pub fn for_project(mut self, project: Option<&str>) -> Self {
+        let Some(rules) = project.and_then(|id| self.project_rules.get(id)).cloned() else {
+            return self;
+        };
+        if self.defines_provider(&rules.provider) {
+            self.provider = rules.provider;
+            self.model = rules.model;
+            self.effort = rules.effort;
         }
-        self.mcp_servers = servers;
-        if !self.defines_provider(&self.provider) {
-            tracing::warn!("the selected provider is not defined, falling back to the default");
-            DEFAULT_PROVIDER.clone_into(&mut self.provider);
-        }
+        self.permission_mode = rules.permission_mode;
         self
     }
 
@@ -989,7 +1088,12 @@ fn automation_valid(item: &AutomationSettings) -> bool {
     let prompt_ok = !item.prompt.trim().is_empty()
         && item.prompt.chars().count() <= 4000
         && !item.prompt.chars().any(char::is_control);
-    id_ok && prompt_ok && (1..=525_600).contains(&item.minutes)
+    let watch_ok = item.watch.as_deref().is_none_or(|watch| {
+        !watch.trim().is_empty()
+            && watch.chars().count() <= MAX_WATCH_CHARS
+            && !watch.chars().any(char::is_control)
+    });
+    id_ok && prompt_ok && watch_ok && (1..=525_600).contains(&item.minutes)
 }
 
 fn graphify_auto_by_default() -> bool {
@@ -1908,6 +2012,7 @@ mod tests {
             due: 10,
             project: None,
             last_sent: None,
+            watch: None,
         };
         let bad = super::AutomationSettings {
             id: "bad id".to_owned(),
@@ -1928,6 +2033,56 @@ mod tests {
         assert_eq!(settings.enterprise.sso_issuer, "https://id.example.org");
         assert_eq!(settings.enterprise.sso_client_id, "app");
         assert_eq!(settings.enterprise.sso_scopes, "openid email");
+    }
+
+    #[test]
+    fn a_project_with_its_own_rules_replaces_the_model_and_permissions() {
+        let rules = super::ProjectRules {
+            provider: "openai".to_owned(),
+            model: "small".to_owned(),
+            effort: "low".to_owned(),
+            permission_mode: "deny".to_owned(),
+        };
+        let settings = Settings {
+            projects: vec![super::ProjectEntry {
+                id: "a".to_owned(),
+                name: "A".to_owned(),
+                path: "C:/a".to_owned(),
+            }],
+            project_rules: [("a", rules.clone()), ("gone", rules)]
+                .map(|(id, rules)| (id.to_owned(), rules))
+                .into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.project_rules.len(), 1);
+        let inside = settings.clone().for_project(Some("a"));
+        assert_eq!(
+            (inside.model.as_str(), inside.permission_mode.as_str()),
+            ("small", "deny")
+        );
+        assert_eq!(settings.clone().for_project(Some("b")), settings);
+        assert_eq!(settings.clone().for_project(None), settings);
+    }
+
+    #[test]
+    fn phone_and_saver_settings_are_cleaned_up() {
+        let settings = Settings {
+            phone: super::PhoneSettings {
+                enabled: true,
+                server: "ftp://example.org".to_owned(),
+                topic: " my topic/1 ".to_owned(),
+            },
+            saver: super::SaverSettings {
+                model: "no-provider".to_owned(),
+                ..super::SaverSettings::default()
+            },
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.phone.server, super::PHONE_SERVER);
+        assert_eq!(settings.phone.topic, "mytopic1");
+        assert_eq!(settings.saver.model, "");
     }
 
     #[test]

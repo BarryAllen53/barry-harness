@@ -43,6 +43,7 @@ mod egress;
 mod elevation;
 mod exec;
 mod extras;
+mod finder;
 mod git;
 mod github;
 mod guard;
@@ -74,16 +75,18 @@ mod screen;
 mod script;
 mod search;
 mod shell;
+mod shell_advice;
 mod shell_reads;
 mod shell_session;
 pub mod suggest;
 pub mod supervise;
 mod syntax;
 mod terminal;
+mod terminal_text;
 mod toolbox;
 pub mod truncate;
 mod walk;
-pub use project_files::project_files;
+pub use project_files::{project_files, watch_stamp};
 mod web;
 mod web_search;
 mod write;
@@ -122,12 +125,17 @@ pub use browser::shutdown as shutdown_browsers;
 pub use cache::{REPEATED_RANGE_NOTE, forget_scope, refers_to_earlier_output};
 pub use egress::configure as configure_egress;
 pub use elevation::set_enabled;
-pub use extras::{matching_tools, memory_file, tool_search, user_memory_file};
+pub use extras::{memory_file, tool_search, user_memory_file};
+pub use finder::{matching_tools, ranked, strong};
 pub use format::configure as configure_format;
 pub use format::set_enabled as set_auto_format;
 pub use git::linked_checkout;
 pub use guard::{external as external_path, resolve as resolve_project_path};
+pub use patch::from_unified;
 pub use sandbox::{allow_root, enabled as sandbox_enabled, set_enabled as set_sandbox};
+pub use shell::chosen_folder;
+pub use shell_advice::advised_tools;
+pub use terminal_text::plain as plain_terminal_text;
 
 pub async fn public_socket_addresses(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
     let https = url
@@ -1346,7 +1354,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "run_shell",
             "Run a command in a shell that stays open for this conversation, inside the project folder, and wait for it. Variables, functions and the working directory survive between calls; a cd affects later commands. Commands that only read file contents, search project text or list names (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) are refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. Default timeout is 300 seconds and the maximum is 600 seconds. A timed-out command is stopped together with every process this shell started, and the shell restarts in the last working directory. Do not start background processes; use task_background for those. In PowerShell, @{u} is parsed as a hashtable, so write HEAD..origin/main instead of HEAD..@{u}.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 300000."}},"required":["command"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"folder":{"type":"string","description":"Folder to run in, relative to the project root. The shell stays there. Use this instead of starting the command with cd."},"timeout_ms":{"type":"integer","description":"How long to wait, 1000 to 600000 ms. Defaults to 300000."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
             "question",
@@ -1527,7 +1535,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "task_background",
             "Start a shell command in the background. The reply can end right after this call: when the command finishes, a wake-up arrives with its exit state and the tail of its output, so do not poll it in a loop. Give description: one short line on why the command runs and what lands at the end, shown in the Tasks panel. Read it early with task_output, or stop it with task_stop, only when needed. timeout_ms is optional: when omitted the task runs for up to 24 hours, otherwise it is clamped to 1000-600000 ms.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"description":{"type":"string","maxLength":200,"description":"One short line for the user: why this runs and what will land when it finishes."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."},"keep_running":{"type":"boolean","description":"True for a server or watcher that should stay on after the work is done. Defaults to false."}},"required":["command"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"folder":{"type":"string","description":"Folder to run in, relative to the project root. Use this instead of starting the command with cd."},"description":{"type":"string","maxLength":200,"description":"One short line for the user: why this runs and what will land when it finishes."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."},"keep_running":{"type":"boolean","description":"True for a server or watcher that should stay on after the work is done. Defaults to false."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
             "task_output",
@@ -1552,7 +1560,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "terminal_open",
             "Open a real terminal in the project folder and return what its screen shows. Use it for programs that need one: menus and prompts you answer with keys, REPLs, debuggers, editors, installers, ssh. Give command to start a program, or leave it out for the user's shell. It stays open between calls until terminal_close. For a command that just runs and ends use run_shell, and for long work without questions use task_background.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"Program or command line to start. Leave out for a shell."},"columns":{"type":"integer","minimum":20,"maximum":400,"description":"Width. Defaults to 120."},"rows":{"type":"integer","minimum":5,"maximum":200,"description":"Height. Defaults to 30."},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"Longest time to wait."},"wait_for":{"type":"string","description":"Return as soon as this text is on the screen."}},"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"Program or command line to start. Leave out for a shell."},"folder":{"type":"string","description":"Folder to run in, relative to the project root."},"columns":{"type":"integer","minimum":20,"maximum":400,"description":"Width. Defaults to 120."},"rows":{"type":"integer","minimum":5,"maximum":200,"description":"Height. Defaults to 30."},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"Longest time to wait."},"wait_for":{"type":"string","description":"Return as soon as this text is on the screen."}},"additionalProperties":false}"#,
         ),
         (
             "terminal_send",
@@ -1669,6 +1677,9 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             ));
         }
     };
+    if let Err(error) = known_fields(name, &args) {
+        return ToolOutcome::error(&error);
+    }
     sandbox::allow_root(context.root);
     let outcome = match name {
         name if toolbox::contains(name) => toolbox::run(name, context, &args).await,
@@ -1949,6 +1960,25 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             format!("there is no tool named {other}"),
         )),
     };
+    let outcome = if matches!(
+        name,
+        "run_shell" | "execute" | "project_check" | "deps_update" | "test_run" | "test_coverage"
+    ) {
+        match outcome {
+            Ok(output) => Ok(plain_terminal_text(&output).into_owned()),
+            Err(error) => Err(ToolError::new(
+                error.code,
+                plain_terminal_text(&error.message).into_owned(),
+            )),
+        }
+    } else {
+        outcome
+    };
+    let outcome = if name == "run_shell" {
+        advised(context, &args, outcome)
+    } else {
+        outcome
+    };
     match outcome {
         Ok(output) => ToolOutcome {
             content: unless_repeated(context, name, &args, output),
@@ -1956,6 +1986,27 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             media: Vec::new(),
         },
         Err(error) => ToolOutcome::error(&error),
+    }
+}
+
+fn advised(
+    context: &ToolContext<'_>,
+    args: &Value,
+    outcome: Result<String, ToolError>,
+) -> Result<String, ToolError> {
+    let command = args["command"].as_str().unwrap_or_default();
+    match outcome {
+        Ok(output) => Ok(match shell_advice::note(context.scope, command) {
+            Some(note) => format!("{}\n{note}", output.trim_end()),
+            None => output,
+        }),
+        Err(mut error) if error.code == ErrorCode::ToolFailed => {
+            if let Some(advice) = shell_advice::after_failure(command, &error.message) {
+                error.message = format!("{}\n{advice}", error.message.trim_end());
+            }
+            Err(error)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -2011,6 +2062,97 @@ fn unless_repeated(context: &ToolContext<'_>, name: &str, args: &Value, output: 
         );
     }
     output
+}
+
+fn missing_field(
+    name: &str,
+    known: &[String],
+    given: &serde_json::Map<String, Value>,
+) -> Result<(), ToolError> {
+    let Some(required) = REQUIRED.get(name) else {
+        return Ok(());
+    };
+    let missing: Vec<&str> = required
+        .iter()
+        .filter(|key| given.get(*key).is_none_or(Value::is_null))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let optional: Vec<&str> = known
+        .iter()
+        .filter(|key| !required.contains(key))
+        .map(String::as_str)
+        .collect();
+    let mut help = format!(
+        "{} is required. {name} needs {}",
+        missing.join(" and "),
+        required.join(", ")
+    );
+    if !optional.is_empty() {
+        help.push_str("; it also takes ");
+        help.push_str(&optional.join(", "));
+    }
+    Err(ToolError::new(ErrorCode::ToolInvalidInput, help))
+}
+
+type Fields = std::collections::HashMap<String, Vec<String>>;
+static REQUIRED: std::sync::LazyLock<Fields> = std::sync::LazyLock::new(|| {
+    builtins()
+        .into_iter()
+        .filter_map(|tool| {
+            let schema: Value = serde_json::from_str(tool.input_schema.get()).ok()?;
+            let fields = schema["required"]
+                .as_array()?
+                .iter()
+                .filter_map(|key| key.as_str().map(str::to_owned))
+                .collect();
+            Some((tool.name, fields))
+        })
+        .collect()
+});
+static FIELDS: std::sync::LazyLock<Fields> = std::sync::LazyLock::new(|| {
+    builtins()
+        .into_iter()
+        .filter_map(|tool| {
+            let schema: Value = serde_json::from_str(tool.input_schema.get()).ok()?;
+            let fields = schema["properties"].as_object()?.keys().cloned().collect();
+            Some((tool.name, fields))
+        })
+        .collect()
+});
+const REMARKS: [&str; 6] = [
+    "description",
+    "explanation",
+    "reason",
+    "intent",
+    "action",
+    "background",
+];
+
+fn known_fields(name: &str, args: &Value) -> Result<(), ToolError> {
+    let (Some(known), Some(given)) = (FIELDS.get(name), args.as_object()) else {
+        return Ok(());
+    };
+    let Some(odd) = given.iter().find_map(|(key, value)| {
+        let odd = !known.contains(key) && !value.is_null() && !REMARKS.contains(&key.as_str());
+        odd.then_some(key)
+    }) else {
+        return missing_field(name, known, given);
+    };
+    let close = suggest::closest(odd, known.iter().map(String::as_str));
+    let help = if let Some(close) = close.first() {
+        format!("did you mean {close}?")
+    } else if known.is_empty() {
+        "it takes no arguments".to_owned()
+    } else {
+        format!("it takes {}", known.join(", "))
+    };
+    Err(ToolError::new(
+        ErrorCode::ToolInvalidInput,
+        format!("{name} has no argument {odd}; {help}"),
+    ))
 }
 
 pub(crate) fn reject_unknown_args(
@@ -2133,7 +2275,8 @@ pub fn refuse_before_approval(
     }
     let value: Value = serde_json::from_str(arguments).ok()?;
     let command = value.get("command")?.as_str()?;
-    shell_reads::refusal(command, root, shell.for_command(command))
+    let folder = shell::chosen_folder(root, &value).ok()?;
+    shell_reads::refusal(command, root, folder.as_deref(), shell.for_command(command))
 }
 
 pub fn preview(name: &str, arguments: &str, root: &Path) -> bh_types::ipc::ToolPreview {
@@ -2364,7 +2507,12 @@ mod tests {
             "dead_code_scan",
             "duplicate_code_scan",
         ] {
-            let out = analyze(&ctx, name, json!({"path":"account.rs","query":"balance"})).await;
+            let known = &super::FIELDS[name];
+            let mut args = json!({"path":"account.rs","query":"balance"});
+            args.as_object_mut()
+                .unwrap()
+                .retain(|key, _| known.contains(key));
+            let out = analyze(&ctx, name, args).await;
             assert!(
                 !out["results"].as_array().unwrap().is_empty(),
                 "{name}: {out}"
@@ -2624,7 +2772,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 388);
+        assert_eq!(tools.len(), 444);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             assert!(names.insert(&tool.name), "duplicate {}", tool.name);

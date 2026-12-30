@@ -40,6 +40,12 @@ pub struct SessionTotals {
     pub cost_micros: u64,
     #[serde(default)]
     pub priced: u64,
+    #[serde(default)]
+    pub reported: u64,
+    #[serde(default)]
+    pub covered: u64,
+    #[serde(default)]
+    pub turn_micros: Option<u64>,
 }
 
 impl SessionTotals {
@@ -242,6 +248,10 @@ pub enum UiEvent {
     Thinking,
     PreparingTool {
         name: String,
+    },
+    ModelSwitched {
+        model: String,
+        reason: String,
     },
     Subagent {
         run_id: String,
@@ -500,7 +510,7 @@ impl DictationSettings {
     }
 }
 
-pub const SLASH_ACTIONS: [(&str, &str); 15] = [
+pub const SLASH_ACTIONS: [(&str, &str); 16] = [
     (
         "rewind",
         "Go back to an earlier message and undo its file changes",
@@ -522,9 +532,10 @@ pub const SLASH_ACTIONS: [(&str, &str); 15] = [
     ("stats", "Show messages, working time, tools and tokens"),
     ("focus", "Hide everything except the conversation"),
     ("shortcuts", "Show the keyboard shortcuts"),
+    ("compare", "Ask two models the same thing side by side"),
 ];
 
-pub const SLASH_PROMPTS: [(&str, &str); 10] = [
+pub const SLASH_PROMPTS: [(&str, &str); 11] = [
     (
         "goal",
         "Work toward a verified goal. Use clear to stop or resume to retry",
@@ -547,6 +558,7 @@ pub const SLASH_PROMPTS: [(&str, &str); 10] = [
         "Ask a side question without changing the conversation",
     ),
     ("voice", "Start or stop local microphone dictation"),
+    ("share", "Write a summary of this conversation to share"),
     (
         "autocompact",
         "Set the automatic summary threshold, such as 100k or auto",

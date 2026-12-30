@@ -283,7 +283,7 @@ impl turn::FrameSink for Counting<'_> {
         if let StreamFrame::Usage(request) = frame
             && let Some(usage) = request.usage
         {
-            let cost = self.price.map(|price| price.cost(usage));
+            let cost = bh_types::request_cost(self.price, usage, crate::automations::now_secs());
             self.store.add_usage(self.session, usage, cost);
         }
         Ok(())
