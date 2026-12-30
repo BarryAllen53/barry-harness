@@ -19,6 +19,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Fixed
 
+- Long text pasted into the message box stays in the draft instead of turning into a text attachment.
+
 - Remote access now protects connections with HTTPS. Compare the certificate fingerprint with the desktop before signing in. Existing HTTP bookmarks must be updated.
 - Interrupted responses, invalid command results and session storage errors are reported. Active response streams stop delivering data when access is revoked. Live updates reconnect and refresh after interruptions.
 - Editing the port or user name survives status refreshes. Pairing links count down and disappear when used, replaced or expired. See [Remote access changes](changes.md) for connection and session details.

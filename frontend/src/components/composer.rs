@@ -20,26 +20,7 @@ use crate::{
     },
 };
 
-const PASTE_LINES: usize = 200;
-const PASTE_CHARS: usize = 10_000;
-const PASTE_BYTES: usize = 200_000;
 const PASTE_NAME: &str = "pasted-text-";
-
-fn pasted_name(files: &[Attachment]) -> String {
-    let mut number = files.len() + 1;
-    loop {
-        let name = format!("{PASTE_NAME}{number}.txt");
-        if files.iter().all(|file| attachment_name(file) != name) {
-            return name;
-        }
-        number += 1;
-    }
-}
-
-fn long_paste(text: &str) -> bool {
-    text.len() <= PASTE_BYTES
-        && (text.chars().count() > PASTE_CHARS || text.lines().count() > PASTE_LINES)
-}
 
 fn size_label(text: &str) -> Option<String> {
     let words = text.split_whitespace().count();
@@ -52,21 +33,7 @@ fn size_label(text: &str) -> Option<String> {
 }
 
 #[test]
-fn long_pastes_become_files_and_get_free_names() {
-    assert!(!long_paste("short"));
-    assert!(long_paste(&"line\n".repeat(201)));
-    assert!(long_paste(&"a".repeat(10_001)));
-    assert!(!long_paste(&"a".repeat(200_001)));
-    let file = |name: &str| Attachment::Inline {
-        name: name.to_owned(),
-        media_type: String::new(),
-        data: String::new(),
-    };
-    assert_eq!(pasted_name(&[]), "pasted-text-1.txt");
-    assert_eq!(
-        pasted_name(&[file("pasted-text-2.txt")]),
-        "pasted-text-3.txt"
-    );
+fn size_labels_count_words_and_tokens() {
     assert_eq!(size_label(" "), None);
     assert_eq!(
         size_label("two words").as_deref(),
@@ -625,20 +592,6 @@ pub fn Composer(
                             }
                             if found {
                                 event.prevent_default();
-                                return;
-                            }
-                            if let Ok(text) = data.get_data("text/plain")
-                                && long_paste(&text)
-                            {
-                                event.prevent_default();
-                                files.update(|list| {
-                                    let name = pasted_name(list);
-                                    list.push(Attachment::Inline {
-                                        name,
-                                        media_type: String::new(),
-                                        data: text,
-                                    });
-                                });
                             }
                         }
                     }

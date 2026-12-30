@@ -67,3 +67,7 @@ Use **Remove Windows trust** with Remote running to remove the current root. Tur
 - Command requests time out after two minutes. Prompt streams time out after five minutes without data. Slow connections have a bounded response queue.
 - Live updates reconnect after interruptions and refresh sessions, settings, models, extensions and active tasks. Transient terminal output during a disconnect is not replayed.
 - Status polling preserves edits and stops when the panel closes.
+
+## Pasting long text
+
+Long text pasted into the message box stays in the draft, so it can be edited before sending. Earlier versions moved long pastes into a text attachment.
