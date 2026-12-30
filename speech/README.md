@@ -32,4 +32,4 @@ The daily TinyASR update workflow compares `vendor/tinyasr` and `models.json` wi
 
 ## License
 
-GPL-3.0-or-later, as TinyASR. See [LICENSE](LICENSE). This applies to the `speech` folder and the `barry-speech` program; the rest of Barry Harness is MIT. The recordings in `tests/clips` are from [FLEURS](https://huggingface.co/datasets/google/fleurs) by Google, CC BY 4.0, converted to 16-bit WAV.
+GPL-3.0-or-later. See [LICENSE](LICENSE). TinyASR itself, in `vendor/tinyasr`, is under the [Apache License 2.0](vendor/tinyasr/LICENSE). This applies to the `speech` folder and the `barry-speech` program; the rest of Barry Harness is MIT. The recordings in `tests/clips` are from [FLEURS](https://huggingface.co/datasets/google/fleurs) by Google, CC BY 4.0, converted to 16-bit WAV.

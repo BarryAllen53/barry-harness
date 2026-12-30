@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 105] = [
+pub const APP_COMMANDS: [&str; 111] = [
     "send_prompt",
     "steer_prompt",
     "steer_cancel",
@@ -93,6 +93,11 @@ pub const APP_COMMANDS: [&str; 105] = [
     "rewind_apply",
     "session_fork",
     "session_export",
+    "session_import",
+    "session_flag_set",
+    "session_search",
+    "activity_report",
+    "project_files",
     "turn_running",
     "remote_certificate",
     "remote_status",

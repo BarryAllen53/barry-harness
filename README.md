@@ -96,6 +96,8 @@ Trio is an optional way to organize complex work into steps and use assistants f
 
 Barry saves settings and conversations on your computer. Account credentials entered in Barry are stored in Windows Credential Manager. Messages and any files or tool results you choose to send are also sent to the selected service; its privacy policy and retention rules apply.
 
+Pin or archive conversations in the sidebar, and search in titles and messages. Press Ctrl+Shift+P for the command palette and F1 for all keyboard shortcuts. You can export a conversation as Markdown, a web page or JSON, and import the JSON file later.
+
 Deleted conversations can be restored from **Deleted sessions** in the sidebar for 30 days. Barry keeps a backup of the previous history file. If your history cannot be read and no usable backup is available, Barry leaves the file in place and shows an error instead of starting with an empty history.
 
 If you need to back up or inspect local files, settings and history are under `%APPDATA%\BarryHarness`. The history files are `sessions.db` and `sessions.db.bak`. Close Barry before copying or replacing them.

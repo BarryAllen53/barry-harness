@@ -87,6 +87,21 @@ pub struct ToolExit {
     pub truncated: bool,
 }
 
+fn changed_path(line: &ToolLine) -> Option<String> {
+    if line.state != ToolState::Ok
+        || !matches!(
+            line.name.as_str(),
+            "write_file" | "edit_file" | "multi_edit"
+        )
+    {
+        return None;
+    }
+    line.preview.path.clone().or_else(|| {
+        let input: serde_json::Value = serde_json::from_str(line.preview.diff.as_deref()?).ok()?;
+        input["path"].as_str().map(str::to_owned)
+    })
+}
+
 const OUTPUT_CAP: usize = 60 * 1024;
 const SUBAGENT_TASK_CHARS: usize = 300;
 const CHARS_PER_TOKEN: u64 = 4;
@@ -430,6 +445,47 @@ impl TurnView {
                 .then_with(|| step_rank(&left.1).cmp(&step_rank(&right.1)))
         });
         steps.into_iter().map(|(_, step)| step).collect()
+    }
+
+    pub fn split_steps(&self, finished: bool) -> (Vec<Step>, Vec<Step>) {
+        let mut work = self.steps();
+        let answer = work
+            .iter()
+            .rposition(|step| !matches!(step, Step::Text(_)))
+            .map_or(0, |index| index + 1);
+        let mut answer = work.split_off(answer);
+        if finished
+            && answer.is_empty()
+            && let Some(index) = work.iter().rposition(|step| matches!(step, Step::Text(_)))
+        {
+            answer.push(work.remove(index));
+        }
+        (work, answer)
+    }
+
+    pub fn changed_files(&self) -> usize {
+        let own = self.tools.values().filter_map(changed_path);
+        let children = self
+            .subagents
+            .values()
+            .flat_map(|child| child.files.iter().cloned());
+        own.chain(children).collect::<BTreeSet<_>>().len()
+    }
+
+    pub fn media(&self) -> Vec<bh_types::ipc::MediaPlayback> {
+        self.order
+            .iter()
+            .filter_map(|key| self.tools.get(key)?.preview.media.clone())
+            .collect()
+    }
+
+    pub fn needs_reply(&self) -> bool {
+        !self.approvals.is_empty()
+            || !self.questions.is_empty()
+            || self
+                .subagents
+                .values()
+                .any(|child| child.view.needs_reply())
     }
 
     pub fn text_at(&self, index: u64) -> Option<String> {

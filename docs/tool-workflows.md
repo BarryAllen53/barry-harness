@@ -384,6 +384,28 @@ Required inputs appear in bold. Use the runtime schema for accepted values and n
 | `web_search_many` | **queries**, max_results | Search up to four queries together. Results are untrusted data. Each query reports its own errors. |
 ## Conversation commands
 
+| Command | Result |
+| --- | --- |
+| `/new` | Start a new conversation. |
+| `/rewind` | Go back to an earlier message. |
+| `/export` | Save the conversation as Markdown. The command palette also exports a web page or JSON. |
+| `/import` | Open a JSON export as a new conversation. |
+| `/copy` | Copy the conversation as Markdown, without the steps. |
+| `/find` | Find words in the messages and answers. Ctrl+F does the same. |
+| `/pin`, `/archive` | Pin or archive the conversation. Use the command again to undo it. |
+| `/prompts` | Open your saved prompts. |
+| `/stats` | Show messages, working time, tool calls and tokens. |
+| `/focus` | Hide everything except the conversation. Ctrl+Shift+F does the same. |
+| `/shortcuts` | Show the keyboard shortcuts. F1 does the same. |
+
+Built-in names come first, so a custom command with one of these names is not listed. Rename its file to use it.
+
+Press Ctrl+Shift+P to open the command palette. It lists these actions, the main screens and all conversations.
+
+Type `@` in the message box to pick a project file. This adds the path to the message, and Barry reads the file when it needs it. Unsent text, saved prompts and the choices under **Settings > Appearance > Conversation view** are kept on the device you use. Unsent text is not kept in a remote browser.
+
+Working time is counted from your message to the last saved step of the reply. It is known only for messages sent since this was added.
+
 Use `/btw question` to ask about the current discussion without adding messages to its history. The selected model receives recent conversation text and the question. No tools are supplied. The reply stays in the command panel until dismissed or replaced.
 
 Use `/context` to see estimated token costs for saved messages, results, instructions, tools and images. Counts use serialized sizes before trimming and can differ from billed input. Use `/autocompact 100k` to set a global threshold for future turns. Valid values range from 4,000 to 2,000,000 tokens. The model's safety margin still applies. Use `/autocompact auto` to reset or `/autocompact` to inspect the setting. The automatic buffer share, the recent conversation kept beside a summary and the automatic on or off switch live in Settings > Context.

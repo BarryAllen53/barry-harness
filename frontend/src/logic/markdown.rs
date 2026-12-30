@@ -2,6 +2,8 @@ use leptos::{prelude::*, task::spawn_local};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use std::sync::Arc;
 
+const LONG_CODE_LINES: usize = 40;
+
 #[derive(Debug, PartialEq)]
 enum Node {
     Group(Tag<'static>, Vec<Node>),
@@ -141,20 +143,67 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> AnyView {
     } else {
         language
     };
+    let lines = content.lines().count();
+    let long = lines > LONG_CODE_LINES;
+    let folded = RwSignal::new(long);
+    let prefs = crate::logic::prefs::view();
+    let wrapped = Memo::new(move |_| prefs.with(|prefs| prefs.wrap_code));
     let code = if language.eq_ignore_ascii_case("json") {
         display_json(&content)
     } else {
         content.clone()
     };
     view! {
-        <div class="markdown-code">
+        <div class="markdown-code" class:folded=move || folded.get() class:wrapped=move || wrapped.get()>
             <div class="markdown-toolbar">
-                <span>{language.clone()}</span>
+                <span class="markdown-language">{language.clone()}</span>
+                {long.then(|| view! {
+                    <button type="button" aria-expanded=move || (!folded.get()).to_string()
+                        on:click=move |_| folded.update(|folded| *folded = !*folded)>
+                        {move || if folded.get() { format!("Show all {lines} lines") } else { "Show less".to_owned() }}
+                    </button>
+                })}
+                <button type="button" aria-pressed=move || wrapped.get().to_string()
+                    on:click=move |_| prefs.update(|prefs| prefs.wrap_code = !prefs.wrap_code)>"Wrap lines"</button>
                 <button type="button" on:click=move |_| crate::components::conversation::copy_text(content.clone())>"Copy code"</button>
             </div>
             <pre tabindex="0"><code><syntax-code data-language=language>{code}</syntax-code></code></pre>
         </div>
     }.into_any()
+}
+
+fn cell_text(node: &Node, out: &mut String) {
+    match node {
+        Node::Group(_, nodes) => nodes.iter().for_each(|node| cell_text(node, out)),
+        Node::Text(text) | Node::Code(text) | Node::Plain(text) => out.push_str(text),
+        Node::Break => out.push(' '),
+        Node::Task(checked) => out.push_str(if *checked { "[x] " } else { "[ ] " }),
+        Node::Rule => {}
+    }
+}
+
+fn table_csv(rows: &[Node]) -> String {
+    let mut out = String::new();
+    for row in rows {
+        let Node::Group(_, cells) = row else {
+            continue;
+        };
+        let line: Vec<String> = cells
+            .iter()
+            .map(|cell| {
+                let mut text = String::new();
+                cell_text(cell, &mut text);
+                if text.contains([',', '"', '\n', '\r']) {
+                    format!("\"{}\"", text.replace('"', "\"\""))
+                } else {
+                    text
+                }
+            })
+            .collect();
+        out.push_str(&line.join(","));
+        out.push_str("\r\n");
+    }
+    out
 }
 
 fn table_row(row: &Node, alignments: &[Alignment]) -> AnyView {
@@ -248,9 +297,16 @@ fn render(node: &Node) -> AnyView {
             .skip(1)
             .map(|row| table_row(row, alignments))
             .collect_view();
+        let csv = table_csv(nodes);
         return view! {
-            <div class="markdown-table" tabindex="0">
-                <table><thead>{header}</thead><tbody>{rows}</tbody></table>
+            <div class="markdown-table">
+                <div class="markdown-toolbar">
+                    <span class="markdown-language">"Table"</span>
+                    <button type="button" on:click=move |_| crate::components::conversation::copy_text(csv.clone())>"Copy as CSV"</button>
+                </div>
+                <div class="markdown-table-body" tabindex="0">
+                    <table><thead>{header}</thead><tbody>{rows}</tbody></table>
+                </div>
             </div>
         }
         .into_any();
@@ -408,6 +464,19 @@ mod tests {
         ] {
             assert!(result.contains(token), "{token} missing in {result}");
         }
+    }
+
+    #[test]
+    fn a_table_copies_as_csv_with_quoted_cells() {
+        let blocks =
+            parse("| Key | Value |\n|---|---|\n| `a` | one, **two** |\n| b | say \"hi\" |");
+        let Node::Group(Tag::Table(_), rows) = blocks[0].as_ref() else {
+            panic!("a table was expected");
+        };
+        assert_eq!(
+            table_csv(rows),
+            "Key,Value\r\na,\"one, two\"\r\nb,\"say \"\"hi\"\"\"\r\n"
+        );
     }
 
     #[test]

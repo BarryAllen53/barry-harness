@@ -225,9 +225,45 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             )
             .await?,
         ),
-        "session_export" => {
-            encode(crate::sessions::session_export(state, parse(args.get("id"), "id")?).await?)
+        "session_export" => encode(
+            crate::sessions::session_export(
+                state,
+                parse(args.get("id"), "id")?,
+                parse_optional(args.get("format"), "format")?,
+            )
+            .await?,
+        ),
+        "session_import" => {
+            encode(crate::sessions::session_import(state, parse(args.get("text"), "text")?).await?)
         }
+        "session_flag_set" => encode(
+            crate::sessions::session_flag_set(
+                state,
+                parse(args.get("id"), "id")?,
+                parse(args.get("flag"), "flag")?,
+                parse(args.get("on"), "on")?,
+            )
+            .await?,
+        ),
+        "session_search" => encode(
+            crate::sessions::session_search(state, parse(args.get("query"), "query")?).await?,
+        ),
+        "activity_report" => encode(
+            crate::sessions::activity_report(
+                state,
+                parse_optional(args.get("session"), "session")?,
+                parse(args.get("offsetMinutes"), "offsetMinutes")?,
+            )
+            .await?,
+        ),
+        "project_files" => encode(
+            crate::sessions::project_files(
+                state,
+                parse(args.get("session"), "session")?,
+                parse(args.get("query"), "query")?,
+            )
+            .await?,
+        ),
         "rewind_list" => encode(
             crate::sessions::rewind_list(state, parse(args.get("session"), "session")?).await?,
         ),

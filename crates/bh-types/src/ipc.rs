@@ -492,7 +492,7 @@ impl DictationSettings {
     }
 }
 
-pub const SLASH_ACTIONS: [(&str, &str); 6] = [
+pub const SLASH_ACTIONS: [(&str, &str); 15] = [
     (
         "rewind",
         "Go back to an earlier message and undo its file changes",
@@ -505,6 +505,15 @@ pub const SLASH_ACTIONS: [(&str, &str); 6] = [
         "Branch here, or add a task to run the copy in the background",
     ),
     ("export", "Save this conversation as a Markdown file"),
+    ("import", "Open a conversation that was exported as JSON"),
+    ("copy", "Copy this conversation as Markdown"),
+    ("find", "Find words in this conversation"),
+    ("pin", "Pin this conversation to the top, or unpin it"),
+    ("archive", "Archive this conversation, or take it back out"),
+    ("prompts", "Open your saved prompts"),
+    ("stats", "Show messages, working time, tools and tokens"),
+    ("focus", "Hide everything except the conversation"),
+    ("shortcuts", "Show the keyboard shortcuts"),
 ];
 
 pub const SLASH_PROMPTS: [(&str, &str); 10] = [

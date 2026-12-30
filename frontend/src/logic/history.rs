@@ -10,19 +10,32 @@ pub enum Replayed {
     User {
         text: String,
         attachments: Vec<String>,
+        at: Option<i64>,
     },
-    Assistant(Box<TurnView>),
+    Assistant {
+        view: Box<TurnView>,
+        started: Option<i64>,
+        ended: Option<i64>,
+    },
 }
 
 pub fn replay(messages: &[StoredMessage]) -> Vec<Replayed> {
     let mut items: Vec<Replayed> = Vec::with_capacity(messages.len());
     let mut owners: Vec<(String, usize)> = Vec::new();
+    let mut asked = None;
     for message in messages {
         if message.role == "assistant" {
-            if !matches!(items.last(), Some(Replayed::Assistant(_))) {
-                items.push(Replayed::Assistant(Box::default()));
+            if !matches!(items.last(), Some(Replayed::Assistant { .. })) {
+                items.push(Replayed::Assistant {
+                    view: Box::default(),
+                    started: asked,
+                    ended: None,
+                });
             }
             let slot = items.len() - 1;
+            if let Some(Replayed::Assistant { ended, .. }) = items.last_mut() {
+                *ended = message.at.or(*ended);
+            }
             let events = assistant_events(message);
             if !events.is_empty() {
                 apply_to(&mut items, slot, events);
@@ -40,14 +53,16 @@ pub fn replay(messages: &[StoredMessage]) -> Vec<Replayed> {
         attach_tool_blocks(&mut items, &mut owners, message);
         let attachments = attachment_labels(message);
         if !message.text.trim().is_empty() || !attachments.is_empty() {
+            asked = message.at;
             items.push(Replayed::User {
                 text: message.text.clone(),
                 attachments,
+                at: message.at,
             });
         }
     }
     for item in &mut items {
-        if let Replayed::Assistant(view) = item {
+        if let Replayed::Assistant { view, .. } = item {
             view.apply(StreamFrame::Closed {
                 reason: CloseReason::Completed {
                     stop_reason: StopReason::EndTurn,
@@ -81,7 +96,7 @@ fn assistant_events(message: &StoredMessage) -> Vec<UiEvent> {
 }
 
 fn apply_to(items: &mut [Replayed], slot: usize, events: Vec<UiEvent>) {
-    if let Some(Replayed::Assistant(view)) = items.get_mut(slot) {
+    if let Some(Replayed::Assistant { view, .. }) = items.get_mut(slot) {
         view.apply(StreamFrame::Batch { events });
     }
 }
@@ -289,7 +304,7 @@ mod tests {
         items
             .into_iter()
             .filter_map(|item| match item {
-                Replayed::Assistant(view) => Some(*view),
+                Replayed::Assistant { view, .. } => Some(*view),
                 Replayed::User { .. } => None,
             })
             .collect()
@@ -390,6 +405,36 @@ mod tests {
                 Step::Text(6),
             ]
         );
+    }
+
+    #[test]
+    fn the_last_text_stays_outside_the_folded_steps() {
+        let answered = assistant_views(replay(&two_iteration_turn()));
+        let (work, answer) = answered[0].split_steps(true);
+        assert_eq!(work.len(), 5);
+        assert_eq!(answer, [Step::Text(6)]);
+
+        let mut messages = two_iteration_turn();
+        messages.truncate(3);
+        let cut = assistant_views(replay(&messages));
+        let (work, answer) = cut[0].split_steps(true);
+        assert_eq!(work, [Step::Reasoning(1), Step::Tool("3".to_owned())]);
+        assert_eq!(answer, [Step::Text(2)]);
+        assert_eq!(cut[0].split_steps(false).1, []);
+    }
+
+    #[test]
+    fn a_reply_lasts_from_the_question_to_its_last_message() {
+        let mut messages = two_iteration_turn();
+        for (at, message) in (100..).step_by(20).zip(&mut messages) {
+            message.at = Some(at);
+        }
+        let last = messages.last().and_then(|message| message.at);
+        let items = replay(&messages);
+        let Replayed::Assistant { started, ended, .. } = &items[1] else {
+            panic!("expected an assistant entry");
+        };
+        assert_eq!((*started, *ended), (Some(100), last));
     }
 
     #[test]

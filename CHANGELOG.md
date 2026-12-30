@@ -21,6 +21,31 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Other additions
 
+- When a reply finishes, its thinking, commands and other steps now fold into one closed row that says how long Barry worked, how many tools it used and how many files it changed. While Barry is still working, the row stays open and counts the time. The final answer stays in view below it. You can keep the steps open in Settings > Appearance.
+- Reading a conversation is easier:
+  - Messages keep their real time after a restart, and a line shows where a new day starts. Messages from before this version have no saved time.
+  - Press Ctrl+F to find words in the conversation, and Alt+Up or Alt+Down to move between your messages.
+  - Copy your own message, put it back in the message box to edit and send again, quote an answer or a part of it, or copy the whole conversation.
+  - Long code blocks start folded, long lines can wrap, and tables can be copied as CSV.
+- Finding a conversation is easier:
+  - Pin the ones you use most and archive the ones you are done with. An archived conversation comes back when you write in it.
+  - The list is grouped by date, shows when each conversation was last used and can be sorted by last use, creation or name.
+  - Search now looks inside messages as well as titles.
+  - Deleting a conversation shows an Undo button for a few seconds.
+  - Ctrl+Page Up and Ctrl+Page Down move between conversations.
+- Writing a message is easier:
+  - Type `@` to pick a file from the project, and press Up in an empty box to bring back an earlier message.
+  - Unsent text is still there after you restart Barry.
+  - Save messages you use often and insert them with one click.
+  - See the number of words and about how many tokens your message has.
+  - A very long paste becomes an attached file. You can still insert it as text.
+  - Move a queued message up, or choose to send with Ctrl+Enter.
+- Press Ctrl+Shift+P for a command palette that reaches every main action and conversation, and F1 for the list of keyboard shortcuts.
+- Focus mode hides everything except the conversation, and you can choose a wider conversation in Settings > Appearance.
+- The window title shows when Barry is working or needs your answer.
+- A statistics window shows messages, working time, tool calls and tokens, for this conversation and for all of them, with the last 14 days and the most used tools.
+- Export a conversation as a web page or as JSON as well as Markdown, and import a JSON export as a new conversation.
+- New commands: `/import`, `/copy`, `/find`, `/pin`, `/archive`, `/prompts`, `/stats`, `/focus` and `/shortcuts`. If you made your own command with one of these names, rename its file. See [conversation commands](docs/tool-workflows.md#conversation-commands).
 - Barry has 180 new built-in operations in 16 groups, so it can answer many questions directly and does not need to write a script first. See [specialised groups](docs/tool-workflows.md#specialised-groups).
   - Code and projects: find leaked secrets, injection risks and swallowed errors, spot files without tests, circular imports, unused packages, missing translations and accessibility problems.
   - Git: see which files change most and who knows them, find when a line appeared, and check whether a merge would conflict before you start it.

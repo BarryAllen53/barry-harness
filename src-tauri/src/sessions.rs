@@ -11,6 +11,8 @@ use crate::commands::AppState;
 
 pub const LIST_LIMIT: usize = u32::MAX as usize;
 const TITLE_MAX: usize = 120;
+const SEARCH_LIMIT: usize = 100;
+const FILES_LIMIT: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectContext {
@@ -319,16 +321,90 @@ pub async fn session_fork(
 pub async fn session_export(
     state: State<'_, AppState>,
     id: String,
+    format: Option<String>,
 ) -> Result<String, ErrorEnvelope> {
+    let (extension, render): (&str, fn(&SessionView) -> String) = match format.as_deref() {
+        None | Some("markdown") => ("md", export_markdown),
+        Some("html") => ("html", export_html),
+        Some("json") => ("json", export_json),
+        Some(_) => return Err(invalid("Choose Markdown, HTML or JSON.")),
+    };
     let store = open(&state)?;
     let view = load(&store, &id)?;
     let folder = std::env::var_os("USERPROFILE")
         .map(|home| PathBuf::from(home).join("Downloads"))
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    let path = write_export(&folder, &file_stem(&view.title), &export_markdown(&view))
+    let path = write_export(&folder, &file_stem(&view.title), extension, &render(&view))
         .map_err(|error| invalid(&format!("The conversation could not be saved: {error}")))?;
     Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub async fn session_import(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<SessionView, ErrorEnvelope> {
+    let store = open(&state)?;
+    let transcript = parse_transcript(&text)?;
+    let id = store
+        .import_session(&transcript.title, transcript.messages)
+        .map_err(|error| store_error(&error))?;
+    let view = load(&store, &id)?;
+    state.seed_session(&view.id, &view.messages);
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn session_flag_set(
+    state: State<'_, AppState>,
+    id: String,
+    flag: bh_store::SessionFlag,
+    on: bool,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    let store = open(&state)?;
+    store
+        .set_flag(&id, flag, on)
+        .map_err(|error| store_error(&error))?;
+    list(&store, u32::MAX)
+}
+
+#[tauri::command]
+pub async fn session_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<bh_store::SearchHit>, ErrorEnvelope> {
+    let store = std::sync::Arc::clone(&open(&state)?);
+    tokio::task::spawn_blocking(move || store.search(&query, SEARCH_LIMIT))
+        .await
+        .map_err(|error| invalid(&error.to_string()))
+}
+
+#[tauri::command]
+pub async fn activity_report(
+    state: State<'_, AppState>,
+    session: Option<String>,
+    offset_minutes: i64,
+) -> Result<bh_store::Activity, ErrorEnvelope> {
+    let store = std::sync::Arc::clone(&open(&state)?);
+    let offset = offset_minutes.clamp(-1_440, 1_440);
+    tokio::task::spawn_blocking(move || store.activity(session.as_deref(), offset))
+        .await
+        .map_err(|error| invalid(&error.to_string()))
+}
+
+#[tauri::command]
+pub async fn project_files(
+    state: State<'_, AppState>,
+    session: String,
+    query: String,
+) -> Result<Vec<String>, ErrorEnvelope> {
+    let Some(root) = crate::commands::project_context(&state, &session).root() else {
+        return Ok(Vec::new());
+    };
+    tokio::task::spawn_blocking(move || bh_tools::project_files(&root, &query, FILES_LIMIT))
+        .await
+        .map_err(|error| invalid(&error.to_string()))
 }
 
 fn file_stem(title: &str) -> String {
@@ -382,13 +458,18 @@ fn file_stem(title: &str) -> String {
     }
 }
 
-fn write_export(folder: &Path, stem: &str, contents: &str) -> std::io::Result<PathBuf> {
+fn write_export(
+    folder: &Path,
+    stem: &str,
+    extension: &str,
+    contents: &str,
+) -> std::io::Result<PathBuf> {
     use std::io::{ErrorKind, Write as _};
     for index in 1..=u32::MAX {
         let name = if index == 1 {
-            format!("{stem}.md")
+            format!("{stem}.{extension}")
         } else {
-            format!("{stem} ({index}).md")
+            format!("{stem} ({index}).{extension}")
         };
         let path = folder.join(name);
         match std::fs::File::create_new(&path) {
@@ -413,16 +494,96 @@ fn write_export(folder: &Path, stem: &str, contents: &str) -> std::io::Result<Pa
     ))
 }
 
-fn export_markdown(view: &SessionView) -> String {
+const TRANSCRIPT_FORMAT: &str = "barry-conversation";
+const TRANSCRIPT_VERSION: u32 = 1;
+const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IMPORT_MESSAGES: usize = 20_000;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Transcript {
+    format: String,
+    version: u32,
+    title: String,
+    messages: Vec<bh_store::StoredMessage>,
+}
+
+fn export_json(view: &SessionView) -> String {
+    let transcript = Transcript {
+        format: TRANSCRIPT_FORMAT.to_owned(),
+        version: TRANSCRIPT_VERSION,
+        title: view.title.clone(),
+        messages: view.messages.clone(),
+    };
+    serde_json::to_string_pretty(&transcript).unwrap_or_default()
+}
+
+fn parse_transcript(text: &str) -> Result<Transcript, ErrorEnvelope> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(invalid("The file is too large. The limit is 64 MB."));
+    }
+    let mut transcript: Transcript = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|_| invalid("This is not a conversation that Barry exported as JSON."))?;
+    if transcript.format != TRANSCRIPT_FORMAT {
+        return Err(invalid(
+            "This is not a conversation that Barry exported as JSON.",
+        ));
+    }
+    if transcript.version > TRANSCRIPT_VERSION {
+        return Err(invalid(
+            "A newer version of Barry made this file. Update Barry and try again.",
+        ));
+    }
+    if transcript.messages.is_empty() || transcript.messages.len() > MAX_IMPORT_MESSAGES {
+        return Err(invalid("The file must hold between 1 and 20,000 messages."));
+    }
+    if transcript
+        .messages
+        .iter()
+        .any(|message| !matches!(message.role.as_str(), "user" | "assistant"))
+    {
+        return Err(invalid("The file holds a message from an unknown sender."));
+    }
+    transcript.title = transcript.title.trim().chars().take(TITLE_MAX).collect();
+    if transcript.title.is_empty() {
+        "Imported conversation".clone_into(&mut transcript.title);
+    }
+    Ok(transcript)
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn export_html(view: &SessionView) -> String {
     use std::fmt::Write as _;
-    let mut out = format!("# {}\n", view.title);
-    for message in &view.messages {
-        let heading = if message.role == "assistant" {
-            "Barry"
-        } else {
-            "You"
-        };
-        let _ = write!(out, "\n## {heading}\n\n{}\n", message.text.trim());
+    let title = escape_html(&view.title);
+    let mut out = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>{title}</title>\n<style>:root{{color-scheme:light dark}}body{{max-width:50rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}}section{{margin-block:1.5rem;padding:1rem;border:1px solid #8886;border-radius:.5rem}}h2{{margin:0 0 .5rem;font-size:1rem}}pre{{margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}}.tools{{opacity:.7;font-size:.85rem}}</style>\n</head>\n<body>\n<h1>{title}</h1>\n"
+    );
+    for (heading, text, tools) in exported(view) {
+        let _ = writeln!(
+            out,
+            "<section><h2>{heading}</h2><pre>{}</pre>{}</section>",
+            escape_html(text),
+            if tools.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<p class=\"tools\">Tools used: {}</p>",
+                    escape_html(&tools.join(", "))
+                )
+            }
+        );
+    }
+    out.push_str("</body>\n</html>\n");
+    out
+}
+
+fn exported(view: &SessionView) -> impl Iterator<Item = (&'static str, &str, Vec<&str>)> {
+    view.messages.iter().filter_map(|message| {
         let tools: Vec<&str> = message
             .blocks
             .iter()
@@ -432,6 +593,21 @@ fn export_markdown(view: &SessionView) -> String {
                 _ => None,
             })
             .collect();
+        let text = message.text.trim();
+        let heading = if message.role == "assistant" {
+            "Barry"
+        } else {
+            "You"
+        };
+        (!text.is_empty() || !tools.is_empty()).then_some((heading, text, tools))
+    })
+}
+
+fn export_markdown(view: &SessionView) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("# {}\n", view.title);
+    for (heading, text, tools) in exported(view) {
+        let _ = write!(out, "\n## {heading}\n\n{text}\n");
         if !tools.is_empty() {
             let _ = write!(out, "\n_Tools used: {}_\n", tools.join(", "));
         }
@@ -594,6 +770,7 @@ mod tests {
                     role: "user".to_owned(),
                     text: "Why does it fail?".to_owned(),
                     blocks: None,
+                    at: None,
                 },
                 bh_store::StoredMessage {
                     role: "assistant".to_owned(),
@@ -606,6 +783,7 @@ mod tests {
                             provider_item_id: None,
                         },
                     )]),
+                    at: None,
                 },
             ],
             usage: None,
@@ -621,6 +799,41 @@ mod tests {
     }
 
     #[test]
+    fn a_json_export_comes_back_the_same_and_other_files_are_refused() {
+        let view = bh_store::SessionView {
+            id: "s-1".to_owned(),
+            title: "A <b> & c".to_owned(),
+            project: None,
+            messages: vec![bh_store::StoredMessage {
+                role: "user".to_owned(),
+                text: "1 < 2".to_owned(),
+                blocks: None,
+                at: Some(7),
+            }],
+            usage: None,
+            throughput: None,
+            pending_question: None,
+            inbox: Vec::new(),
+        };
+        let json = super::export_json(&view);
+        let back = super::parse_transcript(&json).unwrap();
+        assert_eq!(back.title, view.title);
+        assert_eq!(back.messages[0].text, "1 < 2");
+        assert_eq!(back.messages[0].at, Some(7));
+        for wrong in [
+            "{}".to_owned(),
+            json.replace("barry-conversation", "other"),
+            json.replace("\"version\": 1", "\"version\": 99"),
+            json.replace("\"user\"", "\"system\""),
+        ] {
+            assert!(super::parse_transcript(&wrong).is_err());
+        }
+        let html = super::export_html(&view);
+        assert!(html.contains("<title>A &lt;b&gt; &amp; c</title>"));
+        assert!(html.contains("<pre>1 &lt; 2</pre>"));
+    }
+
+    #[test]
     fn an_export_file_name_is_safe_and_never_overwrites() {
         assert_eq!(super::file_stem("What is a/b: c?"), "What is a b c");
         assert_eq!(super::file_stem("   "), "Barry conversation");
@@ -628,8 +841,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         assert_eq!(super::file_stem("nul.txt"), "_nul.txt");
         assert_eq!(super::file_stem("COM1"), "_COM1");
-        let first = super::write_export(&folder, "Chat", "first").unwrap();
-        let second = super::write_export(&folder, "Chat", "second").unwrap();
+        let first = super::write_export(&folder, "Chat", "md", "first").unwrap();
+        let second = super::write_export(&folder, "Chat", "md", "second").unwrap();
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
         assert_ne!(first, second);
         assert!(second.to_string_lossy().contains("Chat (2).md"));

@@ -1,10 +1,27 @@
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
+    components::conversation::{now_secs, offset_minutes},
     ipc,
-    logic::session_title::title_for,
+    logic::{
+        clock::ago_label,
+        prefs::{SessionSort, view},
+        session_rows::{Row, arrange},
+        session_title::title_for,
+    },
     router::{Route, navigate},
 };
+
+const MIN_SEARCH_CHARS: usize = 2;
+
+pub fn set_flag(id: String, flag: &'static str, on: bool, refresh: Callback<()>) {
+    spawn_local(async move {
+        match ipc::session_flag_set(&id, flag, on).await {
+            Ok(_) => refresh.run(()),
+            Err(error) => report_warn!("the conversation could not be changed: {}", error.message),
+        }
+    });
+}
 
 fn save(id: String, title: String, refresh: Callback<()>, editing: RwSignal<bool>) {
     spawn_local(async move {
@@ -26,8 +43,43 @@ fn SessionRow(
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     refresh: Callback<()>,
     route: RwSignal<Route>,
+    hits: RwSignal<Vec<ipc::SearchHit>>,
+    clock: RwSignal<i64>,
+    on_deleted: Callback<(String, String)>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
+    let summary = Memo::new(move |_| {
+        sessions.with(|list| {
+            list.iter()
+                .find(|session| session.id == id.get_value())
+                .cloned()
+        })
+    });
+    let pinned = Memo::new(move |_| {
+        summary.with(|summary| summary.as_ref().is_some_and(|summary| summary.pinned))
+    });
+    let archived = Memo::new(move |_| {
+        summary.with(|summary| summary.as_ref().is_some_and(|summary| summary.archived))
+    });
+    let ago = move || {
+        summary.with(|summary| {
+            summary
+                .as_ref()
+                .map(|summary| ago_label(clock.get(), summary.updated_at))
+        })
+    };
+    let snippet = move || {
+        hits.with(|hits| {
+            hits.iter().find(|hit| hit.id == id.get_value()).map(|hit| {
+                let count = if hit.matches == 1 {
+                    "1 message".to_owned()
+                } else {
+                    format!("{} messages", hit.matches)
+                };
+                format!("{count}: {}", hit.snippet)
+            })
+        })
+    };
     let title = Memo::new(move |_| {
         sessions
             .with(|list| title_for(list, &id.get_value()))
@@ -47,6 +99,25 @@ fn SessionRow(
                         on:click=move |_| navigate(route, Route::Conversation(id.get_value()))
                     >
                         <span class="session-title">{move || title.get()}</span>
+                        <span class="session-ago">{ago}</span>
+                        {move || snippet().map(|snippet| view! { <span class="session-snippet">{snippet}</span> })}
+                    </button>
+                    <span class="session-actions">
+                    <button
+                        type="button"
+                        class="session-rename-open"
+                        aria-label=move || if pinned.get() { format!("Unpin session {}", title.get()) } else { format!("Pin session {}", title.get()) }
+                        on:click=move |_| set_flag(id.get_value(), "pinned", !pinned.get_untracked(), refresh)
+                    >
+                        {move || if pinned.get() { "Unpin" } else { "Pin" }}
+                    </button>
+                    <button
+                        type="button"
+                        class="session-rename-open"
+                        aria-label=move || if archived.get() { format!("Take session {} out of the archive", title.get()) } else { format!("Archive session {}", title.get()) }
+                        on:click=move |_| set_flag(id.get_value(), "archived", !archived.get_untracked(), refresh)
+                    >
+                        {move || if archived.get() { "Unarchive" } else { "Archive" }}
                     </button>
                     <button
                         type="button"
@@ -65,9 +136,11 @@ fn SessionRow(
                         aria-label=move || format!("Delete session {}", title.get())
                         on:click=move |_| {
                             let remove = id.get_value();
+                            let name = title.get_untracked();
                             spawn_local(async move {
                                 match ipc::session_delete(&remove).await {
                                     Ok(_) => {
+                                        on_deleted.run((remove.clone(), name));
                                         refresh.run(());
                                         if matches!(route.get_untracked(), Route::Conversation(ref current) if *current == remove) {
                                             navigate(route, Route::Root);
@@ -85,6 +158,7 @@ fn SessionRow(
                     >
                         "x"
                     </button>
+                    </span>
                 }
             >
                 <div class="session-rename">
@@ -206,6 +280,7 @@ fn DeletedSessions(
 }
 
 #[component]
+#[allow(clippy::too_many_lines)]
 pub fn SessionRail(
     on_close: Callback<()>,
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
@@ -217,17 +292,72 @@ pub fn SessionRail(
     let deleted = RwSignal::new(Vec::<ipc::SessionSummary>::new());
     let show_deleted = RwSignal::new(false);
     let query = RwSignal::new(String::new());
+    let hits = RwSignal::new(Vec::<ipc::SearchHit>::new());
+    let search = StoredValue::new(0_u64);
+    let show_archived = RwSignal::new(false);
+    let undo = RwSignal::new(None::<(String, String)>);
+    let prefs = view();
+    let clock = RwSignal::new(now_secs());
+    let ticking = set_interval_with_handle(
+        move || clock.set(now_secs()),
+        std::time::Duration::from_mins(1),
+    )
+    .ok();
+    on_cleanup(move || {
+        if let Some(ticking) = ticking {
+            ticking.clear();
+        }
+    });
+    Effect::new(move |_| {
+        let needle = query.get().trim().to_owned();
+        search.update_value(|search| *search += 1);
+        let request = search.get_value();
+        if needle.chars().count() < MIN_SEARCH_CHARS {
+            hits.set(Vec::new());
+            return;
+        }
+        set_timeout(
+            move || {
+                if search.try_get_value() != Some(request) {
+                    return;
+                }
+                spawn_local(async move {
+                    let found = ipc::session_search(&needle).await.unwrap_or_default();
+                    if search.try_get_value() == Some(request) {
+                        hits.set(found);
+                    }
+                });
+            },
+            std::time::Duration::from_millis(250),
+        );
+    });
     let filtered = Memo::new(move |_| {
         let needle = query.get().trim().to_lowercase();
         let project = project.get();
-        sessions
-            .get()
-            .into_iter()
-            .filter(|session| {
+        let archived = show_archived.get();
+        let mut list = sessions.get();
+        hits.with(|hits| {
+            list.retain(|session| {
                 session.project == project
-                    && (needle.is_empty() || session.title.to_lowercase().contains(&needle))
-            })
-            .collect::<Vec<_>>()
+                    && session.archived == archived
+                    && (needle.is_empty()
+                        || session.title.to_lowercase().contains(&needle)
+                        || hits.iter().any(|hit| hit.id == session.id))
+            });
+        });
+        let sort = prefs.with(|prefs| prefs.sort);
+        arrange(list, sort, clock.get().max(now_secs()), offset_minutes())
+    });
+    let on_deleted = Callback::new(move |deleted: (String, String)| {
+        undo.set(Some(deleted.clone()));
+        set_timeout(
+            move || {
+                if undo.try_with_untracked(|shown| shown.as_ref() == Some(&deleted)) == Some(true) {
+                    undo.set(None);
+                }
+            },
+            std::time::Duration::from_secs(12),
+        );
     });
     let new_session = move |_| {
         spawn_local(async move {
@@ -263,18 +393,53 @@ pub fn SessionRail(
                 prop:value=move || query.get()
                 on:input=move |event| query.set(event_target_value(&event))
             />
+            <div class="session-tools">
+                <select
+                    aria-label="Sort sessions"
+                    on:change=move |event| {
+                        let sort = SessionSort::from_value(&event_target_value(&event));
+                        prefs.update(|prefs| prefs.sort = sort);
+                    }
+                >
+                    <option value="recent" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Recent)>"Last used"</option>
+                    <option value="created" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Created)>"Newest"</option>
+                    <option value="name" selected=move || prefs.with(|prefs| prefs.sort == SessionSort::Name)>"Name"</option>
+                </select>
+                <button
+                    type="button"
+                    class="button button-quiet"
+                    aria-pressed=move || show_archived.get().to_string()
+                    on:click=move |_| show_archived.update(|show| *show = !*show)
+                >
+                    "Archive"
+                </button>
+            </div>
+            {move || undo.get().map(|(id, title)| view! {
+                <p class="session-undo" role="status">
+                    <span>{format!("Deleted \"{title}\"")}</span>
+                    <button type="button" class="button button-quiet" on:click=move |_| {
+                        undo.set(None);
+                        restore_session(id.clone(), refresh, deleted, route, session_error);
+                    }>"Undo"</button>
+                </p>
+            })}
             {move || (filtered.get().is_empty() && !query.get().trim().is_empty()).then(|| view! {
                 <p class="session-empty">"No sessions match."</p>
             })}
             {move || (filtered.get().is_empty() && query.get().trim().is_empty()).then(|| view! {
-                <p class="session-empty">"No sessions in this project."</p>
+                <p class="session-empty">{if show_archived.get() { "No archived sessions in this project." } else { "No sessions in this project." }}</p>
             })}
             {move || session_error.get().map(|message| view! {
                 <p class="session-error" role="alert">{message}</p>
             })}
             <ul class="session-list">
-                <For each=move || filtered.get() key=|session| session.id.clone() let:session>
-                    <SessionRow id=session.id sessions=sessions refresh=refresh route=route />
+                <For each=move || filtered.get() key=Row::clone let:row>
+                    {match row {
+                        Row::Heading(label) => view! { <li class="session-group">{label}</li> }.into_any(),
+                        Row::Session(id) => view! {
+                            <SessionRow id=id sessions=sessions refresh=refresh route=route hits=hits clock=clock on_deleted=on_deleted />
+                        }.into_any(),
+                    }}
                 </For>
             </ul>
             <button type="button" class="button button-quiet" aria-expanded=move || show_deleted.get().to_string()

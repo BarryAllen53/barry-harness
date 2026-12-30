@@ -2465,6 +2465,7 @@ pub fn SettingsView(
                             </select>
                         </label>
                     </fieldset>
+                    <crate::components::view_settings::ViewSettings />
                 </div>
 
                 <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" hidden=move || tab.get() != Tab::Notifications>

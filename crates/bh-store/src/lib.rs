@@ -11,6 +11,9 @@ use bh_types::{
     ipc::{AgentMessage, QuestionPrompt, RequestUsage, SessionTotals},
 };
 
+mod report;
+pub use report::{ActiveDay, Activity, ConversationTokens, SearchHit, Tally, ToolCount};
+
 const MAX_INBOX_MESSAGES: usize = 32;
 
 pub fn has_tool_images(blocks: &[ContentBlock]) -> bool {
@@ -85,6 +88,10 @@ pub struct SessionSummary {
     pub assistant_messages: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,6 +100,15 @@ pub struct StoredMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<ContentBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFlag {
+    Pinned,
+    Archived,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,6 +150,10 @@ struct Session {
     project: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     detached: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deleted_at: Option<i64>,
     messages: Vec<StoredMessage>,
@@ -410,6 +430,7 @@ impl Store {
                 entry.deleted_at.is_none()
                     && entry.project.as_deref() == project
                     && entry.messages.is_empty()
+                    && !entry.archived
             })
             .max_by_key(|entry| (entry.updated_at, entry.change))
         {
@@ -443,6 +464,8 @@ impl Store {
             change,
             project: project.map(str::to_owned),
             detached: false,
+            pinned: false,
+            archived: false,
             deleted_at: None,
             messages: Vec::new(),
             usage: None,
@@ -488,7 +511,11 @@ impl Store {
             role: role.to_owned(),
             text: text.to_owned(),
             blocks,
+            at: Some(now),
         });
+        if role == "user" {
+            entry.archived = false;
+        }
         if added_images {
             trim_stored_images(&mut entry.messages);
         }
@@ -737,6 +764,58 @@ impl Store {
         self.commit(&mut data, previous)
     }
 
+    pub fn set_flag(&self, session: &str, flag: SessionFlag, on: bool) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let change = data.next_change();
+        let Some(entry) = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+        else {
+            return Err(StoreError::Query(format!(
+                "the session store has no session {session}"
+            )));
+        };
+        match flag {
+            SessionFlag::Pinned => entry.pinned = on,
+            SessionFlag::Archived => entry.archived = on,
+        }
+        entry.change = change;
+        self.commit(&mut data, previous)
+    }
+
+    pub fn import_session(
+        &self,
+        title: &str,
+        messages: Vec<StoredMessage>,
+    ) -> Result<String, StoreError> {
+        let id = self.new_session_id();
+        let now = now();
+        let mut data = self.lock();
+        data.ensure_writable()?;
+        let previous = data.clone();
+        let index = entry_index(&mut data, &id, title, now);
+        let change = data.next_change();
+        let entry = &mut data.sessions[index];
+        entry.title_source = TitleSource::User;
+        entry.detached = true;
+        entry.change = change;
+        entry.messages = messages;
+        trim_stored_images(&mut entry.messages);
+        self.commit(&mut data, previous)?;
+        Ok(id)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<report::SearchHit> {
+        report::search(&self.lock().sessions, query, limit)
+    }
+
+    pub fn activity(&self, session: Option<&str>, offset_minutes: i64) -> report::Activity {
+        report::activity(&self.lock().sessions, session, now(), offset_minutes)
+    }
+
     pub fn truncate_messages(&self, session: &str, keep: usize) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
@@ -796,6 +875,8 @@ impl Store {
             change,
             project,
             detached,
+            pinned: false,
+            archived: false,
             deleted_at: None,
             messages,
             usage: None,
@@ -1112,6 +1193,8 @@ fn summarize(entry: &Session) -> SessionSummary {
         user_messages,
         assistant_messages,
         project: entry.project.clone(),
+        pinned: entry.pinned,
+        archived: entry.archived,
     }
 }
 
@@ -1143,6 +1226,8 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         change: 0,
         project: None,
         detached: false,
+        pinned: false,
+        archived: false,
         deleted_at: None,
         messages: Vec::new(),
         usage: None,
@@ -1167,7 +1252,7 @@ mod tests {
 
     use super::{Store, StoreError};
 
-    fn scratch() -> PathBuf {
+    pub(crate) fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -1460,6 +1460,7 @@ mod tests {
                     arguments: JsonText::new(r#"{"path":"a.txt"}"#.to_owned()).unwrap(),
                     provider_item_id: None,
                 })]),
+                at: None,
             });
             stored.push(bh_store::StoredMessage {
                 role: "user".to_owned(),
@@ -1471,6 +1472,7 @@ mod tests {
                         "line\n".repeat(500),
                     )]),
                 })]),
+                at: None,
             });
         }
         let (messages, plan) =

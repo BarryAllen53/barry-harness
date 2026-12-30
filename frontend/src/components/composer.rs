@@ -9,9 +9,70 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    components::icon::{Icon, IconName},
-    logic::queue::QueuedMessage,
+    components::{
+        icon::{Icon, IconName},
+        saved_prompts::SavedPrompts,
+    },
+    logic::{
+        mentions::{self, Mention},
+        prefs,
+        queue::{QueuedMessage, move_up},
+    },
 };
+
+const PASTE_LINES: usize = 200;
+const PASTE_CHARS: usize = 10_000;
+const PASTE_BYTES: usize = 200_000;
+const PASTE_NAME: &str = "pasted-text-";
+
+fn pasted_name(files: &[Attachment]) -> String {
+    let mut number = files.len() + 1;
+    loop {
+        let name = format!("{PASTE_NAME}{number}.txt");
+        if files.iter().all(|file| attachment_name(file) != name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
+fn long_paste(text: &str) -> bool {
+    text.len() <= PASTE_BYTES
+        && (text.chars().count() > PASTE_CHARS || text.lines().count() > PASTE_LINES)
+}
+
+fn size_label(text: &str) -> Option<String> {
+    let words = text.split_whitespace().count();
+    let tokens = text.chars().count().div_ceil(4);
+    match words {
+        0 => None,
+        1 => Some(format!("1 word, about {tokens} tokens")),
+        _ => Some(format!("{words} words, about {tokens} tokens")),
+    }
+}
+
+#[test]
+fn long_pastes_become_files_and_get_free_names() {
+    assert!(!long_paste("short"));
+    assert!(long_paste(&"line\n".repeat(201)));
+    assert!(long_paste(&"a".repeat(10_001)));
+    assert!(!long_paste(&"a".repeat(200_001)));
+    let file = |name: &str| Attachment::Inline {
+        name: name.to_owned(),
+        media_type: String::new(),
+        data: String::new(),
+    };
+    assert_eq!(pasted_name(&[]), "pasted-text-1.txt");
+    assert_eq!(
+        pasted_name(&[file("pasted-text-2.txt")]),
+        "pasted-text-3.txt"
+    );
+    assert_eq!(size_label(" "), None);
+    assert_eq!(
+        size_label("two words").as_deref(),
+        Some("2 words, about 3 tokens")
+    );
+}
 
 fn matching_commands(
     text: &str,
@@ -80,7 +141,91 @@ pub fn Composer(
     draft: RwSignal<String>,
     files: RwSignal<Vec<Attachment>>,
     commands: RwSignal<Vec<crate::ipc::SlashCommand>>,
+    session: RwSignal<Option<String>>,
+    history: Callback<(), Vec<String>>,
+    prompts_open: RwSignal<bool>,
+    on_insert: Callback<String>,
 ) -> impl IntoView {
+    let view = prefs::view();
+    let send_with_ctrl = move || view.with(|view| view.send_with_ctrl);
+    let mention = RwSignal::new(None::<Mention>);
+    let mentioned = RwSignal::new(Vec::<String>::new());
+    let mention_selected = RwSignal::new(0_usize);
+    let mention_request = StoredValue::new(0_u64);
+    let recalled = StoredValue::new(None::<usize>);
+    let close_mentions = move || {
+        mention_request.update_value(|request| *request += 1);
+        mention.set(None);
+        mentioned.set(Vec::new());
+    };
+    let look_up = move |text: &str| {
+        let caret = input
+            .get_untracked()
+            .and_then(|field| field.selection_start().ok().flatten())
+            .and_then(|caret| usize::try_from(caret).ok())
+            .unwrap_or(usize::MAX);
+        let found = mentions::mention_at(text, caret);
+        let (Some(found), Some(session)) = (found, session.get_untracked()) else {
+            close_mentions();
+            return;
+        };
+        let query = found.query.clone();
+        mention.set(Some(found));
+        mention_selected.set(0);
+        mention_request.update_value(|request| *request += 1);
+        let request = mention_request.get_value();
+        set_timeout(
+            move || {
+                if mention_request.try_get_value() != Some(request) {
+                    return;
+                }
+                spawn_local(async move {
+                    let files = crate::ipc::project_files(&session, &query)
+                        .await
+                        .unwrap_or_default();
+                    if mention_request.try_get_value() == Some(request) {
+                        mentioned.set(files);
+                    }
+                });
+            },
+            std::time::Duration::from_millis(120),
+        );
+    };
+    let choose_file = move |path: &str| {
+        let Some(found) = mention.get_untracked() else {
+            return;
+        };
+        let (text, caret) = draft.with_untracked(|text| mentions::insert(text, &found, path));
+        draft.set(text);
+        close_mentions();
+        request_animation_frame(move || {
+            if let Some(field) = input.get_untracked() {
+                let caret = u32::try_from(caret).unwrap_or(u32::MAX);
+                let _ = field.focus();
+                let _ = field.set_selection_range(caret, caret);
+            }
+        });
+    };
+    let recall = move |older: bool| -> bool {
+        let past = history.run(());
+        let current = draft.get_untracked();
+        let browsing = recalled
+            .get_value()
+            .filter(|index| past.get(*index).is_some_and(|text| *text == current));
+        let next = match (browsing, older) {
+            (None, true) if current.is_empty() => past.len().checked_sub(1),
+            (None, _) => return false,
+            (Some(index), true) => Some(index.saturating_sub(1)),
+            (Some(index), false) => (index + 1 < past.len()).then_some(index + 1),
+        };
+        recalled.set_value(next);
+        let Some(index) = next else {
+            draft.set(String::new());
+            return browsing.is_some();
+        };
+        draft.set(past[index].clone());
+        true
+    };
     let file_input = NodeRef::<Input>::new();
     let dismissed = RwSignal::new(false);
     let selected = RwSignal::new(0usize);
@@ -140,9 +285,15 @@ pub fn Composer(
             draft.set(String::new());
             files.set(Vec::new());
             notice.set(None);
+            close_mentions();
         }
     };
     let on_keydown = move |event: ev::KeyboardEvent| {
+        if event.key() == "Enter" && event.ctrl_key() && !event.is_composing() && send_with_ctrl() {
+            event.prevent_default();
+            submit();
+            return;
+        }
         if event.is_composing()
             || event.shift_key()
             || event.alt_key()
@@ -151,8 +302,37 @@ pub fn Composer(
         {
             return;
         }
-        let count = suggestions.with_untracked(Vec::len);
         let key = event.key();
+        let files_shown = mentioned.with_untracked(Vec::len);
+        if files_shown > 0 {
+            let current = mention_selected.get_untracked().min(files_shown - 1);
+            match key.as_str() {
+                "ArrowDown" | "ArrowUp" => {
+                    event.prevent_default();
+                    let step = if key == "ArrowDown" {
+                        1
+                    } else {
+                        files_shown - 1
+                    };
+                    mention_selected.set((current + step) % files_shown);
+                    return;
+                }
+                "Escape" => {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    close_mentions();
+                    return;
+                }
+                "Tab" | "Enter" => {
+                    event.prevent_default();
+                    let path = mentioned.with_untracked(|files| files[current].clone());
+                    choose_file(&path);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let count = suggestions.with_untracked(Vec::len);
         if count > 0 {
             let current = selected.get_untracked().min(count - 1);
             match key.as_str() {
@@ -197,7 +377,11 @@ pub fn Composer(
                 _ => {}
             }
         }
-        if key == "Enter" {
+        if matches!(key.as_str(), "ArrowUp" | "ArrowDown") && recall(key == "ArrowUp") {
+            event.prevent_default();
+            return;
+        }
+        if key == "Enter" && !send_with_ctrl() {
             event.prevent_default();
             submit();
         }
@@ -236,9 +420,30 @@ pub fn Composer(
                             let name = attachment_name(&attachment);
                             let shown = name.clone();
                             let label = name.clone();
+                            let pasted = match &attachment {
+                                Attachment::Inline { name, data, .. }
+                                    if name.starts_with(PASTE_NAME) =>
+                                {
+                                    Some((name.clone(), data.clone()))
+                                }
+                                _ => None,
+                            };
                             view! {
                                 <li class="attachment-chip">
                                     <span>{shown}</span>
+                                    {pasted.map(|(name, data)| view! {
+                                        <button
+                                            type="button"
+                                            class="button button-quiet"
+                                            title="Put the pasted text in the message instead"
+                                            on:click=move |_| {
+                                                files.update(|list| list.retain(|item| attachment_name(item) != name));
+                                                on_insert.run(data.clone());
+                                            }
+                                        >
+                                            "Insert as text"
+                                        </button>
+                                    })}
                                     <button
                                         type="button"
                                         class="attachment-remove"
@@ -282,6 +487,16 @@ pub fn Composer(
                                 <li class="queued-item">
                                     <span class="queued-text">{label}</span>
                                     <span class="queued-timing">{timing}</span>
+                                    <Show when=move || queued.with(|list| list.first().is_some_and(|first| first.id != id))>
+                                        <button
+                                            type="button"
+                                            class="button button-quiet"
+                                            title="Send this message before the one above it"
+                                            on:click=move |_| queued.update(|list| move_up(list, id))
+                                        >
+                                            "Move up"
+                                        </button>
+                                    </Show>
                                     <button
                                         type="button"
                                         class="button button-quiet"
@@ -301,6 +516,30 @@ pub fn Composer(
                         }
                     </For>
                 </ul>
+            </Show>
+            <SavedPrompts open=prompts_open draft=draft on_insert=on_insert />
+            <Show when=move || !mentioned.with(Vec::is_empty)>
+                <div class="slash-menu">
+                    <div class="slash-heading">"Project files"</div>
+                    <ul id="mention-options" role="listbox" aria-label="Project files">
+                        <For each=move || mentioned.get().into_iter().enumerate() key=|row| row.clone() let((index, path))>
+                            {
+                                let shown = path.clone();
+                                view! {
+                                    <li role="presentation">
+                                        <button type="button" role="option" tabindex="-1"
+                                            id=format!("mention-option-{index}") class="slash-item"
+                                            aria-selected=move || (mention_selected.get() == index).to_string()
+                                            on:mousedown=move |event| event.prevent_default()
+                                            on:click=move |_| choose_file(&path)>
+                                            <span class="mention-path">{shown}</span>
+                                        </button>
+                                    </li>
+                                }
+                            }
+                        </For>
+                    </ul>
+                </div>
             </Show>
             <Show when=move || !suggestions.with(Vec::is_empty)>
                 <div class="slash-menu">
@@ -336,11 +575,30 @@ pub fn Composer(
                     placeholder=move || if compact_layout.get() {"Message"} else {""}
                     aria-describedby="composer-hint"
                     aria-autocomplete="list"
-                    aria-controls=move || (!suggestions.with(Vec::is_empty)).then_some("slash-options")
-                    aria-activedescendant=move || (!suggestions.with(Vec::is_empty)).then(||format!("slash-option-{}",selected.get()))
+                    aria-controls=move || {
+                        if mentioned.with(Vec::is_empty) {
+                            (!suggestions.with(Vec::is_empty)).then_some("slash-options")
+                        } else {
+                            Some("mention-options")
+                        }
+                    }
+                    aria-activedescendant=move || {
+                        if mentioned.with(Vec::is_empty) {
+                            (!suggestions.with(Vec::is_empty)).then(|| format!("slash-option-{}", selected.get()))
+                        } else {
+                            Some(format!("mention-option-{}", mention_selected.get()))
+                        }
+                    }
                     node_ref=input
                     prop:value=move || draft.get()
-                    on:input=move |event| {dismissed.set(false);selected.set(0);draft.set(event_target_value(&event));}
+                    on:input=move |event| {
+                        let text = event_target_value(&event);
+                        dismissed.set(false);
+                        selected.set(0);
+                        look_up(&text);
+                        draft.set(text);
+                    }
+                    on:blur=move |_| close_mentions()
                     on:keydown=on_keydown
                     on:paste=move |event: ev::ClipboardEvent| {
                         if let Some(data) = event.clipboard_data() {
@@ -367,6 +625,20 @@ pub fn Composer(
                             }
                             if found {
                                 event.prevent_default();
+                                return;
+                            }
+                            if let Ok(text) = data.get_data("text/plain")
+                                && long_paste(&text)
+                            {
+                                event.prevent_default();
+                                files.update(|list| {
+                                    let name = pasted_name(list);
+                                    list.push(Attachment::Inline {
+                                        name,
+                                        media_type: String::new(),
+                                        data: text,
+                                    });
+                                });
                             }
                         }
                     }
@@ -456,12 +728,23 @@ pub fn Composer(
                 >
                     <Icon name=IconName::File />
                 </button>
+                <button
+                    type="button"
+                    class="button button-quiet prompts-open"
+                    aria-expanded=move || prompts_open.get().to_string()
+                    on:click=move |_| prompts_open.update(|open| *open = !*open)
+                >
+                    "Prompts"
+                </button>
+                {move || draft.with(|text| size_label(text)).map(|label| view! { <p class="composer-count">{label}</p> })}
                 <p class="composer-hint" id="composer-hint">
                     {move || {
-                        if generating.get() {
+                        if send_with_ctrl() {
+                            "Type / for commands and @ for files. Ctrl+Enter to send, Enter for a new line."
+                        } else if generating.get() {
                             "Enter to queue. The agent reads text at its next step; files and commands wait for the next turn. Shift+Enter for a new line."
                         } else {
-                            "Type / for commands. Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
+                            "Type / for commands and @ for files. Enter to send, Shift+Enter for a new line. Paste or drop a file to attach it."
                         }
                     }}
                 </p>
@@ -698,7 +981,7 @@ fn encode_image(image: &web_sys::HtmlImageElement, edge: f64, quality: f64) -> O
         .or_else(|| canvas.to_data_url_with_type("image/png").ok())
 }
 
-async fn read_text(file: &web_sys::File) -> Option<String> {
+pub(crate) async fn read_text(file: &web_sys::File) -> Option<String> {
     let promise = js_sys::Promise::new(&mut |resolve, reject| {
         let Ok(reader) = web_sys::FileReader::new() else {
             let _ = reject.call0(&JsValue::NULL);

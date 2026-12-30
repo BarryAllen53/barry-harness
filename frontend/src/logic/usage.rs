@@ -116,7 +116,7 @@ impl ContextMeter {
     }
 }
 
-fn compact(tokens: u64) -> String {
+pub fn compact(tokens: u64) -> String {
     if tokens < 1_000 {
         return tokens.to_string();
     }

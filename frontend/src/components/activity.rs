@@ -1,0 +1,185 @@
+use leptos::{prelude::*, task::spawn_local};
+
+use crate::{
+    components::{conversation::offset_minutes, overlay::Overlay},
+    ipc::{self, ActiveDay, Activity, Tally},
+    logic::{
+        clock::{Day, duration_label},
+        usage::compact,
+    },
+    router::{Route, navigate},
+};
+
+fn secs(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+fn tally(title: &'static str, tally: Tally, with_conversations: bool) -> AnyView {
+    let mut rows = Vec::new();
+    if with_conversations {
+        rows.push(("Conversations", tally.conversations.to_string()));
+    }
+    rows.extend([
+        ("Your messages", tally.messages.to_string()),
+        ("Answers", tally.answers.to_string()),
+        ("Tool calls", tally.tool_calls.to_string()),
+        ("Working time", duration_label(secs(tally.working_secs))),
+        ("Requests to the model", tally.requests.to_string()),
+        (
+            "Tokens in",
+            format!(
+                "{} ({} from cache)",
+                compact(tally.input_tokens),
+                compact(tally.cached_tokens)
+            ),
+        ),
+        ("Tokens out", compact(tally.output_tokens)),
+    ]);
+    view! {
+        <section class="activity-section">
+            <h3>{title}</h3>
+            <dl class="activity-facts">
+                {rows
+                    .into_iter()
+                    .map(|(name, value)| view! { <div><dt>{name}</dt><dd>{value}</dd></div> })
+                    .collect_view()}
+            </dl>
+        </section>
+    }
+    .into_any()
+}
+
+fn days(days: &[ActiveDay]) -> AnyView {
+    let most = days
+        .iter()
+        .map(|day| day.messages)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    view! {
+        <section class="activity-section">
+            <h3>"Messages in the last 14 days"</h3>
+            <ol class="activity-days">
+                {days
+                    .iter()
+                    .map(|day| {
+                        let date = Day::from_number(day.day);
+                        let label = format!(
+                            "{}: {} messages, {} of work",
+                            date.label(),
+                            day.messages,
+                            duration_label(secs(day.working_secs)),
+                        );
+                        let spoken = label.clone();
+                        view! {
+                            <li title=label>
+                                <span class="visually-hidden">{spoken}</span>
+                                <span class="activity-count" aria-hidden="true">{day.messages}</span>
+                                <span
+                                    class="activity-bar"
+                                    aria-hidden="true"
+                                    style:block-size=format!("{}%", day.messages * 100 / most)
+                                ></span>
+                                <span class="activity-date" aria-hidden="true">{date.date}</span>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ol>
+        </section>
+    }
+    .into_any()
+}
+
+fn report_view(report: Activity, open: RwSignal<bool>, route: RwSignal<Route>) -> AnyView {
+    let Activity {
+        all,
+        current,
+        days: active,
+        top,
+        tools,
+    } = report;
+    view! {
+        {current.map(|current| tally("This conversation", current, false))}
+        {tally("All conversations", all, true)}
+        {days(&active)}
+        {(!top.is_empty())
+            .then(|| {
+                view! {
+                    <section class="activity-section">
+                        <h3>"Conversations that used the most tokens"</h3>
+                        <ol class="activity-top">
+                            {top
+                                .into_iter()
+                                .map(|entry| {
+                                    let id = entry.id;
+                                    view! {
+                                        <li>
+                                            <button
+                                                type="button"
+                                                class="button button-quiet"
+                                                on:click=move |_| {
+                                                    open.set(false);
+                                                    navigate(route, Route::Conversation(id.clone()));
+                                                }
+                                            >
+                                                {entry.title}
+                                            </button>
+                                            <span>{compact(entry.tokens)}</span>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ol>
+                    </section>
+                }
+            })}
+        {(!tools.is_empty())
+            .then(|| {
+                view! {
+                    <section class="activity-section">
+                        <h3>"Most used tools"</h3>
+                        <ol class="activity-top">
+                            {tools
+                                .into_iter()
+                                .map(|tool| view! { <li><code>{tool.name}</code><span>{tool.count}</span></li> })
+                                .collect_view()}
+                        </ol>
+                    </section>
+                }
+            })}
+        <p class="settings-note">
+            "Working time is known for messages sent since this feature was added. Token totals come from what each provider reported."
+        </p>
+    }
+    .into_any()
+}
+
+#[component]
+pub fn ActivityOverlay(
+    open: RwSignal<bool>,
+    session: RwSignal<Option<String>>,
+    route: RwSignal<Route>,
+) -> impl IntoView {
+    let report = RwSignal::new(None::<Result<Activity, String>>);
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        report.set(None);
+        let session = session.get_untracked();
+        spawn_local(async move {
+            let loaded = ipc::activity_report(session.as_deref(), offset_minutes()).await;
+            report.set(Some(loaded.map_err(|error| error.message)));
+        });
+    });
+    view! {
+        <Overlay open=open label="Statistics">
+            {move || match report.get() {
+                None => view! { <p role="status">"Counting\u{2026}"</p> }.into_any(),
+                Some(Err(message)) => view! { <p class="composer-error" role="alert">{message}</p> }.into_any(),
+                Some(Ok(report)) => report_view(report, open, route),
+            }}
+        </Overlay>
+    }
+}

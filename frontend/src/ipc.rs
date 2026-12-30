@@ -272,6 +272,59 @@ pub struct SessionSummary {
     pub user_messages: usize,
     #[serde(default)]
     pub assistant_messages: usize,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SearchHit {
+    pub id: String,
+    pub snippet: String,
+    pub matches: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Tally {
+    pub conversations: usize,
+    pub messages: usize,
+    pub answers: usize,
+    pub tool_calls: usize,
+    pub working_secs: i64,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct ActiveDay {
+    pub day: i64,
+    pub messages: usize,
+    pub working_secs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ConversationTokens {
+    pub id: String,
+    pub title: String,
+    pub tokens: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ToolCount {
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Activity {
+    pub all: Tally,
+    pub current: Option<Tally>,
+    pub days: Vec<ActiveDay>,
+    pub top: Vec<ConversationTokens>,
+    pub tools: Vec<ToolCount>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -308,6 +361,8 @@ pub struct StoredMessage {
     pub text: String,
     #[serde(default)]
     pub blocks: Option<Vec<bh_types::ContentBlock>>,
+    #[serde(default)]
+    pub at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -592,8 +647,59 @@ pub async fn session_fork(id: &str) -> Result<SessionView, ErrorEnvelope> {
     .await
 }
 
-pub async fn session_export(id: &str) -> Result<String, ErrorEnvelope> {
-    invoke_value("session_export", &serde_json::json!({ "id": id })).await
+pub async fn session_export(id: &str, format: &str) -> Result<String, ErrorEnvelope> {
+    invoke_value(
+        "session_export",
+        &serde_json::json!({ "id": id, "format": format }),
+    )
+    .await
+}
+
+pub async fn session_import(text: &str) -> Result<SessionView, ErrorEnvelope> {
+    invoke_value("session_import", &serde_json::json!({ "text": text })).await
+}
+
+pub async fn session_flag_set(
+    id: &str,
+    flag: &str,
+    on: bool,
+) -> Result<Vec<SessionSummary>, ErrorEnvelope> {
+    invoke_value(
+        "session_flag_set",
+        &serde_json::json!({ "id": id, "flag": flag, "on": on }),
+    )
+    .await
+}
+
+pub async fn session_search(query: &str) -> Result<Vec<SearchHit>, ErrorEnvelope> {
+    invoke_value("session_search", &serde_json::json!({ "query": query })).await
+}
+
+pub async fn activity_report(
+    session: Option<&str>,
+    offset_minutes: i64,
+) -> Result<Activity, ErrorEnvelope> {
+    invoke_value(
+        "activity_report",
+        &serde_json::json!({ "session": session, "offsetMinutes": offset_minutes }),
+    )
+    .await
+}
+
+pub async fn project_files(session: &str, query: &str) -> Result<Vec<String>, ErrorEnvelope> {
+    invoke_value(
+        "project_files",
+        &serde_json::json!({ "session": session, "query": query }),
+    )
+    .await
+}
+
+pub async fn window_title(title: &str) -> Result<(), ErrorEnvelope> {
+    invoke(
+        "plugin:window|set_title",
+        &serde_json::json!({ "label": "main", "value": title }),
+    )
+    .await
 }
 
 pub async fn session_set_project(

@@ -22,6 +22,8 @@ mod tests {
             message_count: 0,
             user_messages: 0,
             assistant_messages: 0,
+            pinned: false,
+            archived: false,
         }
     }
 

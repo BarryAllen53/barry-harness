@@ -6,17 +6,23 @@ use wasm_bindgen::JsCast;
 
 use crate::{
     components::{
+        activity::ActivityOverlay,
         announcer::{Announcements, AnnouncerRegion},
         catalog::Catalog,
-        composer::{Composer, attachment_name},
-        conversation::{AssistantState, Conversation as ConversationView, Entry, Stamp},
+        composer::{Composer, attachment_name, read_text},
+        conversation::{
+            AssistantState, Conversation as ConversationView, Entry, Stamp, copy_text,
+            jump_message, now_ms, now_secs, offset_minutes, transcript,
+        },
         icon::{Icon, IconName},
         marketplace::{CatalogScreen, Kind as MarketplaceKind},
+        palette::{Command, Palette},
         projects::ProjectsView,
         question::QuestionCardView,
         rewind::RewindPanel,
-        session_list::SessionRail,
+        session_list::{SessionRail, set_flag},
         settings::{SettingsView, apply_font_scale},
+        shortcuts::ShortcutsOverlay,
         status_bar::StatusBar,
         subagents::{SubagentsMenu, collect},
         tasks_panel::TasksPanel,
@@ -34,9 +40,11 @@ use crate::{
         announcer::Urgency,
         frame_batch::TimedFrame,
         history::{Replayed, replay},
+        prefs,
         queue::QueuedMessage,
         reducer::QuestionCard,
         reducer::TurnView,
+        session_rows::{arrange, neighbour},
         shortcuts::{Chord, Modifiers, Shortcut},
         subagents::Agent,
         transcript::{Ending, FinalMessage},
@@ -279,7 +287,7 @@ impl Chat {
         self.session.set_value(Some(session.clone()));
         self.restored.set(None);
         self.inbox.set(Vec::new());
-        let state = self.in_app_scope(|| RwSignal::new(AssistantState::default()));
+        let state = self.in_app_scope(|| RwSignal::new(AssistantState::started_now()));
         let assistant = Entry::Assistant {
             id: self.allocate_id(),
             stamp: Stamp::now(),
@@ -471,6 +479,7 @@ impl Chat {
         let message = state
             .try_update(|current| {
                 current.final_message = FinalMessage::assemble(&current.view);
+                current.ended_ms = Some(now_ms());
                 current.final_message.clone()
             })
             .flatten();
@@ -586,43 +595,59 @@ fn restored_answer_text(card: &QuestionCard, answers: &[Vec<String>]) -> String 
     )
 }
 
+fn millis(secs: i64) -> u64 {
+    u64::try_from(secs).unwrap_or(0) * 1_000
+}
+
 #[allow(clippy::large_types_passed_by_value)]
 fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     let entries = replay(messages)
         .into_iter()
         .map(|item| match item {
-            Replayed::User { text, attachments } => {
+            Replayed::User {
+                text,
+                attachments,
+                at,
+            } => {
                 if attachments.is_empty() && text.trim() == CONTINUE_PROMPT {
                     return Entry::Notice {
                         id: chat.allocate_id(),
-                        stamp: Stamp::now(),
+                        stamp: Stamp::at(at),
                         text: "Resumed after a background task finished.".to_owned(),
                     };
                 }
                 if attachments.is_empty() && text.starts_with(FINISH_CHECK) {
                     return Entry::Notice {
                         id: chat.allocate_id(),
-                        stamp: Stamp::now(),
+                        stamp: Stamp::at(at),
                         text: "Barry checked the work and the agent carried on in the same turn."
                             .to_owned(),
                     };
                 }
                 Entry::User {
                     id: chat.allocate_id(),
-                    stamp: Stamp::now(),
+                    stamp: Stamp::at(at),
                     text,
                     attachments,
                 }
             }
-            Replayed::Assistant(view) => {
+            Replayed::Assistant {
+                view,
+                started,
+                ended,
+            } => {
+                let at = started.or(ended);
                 let final_message = FinalMessage::assemble(&view);
                 Entry::Assistant {
                     id: chat.allocate_id(),
-                    stamp: Stamp::now(),
+                    stamp: Stamp::at(at),
                     state: chat.in_app_scope(|| {
                         RwSignal::new(AssistantState {
                             view: *view,
                             final_message,
+                            started_ms: started.map(millis),
+                            ended_ms: ended.map(millis),
+                            reveal: false,
                         })
                     }),
                 }
@@ -636,6 +661,16 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
 pub fn App() -> impl IntoView {
     let route = RwSignal::new(router::parse(&router::current_path()));
     router::listen(route);
+    let view_prefs = prefs::load_view();
+    Effect::new(move |_| {
+        let width = view_prefs.with(|view| view.width.value());
+        if let Some(Err(error)) = document()
+            .document_element()
+            .map(|root| root.set_attribute("data-width", width))
+        {
+            report_warn!("the conversation width could not be changed: {error:?}");
+        }
+    });
     let compacting = RwSignal::new(false);
     let session_project = RwSignal::new(None::<String>);
     let chat = Chat {
@@ -698,7 +733,11 @@ pub fn App() -> impl IntoView {
     let reload = RwSignal::new(0_u64);
     let seen_reload = StoredValue::new(0_u64);
     let files = RwSignal::new(Vec::<bh_types::ipc::Attachment>::new());
-    let drafts = StoredValue::new(std::collections::HashMap::<String, String>::new());
+    let drafts = StoredValue::new(if ipc::remote_mode() {
+        std::collections::HashMap::new()
+    } else {
+        prefs::load_drafts()
+    });
     let retry = Callback::new(move |()| {
         if let Some((text, files)) = chat.last.get_value() {
             let _ = chat.send(active.get_untracked(), text, files);
@@ -852,6 +891,26 @@ pub fn App() -> impl IntoView {
         draft_key.set_value(next);
         draft.set(restored);
         files.set(restored_files);
+    });
+    let draft_save = StoredValue::new(0_u64);
+    Effect::new(move |_| {
+        draft.track();
+        if ipc::remote_mode() {
+            return;
+        }
+        draft_save.update_value(|save| *save += 1);
+        let save = draft_save.get_value();
+        leptos::prelude::set_timeout(
+            move || {
+                if draft_save.try_get_value() == Some(save) {
+                    drafts.update_value(|map| {
+                        map.insert(draft_key.get_value(), draft.get_untracked());
+                        prefs::save_drafts(map);
+                    });
+                }
+            },
+            std::time::Duration::from_millis(500),
+        );
     });
     let slash_typed = Memo::new(move |_| {
         draft.with(|text| text.starts_with('/') && !text.contains(char::is_whitespace))
@@ -1118,7 +1177,10 @@ pub fn App() -> impl IntoView {
             Route::Root => {
                 spawn_local(async move {
                     let open = match ipc::session_list().await {
-                        Ok(list) if !list.is_empty() => Some(list[0].id.clone()),
+                        Ok(list) if list.iter().any(|entry| !entry.archived) => list
+                            .into_iter()
+                            .find(|entry| !entry.archived)
+                            .map(|entry| entry.id),
                         Ok(_) => match ipc::session_new(None).await {
                             Ok(view) => Some(view.id),
                             Err(error) => {
@@ -1268,6 +1330,27 @@ pub fn App() -> impl IntoView {
                 })
             })
     });
+    let window_title = Memo::new(move |_| {
+        let name = session_title();
+        if question_waiting.get() {
+            format!("Needs your answer - {name} - Barry Harness")
+        } else if chat.generating.get() {
+            format!("Working - {name} - Barry Harness")
+        } else {
+            format!("{name} - Barry Harness")
+        }
+    });
+    Effect::new(move |_| {
+        let title = window_title.get();
+        document().set_title(&title);
+        if !ipc::remote_mode() && !ipc::in_browser_only() {
+            spawn_local(async move {
+                if let Err(error) = ipc::window_title(&title).await {
+                    report_warn!("the window title could not be changed: {}", error.message);
+                }
+            });
+        }
+    });
     let focus_input = move || {
         if let Some(element) = input.get_untracked()
             && let Err(error) = element.focus()
@@ -1335,7 +1418,105 @@ pub fn App() -> impl IntoView {
             chat.drain();
         });
     });
+    let find_open = RwSignal::new(false);
+    let prompts_open = RwSignal::new(false);
+    let palette_open = RwSignal::new(false);
+    let shortcuts_open = RwSignal::new(false);
+    let activity_open = RwSignal::new(false);
+    let focus_mode = RwSignal::new(false);
+    let import_input = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        active.track();
+        find_open.set(false);
+        prompts_open.set(false);
+    });
+    let add_to_draft = Callback::new(move |text: String| {
+        draft.update(|draft| {
+            if draft.trim().is_empty() {
+                draft.clear();
+            } else {
+                draft.push_str("\n\n");
+            }
+            draft.push_str(&text);
+        });
+        focus_input();
+    });
+    let refresh_list = Callback::new(move |()| refresh_sessions());
+    let export = move |format: &'static str| {
+        let Some(session) = active.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            let said = match ipc::session_export(&session, format).await {
+                Ok(path) => format!("Saved to {path}"),
+                Err(error) => format!("Error: {}", error.message),
+            };
+            chat.announcements.say(said, Urgency::Terminal);
+        });
+    };
+    let import = move |file: web_sys::File| {
+        spawn_local(async move {
+            let Some(text) = read_text(&file).await else {
+                chat.announcements
+                    .say("The file could not be read.", Urgency::Terminal);
+                return;
+            };
+            match ipc::session_import(&text).await {
+                Ok(view) => {
+                    navigate(route, Route::Conversation(view.id));
+                    refresh_sessions();
+                    chat.announcements
+                        .say("The conversation was imported.", Urgency::Terminal);
+                }
+                Err(error) => chat
+                    .announcements
+                    .say(format!("Error: {}", error.message), Urgency::Terminal),
+            }
+        });
+    };
+    let flip = move |flag: &'static str| {
+        let Some(summary) = session_summary.get_untracked() else {
+            return;
+        };
+        let (on, said) = match (flag, summary.pinned, summary.archived) {
+            ("pinned", true, _) => (false, "Unpinned."),
+            ("pinned", false, _) => (true, "Pinned to the top of the list."),
+            (_, _, true) => (false, "Taken out of the archive."),
+            _ => (true, "Moved to the archive."),
+        };
+        set_flag(summary.id, flag, on, refresh_list);
+        chat.announcements.say(said, Urgency::Terminal);
+    };
+    let view_action = move |action: &str| -> bool {
+        match action {
+            "find" => find_open.set(true),
+            "prompts" => prompts_open.set(true),
+            "stats" => activity_open.set(true),
+            "shortcuts" => shortcuts_open.set(true),
+            "focus" => focus_mode.update(|on| *on = !*on),
+            "pin" => flip("pinned"),
+            "archive" => flip("archived"),
+            "copy" => {
+                copy_text(
+                    chat.entries
+                        .with_untracked(|entries| transcript(&session_title(), entries)),
+                );
+                chat.announcements
+                    .say("The conversation was copied.", Urgency::Terminal);
+            }
+            "import" => {
+                if let Some(input) = import_input.get_untracked() {
+                    input.click();
+                }
+            }
+            _ => return false,
+        }
+        true
+    };
     let run_action = Callback::new(move |action: &'static str| {
+        if view_action(action) {
+            return;
+        }
         let Some(session) = active.get_untracked() else {
             chat.announcements
                 .say("Open a conversation first.", Urgency::Terminal);
@@ -1366,14 +1547,7 @@ pub fn App() -> impl IntoView {
                     }
                 }
             }),
-            "export" => spawn_local(async move {
-                match ipc::session_export(&session).await {
-                    Ok(path) => announcements.say(format!("Saved to {path}"), Urgency::Terminal),
-                    Err(error) => {
-                        announcements.say(format!("Error: {}", error.message), Urgency::Terminal);
-                    }
-                }
-            }),
+            "export" => export("markdown"),
             _ => {}
         }
     });
@@ -1404,6 +1578,91 @@ pub fn App() -> impl IntoView {
         navigate(route, router::chat_route(active.get_untracked()));
         focus_input();
     });
+    let move_session = move |forward: bool| {
+        let project = list_project.get_untracked();
+        let list = sessions.with_untracked(|list| {
+            list.iter()
+                .filter(|entry| entry.project == project && !entry.archived)
+                .cloned()
+                .collect()
+        });
+        let sort = view_prefs.with_untracked(|view| view.sort);
+        let rows = arrange(list, sort, now_secs(), offset_minutes());
+        let current = active.get_untracked();
+        if let Some(id) = neighbour(&rows, current.as_deref(), forward) {
+            navigate(route, Route::Conversation(id));
+        }
+    };
+    let palette_commands = Callback::new(move |()| {
+        let action = |label: &str, hint: &str, name: &'static str| {
+            Command::new(label, hint, move || run_action.run(name))
+        };
+        let go = |label: &str, hint: &str, target: Route| {
+            Command::new(label, hint, move || navigate(route, target.clone()))
+        };
+        let mut list = vec![
+            Command::new("New conversation", "Ctrl+N", new_chat),
+            action("Find in this conversation", "Ctrl+F", "find"),
+            action("Pin or unpin this conversation", "/pin", "pin"),
+            action(
+                "Archive or unarchive this conversation",
+                "/archive",
+                "archive",
+            ),
+            action("Copy this conversation", "/copy", "copy"),
+            action("Export as Markdown", "/export", "export"),
+            Command::new("Export as HTML", "", move || export("html")),
+            Command::new("Export as JSON", "", move || export("json")),
+            action("Import a conversation", "/import", "import"),
+            action("Branch this conversation", "/fork", "fork"),
+            action("Rewind this conversation", "/rewind", "rewind"),
+            action("Compact this conversation", "/compact", "compact"),
+            action("Saved prompts", "/prompts", "prompts"),
+            action("Statistics", "/stats", "stats"),
+            action("Focus mode", "Ctrl+Shift+F", "focus"),
+            action("Keyboard shortcuts", "F1", "shortcuts"),
+            Command::new("Keep steps open after a reply", "On or off", move || {
+                view_prefs.update(|view| view.keep_work_open = !view.keep_work_open);
+            }),
+            Command::new("Wrap long lines in code", "On or off", move || {
+                view_prefs.update(|view| view.wrap_code = !view.wrap_code);
+            }),
+            go("Projects", "", Route::Projects),
+            go("Skills", "Ctrl+K", Route::Skills),
+            go("Plugins", "", Route::Plugins),
+            go("MCP servers", "", Route::Mcps),
+            go("Settings", "Ctrl+,", Route::Settings),
+        ];
+        for (width, value, label) in prefs::Width::ALL {
+            list.push(Command::new(
+                format!("Conversation width: {label}"),
+                if view_prefs.with_untracked(|view| view.width.value()) == value {
+                    "Now"
+                } else {
+                    ""
+                },
+                move || view_prefs.update(|view| view.width = width),
+            ));
+        }
+        if chat.generating.get_untracked() {
+            list.insert(0, Command::new("Stop the response", "Ctrl+.", stop));
+        }
+        sessions.with_untracked(|sessions| {
+            for entry in sessions {
+                let id = entry.id.clone();
+                list.push(Command::new(
+                    entry.title.clone(),
+                    if entry.archived {
+                        "Archived conversation"
+                    } else {
+                        "Conversation"
+                    },
+                    move || navigate(route, Route::Conversation(id.clone())),
+                ));
+            }
+        });
+        list
+    });
     let shortcut = window_event_listener(ev::keydown, move |event| {
         if event.key() == "Escape"
             && compact_layout.get_untracked()
@@ -1416,7 +1675,7 @@ pub fn App() -> impl IntoView {
             close_mobile();
             return;
         }
-        if event.alt_key() || event.meta_key() || event.get_modifier_state("AltGraph") {
+        if event.meta_key() || event.get_modifier_state("AltGraph") {
             return;
         }
         let code = event.code();
@@ -1424,14 +1683,22 @@ pub fn App() -> impl IntoView {
         let resolved = Shortcut::resolve(Chord {
             code: &code,
             key: &key,
-            modifiers: Modifiers::from_flags(
-                event.ctrl_key(),
-                event.shift_key(),
-                event.alt_key() || event.meta_key(),
-            ),
+            modifiers: Modifiers::from_flags(event.ctrl_key(), event.shift_key(), event.alt_key()),
             composing: event.is_composing(),
         });
         if let Some(action) = resolved {
+            let shows_chat = route.with_untracked(Route::shows_chat);
+            if !shows_chat
+                && matches!(
+                    action,
+                    Shortcut::Find
+                        | Shortcut::Focus
+                        | Shortcut::PreviousMessage
+                        | Shortcut::NextMessage
+                )
+            {
+                return;
+            }
             event.prevent_default();
             if event.repeat() {
                 return;
@@ -1449,6 +1716,14 @@ pub fn App() -> impl IntoView {
                 Shortcut::Skills => navigate(route, Route::Skills),
                 Shortcut::Subagents => subagents_open.update(|open| *open = !*open),
                 Shortcut::SessionRail => rail.update(|open| *open = !*open),
+                Shortcut::Palette => palette_open.update(|open| *open = !*open),
+                Shortcut::Reference => shortcuts_open.update(|open| *open = !*open),
+                Shortcut::Find => find_open.set(true),
+                Shortcut::Focus => focus_mode.update(|on| *on = !*on),
+                Shortcut::PreviousSession => move_session(false),
+                Shortcut::NextSession => move_session(true),
+                Shortcut::PreviousMessage => jump_message(chat.entries, false),
+                Shortcut::NextMessage => jump_message(chat.entries, true),
             }
             return;
         }
@@ -1475,7 +1750,26 @@ pub fn App() -> impl IntoView {
         <a class="skip-link" href="#composer-input">
             "Skip to message box"
         </a>
-        <div class="app-shell" class:rail-hidden=move || !rail.get() class:menu-open=move || mobile_menu.get() class:controls-open=move || controls.get()>
+        <Palette open=palette_open commands=palette_commands />
+        <ShortcutsOverlay open=shortcuts_open />
+        <ActivityOverlay open=activity_open session=active route=route />
+        <input
+            type="file"
+            accept=".json,application/json"
+            class="visually-hidden"
+            tabindex="-1"
+            aria-label="Choose a conversation to import"
+            node_ref=import_input
+            on:change=move |_| {
+                if let Some(input) = import_input.get_untracked() {
+                    if let Some(file) = input.files().and_then(|files| files.get(0)) {
+                        import(file);
+                    }
+                    input.set_value("");
+                }
+            }
+        />
+        <div class="app-shell" class:rail-hidden=move || !rail.get() class:menu-open=move || mobile_menu.get() class:controls-open=move || controls.get() class:focus-mode=move || focus_mode.get() && route.with(Route::shows_chat)>
             <SessionRail on_close=Callback::new(move |()| close_mobile()) refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
             <div class="app-main">
                 <UpdateBanner updates=updates />
@@ -1640,6 +1934,10 @@ pub fn App() -> impl IntoView {
                                     send=Callback::new(move |text:String|chat.send(Some(target.get_value()),text,Vec::new()))
                                 />}
                             })}
+                            <Show when=move || focus_mode.get()>
+                                <button type="button" class="button button-quiet focus-leave" title="Ctrl+Shift+F" on:click=move |_| focus_mode.set(false)>"Leave focus mode"</button>
+                            </Show>
+                            <button type="button" class="button button-quiet palette-open" aria-keyshortcuts="Control+Shift+P" title="Command palette (Ctrl+Shift+P)" on:click=move |_| palette_open.set(true)>"Commands"</button>
                             <button type="button" class="button button-quiet workspace-toggle" aria-expanded=move || workspace_open.get().to_string() on:click=move |_| workspace_open.update(|value| *value = !*value)>"Workspace"</button></div>
                             <Show
                                 when=move || missing.get().is_none()
@@ -1670,6 +1968,9 @@ pub fn App() -> impl IntoView {
                                     session=active
                                     title=Signal::derive(session_title)
                                     retry=retry
+                                    on_edit=add_to_draft
+                                    on_quote=add_to_draft
+                                    find_open=find_open
                                     generating=chat.generating.into()
                                 />
                                 {move || {
@@ -1819,6 +2120,20 @@ pub fn App() -> impl IntoView {
                                     draft=draft
                                     files=files
                                     commands=commands
+                                    session=active
+                                    prompts_open=prompts_open
+                                    on_insert=add_to_draft
+                                    history=Callback::new(move |()| {
+                                        chat.entries.with_untracked(|entries| {
+                                            entries
+                                                .iter()
+                                                .filter_map(|entry| match entry {
+                                                    Entry::User { text, .. } => Some(text.clone()),
+                                                    Entry::Assistant { .. } | Entry::Notice { .. } => None,
+                                                })
+                                                .collect::<Vec<_>>()
+                                        })
+                                    })
                                 />
                                 </Show>
                                 <RewindPanel session=active open=rewind_open on_done=rewound />
