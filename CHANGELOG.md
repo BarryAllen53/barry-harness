@@ -2,7 +2,7 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-26
 
 ### Added
 
@@ -19,16 +19,6 @@ The main changes in each version are listed below. For the latest download, visi
 - Remote dictation uses the browser microphone and the speech model installed on the Barry computer. Audio is sent over HTTPS for local transcription, the temporary audio file is removed after processing, and the resulting text stays in the draft until sent.
 - The agent receives the current client type for messages, steering instructions and side questions. Switching between the desktop app and a browser does not change stored message text.
 - Remote access is available under **Settings > Remote**. Choose a user name and password, then open the HTTPS address on this computer or another device on the same network. You can pair a browser with a single-use QR code, choose a network adapter and sign out individual browsers. Browser sign-in sessions expire after 12 hours, or last up to 30 days with Stay signed in on this device. Pairing codes expire after five minutes or one use, and only the newest code works. Turning off Remote, changing credentials or choosing Sign out every browser revokes all sessions; revoked sessions stop receiving response delivery while work already running on the desktop may continue.
-
-### Fixed
-
-- Long text pasted into the message box stays in the draft instead of turning into a text attachment.
-
-- Remote access now protects connections with HTTPS. Compare the certificate fingerprint with the desktop before signing in. Existing HTTP bookmarks must be updated.
-- Interrupted responses, invalid command results and session storage errors are reported. Active response streams stop delivering data when access is revoked. Live updates reconnect and refresh sessions, settings, models, extensions and active tasks after interruptions. Command requests time out after two minutes and response streams after five minutes without data. Status polling preserves edits and stops when the panel closes, and terminal output sent during a disconnect is not replayed.
-- Editing the port or user name survives status refreshes. Pairing links count down and disappear when used, replaced or expired.
-
-### Other additions
 
 - Barry can work in several conversations at once. Start a task, open another conversation and carry on there. The sidebar shows which ones are working, waiting for you or finished.
 - Commit, push, pull and open a pull request from the Workspace panel. Pick the files, write a message and choose a new branch if you want one. Barry never force-pushes. Pull requests use the GitHub CLI, or open in your browser when it is not installed.
@@ -119,7 +109,52 @@ The main changes in each version are listed below. For the latest download, visi
 - Barry uses your skills, MCP servers and plugins on its own when they fit the task. The model now sees what each MCP tool does, not only its name.
 - The context percentage now includes the latest reply, and the panel names the latest request separately from the conversation totals.
 
+- Run shell commands in a restricted Windows token from Settings > Tools and safety. Turn on Command sandbox to deny administrator rights and other users' files to commands Barry starts.
+- Format edited files automatically. Turn on Format files after Barry edits them and Barry runs the formatter for the project after each successful file change. A formatter.json in the project or in the app data folder maps file extensions to commands; common languages work when their formatter is installed.
+- Mask secrets before they leave the computer. With Mask secrets on, API keys, tokens and private keys in messages and tool results are replaced with a placeholder before a request is sent to the model provider; the conversation on screen stays the same.
+- Keep web tools off private and local networks, with an allow list of host names that may still be reached. The rule covers page fetching, search and the browser tools.
+- Write an audit log of tool decisions, settings changes, sign-in changes and automation runs, and read the latest lines with barry audit.
+- Keep turns out of saved history with zero data retention. When on, turns are not written to the session file, automatic memory pauses and idle cache warming stops.
+- Require organization single sign-on. Enter an OpenID Connect identity provider URL, a client ID and scopes in Settings, then sign in from the Providers tab. While the requirement is on, API keys cannot be entered by hand and model providers use the organization token.
+- Connect to MCP servers that sign in with OAuth. Tick the OAuth box when adding a web server and sign in from the browser. The sign-in refreshes itself when it expires.
+- Read prompts offered by MCP servers, so a prompt from a connected server can be listed and filled in from a conversation.
+- Ask for a specialist of your own. Drop a Markdown file with a name, description, role, optional tools and optional model into .barry/agents in the project or the agents folder in the app data folder, and the delegate tool can use it by name.
+- Run schedules while the app is closed. Turn on background automations in Settings > Tools and safety to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
+- Warm the prompt cache while idle. When the setting is on, Barry refreshes the cached prompt prefix in the background so the next message starts faster.
+- Run a one-off task from a terminal with barry exec, and print shell completions for PowerShell, bash, zsh, fish and elvish with barry completions. Use --json or --stream-json for machine-readable output and --allow-tool to permit named tools without a prompt.
+- Read CLAUDE.md and GEMINI.md alongside AGENTS.md, both in the project and in the global instructions folder, so instructions written for other tools still apply.
+- Read live and saved replies with Markdown headings, nested lists, tables, quotes, links, and syntax-highlighted code blocks with a copy button.
+- Keep security review active in Allow tools. Barry checks for suspicious instructions, sensitive transfers, destructive commands and permission changes before letting risky actions proceed.
+- Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.
+- Choose the reasoning levels advertised by each model. Barry now reads Vercel AI Gateway and OpenRouter effort lists and preserves Minimal, Extra high and Max in Responses API requests.
+- Set a persistent goal with `/goal`, check results against the target and resume paused work.
+- Review a `/batch` plan before starting independent tasks in separate Git worktrees. Use `/fork` with a prompt to run a conversation copy in the background.
+- Use `/architect` to plan with the configured architect and apply changes with the implementer model.
+- Inspect estimated context costs with `/context`, change the summary threshold with `/autocompact` and ask a private side question with `/btw` without saving it to the transcript.
+- Watch a project file for new instructions with `/watch` and review the request before sending.
+- Dictate editable messages with the microphone beside the composer or `/voice` on Windows x64. Settings > Dictation manages the local model, microphone, language detection, punctuation, hesitation filtering, vocabulary, recording time and CPU usage.
+- Start an authenticated loopback API with `barry serve` for local session management, streaming turns, tool decisions and cancellation.
+
+- Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
+- Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
+- Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
+- Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
+- Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
+- Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
+- Create, list, update, pause and delete schedules from a conversation. One-time and recurring prompts share the Automations panel and run while the conversation is open and idle.
+- Monitor secure public WebSocket feeds as background tasks, inspect unread messages and retrieve earlier conversation text by page.
+- Review extension suggestions without installing anything. Request desktop notifications, search installed plugins and skills, inspect connections, wait for a server, read recent MCP events and search the public server directory.
+- Report review findings with file locations and severity. Comment on pull requests, resolve review threads, rerun jobs and dispatch remote workflows.
+- Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
+- Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
+
 ### Fixed
+
+- Long text pasted into the message box stays in the draft instead of turning into a text attachment.
+
+- Remote access now protects connections with HTTPS. Compare the certificate fingerprint with the desktop before signing in. Existing HTTP bookmarks must be updated.
+- Interrupted responses, invalid command results and session storage errors are reported. Active response streams stop delivering data when access is revoked. Live updates reconnect and refresh sessions, settings, models, extensions and active tasks after interruptions. Command requests time out after two minutes and response streams after five minutes without data. Status polling preserves edits and stops when the panel closes, and terminal output sent during a disconnect is not replayed.
+- Editing the port or user name survives status refreshes. Pairing links count down and disappear when used, replaced or expired.
 
 - Rewinding a conversation now also undoes files that commands changed, not only the ones Barry edited itself. Files your `.gitignore` leaves out and files over 10 MB are not covered.
 - The command sandbox now really keeps commands inside the project. A command can read other files, but it can only change files in the project, a temporary folder and a few package caches.
@@ -171,51 +206,6 @@ The main changes in each version are listed below. For the latest download, visi
 - Count cached reads and writes once in prompt totals across Chat Completions and Responses. Keep earlier counts when Gemini or Chat Completions streams send partial usage updates. Both usage panels now distinguish partial hits from 0% and 100%.
 - Reuse stable Anthropic system instructions while reserving space for the current conversation tail and retaining the previous prefix on long turns.
 - Enable automatic prompt caching on Vercel AI Gateway when compatible provider cache hints are enabled.
-
-## [1.0.0] - 2026-12-26
-
-### Added
-
-- Run shell commands in a restricted Windows token from Settings > Tools and safety. Turn on Command sandbox to deny administrator rights and other users' files to commands Barry starts.
-- Format edited files automatically. Turn on Format files after Barry edits them and Barry runs the formatter for the project after each successful file change. A formatter.json in the project or in the app data folder maps file extensions to commands; common languages work when their formatter is installed.
-- Mask secrets before they leave the computer. With Mask secrets on, API keys, tokens and private keys in messages and tool results are replaced with a placeholder before a request is sent to the model provider; the conversation on screen stays the same.
-- Keep web tools off private and local networks, with an allow list of host names that may still be reached. The rule covers page fetching, search and the browser tools.
-- Write an audit log of tool decisions, settings changes, sign-in changes and automation runs, and read the latest lines with barry audit.
-- Keep turns out of saved history with zero data retention. When on, turns are not written to the session file, automatic memory pauses and idle cache warming stops.
-- Require organization single sign-on. Enter an OpenID Connect identity provider URL, a client ID and scopes in Settings, then sign in from the Providers tab. While the requirement is on, API keys cannot be entered by hand and model providers use the organization token.
-- Connect to MCP servers that sign in with OAuth. Tick the OAuth box when adding a web server and sign in from the browser. The sign-in refreshes itself when it expires.
-- Read prompts offered by MCP servers, so a prompt from a connected server can be listed and filled in from a conversation.
-- Ask for a specialist of your own. Drop a Markdown file with a name, description, role, optional tools and optional model into .barry/agents in the project or the agents folder in the app data folder, and the delegate tool can use it by name.
-- Run schedules while the app is closed. Turn on background automations in Settings > Tools and safety to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
-- Warm the prompt cache while idle. When the setting is on, Barry refreshes the cached prompt prefix in the background so the next message starts faster.
-- Run a one-off task from a terminal with barry exec, and print shell completions for PowerShell, bash, zsh, fish and elvish with barry completions. Use --json or --stream-json for machine-readable output and --allow-tool to permit named tools without a prompt.
-- Read CLAUDE.md and GEMINI.md alongside AGENTS.md, both in the project and in the global instructions folder, so instructions written for other tools still apply.
-- Read live and saved replies with Markdown headings, nested lists, tables, quotes, links, and syntax-highlighted code blocks with a copy button.
-- Keep security review active in Allow tools. Barry checks for suspicious instructions, sensitive transfers, destructive commands and permission changes before letting risky actions proceed.
-- Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.
-- Choose the reasoning levels advertised by each model. Barry now reads Vercel AI Gateway and OpenRouter effort lists and preserves Minimal, Extra high and Max in Responses API requests.
-- Set a persistent goal with `/goal`, check results against the target and resume paused work.
-- Review a `/batch` plan before starting independent tasks in separate Git worktrees. Use `/fork` with a prompt to run a conversation copy in the background.
-- Use `/architect` to plan with the configured architect and apply changes with the implementer model.
-- Inspect estimated context costs with `/context`, change the summary threshold with `/autocompact` and ask a private side question with `/btw` without saving it to the transcript.
-- Watch a project file for new instructions with `/watch` and review the request before sending.
-- Dictate editable messages with the microphone beside the composer or `/voice` on Windows x64. Settings > Dictation manages the local model, microphone, language detection, punctuation, hesitation filtering, vocabulary, recording time and CPU usage.
-- Start an authenticated loopback API with `barry serve` for local session management, streaming turns, tool decisions and cancellation.
-
-- Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
-- Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
-- Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
-- Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
-- Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
-- Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
-- Create, list, update, pause and delete schedules from a conversation. One-time and recurring prompts share the Automations panel and run while the conversation is open and idle.
-- Monitor secure public WebSocket feeds as background tasks, inspect unread messages and retrieve earlier conversation text by page.
-- Review extension suggestions without installing anything. Request desktop notifications, search installed plugins and skills, inspect connections, wait for a server, read recent MCP events and search the public server directory.
-- Report review findings with file locations and severity. Comment on pull requests, resolve review threads, rerun jobs and dispatch remote workflows.
-- Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
-- Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
-
-### Fixed
 
 - Reject malformed notebook cells without interrupting the session or changing the file.
 - Assign unique IDs to new cells in Jupyter notebooks using format 4.5 or later.
