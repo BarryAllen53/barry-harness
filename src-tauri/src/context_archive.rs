@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn unicode_boundaries_limits_and_disabled_paths_preserve_data() {
-        let raw = "🦀İşlem結果".repeat(1800);
+        let raw = "🦀Result…✓".repeat(1800);
         assert_eq!(chunks(&raw).collect::<String>(), raw);
         let short = preview(1, &raw, None, CompactionSettings::default()).unwrap();
         assert!(short.len() <= 12288 && short.contains("context_recall"));
