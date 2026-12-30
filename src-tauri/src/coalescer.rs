@@ -49,7 +49,12 @@ fn payload_len(event: &UiEvent) -> usize {
     match event {
         UiEvent::Subagent { frame, .. } => match frame.as_ref() {
             StreamFrame::Batch { events } => events.iter().map(payload_len).sum(),
-            StreamFrame::Approval { name, preview, .. } => name.len() + preview_len(preview),
+            StreamFrame::Approval {
+                name,
+                preview,
+                parts,
+                ..
+            } => name.len() + preview_len(preview) + parts.iter().map(String::len).sum::<usize>(),
             StreamFrame::Question { questions, .. } => questions
                 .iter()
                 .map(|question| {
@@ -98,6 +103,11 @@ fn preview_len(preview: &ToolPreview) -> usize {
         + preview.media.as_ref().map_or(0, |media| {
             media.kind.len() + media.title.len() + media.src.len()
         })
+        + preview
+            .images
+            .iter()
+            .map(|image| image.data.len())
+            .sum::<usize>()
 }
 
 fn merge_into(last: Option<&mut UiEvent>, event: UiEvent) -> Option<UiEvent> {

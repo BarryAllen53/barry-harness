@@ -102,6 +102,10 @@ impl Accounts {
         Self { sources, public }
     }
 
+    pub fn public_catalog(&self) -> &PublicCatalog {
+        &self.public
+    }
+
     pub async fn public(&self) -> Option<Arc<Value>> {
         self.public.get(PUBLIC_PATIENCE).await
     }
@@ -295,7 +299,7 @@ fn display_name(provider: ProviderId) -> &'static str {
     providers::built_in_name(providers::built_in_key(provider)).unwrap_or("The provider")
 }
 
-fn models_dev_key(provider: ProviderId) -> &'static str {
+pub fn models_dev_key(provider: ProviderId) -> &'static str {
     match provider {
         ProviderId::Anthropic => "anthropic",
         ProviderId::OpenAi => "openai",

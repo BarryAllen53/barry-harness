@@ -42,6 +42,24 @@ struct Hunk {
     at_eof: bool,
 }
 
+impl Hunk {
+    fn text(&self) -> String {
+        let mut text = "@@".to_owned();
+        if let Some(anchor) = &self.anchor {
+            text.extend([" ", anchor]);
+        }
+        text.push('\n');
+        for (prefix, line) in &self.lines {
+            text.push(*prefix);
+            text.extend([line.as_str(), "\n"]);
+        }
+        if self.at_eof {
+            text.extend([EOF, "\n"]);
+        }
+        text
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn run(context: &ToolContext<'_>, args: &Value) -> Result<String, ToolError> {
     let patch = string_arg(args, "patch")?;
@@ -411,6 +429,65 @@ fn parse(patch: &str) -> Result<Vec<Operation>, String> {
         }
     }
     Err(format!("the patch is missing {END}"))
+}
+
+fn pieces(patch: &str) -> Option<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    for operation in parse(patch).ok()? {
+        match operation {
+            Operation::Add { path, lines } => {
+                let mut text = format!("{ADD} {path}\n");
+                for line in lines {
+                    text.extend(["+", &line, "\n"]);
+                }
+                found.push((String::new(), text));
+            }
+            Operation::Delete { path } => {
+                found.push((String::new(), format!("{DELETE} {path}\n")));
+            }
+            Operation::Update {
+                path,
+                move_to: Some(destination),
+                hunks,
+            } => {
+                let hunks: String = hunks.iter().map(Hunk::text).collect();
+                let text = format!("{UPDATE} {path}\n{MOVE} {destination}\n{hunks}");
+                found.push((String::new(), text));
+            }
+            Operation::Update { path, hunks, .. } => {
+                let title = format!("{UPDATE} {path}\n");
+                found.extend(hunks.iter().map(|hunk| (title.clone(), hunk.text())));
+            }
+        }
+    }
+    Some(found)
+}
+
+pub(crate) fn parts(patch: &str) -> Option<Vec<String>> {
+    let pieces = pieces(patch)?;
+    Some(
+        pieces
+            .into_iter()
+            .map(|(title, text)| title + &text)
+            .collect(),
+    )
+}
+
+pub(crate) fn without(patch: &str, declined: &[usize]) -> Option<String> {
+    let mut text = format!("{BEGIN}\n");
+    let mut section = String::new();
+    for (index, (title, part)) in pieces(patch)?.into_iter().enumerate() {
+        if declined.contains(&index) {
+            continue;
+        }
+        if title != section {
+            text.push_str(&title);
+            section = title;
+        }
+        text.push_str(&part);
+    }
+    text.push_str(END);
+    Some(text)
 }
 
 fn is_header(line: &str) -> bool {

@@ -3,13 +3,19 @@ use bh_types::{
     ipc::{CloseReason, CompletedBlock, StreamFrame, ToolPreview, UiEvent},
 };
 
-use crate::{ipc::StoredMessage, logic::reducer::TurnView};
+use crate::{
+    ipc::StoredMessage,
+    logic::{
+        pictures::{self, Attached},
+        reducer::TurnView,
+    },
+};
 
 #[derive(Clone, Debug)]
 pub enum Replayed {
     User {
         text: String,
-        attachments: Vec<String>,
+        attachments: Vec<Attached>,
         at: Option<i64>,
     },
     Assistant {
@@ -51,7 +57,12 @@ pub fn replay(messages: &[StoredMessage]) -> Vec<Replayed> {
             continue;
         }
         attach_tool_blocks(&mut items, &mut owners, message);
-        let attachments = attachment_labels(message);
+        let attachments: Vec<Attached> = message
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(pictures::stored)
+            .collect();
         if !message.text.trim().is_empty() || !attachments.is_empty() {
             asked = message.at;
             items.push(Replayed::User {
@@ -187,6 +198,7 @@ fn completed_of(block: &ContentBlock) -> Option<CompletedBlock> {
             preview: ToolPreview {
                 title: "Tool result".to_owned(),
                 note: Some(tool_result_text(result)),
+                images: tool_result_images(result),
                 ..ToolPreview::default()
             },
         }),
@@ -207,31 +219,15 @@ fn tool_result_text(result: &bh_types::ToolResultBlock) -> String {
         .join("\n")
 }
 
-fn attachment_labels(message: &StoredMessage) -> Vec<String> {
-    message
-        .blocks
+fn tool_result_images(result: &bh_types::ToolResultBlock) -> Vec<bh_types::ImageBlock> {
+    result
+        .content
         .iter()
-        .flatten()
-        .filter_map(|block| match block {
-            ContentBlock::Image(image) => Some(image_label(&image.media_type)),
-            ContentBlock::Text(text) => attachment_text_name(&text.text),
+        .filter_map(|part| match part {
+            bh_types::ToolResultPart::Image(image) => Some(image.clone()),
             _ => None,
         })
         .collect()
-}
-
-fn image_label(media_type: &str) -> String {
-    let kind = media_type
-        .strip_prefix("image/")
-        .unwrap_or(media_type)
-        .to_ascii_uppercase();
-    format!("image ({kind})")
-}
-
-fn attachment_text_name(text: &str) -> Option<String> {
-    let rest = text.strip_prefix("<attachment name=\"")?;
-    let (name, _) = rest.split_once('"')?;
-    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[cfg(test)]
@@ -462,7 +458,9 @@ mod tests {
         let Replayed::User { attachments, .. } = &items[0] else {
             panic!("expected a user entry");
         };
-        assert_eq!(attachments, &["image (PNG)", "report.pdf"]);
+        let names: Vec<&str> = attachments.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["image (PNG)", "report.pdf"]);
+        assert!(attachments[0].picture.is_some() && attachments[1].picture.is_none());
     }
 
     #[test]

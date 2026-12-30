@@ -165,7 +165,22 @@ const KEYS: &[(&str, bool, &str)] = &[
     (
         "automations_background",
         PROTECTED,
-        "run schedules while Barry is closed",
+        "start with Windows and run schedules in the background",
+    ),
+    (
+        "close_to_tray",
+        ORDINARY,
+        "keep running next to the clock when the window is closed",
+    ),
+    (
+        "budget.conversationUsd",
+        PROTECTED,
+        "spending limit of one conversation in dollars, or null",
+    ),
+    (
+        "budget.dayUsd",
+        PROTECTED,
+        "spending limit of 24 hours in dollars, or null",
     ),
     (
         "egress.blockPrivate",
@@ -1239,6 +1254,10 @@ mod tests {
     fn every_setting_can_be_changed_or_has_a_reason() {
         let settings = Settings {
             compact_tokens: Some(50_000),
+            budget: bh_config::BudgetSettings {
+                conversation_usd: Some(1.0),
+                day_usd: Some(5.0),
+            },
             ..Settings::default()
         };
         let all = serde_json::to_value(settings).unwrap();

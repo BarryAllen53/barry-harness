@@ -19,6 +19,7 @@ mod audit;
 mod calc;
 mod calendar;
 mod change;
+mod database;
 mod files;
 mod history;
 mod json_data;
@@ -56,6 +57,7 @@ enum Run {
         show: fn(&str, &Value) -> String,
     },
     Web,
+    Postgres,
 }
 
 struct Entry {
@@ -83,7 +85,7 @@ macro_rules! tool {
 }
 use tool;
 
-const MODULES: [&[Entry]; 14] = [
+const MODULES: [&[Entry]; 15] = [
     scan::TOOLS,
     measure::TOOLS,
     audit::TOOLS,
@@ -98,6 +100,7 @@ const MODULES: [&[Entry]; 14] = [
     calc::TOOLS,
     net::TOOLS,
     system::TOOLS,
+    database::TOOLS,
 ];
 
 static BY_NAME: LazyLock<HashMap<&'static str, &'static Entry>> = LazyLock::new(|| {
@@ -280,6 +283,10 @@ pub(crate) async fn run(name: &str, context: &ToolContext<'_>, args: &Value) -> 
             let text = crate::git::capture(context, &command, accepts).await?;
             Ok(show(&text, args))
         }
+        Run::Postgres => tokio::select! {
+            () = context.cancel.cancelled() => Err(cancelled()),
+            result = database::postgres(entry.action, context, args) => result,
+        },
         Run::Web => tokio::select! {
             () = context.cancel.cancelled() => Err(cancelled()),
             result = async {

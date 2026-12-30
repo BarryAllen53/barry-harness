@@ -38,6 +38,7 @@ mod attribution;
 pub use attribution::guidance as commit_guidance;
 mod browser;
 mod cache;
+mod debugger;
 mod egress;
 mod elevation;
 mod exec;
@@ -60,6 +61,7 @@ mod dictation;
 pub use dictation::{SpeechStatus, microphones, speech_install, speech_status};
 mod format;
 mod notebook;
+pub mod parts;
 mod patch;
 pub mod player;
 mod preview;
@@ -124,8 +126,8 @@ pub use extras::{matching_tools, memory_file, tool_search, user_memory_file};
 pub use format::configure as configure_format;
 pub use format::set_enabled as set_auto_format;
 pub use git::linked_checkout;
-pub use guard::resolve as resolve_project_path;
-pub use sandbox::{enabled as sandbox_enabled, set_enabled as set_sandbox};
+pub use guard::{external as external_path, resolve as resolve_project_path};
+pub use sandbox::{allow_root, enabled as sandbox_enabled, set_enabled as set_sandbox};
 
 pub async fn public_socket_addresses(url: &str) -> Result<Vec<std::net::SocketAddr>, String> {
     let https = url
@@ -160,6 +162,7 @@ pub use shell::Shell;
 pub fn shutdown_shells() {
     shell_session::shutdown();
     terminal::shutdown();
+    debugger::shutdown();
 }
 
 pub async fn forget_shells(session: &str) {
@@ -348,6 +351,7 @@ pub fn reset_session(scope: &str) {
     browser::reset(scope);
     screen::cleanup_screenshots(scope);
     terminal::forget(scope);
+    debugger::forget(scope);
     forget_scope(scope);
     reads()
         .lock()
@@ -359,7 +363,7 @@ pub fn content_digest(content: &str) -> [u8; 32] {
     Sha256::digest(content.as_bytes()).into()
 }
 
-pub(crate) fn which(program: &str) -> bool {
+pub fn which(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -1658,6 +1662,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
             ));
         }
     };
+    sandbox::allow_root(context.root);
     let outcome = match name {
         name if toolbox::contains(name) => toolbox::run(name, context, &args).await,
         "review_changes" => git::review(context, &args).await,
@@ -2612,7 +2617,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 377);
+        assert_eq!(tools.len(), 387);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             assert!(names.insert(&tool.name), "duplicate {}", tool.name);

@@ -209,6 +209,18 @@ pub struct Resolved {
     pub images: Option<crate::images::Api>,
 }
 
+impl Resolved {
+    pub fn price(
+        &self,
+        catalog: &crate::catalog::Catalog,
+        settings: &Settings,
+    ) -> Option<bh_types::Price> {
+        catalog
+            .price(&settings.provider, &settings.model)
+            .filter(|_| self.signed_in.is_none())
+    }
+}
+
 pub async fn resolve(
     state: &AppState,
     settings: &Settings,

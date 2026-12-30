@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     components::conversation::{now_secs, offset_minutes},
     ipc,
     logic::{
+        background::Mark,
         clock::ago_label,
         prefs::{SessionSort, view},
         session_rows::{Row, arrange},
@@ -45,6 +48,7 @@ fn SessionRow(
     route: RwSignal<Route>,
     hits: RwSignal<Vec<ipc::SearchHit>>,
     clock: RwSignal<i64>,
+    marks: Memo<HashMap<String, Mark>>,
     on_deleted: Callback<(String, String)>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
@@ -80,6 +84,7 @@ fn SessionRow(
             })
         })
     };
+    let mark = Memo::new(move |_| marks.with(|marks| marks.get(&id.get_value()).copied()));
     let title = Memo::new(move |_| {
         sessions
             .with(|list| title_for(list, &id.get_value()))
@@ -99,6 +104,7 @@ fn SessionRow(
                         on:click=move |_| navigate(route, Route::Conversation(id.get_value()))
                     >
                         <span class="session-title">{move || title.get()}</span>
+                        {move || mark.get().map(|mark| view! { <span class=mark.class()>{mark.label()}</span> })}
                         <span class="session-ago">{ago}</span>
                         {move || snippet().map(|snippet| view! { <span class="session-snippet">{snippet}</span> })}
                     </button>
@@ -282,6 +288,7 @@ fn DeletedSessions(
 #[component]
 #[allow(clippy::too_many_lines)]
 pub fn SessionRail(
+    marks: Memo<HashMap<String, Mark>>,
     on_close: Callback<()>,
     sessions: RwSignal<Vec<ipc::SessionSummary>>,
     refresh: Callback<()>,
@@ -437,7 +444,7 @@ pub fn SessionRail(
                     {match row {
                         Row::Heading(label) => view! { <li class="session-group">{label}</li> }.into_any(),
                         Row::Session(id) => view! {
-                            <SessionRow id=id sessions=sessions refresh=refresh route=route hits=hits clock=clock on_deleted=on_deleted />
+                            <SessionRow id=id sessions=sessions refresh=refresh route=route hits=hits clock=clock marks=marks on_deleted=on_deleted />
                         }.into_any(),
                     }}
                 </For>

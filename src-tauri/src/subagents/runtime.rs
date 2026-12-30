@@ -75,6 +75,7 @@ pub struct ResolvedChild {
     pub renew: Renew,
     pub output_limit: u32,
     pub context_limit: Option<u32>,
+    pub price: Option<bh_types::Price>,
     pub efforts: Vec<Effort>,
 }
 
@@ -347,6 +348,23 @@ async fn perform(
     if parent.cancel.is_cancelled() {
         return Err("The delegation was cancelled.".to_owned());
     }
+    let opening = agent::run_hooks(
+        parent,
+        crate::hooks::SUBAGENT_START,
+        &agent_name,
+        serde_json::json!({ "agent_type": agent_name, "task": task }),
+    )
+    .await;
+    if let Some(reason) = opening.blocked {
+        return Err(format!("A hook blocked this delegation: {reason}"));
+    }
+    let task = match opening.context {
+        Some(extra) => format!("{task}\n\n{extra}"),
+        None => task,
+    };
+    if parent.cancel.is_cancelled() {
+        return Err("The delegation was cancelled.".to_owned());
+    }
     let (id, stop) = tasks.begin(parent.session, &format!("Agent: {agent_name}"));
     let mut child = start.child(id.clone(), call.call_id.as_str().to_owned());
     child.worktree = worktree;
@@ -447,6 +465,22 @@ async fn perform(
     } else {
         report
     };
+    let closing = agent::run_hooks(
+        parent,
+        crate::hooks::SUBAGENT_STOP,
+        &agent_name,
+        serde_json::json!({
+            "agent_type": agent_name,
+            "agent_id": child.id,
+            "outcome": crate::hooks::outcome(&close),
+            "report": report,
+        }),
+    )
+    .await;
+    let report = [closing.blocked, closing.context]
+        .into_iter()
+        .flatten()
+        .fold(report, |report, note| format!("{report}\n[hook] {note}"));
     let completed = matches!(
         close,
         CloseReason::Completed {
@@ -509,6 +543,9 @@ impl Runtime {
         let role = context.role.ok_or("The child run has no role.")?;
         context.set_model(&settings.provider, &settings.model);
         context.set_context_limit(resolved.context_limit);
+        if let Some(ledger) = &context.ledger {
+            ledger.set_price(resolved.price);
+        }
         context.set_step_limit(custom.and_then(|agent| agent.steps));
         let capabilities = resolved.provider.capabilities(&settings.model);
         let mut tools = agent::tools_for(true);

@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod alerts;
 pub mod announcer;
+pub mod background;
 pub mod channel_order;
 pub mod clock;
 pub mod effort;
@@ -11,6 +12,7 @@ pub mod history;
 pub mod markdown;
 pub mod mentions;
 pub mod output_tail;
+pub mod pictures;
 pub mod prefs;
 pub mod queue;
 pub mod reducer;

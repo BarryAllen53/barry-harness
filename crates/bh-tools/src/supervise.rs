@@ -94,14 +94,25 @@ impl Tally {
 }
 
 fn spawn(spec: &Spec, piped_stdin: bool) -> Result<Child, ToolError> {
-    let mut command = Command::new(bh_process::resolve_program(&spec.program));
-    bh_process::quiet(&mut command)
-        .envs(
-            spec.env
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        )
-        .args(&spec.args);
+    let program = bh_process::resolve_program(&spec.program);
+    let mut command = if crate::sandbox::enabled() {
+        let wrapped = crate::sandbox::wrap(program, &spec.args, &spec.cwd)?;
+        let mut command = Command::new(wrapped.program);
+        command
+            .args(wrapped.args)
+            .env("TEMP", &wrapped.scratch)
+            .env("TMP", &wrapped.scratch);
+        command
+    } else {
+        let mut command = Command::new(program);
+        command.args(&spec.args);
+        command
+    };
+    bh_process::quiet(&mut command).envs(
+        spec.env
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    );
     bh_process::attribute_commits(&mut command);
     command
         .current_dir(&spec.cwd)
@@ -142,13 +153,6 @@ pub async fn run_with_start(
     let started = Instant::now();
     if cancel.is_cancelled() {
         return Ok((Finished::Cancelled, Output::default()));
-    }
-    if crate::sandbox::enabled() {
-        let (finished, output, text) = crate::sandbox::run(spec, cancel, ready).await?;
-        if !text.is_empty() {
-            sink(Stream::Stdout, &text);
-        }
-        return Ok((finished, output));
     }
     let mut child = spawn(spec, input.is_some())?;
     if let Some(ready) = ready.take() {

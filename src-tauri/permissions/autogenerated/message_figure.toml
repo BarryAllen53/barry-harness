@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-message-figure"
+description = "Enables the message_figure command without any pre-configured scope."
+commands.allow = ["message_figure"]
+
+[[permission]]
+identifier = "deny-message-figure"
+description = "Denies the message_figure command without any pre-configured scope."
+commands.deny = ["message_figure"]

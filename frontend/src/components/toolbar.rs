@@ -111,6 +111,7 @@ pub fn ComposerToolbar(
     });
     let warning = NodeRef::<leptos::html::Dialog>::new();
     let skip_warning = RwSignal::new(false);
+    let sandbox = RwSignal::new(true);
     let permission = move || {
         settings.with(|current| {
             current
@@ -215,6 +216,7 @@ pub fn ComposerToolbar(
                                 select.set_value(&permission());
                             }
                             skip_warning.set(false);
+                            sandbox.set(true);
                             if warning.get_untracked().is_none_or(|dialog|dialog.show_modal().is_err()){
                                 notice.set(Some("Could not open the Full Access confirmation. Permissions were not changed.".into()));
                             }
@@ -232,6 +234,9 @@ pub fn ComposerToolbar(
             <dialog node_ref=warning class="access-warning" aria-labelledby="access-title" aria-describedby="access-detail">
                 <h2 id="access-title">"Enable Full Access?"</h2>
                 <p id="access-detail">"Barry can change files, run commands and use connected tools without routine approvals. This can cause data loss or send data outside your project. Only use Full Access with projects you trust. Security checks, explicit restrictions and sandbox settings still apply."</p>
+                <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| s.sandbox == "off"))>
+                    <label><input type="checkbox" prop:checked=move || sandbox.get() on:change=move |event|sandbox.set(event_target_checked(&event))/>" Keep commands inside the project with the sandbox (recommended)"</label>
+                </Show>
                 <label><input type="checkbox" prop:checked=move || skip_warning.get() on:change=move |event|skip_warning.set(event_target_checked(&event))/>" Don’t show again"</label>
                 <div class="access-actions">
                     <button class="button button-quiet" type="button" autofocus on:click=move |_|{if let Some(dialog)=warning.get_untracked(){dialog.close();}}>"Cancel"</button>
@@ -240,6 +245,7 @@ pub fn ComposerToolbar(
                         persist(settings,notice,move |current|{
                             current.permission_mode="allow".into();
                             current.skip_full_access_warning=skip_warning.get_untracked();
+                            if sandbox.get_untracked() { current.sandbox="restricted".into(); }
                         });
                     }>"Enable Full Access"</button>
                 </div>

@@ -112,15 +112,7 @@ pub(crate) fn save_settings(
     }
     let saved = state.settings();
     crate::apply_tool_settings(&saved);
-    if before.automations_background != saved.automations_background {
-        let install = saved.automations_background;
-        std::thread::spawn(move || match crate::automations::set_logon_task(install) {
-            Ok(message) => tracing::info!(%message, "automation sign-in task changed"),
-            Err(error) => {
-                tracing::warn!(%error, "the automation sign-in task could not be changed");
-            }
-        });
-    }
+    crate::background::settings_changed(app, &before, &saved);
     let keys = changed_settings_keys(&before, &saved);
     if !keys.is_empty() {
         crate::audit::record("settings_saved", serde_json::json!({ "keys": keys }));

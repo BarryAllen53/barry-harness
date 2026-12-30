@@ -308,6 +308,7 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
                 parse(args.get("session"), "session")?,
                 parse(args.get("callId"), "callId")?,
                 parse(args.get("decision"), "decision")?,
+                parse(args.get("declined"), "declined")?,
             )?;
             Ok(Value::Null)
         }
@@ -436,6 +437,30 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
         "workspace_overview" => encode(
             crate::workspace::workspace_overview(state, parse(args.get("session"), "session")?)
                 .await?,
+        ),
+        "message_figure" => encode(
+            crate::figures::message_figure(
+                parse(args.get("kind"), "kind")?,
+                parse(args.get("source"), "source")?,
+            )
+            .await?,
+        ),
+        "message_picture" => encode(
+            crate::figures::load_picture(
+                state.inner(),
+                &parse::<String>(args.get("session"), "session")?,
+                parse(args.get("path"), "path")?,
+                false,
+            )
+            .await?,
+        ),
+        "workspace_publish" => encode(
+            crate::publish::workspace_publish(
+                state.clone(),
+                parse(args.get("session"), "session")?,
+                parse(args.get("request"), "request")?,
+            )
+            .await?,
         ),
         "workspace_diff" => encode(
             crate::workspace::workspace_diff(

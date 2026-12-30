@@ -1,5 +1,7 @@
 #![allow(clippy::too_many_lines)]
 
+use std::collections::HashMap;
+
 use bh_types::ipc::Attachment;
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
@@ -9,7 +11,7 @@ use crate::{
         activity::ActivityOverlay,
         announcer::{Announcements, AnnouncerRegion},
         catalog::Catalog,
-        composer::{Composer, attachment_name, read_text},
+        composer::{Composer, read_text},
         conversation::{
             AssistantState, Conversation as ConversationView, Entry, Stamp, copy_text,
             jump_message, now_ms, now_secs, offset_minutes, transcript,
@@ -38,8 +40,10 @@ use crate::{
         activity::Spoken,
         alerts,
         announcer::Urgency,
+        background::Mark,
         frame_batch::TimedFrame,
         history::{Replayed, replay},
+        pictures::attached,
         prefs,
         queue::QueuedMessage,
         reducer::QuestionCard,
@@ -53,7 +57,10 @@ use crate::{
     router::{self, Route, navigate},
 };
 
+mod background;
 mod workflows;
+
+use background::Parked;
 
 fn slash_action(text: &str) -> Option<&'static str> {
     let name = text.trim().strip_prefix('/')?;
@@ -102,6 +109,12 @@ struct Chat {
     next_id: StoredValue<u64>,
     next_queue_id: StoredValue<u64>,
     turn: StoredValue<u64>,
+    turns: StoredValue<u64>,
+    parked: StoredValue<HashMap<String, Parked>>,
+    marks: RwSignal<HashMap<String, Mark>>,
+    missed: StoredValue<HashMap<String, (String, String)>>,
+    waiting: StoredValue<HashMap<String, Vec<QueuedMessage>>>,
+    steering: RwSignal<Option<u64>>,
     loading: RwSignal<bool>,
     usage: RwSignal<Option<bh_types::ipc::RequestUsage>>,
     throughput: RwSignal<Option<Throughput>>,
@@ -132,6 +145,11 @@ impl Chat {
     fn allocate_id(self) -> u64 {
         self.next_id.update_value(|id| *id += 1);
         self.next_id.get_value()
+    }
+
+    fn next_turn(self) -> u64 {
+        self.turns.update_value(|turn| *turn += 1);
+        self.turns.get_value()
     }
 
     fn queue(self, text: String, attachments: Vec<Attachment>) -> bool {
@@ -179,12 +197,12 @@ impl Chat {
         self.wakes.set_value(0);
         self.wake_blocked.set_value(false);
         self.pending.set_value(None);
-        let attachment_names: Vec<String> = attachments.iter().map(attachment_name).collect();
+        let shown = attachments.iter().map(attached).collect();
         let user = Entry::User {
             id: self.allocate_id(),
             stamp: Stamp::now(),
             text: text.clone(),
-            attachments: attachment_names,
+            attachments: shown,
         };
         self.start_turn(session, text, attachments, user)
     }
@@ -215,9 +233,9 @@ impl Chat {
         self.resume(session, note, prompt)
     }
 
-    fn alert(self, kind: alerts::Kind, detail: &str) {
+    fn alert(self, kind: alerts::Kind, detail: &str, out_of_sight: bool) {
         let settings = self.notifications.get_value();
-        let focused = leptos::prelude::document().has_focus().unwrap_or(false);
+        let focused = !out_of_sight && leptos::prelude::document().has_focus().unwrap_or(false);
         let Some(shown) = alerts::alert(kind, &settings, focused, detail) else {
             return;
         };
@@ -299,14 +317,27 @@ impl Chat {
             .update(|entries| entries.extend([first, assistant]));
         self.throughput.set(None);
         self.spoken.set_value(Spoken::default());
-        self.turn.update_value(|turn| *turn += 1);
-        let turn = self.turn.get_value();
+        let turn = self.next_turn();
+        self.turn.set_value(turn);
         self.generating.set(true);
         self.announcements
             .say("Generating response", Urgency::Lifecycle);
+        self.launch(session, text, attachments, state, turn);
+        true
+    }
+
+    fn launch(
+        self,
+        session: String,
+        text: String,
+        attachments: Vec<Attachment>,
+        state: RwSignal<AssistantState>,
+        turn: u64,
+    ) {
         spawn_local(async move {
-            let result = ipc::send_prompt(session, text, attachments, move |frames| {
-                self.apply_batch(state, &frames, turn);
+            let owner = session.clone();
+            let result = ipc::send_prompt(session.clone(), text, attachments, move |frames| {
+                self.apply_batch(&owner, state, &frames, turn);
             })
             .await;
             if let Err(error) = result {
@@ -314,7 +345,7 @@ impl Chat {
                     .try_update(|current| current.view.fail(error))
                     .unwrap_or(false);
                 if closed {
-                    self.finish(state, turn);
+                    self.finish(&session, state, turn);
                 }
                 if self.turn.get_value() == turn {
                     self.generating.set(false);
@@ -322,10 +353,9 @@ impl Chat {
                 }
             }
         });
-        true
     }
 
-    fn desktop_request(self, event: &bh_types::ipc::UiEvent, expected: Option<&str>) {
+    fn desktop_request(self, event: &bh_types::ipc::UiEvent, expected: &str) {
         if let bh_types::ipc::UiEvent::DesktopRequest {
             session,
             project,
@@ -333,7 +363,7 @@ impl Chat {
             operation,
             arguments,
         } = event
-            && expected == Some(session.as_str())
+            && expected == session.as_str()
         {
             let session = session.clone();
             let request_id = request_id.clone();
@@ -378,10 +408,22 @@ impl Chat {
         }
     }
 
-    fn apply_batch(self, state: RwSignal<AssistantState>, frames: &[TimedFrame], turn: u64) {
-        if self.turn.get_value() != turn {
-            return;
-        }
+    fn apply_batch(
+        self,
+        session: &str,
+        state: RwSignal<AssistantState>,
+        frames: &[TimedFrame],
+        turn: u64,
+    ) {
+        let shown = self.turn.get_value() == turn;
+        let terminal = if shown {
+            self.terminal
+        } else {
+            match self.parked_turn(session) {
+                Some((parked, terminal)) if parked == turn => terminal,
+                _ => return,
+            }
+        };
         let applied = state.try_update(|current| {
             let mut closed = false;
             let mut spoken = Vec::new();
@@ -390,7 +432,7 @@ impl Chat {
             let asked_before = current.view.questions().len();
             let approval_before = approval_count(&current.view);
             for (frame, received_ms) in frames {
-                Terminal::receive(self.terminal, frame);
+                Terminal::receive(terminal, frame);
                 if let bh_types::ipc::StreamFrame::Batch { events } = frame {
                     for event in events {
                         if let bh_types::ipc::UiEvent::ToolResult {
@@ -400,11 +442,12 @@ impl Chat {
                             ..
                         } = event
                             && name == "session_move"
+                            && shown
                             && let Some(project) = &preview.path
                         {
                             self.project.set(Some(project.clone()));
                         }
-                        self.desktop_request(event, self.session.get_value().as_deref());
+                        self.desktop_request(event, session);
                     }
                     plan_ready |= events.iter().any(|event| {
                         matches!(
@@ -425,9 +468,10 @@ impl Chat {
                     .view
                     .apply_at(frame.clone(), Some(*received_ms))
                     .closed;
-                if let Some(words) = self
-                    .spoken
-                    .try_update_value(|tracker| tracker.observe(&current.view))
+                if shown
+                    && let Some(words) = self
+                        .spoken
+                        .try_update_value(|tracker| tracker.observe(&current.view))
                 {
                     spoken.extend(words);
                 }
@@ -441,41 +485,67 @@ impl Chat {
                 plan_requested,
                 new_question(&current.view, asked_before),
                 new_approval(&current.view, approval_before),
+                Mark::live(&current.view),
             )
         });
-        let Some((closed, usage, throughput, spoken, plan_ready, plan_requested, asked, approval)) =
-            applied
+        let Some((
+            closed,
+            usage,
+            throughput,
+            spoken,
+            plan_ready,
+            plan_requested,
+            asked,
+            approval,
+            mark,
+        )) = applied
         else {
             return;
         };
+        if let Some(asked) = asked {
+            self.alert(alerts::Kind::Question, &asked, !shown);
+        }
+        if let Some(approval) = approval {
+            self.alert(alerts::Kind::Approval, &approval, !shown);
+        }
+        if !shown {
+            self.update_parked(session, |parked| {
+                if usage.is_some() {
+                    parked.usage = usage;
+                }
+                parked.throughput = throughput;
+                if plan_requested {
+                    parked.plan = Some(true);
+                } else if plan_ready {
+                    parked.plan = Some(false);
+                }
+            });
+            self.mark(session, Some(mark));
+            if closed {
+                self.finish(session, state, turn);
+            }
+            return;
+        }
         if plan_ready {
             self.plan_approved.set(true);
         }
         if plan_requested {
             self.plan_requested.set(true);
         }
-        if self.turn.get_value() == turn {
-            if usage.is_some() {
-                self.usage.set(usage);
-            }
-            self.throughput.set(throughput);
-            if let Some(asked) = asked {
-                self.alert(alerts::Kind::Question, &asked);
-            }
-            if let Some(approval) = approval {
-                self.alert(alerts::Kind::Approval, &approval);
-            }
-            if !spoken.is_empty() {
-                self.announcements
-                    .say(spoken.join(". "), Urgency::Lifecycle);
-            }
+        if usage.is_some() {
+            self.usage.set(usage);
+        }
+        self.throughput.set(throughput);
+        if !spoken.is_empty() {
+            self.announcements
+                .say(spoken.join(". "), Urgency::Lifecycle);
         }
         if closed {
-            self.finish(state, turn);
+            self.finish(session, state, turn);
         }
     }
 
-    fn finish(self, state: RwSignal<AssistantState>, turn: u64) {
+    fn finish(self, session: &str, state: RwSignal<AssistantState>, turn: u64) {
         let message = state
             .try_update(|current| {
                 current.final_message = FinalMessage::assemble(&current.view);
@@ -483,29 +553,33 @@ impl Chat {
                 current.final_message.clone()
             })
             .flatten();
-        if self.turn.get_value() != turn {
+        let shown = self.turn.get_value() == turn;
+        if !shown && self.parked_turn(session).map(|(parked, _)| parked) != Some(turn) {
+            return;
+        }
+        let (usage, throughput) =
+            state.with_untracked(|current| (current.view.usage(), current.view.throughput()));
+        let stored = throughput.map(|throughput| ipc::StoredThroughput {
+            tokens: throughput.tokens,
+            elapsed_ms: throughput.elapsed_ms,
+        });
+        let owner = session.to_owned();
+        spawn_local(async move {
+            let _ = ipc::session_meter_set(&owner, usage, stored).await;
+        });
+        if !shown {
+            self.finish_parked(session, message.as_ref());
             return;
         }
         self.terminal.update(Terminal::finish_turn);
         self.generating.set(false);
         self.drain();
-        if let Some(session) = self.session.get_value() {
-            let (usage, throughput) =
-                state.with(|current| (current.view.usage(), current.view.throughput()));
-            let stored = throughput.map(|throughput| ipc::StoredThroughput {
-                tokens: throughput.tokens,
-                elapsed_ms: throughput.elapsed_ms,
-            });
-            spawn_local(async move {
-                let _ = ipc::session_meter_set(&session, usage, stored).await;
-            });
-        }
         if let Some(message) = message {
             let text = message.announcement();
             match &message.ending {
-                Ending::Failed(error) => self.alert(alerts::Kind::Error, &error.message),
+                Ending::Failed(error) => self.alert(alerts::Kind::Error, &error.message, false),
                 Ending::Stopped => {}
-                _ => self.alert(alerts::Kind::Reply, &message.paragraphs.join(" ")),
+                _ => self.alert(alerts::Kind::Reply, &message.paragraphs.join(" "), false),
             }
             let announcements = self.announcements;
             request_animation_frame(move || announcements.say(text, Urgency::Terminal));
@@ -514,7 +588,8 @@ impl Chat {
 
     fn leave(self) {
         self.loading.set(true);
-        self.turn.update_value(|turn| *turn += 1);
+        self.turn.set_value(self.next_turn());
+        self.last.set_value(None);
         self.entries.set(Vec::new());
         self.terminal.update(Terminal::reset);
         self.generating.set(false);
@@ -681,6 +756,12 @@ pub fn App() -> impl IntoView {
         next_id: StoredValue::new(0),
         next_queue_id: StoredValue::new(0),
         turn: StoredValue::new(0),
+        turns: StoredValue::new(0),
+        parked: StoredValue::new(HashMap::new()),
+        marks: RwSignal::new(HashMap::new()),
+        missed: StoredValue::new(HashMap::new()),
+        waiting: StoredValue::new(HashMap::new()),
+        steering: RwSignal::new(None),
         loading: RwSignal::new(false),
         usage: RwSignal::new(None),
         throughput: RwSignal::new(None),
@@ -701,7 +782,13 @@ pub fn App() -> impl IntoView {
         notifications: StoredValue::new(ipc::NotificationsSettings::default()),
         announcements: Announcements::default(),
     };
-    let updates = Updates::new(chat.generating.into(), chat.announcements);
+    let busy = Memo::new(move |_| {
+        chat.generating.get()
+            || chat
+                .marks
+                .with(|marks| marks.values().any(|mark| mark.running()))
+    });
+    let updates = Updates::new(busy.into(), chat.announcements);
     updates.follow();
     let settings = RwSignal::new(None::<ipc::Settings>);
     let settings_error = RwSignal::new(None::<String>);
@@ -743,8 +830,7 @@ pub fn App() -> impl IntoView {
             let _ = chat.send(active.get_untracked(), text, files);
         }
     });
-    let steering = RwSignal::new(None::<u64>);
-    let waiting = StoredValue::new(std::collections::HashMap::<String, Vec<QueuedMessage>>::new());
+    let steering = chat.steering;
     let queue_nudge = RwSignal::new(0_u64);
     let checking = StoredValue::new(false);
     let steer_paused = RwSignal::new(false);
@@ -811,11 +897,12 @@ pub fn App() -> impl IntoView {
                     Urgency::Lifecycle,
                 );
             } else if received {
-                waiting.update_value(|map| {
+                chat.waiting.update_value(|map| {
                     if let Some(items) = map.get_mut(&session) {
                         items.retain(|item| item.id != id);
                     }
                 });
+                chat.note_received(&session, &message);
             } else if let Some((id, edit)) = recall.filter(|_| current) {
                 release(id, edit);
             } else {
@@ -1076,7 +1163,7 @@ pub fn App() -> impl IntoView {
     let session_tick = set_interval_with_handle(
         move || {
             workflow.poll();
-            if chat.generating.get_untracked() {
+            if busy.get_untracked() {
                 refresh_sessions();
             }
         },
@@ -1113,6 +1200,8 @@ pub fn App() -> impl IntoView {
         if active.get_untracked().as_deref() == Some(&session) {
             chat.terminal
                 .update(|terminal| terminal.apply(&event, true));
+        } else if let Some((_, terminal)) = chat.parked_turn(&session) {
+            terminal.update(|terminal| terminal.apply(&event, true));
         }
     }));
     let task_loads = StoredValue::new(0_u64);
@@ -1141,6 +1230,11 @@ pub fn App() -> impl IntoView {
     }
     StoredValue::new_local(ipc::listen_task_finished(move |task: ipc::FinishedTask| {
         if active.get_untracked().as_deref() != Some(task.session.as_str()) {
+            chat.miss(
+                &task.session,
+                finished_note(&task),
+                CONTINUE_PROMPT.to_owned(),
+            );
             return;
         }
         chat.wake(
@@ -1204,17 +1298,10 @@ pub fn App() -> impl IntoView {
                 let known = !forced && previous.as_deref() == Some(id.as_str());
                 active.set(Some(id.clone()));
                 if !known {
-                    if let Some(previous) = previous {
+                    if let Some(previous) = previous.filter(|_| forced) {
                         chat.stop(previous);
-                    }
-                    if let Some(previous) = chat.session.get_value()
-                        && !chat.queued.with_untracked(Vec::is_empty)
-                    {
-                        waiting.update_value(|map| {
-                            chat.queued.update(|items| {
-                                map.insert(previous, std::mem::take(items));
-                            });
-                        });
+                    } else if let Some(previous) = chat.session.get_value() {
+                        chat.put_aside(&previous);
                     }
                     chat.leave();
                     tasks.set(Vec::new());
@@ -1233,13 +1320,18 @@ pub fn App() -> impl IntoView {
                             Ok(view) => {
                                 missing.set(None);
                                 session_project.set(view.project.clone());
-                                hydrate(chat, &view.messages);
                                 chat.session.set_value(Some(id.clone()));
-                                waiting.update_value(|map| {
-                                    if let Some(items) = map.remove(&id) {
-                                        chat.queued.set(items);
-                                    }
-                                });
+                                if chat.bring_back(&id) {
+                                    chat.inbox.set(
+                                        view.inbox
+                                            .into_iter()
+                                            .filter(|message| message.kind != "task")
+                                            .collect(),
+                                    );
+                                    chat.drain();
+                                    return;
+                                }
+                                hydrate(chat, &view.messages);
                                 chat.usage.set(view.usage);
                                 chat.inbox.set(
                                     view.inbox
@@ -1259,6 +1351,7 @@ pub fn App() -> impl IntoView {
                                         questions: pending.questions,
                                     }
                                 }));
+                                chat.drain();
                                 leptos::prelude::set_timeout(
                                     refresh_sessions,
                                     std::time::Duration::from_millis(0),
@@ -1329,6 +1422,20 @@ pub fn App() -> impl IntoView {
                     Entry::User { .. } | Entry::Notice { .. } => false,
                 })
             })
+    });
+    let marks = Memo::new(move |_| {
+        let mut marks = chat.marks.get();
+        if let Some(session) = active.get()
+            && chat.generating.get()
+        {
+            let mark = if question_waiting.get() {
+                Mark::NeedsYou
+            } else {
+                Mark::Working
+            };
+            marks.insert(session, mark);
+        }
+        marks
     });
     let window_title = Memo::new(move |_| {
         let name = session_title();
@@ -1770,7 +1877,7 @@ pub fn App() -> impl IntoView {
             }
         />
         <div class="app-shell" class:rail-hidden=move || !rail.get() class:menu-open=move || mobile_menu.get() class:controls-open=move || controls.get() class:focus-mode=move || focus_mode.get() && route.with(Route::shows_chat)>
-            <SessionRail on_close=Callback::new(move |()| close_mobile()) refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
+            <SessionRail marks=marks on_close=Callback::new(move |()| close_mobile()) refresh=Callback::new(move |()| refresh_sessions()) sessions=sessions route=route session_error=session_error project=list_project.into() />
             <div class="app-main">
                 <UpdateBanner updates=updates />
                 {move || settings_error.get().map(|message| view! { <p class="settings-message" role="alert">{message}</p> })}

@@ -202,7 +202,12 @@ textarea {
 .workspace-filter.active { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent-soft-text); }
 .workspace-filter:disabled { opacity: .45; cursor: default; }
 .workspace-files, .workspace-commits, .workspace-activity ul, .workspace-branch-list, .workspace-remotes { list-style: none; margin: 0; padding: 0; }
-.workspace-file { width: 100%; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-2); border: 0; border-block-end: var(--border-width) solid var(--color-border-subtle); background: transparent; color: var(--color-text); text-align: start; font: inherit; cursor: pointer; }
+.workspace-row { display: flex; align-items: center; gap: var(--space-2); }
+.workspace-row > input { flex: none; }
+.workspace-publish { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--color-border-subtle); border-radius: var(--radius-sm); }
+.workspace-publish .workspace-actions { flex-wrap: wrap; }
+.workspace-problem { white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-file { flex: 1; min-inline-size: 0; width: 100%; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-2); border: 0; border-block-end: var(--border-width) solid var(--color-border-subtle); background: transparent; color: var(--color-text); text-align: start; font: inherit; cursor: pointer; }
 .workspace-file:hover, .workspace-file.selected { background: var(--color-hover); }
 .workspace-file-path { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); }
 .workspace-file-status, .workspace-staged { flex: none; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); background: var(--color-sunken); color: var(--color-text-muted); font-size: var(--text-xs); }
@@ -1303,6 +1308,17 @@ textarea {
   font-size: var(--text-xs);
 }
 
+.session-mark {
+  float: inline-end;
+  margin-inline-start: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-subtle);
+}
+
+.session-mark-needs-you { color: var(--color-warning); font-weight: 600; }
+.session-mark-finished { color: var(--color-success); }
+.session-mark-failed { color: var(--color-danger); }
+
 .session-ago,
 .session-snippet {
   color: var(--color-text-subtle);
@@ -1595,6 +1611,28 @@ textarea {
   white-space: pre-wrap;
 }
 
+.approval-parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 420px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.approval-part label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.approval-part-declined .approval-diff {
+  opacity: 0.45;
+}
+
 .tool-media {
   display: flex;
   flex-direction: column;
@@ -1604,6 +1642,69 @@ textarea {
   border: var(--border-width) solid var(--color-border-subtle);
   border-radius: var(--radius-sm);
   background: var(--color-surface);
+}
+
+.picture {
+  margin-block: var(--space-2);
+}
+
+.picture-button {
+  display: inline-block;
+  max-inline-size: 100%;
+  padding: 0;
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  cursor: zoom-in;
+}
+
+.picture-button img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 240px;
+  border-radius: inherit;
+}
+
+.picture-button.large {
+  cursor: zoom-out;
+}
+
+.picture-button.large img {
+  max-block-size: none;
+}
+
+.picture-missing {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.attachment-picture {
+  list-style: none;
+}
+
+.diagram {
+  max-inline-size: 100%;
+}
+
+.diagram-canvas {
+  overflow: auto;
+  max-block-size: 640px;
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.diagram-canvas img {
+  display: block;
+  max-inline-size: none;
+  margin-inline: auto;
+}
+
+.formula-block {
+  display: block;
+  overflow-x: auto;
+  margin-block: var(--space-2);
 }
 
 .tool-media-title {
@@ -1854,6 +1955,12 @@ textarea {
   flex: none;
   color: var(--color-accent);
   font-weight: var(--font-weight-semibold);
+}
+
+.status-cost {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
 }
 
 .status-throughput.status-idle {

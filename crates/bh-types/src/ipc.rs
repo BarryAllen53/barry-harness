@@ -36,6 +36,10 @@ pub struct SessionTotals {
     pub requests: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    #[serde(default)]
+    pub cost_micros: u64,
+    #[serde(default)]
+    pub priced: u64,
 }
 
 impl SessionTotals {
@@ -167,6 +171,8 @@ pub enum StreamFrame {
         call_id: String,
         name: String,
         preview: ToolPreview,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
     },
     Question {
         call_id: String,
@@ -188,6 +194,8 @@ pub struct ToolPreview {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaPlayback>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::ImageBlock>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +572,7 @@ mod tests {
             call_id: "c1".to_owned(),
             name: "write_file".to_owned(),
             preview: ToolPreview::default(),
+            parts: Vec::new(),
         };
         let json = serde_json::to_string(&frame).unwrap();
         assert!(json.contains("\"type\":\"approval\""));

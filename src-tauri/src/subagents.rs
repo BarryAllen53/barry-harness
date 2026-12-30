@@ -163,6 +163,7 @@ mod tests {
             call_id: "same-id".to_owned(),
             name: "write_file".to_owned(),
             preview,
+            parts: Vec::new(),
         })
         .unwrap();
         let frames = recording.0.lock().unwrap();

@@ -22,6 +22,7 @@ hound = "3.5"
 tempfile = "3.27"
 base64.workspace = true
 bh-process.workspace = true
+bh-sandbox.workspace = true
 bh-types.workspace = true
 bh-wininput.workspace = true
 chromiumoxide = "0.9"
@@ -33,12 +34,18 @@ pdf-extract = "0.12"
 portable-pty = "0.9"
 regex.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 semver.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
 tokio-util = { workspace = true, features = ["rt"] }
 toml.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 walkdir.workspace = true
 xcap = "0.11.0"
 tree-sitter = "0.27"

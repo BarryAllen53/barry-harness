@@ -1,9 +1,11 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use bh_types::{
@@ -11,7 +13,9 @@ use bh_types::{
     ipc::{AgentMessage, QuestionPrompt, RequestUsage, SessionTotals},
 };
 
+mod database;
 mod report;
+use database::Found;
 pub use report::{ActiveDay, Activity, ConversationTokens, SearchHit, Tally, ToolCount};
 
 const MAX_INBOX_MESSAGES: usize = 32;
@@ -53,11 +57,12 @@ pub fn trim_tool_images<'a>(
     changed
 }
 
-fn trim_stored_images(messages: &mut [StoredMessage]) -> bool {
+fn trim_stored_images(messages: &mut [Arc<StoredMessage>]) -> bool {
     trim_tool_images(
         messages
             .iter_mut()
-            .filter_map(|message| message.blocks.as_mut()),
+            .filter(|message| message.blocks.as_deref().is_some_and(has_tool_images))
+            .filter_map(|message| Arc::make_mut(message).blocks.as_mut()),
     )
 }
 
@@ -156,7 +161,8 @@ struct Session {
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deleted_at: Option<i64>,
-    messages: Vec<StoredMessage>,
+    #[serde(default, skip_serializing)]
+    messages: Vec<Arc<StoredMessage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage: Option<RequestUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,25 +179,47 @@ struct Session {
     totals: Option<SessionTotals>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct Data {
     #[serde(default = "version")]
     version: u32,
     #[serde(default)]
-    sessions: Vec<Session>,
+    sessions: Vec<Arc<Session>>,
     #[serde(default)]
     changes: u64,
     #[serde(skip)]
-    unsaved_usage: bool,
+    unsaved: BTreeSet<String>,
+    #[serde(skip)]
+    spent: BTreeMap<i64, u64>,
+    #[serde(skip)]
+    spent_changed: bool,
 }
 
 impl Data {
     fn ensure_writable(&self) -> Result<(), StoreError> {
-        if self.version > version() {
+        if self.version > database::SCHEMA {
             Err(StoreError::TooNew(self.version))
         } else {
             Ok(())
         }
+    }
+
+    fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(Arc::make_mut)
+    }
+
+    fn spend(&mut self, cost: u64) {
+        if cost == 0 {
+            return;
+        }
+        let hour = now().div_euclid(HOUR_SECS);
+        self.spent.retain(|at, _| *at > hour - 48);
+        let sum = self.spent.entry(hour).or_default();
+        *sum = sum.saturating_add(cost);
+        self.spent_changed = true;
     }
 
     fn next_change(&mut self) -> u64 {
@@ -231,9 +259,12 @@ impl std::error::Error for StoreError {}
 pub struct Store {
     path: PathBuf,
     data: Mutex<Data>,
+    connection: Mutex<Option<Connection>>,
     _file_lock: std::fs::File,
     recovered: bool,
 }
+
+const HOUR_SECS: i64 = 3_600;
 
 fn version() -> u32 {
     1
@@ -259,76 +290,88 @@ impl Store {
             .open(beside(path, ".lock"))
             .map_err(|error| StoreError::Open(error.to_string()))?;
         file_lock.try_lock().map_err(|_| StoreError::InUse)?;
-        let primary = match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(StoreError::Open(error.to_string())),
-        };
-        let parsed = primary
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<Data>(bytes).ok());
-        let backup = if parsed.is_none() {
-            match std::fs::read(beside(path, ".bak")) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
+        let (mut data, mut connection, recovered) = match database::inspect(path)? {
+            Found::Database(connection, data) => (data, Some(connection), false),
+            Found::Legacy(data) => (data, None, false),
+            Found::Missing => match database::inspect(&beside(path, ".bak"))? {
+                Found::Missing => (Data::default(), None, false),
+                Found::Legacy(data) | Found::Database(_, data) => (data, None, true),
+                Found::Damaged(message) => return Err(unreadable_backup(&message)),
+            },
+            Found::Damaged(_) => match database::inspect(&beside(path, ".bak"))? {
+                Found::Missing => {
                     return Err(StoreError::Open(format!(
-                        "session backup could not be read: {error}"
+                        "{} is damaged and no readable backup is available. The original file was left untouched.",
+                        path.display()
                     )));
                 }
-            }
-        } else {
-            None
+                Found::Legacy(data) | Found::Database(_, data) => {
+                    set_aside(path)?;
+                    (data, None, true)
+                }
+                Found::Damaged(message) => return Err(unreadable_backup(&message)),
+            },
         };
-        let (mut data, recovered) = if let Some(data) = parsed {
-            (data, false)
-        } else if let Some(bytes) = backup {
-            let data = serde_json::from_slice(&bytes).map_err(|error| {
-                StoreError::Open(format!("session backup is unreadable: {error}"))
-            })?;
-            if let Some(bytes) = &primary {
-                set_aside(path, Some(bytes))?;
+        let writable = data.ensure_writable().is_ok();
+        let mut converted = false;
+        if writable {
+            if connection.is_none() {
+                connection = Some(database::create(path, &mut data)?);
+                converted = true;
             }
-            (data, true)
-        } else if primary.is_some() {
-            return Err(StoreError::Open(format!(
-                "{} is damaged and no readable backup is available. The original file was left untouched.",
-                path.display()
-            )));
-        } else {
-            (Data::default(), false)
-        };
-        if data.version == 0 {
-            data.version = version();
-        }
-        let before = data.sessions.len();
-        let mut trimmed = false;
-        if data.version <= version() {
-            data.sessions.retain(|entry| {
-                entry
-                    .deleted_at
-                    .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
-            });
-            for session in &mut data.sessions {
-                trimmed |= trim_stored_images(&mut session.messages);
+            if let Some(connection) = &connection {
+                database::prepare(connection)?;
             }
         }
-        let purge = before != data.sessions.len();
         let store = Self {
             path: path.to_path_buf(),
             data: Mutex::new(data),
+            connection: Mutex::new(connection.filter(|_| writable)),
             _file_lock: file_lock,
             recovered,
         };
-        if purge || trimmed {
-            store.persist(&store.lock())?;
-            if trimmed {
-                std::fs::copy(path, beside(path, ".bak")).map_err(|error| {
-                    StoreError::Open(format!("Could not refresh the session backup: {error}"))
-                })?;
+        if writable {
+            let cleaned = store.clean()?;
+            if converted || cleaned || database::backup_is_old(path) {
+                store.refresh_backup()?;
             }
+            drop_old_copy(path);
         }
         Ok(store)
+    }
+
+    fn clean(&self) -> Result<bool, StoreError> {
+        let mut data = self.lock();
+        let previous = data.clone();
+        data.sessions.retain(|entry| {
+            entry
+                .deleted_at
+                .is_none_or(|deleted| now().saturating_sub(deleted) < 30 * 24 * 60 * 60)
+        });
+        let mut changed = previous.sessions.len() != data.sessions.len();
+        for entry in &mut data.sessions {
+            let pictures = entry
+                .messages
+                .iter()
+                .any(|message| message.blocks.as_deref().is_some_and(has_tool_images));
+            if pictures {
+                changed |= trim_stored_images(&mut Arc::make_mut(entry).messages);
+            }
+        }
+        if changed {
+            self.commit(&mut data, previous)?;
+        }
+        Ok(changed)
+    }
+
+    fn refresh_backup(&self) -> Result<(), StoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        connection.as_ref().map_or(Ok(()), |connection| {
+            database::refresh_backup(connection, &self.path)
+        })
     }
 
     pub fn recovered(&self) -> bool {
@@ -339,44 +382,36 @@ impl Store {
         self.data.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn persist(&self, data: &Data) -> Result<(), StoreError> {
-        if data.version > version() {
-            return Err(StoreError::TooNew(data.version));
-        }
-        let text = serde_json::to_string_pretty(data)
-            .map_err(|error| StoreError::Query(error.to_string()))?;
-        let temporary = beside(&self.path, ".tmp");
-        std::fs::write(&temporary, text).map_err(|error| StoreError::Query(error.to_string()))?;
-        let backup = beside(&self.path, ".bak");
-        if self.path.exists() {
-            if backup.exists() {
-                std::fs::remove_file(&backup)
-                    .map_err(|error| StoreError::Query(error.to_string()))?;
-            }
-            std::fs::rename(&self.path, &backup)
-                .map_err(|error| StoreError::Query(error.to_string()))?;
-        }
-        std::fs::rename(&temporary, &self.path).map_err(|error| {
-            let _ = std::fs::rename(&backup, &self.path);
-            StoreError::Query(error.to_string())
-        })
-    }
-
     fn commit(&self, data: &mut Data, previous: Data) -> Result<(), StoreError> {
-        if let Err(error) = self.persist(data) {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(connection) = connection.as_mut() else {
+            let version = previous.version;
+            *data = previous;
+            return Err(StoreError::TooNew(version));
+        };
+        if let Err(error) = database::write(connection, data, &previous) {
             *data = previous;
             return Err(error);
         }
-        data.unsaved_usage = false;
+        data.unsaved.clear();
+        data.spent_changed = false;
         Ok(())
     }
 
-    pub fn add_usage(&self, session: &str, usage: bh_types::Usage) -> Option<SessionTotals> {
+    pub fn add_usage(
+        &self,
+        session: &str,
+        usage: bh_types::Usage,
+        cost: Option<u64>,
+    ) -> Option<SessionTotals> {
         let mut data = self.lock();
+        data.spend(cost.unwrap_or_default());
         let entry = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())?;
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_none())?;
         let partial = entry
             .messages
             .iter()
@@ -386,14 +421,39 @@ impl Store {
             ..SessionTotals::default()
         });
         totals.add(usage);
+        if let Some(cost) = cost {
+            totals.cost_micros = totals.cost_micros.saturating_add(cost);
+            totals.priced += 1;
+        }
         let totals = *totals;
-        data.unsaved_usage = true;
+        data.unsaved.insert(session.to_owned());
         Some(totals)
+    }
+
+    pub fn add_spend(&self, cost: u64) {
+        self.lock().spend(cost);
+    }
+
+    pub fn spent_last_day(&self) -> u64 {
+        let oldest = now().div_euclid(HOUR_SECS) - 23;
+        self.lock()
+            .spent
+            .range(oldest..)
+            .fold(0, |sum, (_, cost)| sum.saturating_add(*cost))
+    }
+
+    pub fn session_cost(&self, session: &str) -> u64 {
+        self.lock()
+            .sessions
+            .iter()
+            .find(|entry| entry.id == session)
+            .and_then(|entry| entry.totals)
+            .map_or(0, |totals| totals.cost_micros)
     }
 
     pub fn save_usage(&self) -> Result<(), StoreError> {
         let mut data = self.lock();
-        if !data.unsaved_usage {
+        if data.unsaved.is_empty() && !data.spent_changed {
             return Ok(());
         }
         data.ensure_writable()?;
@@ -453,9 +513,9 @@ impl Store {
         project: Option<&str>,
     ) -> Result<(), StoreError> {
         let now = now();
-        let previous_change = data.changes;
+        let previous = data.clone();
         let change = data.next_change();
-        data.sessions.push(Session {
+        data.sessions.push(Arc::new(Session {
             id: id.to_owned(),
             title: title.to_owned(),
             title_source: TitleSource::Auto,
@@ -475,13 +535,8 @@ impl Store {
             inbox: Vec::new(),
             known_files: Vec::new(),
             totals: None,
-        });
-        if let Err(error) = self.persist(data) {
-            data.sessions.pop();
-            data.changes = previous_change;
-            return Err(error);
-        }
-        Ok(())
+        }));
+        self.commit(data, previous)
     }
 
     pub fn append_message(
@@ -498,7 +553,7 @@ impl Store {
         let previous = data.clone();
         let index = entry_index(&mut data, session, title, now);
         let change = data.next_change();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.change = change;
         if (entry.messages.is_empty() || entry.title.is_empty())
             && entry.title_source == TitleSource::Auto
@@ -507,12 +562,12 @@ impl Store {
         }
         entry.updated_at = now;
         let added_images = blocks.as_deref().is_some_and(has_tool_images);
-        entry.messages.push(StoredMessage {
+        entry.messages.push(Arc::new(StoredMessage {
             role: role.to_owned(),
             text: text.to_owned(),
             blocks,
             at: Some(now),
-        });
+        }));
         if role == "user" {
             entry.archived = false;
         }
@@ -532,7 +587,7 @@ impl Store {
         data.ensure_writable()?;
         let previous = data.clone();
         let change = data.next_change();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(entry) = data.session_mut(session) else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
             )));
@@ -540,6 +595,7 @@ impl Store {
         let Some(last) = entry
             .messages
             .last_mut()
+            .map(Arc::make_mut)
             .filter(|message| message.role == role)
         else {
             return Err(StoreError::Query(format!(
@@ -572,7 +628,7 @@ impl Store {
         data.ensure_writable()?;
         let previous = data.clone();
         let change = data.next_change();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(entry) = data.session_mut(session) else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
             )));
@@ -589,9 +645,8 @@ impl Store {
         data.ensure_writable()?;
         let previous = data.clone();
         let Some(entry) = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_none())
         else {
             return Ok(());
         };
@@ -611,7 +666,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let previous = data.clone();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         let taken = std::mem::take(&mut entry.inbox);
         self.commit(&mut data, previous)?;
         Ok(taken)
@@ -626,7 +681,7 @@ impl Store {
             return Ok(());
         };
         let previous = data.clone();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.inbox.clear();
         self.commit(&mut data, previous)
     }
@@ -653,7 +708,7 @@ impl Store {
             return Ok(());
         }
         let previous = data.clone();
-        data.sessions[index].known_files = files;
+        Arc::make_mut(&mut data.sessions[index]).known_files = files;
         self.commit(&mut data, previous)
     }
 
@@ -678,7 +733,7 @@ impl Store {
         }
         let previous = data.clone();
         let change = data.next_change();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.change = change;
         entry.goal = goal;
         self.commit(&mut data, previous)
@@ -701,7 +756,7 @@ impl Store {
         }
         let previous = data.clone();
         let change = data.next_change();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.change = change;
         entry.pending_question = question;
         self.commit(&mut data, previous)
@@ -716,7 +771,7 @@ impl Store {
         let mut data = self.lock();
         data.ensure_writable()?;
         let previous = data.clone();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(entry) = data.session_mut(session) else {
             return Ok(());
         };
         entry.usage = usage.map(|usage| RequestUsage {
@@ -730,7 +785,7 @@ impl Store {
     pub fn adopt_project(&self, session: &str, project: &str) -> Result<bool, StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(entry) = data.session_mut(session) else {
             return Ok(false);
         };
         if entry.project.is_some() || entry.detached || !entry.messages.is_empty() {
@@ -738,9 +793,7 @@ impl Store {
         }
         let previous = data.clone();
         let entry = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session)
+            .session_mut(session)
             .expect("session was checked above");
         entry.project = Some(project.to_owned());
         self.commit(&mut data, previous)?;
@@ -752,7 +805,7 @@ impl Store {
         data.ensure_writable()?;
         let previous = data.clone();
         let change = data.next_change();
-        let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
+        let Some(entry) = data.session_mut(session) else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
             )));
@@ -770,9 +823,8 @@ impl Store {
         let previous = data.clone();
         let change = data.next_change();
         let Some(entry) = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_none())
         else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
@@ -798,11 +850,11 @@ impl Store {
         let previous = data.clone();
         let index = entry_index(&mut data, &id, title, now);
         let change = data.next_change();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.title_source = TitleSource::User;
         entry.detached = true;
         entry.change = change;
-        entry.messages = messages;
+        entry.messages = messages.into_iter().map(Arc::new).collect();
         trim_stored_images(&mut entry.messages);
         self.commit(&mut data, previous)?;
         Ok(id)
@@ -813,7 +865,11 @@ impl Store {
     }
 
     pub fn activity(&self, session: Option<&str>, offset_minutes: i64) -> report::Activity {
-        report::activity(&self.lock().sessions, session, now(), offset_minutes)
+        let last_day = self.spent_last_day();
+        report::Activity {
+            last_day_micros: last_day,
+            ..report::activity(&self.lock().sessions, session, now(), offset_minutes)
+        }
     }
 
     pub fn truncate_messages(&self, session: &str, keep: usize) -> Result<(), StoreError> {
@@ -822,9 +878,8 @@ impl Store {
         let previous = data.clone();
         let change = data.next_change();
         let Some(entry) = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_none())
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_none())
         else {
             return Err(StoreError::Query(format!(
                 "the session store has no session {session}"
@@ -861,12 +916,13 @@ impl Store {
             )));
         };
         let take = keep.unwrap_or(origin.messages.len());
-        let messages: Vec<StoredMessage> = origin.messages.iter().take(take).cloned().collect();
+        let messages: Vec<Arc<StoredMessage>> =
+            origin.messages.iter().take(take).cloned().collect();
         let project = origin.project.clone();
         let detached = origin.detached;
         let previous = data.clone();
         let change = data.next_change();
-        data.sessions.push(Session {
+        data.sessions.push(Arc::new(Session {
             id: id.to_owned(),
             title: title.to_owned(),
             title_source: TitleSource::User,
@@ -886,7 +942,7 @@ impl Store {
             inbox: Vec::new(),
             known_files: Vec::new(),
             totals: None,
-        });
+        }));
         self.commit(&mut data, previous)
     }
 
@@ -912,7 +968,7 @@ impl Store {
         }
         let previous = data.clone();
         let change = data.next_change();
-        let entry = &mut data.sessions[index];
+        let entry = Arc::make_mut(&mut data.sessions[index]);
         entry.change = change;
         title.clone_into(&mut entry.title);
         entry.updated_at = now();
@@ -967,7 +1023,7 @@ impl Store {
                 id: entry.id.clone(),
                 title: entry.title.clone(),
                 project: entry.project.clone(),
-                messages: entry.messages.clone(),
+                messages: owned(&entry.messages),
                 usage: usage_with_totals(entry),
                 throughput: entry.throughput,
                 pending_question: entry.pending_question.clone(),
@@ -977,25 +1033,33 @@ impl Store {
 
     pub fn list(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
         let data = self.lock();
-        let mut entries: Vec<&Session> = data
+        let mut entries: Vec<&Arc<Session>> = data
             .sessions
             .iter()
             .rev()
             .filter(|entry| entry.deleted_at.is_none())
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse((entry.updated_at, entry.change)));
-        Ok(entries.into_iter().take(limit).map(summarize).collect())
+        Ok(entries
+            .into_iter()
+            .take(limit)
+            .map(|entry| summarize(entry))
+            .collect())
     }
 
     pub fn list_deleted(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
         let data = self.lock();
-        let mut entries: Vec<&Session> = data
+        let mut entries: Vec<&Arc<Session>> = data
             .sessions
             .iter()
             .filter(|entry| entry.deleted_at.is_some())
             .collect();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_at));
-        Ok(entries.into_iter().take(limit).map(summarize).collect())
+        Ok(entries
+            .into_iter()
+            .take(limit)
+            .map(|entry| summarize(entry))
+            .collect())
     }
 
     pub fn message_count(&self, session: &str) -> usize {
@@ -1091,14 +1155,14 @@ impl Store {
             .sessions
             .iter()
             .find(|entry| entry.id == session)
-            .map_or_else(Vec::new, |entry| entry.messages.clone()))
+            .map_or_else(Vec::new, |entry| owned(&entry.messages)))
     }
 
     pub fn delete(&self, session: &str) -> Result<(), StoreError> {
         let mut data = self.lock();
         data.ensure_writable()?;
         let previous = data.clone();
-        if let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) {
+        if let Some(entry) = data.session_mut(session) {
             entry.deleted_at = Some(now());
         }
         self.commit(&mut data, previous)
@@ -1126,13 +1190,20 @@ impl Store {
         let previous = data.clone();
         data.sessions.remove(index);
         self.commit(&mut data, previous)?;
-        let backup = beside(&self.path, ".bak");
-        std::fs::copy(&self.path, &backup).map_err(|error| {
-            StoreError::Query(format!(
-                "The conversation was deleted, but the backup could not be refreshed: {error}"
-            ))
-        })?;
-        Ok(())
+        drop(data);
+        let copy = database::legacy_copy(&self.path);
+        let cleared = if copy.exists() {
+            std::fs::remove_file(&copy).map_err(|error| StoreError::Query(error.to_string()))
+        } else {
+            Ok(())
+        };
+        cleared
+            .and_then(|()| self.refresh_backup())
+            .map_err(|error| {
+                StoreError::Query(format!(
+                    "The conversation was deleted, but its backup copies could not be cleaned: {error}"
+                ))
+            })
     }
 
     pub fn restore(&self, session: &str) -> Result<(), StoreError> {
@@ -1140,28 +1211,51 @@ impl Store {
         data.ensure_writable()?;
         let previous = data.clone();
         let entry = data
-            .sessions
-            .iter_mut()
-            .find(|entry| entry.id == session && entry.deleted_at.is_some())
+            .session_mut(session)
+            .filter(|entry| entry.deleted_at.is_some())
             .ok_or_else(|| StoreError::Query("deleted session not found".to_owned()))?;
         entry.deleted_at = None;
         self.commit(&mut data, previous)
     }
 }
 
-fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<(), StoreError> {
-    let kept = path.with_extension(format!("unreadable-{}.json", now()));
-    if std::fs::rename(path, &kept).is_err() {
-        let bytes = bytes.ok_or_else(|| {
-            StoreError::Open("the session file cannot be read or set aside".to_owned())
-        })?;
-        std::fs::write(&kept, bytes).map_err(|error| StoreError::Open(error.to_string()))?;
+fn set_aside(path: &Path) -> Result<(), StoreError> {
+    let kept = path.with_extension(format!("unreadable-{}.db", now()));
+    std::fs::rename(path, &kept).map_err(|error| StoreError::Open(error.to_string()))?;
+    for suffix in ["-wal", "-shm"] {
+        let extra = beside(path, suffix);
+        if extra.exists() {
+            std::fs::rename(&extra, beside(&kept, suffix))
+                .map_err(|error| StoreError::Open(error.to_string()))?;
+        }
     }
     tracing::warn!(
         kept = %kept.display(),
         "the session file could not be read and was set aside"
     );
     Ok(())
+}
+
+fn unreadable_backup(message: &str) -> StoreError {
+    StoreError::Open(format!("session backup is unreadable: {message}"))
+}
+
+fn drop_old_copy(path: &Path) {
+    let copy = database::legacy_copy(path);
+    let old = std::fs::metadata(&copy)
+        .and_then(|metadata| metadata.created())
+        .is_ok_and(|created| {
+            created
+                .elapsed()
+                .is_ok_and(|age| age > std::time::Duration::from_hours(30 * 24))
+        });
+    if old && let Err(error) = std::fs::remove_file(&copy) {
+        tracing::warn!(%error, "the copy of the old session file could not be removed");
+    }
+}
+
+fn owned(messages: &[Arc<StoredMessage>]) -> Vec<StoredMessage> {
+    messages.iter().map(|message| (**message).clone()).collect()
 }
 
 fn usage_with_totals(entry: &Session) -> Option<RequestUsage> {
@@ -1217,7 +1311,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
     if let Some(index) = data.sessions.iter().position(|entry| entry.id == session) {
         return index;
     }
-    data.sessions.push(Session {
+    data.sessions.push(Arc::new(Session {
         id: session.to_owned(),
         title: title.to_owned(),
         title_source: TitleSource::Auto,
@@ -1237,7 +1331,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         inbox: Vec::new(),
         known_files: Vec::new(),
         totals: None,
-    });
+    }));
     data.sessions.len() - 1
 }
 
@@ -1245,7 +1339,10 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
 mod tests {
     use std::{
         path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
     };
 
     use bh_types::{ContentBlock, TextBlock};
@@ -1278,12 +1375,12 @@ mod tests {
             let store = Store::open(&path).unwrap();
             store.create_session("one", "One", None).unwrap();
             store.save_usage().unwrap();
-            assert_eq!(store.add_usage("missing", usage), None);
-            store.add_usage("one", usage).unwrap();
+            assert_eq!(store.add_usage("missing", usage, None), None);
+            store.add_usage("one", usage, None).unwrap();
             store
                 .append_message("one", "One", "assistant", "hi", None)
                 .unwrap();
-            let totals = store.add_usage("one", usage).unwrap();
+            let totals = store.add_usage("one", usage, None).unwrap();
             assert_eq!((totals.requests, totals.partial), (2, false));
             store
                 .set_meter(
@@ -1295,7 +1392,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            store.add_usage("one", usage).unwrap();
+            store.add_usage("one", usage, None).unwrap();
             store.save_usage().unwrap();
         }
         let store = Store::open(&path).unwrap();
@@ -1307,7 +1404,7 @@ mod tests {
         assert_eq!(totals.usage.output_tokens, 15);
         assert_eq!(totals.usage.cache_read_tokens, 270);
         store.fork_session("one", "two", "Two", None).unwrap();
-        assert!(store.add_usage("two", usage).unwrap().partial);
+        assert!(store.add_usage("two", usage, None).unwrap().partial);
     }
 
     #[test]
@@ -1358,15 +1455,20 @@ mod tests {
         store
             .append_message("s", "Title", "user", "", None)
             .unwrap();
-        store.lock().sessions[0].messages[0].blocks = Some(blocks);
-        store.persist(&store.lock()).unwrap();
+        {
+            let mut data = store.lock();
+            let previous = data.clone();
+            let entry = Arc::make_mut(&mut data.sessions[0]);
+            Arc::make_mut(&mut entry.messages[0]).blocks = Some(blocks);
+            store.commit(&mut data, previous).unwrap();
+        }
         drop(store);
         let store = Store::open(&path).unwrap();
         for file in [path.clone(), beside(&path, ".bak")] {
-            let saved = std::fs::read_to_string(file).unwrap();
-            assert!(!saved.contains("obsolete"));
+            let text = saved(&file);
+            assert!(!text.contains("obsolete"));
             for value in ["original", "second", "third", "latest", "call-1"] {
-                assert!(saved.contains(value));
+                assert!(text.contains(value));
             }
         }
         drop(store);
@@ -1393,16 +1495,16 @@ mod tests {
                 .append_message("s", "Title", "user", "", Some(result(id)))
                 .unwrap();
         }
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(!saved.contains("image-one"));
-        assert!(saved.contains("image-two"));
+        let text = saved(&path);
+        assert!(!text.contains("image-one"));
+        assert!(text.contains("image-two"));
         store
             .extend_last_message("s", "user", result("five"))
             .unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(!saved.contains("image-two"));
-        assert!(saved.contains("image-three"));
-        assert!(saved.contains("image-five"));
+        let text = saved(&path);
+        assert!(!text.contains("image-two"));
+        assert!(text.contains("image-three"));
+        assert!(text.contains("image-five"));
         drop(store);
         discard(&path);
     }
@@ -1452,9 +1554,9 @@ mod tests {
                 .append_message("s-1", "First", role, text, None)
                 .unwrap();
         }
-        let before = std::fs::read(&path).unwrap();
+        let before = saved(&path);
         store.set_pending_question("s-1", None).unwrap();
-        assert_eq!(before, std::fs::read(&path).unwrap());
+        assert_eq!(before, saved(&path));
         assert!(store.has_user_message("s-1"));
         assert_eq!(store.message_count("s-1"), 3);
         store
@@ -1903,6 +2005,17 @@ mod tests {
         std::fs::remove_file(path).ok();
     }
 
+    fn saved(path: &std::path::Path) -> String {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT head FROM sessions UNION ALL SELECT body FROM messages")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
     fn beside(path: &std::path::Path, suffix: &str) -> PathBuf {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);
@@ -1913,7 +2026,8 @@ mod tests {
         for kept in kept_beside(path) {
             std::fs::remove_file(kept).ok();
         }
-        for suffix in [".bak", ".lock", ".tmp"] {
+        std::fs::remove_file(super::database::legacy_copy(path)).ok();
+        for suffix in [".bak", ".lock", ".tmp", "-wal", "-shm"] {
             std::fs::remove_file(beside(path, suffix)).ok();
         }
         std::fs::remove_file(path).ok();
@@ -1988,16 +2102,139 @@ mod tests {
     }
 
     #[test]
-    fn a_save_keeps_the_previous_save_as_the_backup() {
+    fn a_damaged_database_falls_back_to_the_last_backup_and_is_kept() {
         let path = scratch();
         let store = Store::open(&path).unwrap();
-        assert!(!store.recovered());
-        store.create_session("s-1", "One", None).unwrap();
+        store
+            .append_message("s-1", "One", "user", "first", None)
+            .unwrap();
+        store.refresh_backup().unwrap();
         store.create_session("s-2", "Two", None).unwrap();
-        let backup = std::fs::read_to_string(beside(&path, ".bak")).unwrap();
-        assert!(backup.contains("s-1"));
-        assert!(!backup.contains("s-2"));
-        assert!(std::fs::read_to_string(&path).unwrap().contains("s-2"));
+        drop(store);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[100..].fill(0xAB);
+        std::fs::write(&path, bytes).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(store.recovered());
+        assert_eq!(store.list(10).unwrap().len(), 1);
+        assert_eq!(store.messages("s-1").unwrap()[0].text, "first");
+        assert_eq!(kept_beside(&path).len(), 1);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn an_old_json_file_becomes_a_database_and_a_copy_is_kept_until_a_purge() {
+        let path = scratch();
+        let legacy = r#"{"version":1,"changes":7,"sessions":[{"id":"s-1","title":"One","created_at":1,"updated_at":1,"messages":[{"role":"user","text":"a"},{"role":"assistant","text":"b"}]},{"id":"s-2","title":"Two","created_at":1,"updated_at":1,"messages":[{"role":"user","text":"c"}]}]}"#;
+        std::fs::write(&path, legacy).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(!store.recovered());
+        let copy = super::database::legacy_copy(&path);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), legacy);
+        assert!(
+            std::fs::read(&path)
+                .unwrap()
+                .starts_with(b"SQLite format 3")
+        );
+        store.delete("s-2").unwrap();
+        let stamp = store.trash_entry("s-2").unwrap().1;
+        store.purge("s-2", stamp).unwrap();
+        assert!(!copy.exists());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let texts: Vec<String> = store
+            .messages("s-1")
+            .unwrap()
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        assert_eq!(texts, ["a", "b"]);
+        assert_eq!(store.lock().changes, 7);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn a_new_message_writes_only_its_own_row() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        for index in 0..50 {
+            store
+                .append_message("s-1", "One", "user", &format!("text {index}"), None)
+                .unwrap();
+        }
+        let written = || {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .total_changes()
+        };
+        let before = written();
+        store
+            .append_message("s-1", "One", "assistant", "last", None)
+            .unwrap();
+        assert_eq!(written() - before, 3);
+        drop(store);
+        assert_eq!(
+            Store::open(&path).unwrap().messages("s-1").unwrap().len(),
+            51
+        );
+        discard(&path);
+    }
+
+    #[test]
+    fn spending_is_kept_per_conversation_and_for_the_last_day() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "One", None).unwrap();
+        let usage = bh_types::Usage {
+            input_tokens: 12,
+            ..bh_types::Usage::default()
+        };
+        store.add_usage("s-1", usage, Some(700)).unwrap();
+        store.add_usage("s-1", usage, None).unwrap();
+        store.add_usage("gone", usage, Some(40));
+        store.add_spend(5);
+        store.save_usage().unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.session_cost("s-1"), 700);
+        assert_eq!(store.spent_last_day(), 745);
+        let totals = store.view("s-1").unwrap().unwrap().usage.unwrap().totals;
+        let totals = totals.unwrap();
+        assert_eq!((totals.requests, totals.priced), (2, 1));
+        store.lock().spent = [(1, 1_000_000)].into();
+        assert_eq!(store.spent_last_day(), 0);
+        store.add_spend(9);
+        assert_eq!(store.lock().spent.len(), 1);
+        drop(store);
+        discard(&path);
+    }
+
+    #[test]
+    fn token_totals_are_saved_without_another_change() {
+        let path = scratch();
+        let store = Store::open(&path).unwrap();
+        store.create_session("s-1", "One", None).unwrap();
+        store
+            .add_usage(
+                "s-1",
+                bh_types::Usage {
+                    input_tokens: 12,
+                    ..bh_types::Usage::default()
+                },
+                None,
+            )
+            .unwrap();
+        store.save_usage().unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let totals = store.view("s-1").unwrap().unwrap().usage.unwrap().totals;
+        assert_eq!(totals.unwrap().usage.input_tokens, 12);
         drop(store);
         discard(&path);
     }
@@ -2024,10 +2261,21 @@ mod tests {
         let path = scratch();
         let store = Store::open(&path).unwrap();
         store.create_session("s-1", "", None).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["version"], 1);
         drop(store);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        connection.pragma_update(None, "user_version", 99).unwrap();
+        drop(connection);
+        let newer = Store::open(&path).unwrap();
+        assert_eq!(newer.list(10).unwrap().len(), 1);
+        assert!(matches!(
+            newer.create_session("s-2", "", None),
+            Err(StoreError::TooNew(99))
+        ));
+        drop(newer);
         discard(&path);
     }
 
@@ -2036,15 +2284,15 @@ mod tests {
         let path = scratch();
         let store = Store::open(&path).unwrap();
         store.create_session("s-1", "Original", None).unwrap();
-        let temp = beside(&path, ".tmp");
-        std::fs::create_dir(&temp).unwrap();
+        let blocker = rusqlite::Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert!(
             store
                 .append_message("s-1", "Original", "user", "unsaved", None)
                 .is_err()
         );
         assert!(store.view("s-1").unwrap().unwrap().messages.is_empty());
-        std::fs::remove_dir(&temp).unwrap();
+        drop(blocker);
         drop(store);
         let reopened = Store::open(&path).unwrap();
         assert!(reopened.view("s-1").unwrap().unwrap().messages.is_empty());
@@ -2074,11 +2322,8 @@ mod tests {
         drop(store);
         let backup = beside(&path, ".bak");
         for file in [&path, &backup] {
-            assert!(
-                !std::fs::read_to_string(file)
-                    .unwrap()
-                    .contains("private payload")
-            );
+            let bytes = std::fs::read(file).unwrap();
+            assert!(!bytes.windows(15).any(|window| window == b"private payload"));
         }
         let store = Store::open(&path).unwrap();
         assert!(store.restore("remove").is_err());
@@ -2123,9 +2368,9 @@ mod tests {
         );
         std::fs::write(&path, file).unwrap();
         let store = Store::open(&path).unwrap();
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(!saved.contains("s-old"));
-        assert!(saved.contains("s-recent"));
+        let text = saved(&path);
+        assert!(!text.contains("s-old"));
+        assert!(text.contains("s-recent"));
         assert!(store.restore("s-old").is_err());
         store.restore("s-recent").unwrap();
         assert_eq!(store.list(10).unwrap().len(), 2);

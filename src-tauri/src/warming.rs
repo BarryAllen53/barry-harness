@@ -161,6 +161,8 @@ pub async fn pass(state: &AppState) -> usize {
     }
     let idle = interval().as_secs();
     let active = |session: &str| state.session_running(session);
+    let price = std::sync::Mutex::new(None);
+    let price = &price;
     let resolve = |session: &str| -> ResolveFuture<'_> {
         let settings = settings.clone();
         let session = session.to_owned();
@@ -170,15 +172,20 @@ pub async fn pass(state: &AppState) -> usize {
                 crate::providers::resolve(state, &settings, &session),
             )
             .await;
-            resolved
-                .ok()
-                .and_then(Result::ok)
-                .map(|resolved| resolved.provider)
+            resolved.ok().and_then(Result::ok).map(|resolved| {
+                *price.lock().unwrap_or_else(PoisonError::into_inner) =
+                    resolved.price(state.catalog(), &settings);
+                resolved.provider
+            })
         })
     };
     let note = |session: &str, usage| {
         if let Some(store) = state.history() {
-            store.add_usage(session, usage);
+            let cost = price
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .map(|price: bh_types::Price| price.cost(usage));
+            store.add_usage(session, usage, cost);
         }
     };
     let warmed = warm_due(

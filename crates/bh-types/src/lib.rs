@@ -6,6 +6,7 @@ mod known_file;
 mod mcp;
 mod message;
 mod model;
+mod price;
 mod prompt;
 mod provider_spec;
 mod stop;
@@ -24,6 +25,7 @@ pub use message::{
     ToolResultPart, ToolUseBlock,
 };
 pub use model::{Effort, ModelRef, ProviderKind};
+pub use price::{Price, Rates, dollars};
 pub use prompt::{Stability, SystemPrompt, SystemSegment, ToolOrigin, ToolSpec};
 pub use provider_spec::{
     AuthStyle, ModelSource, Protocol, ProviderGroup, ProviderRoute, ProviderSpec, ReasoningStyle,

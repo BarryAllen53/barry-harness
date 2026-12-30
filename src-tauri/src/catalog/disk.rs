@@ -32,6 +32,8 @@ pub struct StoredModel {
     #[serde(default)]
     pub vision: Option<bool>,
     #[serde(default)]
+    pub price: Option<bh_types::Price>,
+    #[serde(default)]
     pub api: Option<String>,
 }
 
@@ -137,6 +139,7 @@ mod tests {
             free: false,
             tools: Some(true),
             vision: Some(true),
+            price: None,
             api: Some("messages".into()),
         }
     }

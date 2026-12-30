@@ -4,6 +4,7 @@ use std::{
 };
 
 use bh_provider::RetryPolicy;
+use bh_types::{Price, Rates};
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -92,6 +93,11 @@ impl PublicCatalog {
         });
     }
 
+    pub fn price(&self, dev_key: &str, model: &str) -> Option<Price> {
+        let catalog = self.held().kept()?;
+        entry(&catalog, dev_key, model)?.get("cost").and_then(price)
+    }
+
     pub async fn get(&self, patience: Duration) -> Option<Arc<Value>> {
         let arrival = self.arrived.notified();
         tokio::pin!(arrival);
@@ -149,6 +155,9 @@ pub fn enrich(models: &mut [ModelInfo], catalog: &Value, dev_key: &str) {
         if model.max_output.is_none() {
             model.max_output = limit.and_then(|limit| fetch::number(limit, "output"));
         }
+        if model.price.is_none() {
+            model.price = entry.get("cost").and_then(price);
+        }
         if model.tools.is_none() {
             model.tools = entry.get("tool_call").and_then(Value::as_bool);
         }
@@ -172,9 +181,53 @@ pub fn enrich(models: &mut [ModelInfo], catalog: &Value, dev_key: &str) {
     }
 }
 
+fn price(cost: &Value) -> Option<Price> {
+    Some(Price {
+        base: rates(cost)?,
+        long: cost.get("context_over_200k").and_then(rates),
+    })
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn rates(cost: &Value) -> Option<Rates> {
+    let rate = |key: &str| {
+        cost.get(key)
+            .and_then(Value::as_f64)
+            .filter(|rate| (0.0..=100_000.0).contains(rate))
+            .map(|rate| (rate * 1_000_000.0).round() as u64)
+    };
+    let input = rate("input")?;
+    Some(Rates {
+        input,
+        output: rate("output")?,
+        cache_read: rate("cache_read").unwrap_or(input),
+        cache_write: rate("cache_write").unwrap_or(input),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn prices_are_read_and_missing_cache_rates_count_as_input() {
+        let price = super::price(&json!({
+            "input": 1.5, "output": 7.5, "cache_read": 0.15,
+            "context_over_200k": { "input": 3, "output": 15 }
+        }))
+        .unwrap();
+        assert_eq!(price.base.input, 1_500_000);
+        assert_eq!(price.base.cache_read, 150_000);
+        assert_eq!(price.base.cache_write, 1_500_000);
+        assert_eq!(price.long.unwrap().output, 15_000_000);
+        for odd in [
+            json!({}),
+            json!({"input": -1, "output": 2}),
+            json!({"input": 1}),
+        ] {
+            assert!(super::price(&odd).is_none(), "{odd}");
+        }
+    }
 
     use crate::catalog::ModelInfo;
 
@@ -194,6 +247,7 @@ mod tests {
             stale: false,
             tools,
             vision: None,
+            price: None,
             api: None,
         }
     }

@@ -17,7 +17,7 @@ pub(crate) fn enabled() -> bool {
 
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn wrap(program: String, args: Vec<String>) -> Result<(String, Vec<String>), ToolError> {
-    if !enabled() {
+    if !enabled() || crate::sandbox::enabled() {
         return Ok((program, args));
     }
     #[cfg(windows)]

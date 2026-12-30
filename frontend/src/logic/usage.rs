@@ -116,6 +116,19 @@ impl ContextMeter {
     }
 }
 
+pub fn cost_label(cost_micros: u64, priced: u64, requests: u64) -> Option<String> {
+    if priced == 0 {
+        return None;
+    }
+    let cost = bh_types::dollars(cost_micros);
+    let missing = requests.saturating_sub(priced);
+    Some(if missing == 0 {
+        cost
+    } else {
+        format!("{cost}, without {missing} requests that have no known price")
+    })
+}
+
 pub fn compact(tokens: u64) -> String {
     if tokens < 1_000 {
         return tokens.to_string();
@@ -220,6 +233,16 @@ mod tests {
         .unwrap();
         assert_eq!(meter.used, 600);
         assert_eq!(meter.percent, Some(60));
+    }
+
+    #[test]
+    fn a_cost_says_which_requests_it_leaves_out() {
+        assert_eq!(super::cost_label(0, 0, 4), None);
+        assert_eq!(super::cost_label(1_250_000, 4, 4).unwrap(), "$1.25");
+        assert_eq!(
+            super::cost_label(1_250_000, 3, 5).unwrap(),
+            "$1.25, without 2 requests that have no known price"
+        );
     }
 
     #[test]

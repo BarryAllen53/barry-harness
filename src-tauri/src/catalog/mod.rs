@@ -62,6 +62,8 @@ pub struct ModelInfo {
     pub tools: Option<bool>,
     pub vision: Option<bool>,
     #[serde(skip)]
+    pub price: Option<bh_types::Price>,
+    #[serde(skip)]
     pub api: Option<String>,
 }
 
@@ -91,6 +93,13 @@ impl Catalog {
 
     pub fn context_limit(&self, provider: &str, model: &str) -> Option<u32> {
         self.registry.context_limit(provider, model)
+    }
+
+    pub fn price(&self, provider: &str, model: &str) -> Option<bh_types::Price> {
+        self.registry.price(provider, model).or_else(|| {
+            let dev_key = models_dev_key(provider)?;
+            self.accounts.public_catalog().price(&dev_key, model)
+        })
     }
 
     pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {
@@ -237,6 +246,7 @@ fn built_in_model(provider: &str, listed: Listed) -> ModelInfo {
         stale: false,
         tools,
         vision,
+        price: None,
         api: None,
     }
 }
@@ -267,6 +277,7 @@ fn restored_model(target: &Target, stored: StoredModel) -> ModelInfo {
         stale: false,
         tools: stored.tools,
         vision: stored.vision,
+        price: stored.price,
         api: stored.api,
     }
 }
@@ -323,6 +334,7 @@ fn claude_code_model(model: &CliModel) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        price: None,
         api: None,
     }
 }
@@ -377,6 +389,7 @@ fn codex_model(model: &CodexModel) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        price: None,
         api: None,
     }
 }
@@ -424,6 +437,7 @@ fn antigravity_model(model: &CatalogModel, today: &str) -> ModelInfo {
         stale: false,
         tools: None,
         vision: None,
+        price: None,
         api: None,
     }
 }
@@ -479,6 +493,7 @@ fn listed_model_info(spec: &ProviderSpec, efforts: &[String], model: ListedModel
         stale: false,
         tools: model.tools,
         vision: model.vision,
+        price: None,
         api: model
             .api
             .or_else(|| (!spec.routes.is_empty()).then(|| "chat-completions".to_owned())),
@@ -652,7 +667,7 @@ fn unreadable_credentials(error: &tauri::Error) -> Failure {
 }
 
 async fn fetch(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     state: &AppState,
     target: &Target,
     source: &Source,
@@ -660,11 +675,14 @@ async fn fetch(
     match source {
         Source::Account(provider) => {
             let id = *provider;
-            let api_key = off_thread(app, move |state| {
-                providers::stored_api_key(state.store(), id)
-            })
-            .await
-            .map_err(|error| unreadable_credentials(&error))?
+            let api_key = match app {
+                Some(app) => off_thread(app, move |state| {
+                    providers::stored_api_key(state.store(), id)
+                })
+                .await
+                .map_err(|error| unreadable_credentials(&error))?,
+                None => providers::stored_api_key(state.store(), id),
+            }
             .map_err(|error| {
                 tracing::warn!(kind = ?error.kind, "a stored api key could not be read");
                 Failure::Failed("The saved API key could not be read.".to_owned())
@@ -720,12 +738,60 @@ fn spawn_refresh(app: &AppHandle, target: Target, source: Source, claim: Claim) 
         let changed = state
             .catalog()
             .registry
-            .refresh(&target, claim, fetch(&app, state, &target, &source))
+            .refresh(&target, claim, fetch(Some(&app), state, &target, &source))
             .await;
         if changed && let Err(error) = app.emit(MODELS_CHANGED, &target.provider) {
             tracing::warn!(%error, "the model list change could not be announced");
         }
     });
+}
+
+fn models_dev_key(provider: &str) -> Option<String> {
+    BUILT_IN_ACCOUNTS
+        .into_iter()
+        .find(|id| providers::built_in_key(*id) == provider)
+        .map(|id| accounts::models_dev_key(id).to_owned())
+        .or_else(|| {
+            presets::ready()
+                .into_iter()
+                .find(|spec| spec.id == provider)?
+                .models_dev_key
+        })
+}
+
+pub(crate) async fn learn_price(state: &AppState, settings: &Settings) {
+    let catalog = state.catalog();
+    let known = || catalog.price(&settings.provider, &settings.model).is_some();
+    if known() {
+        return;
+    }
+    if models_dev_key(&settings.provider).is_some() {
+        catalog.accounts.public_catalog().get(FIRST_LIST_WAIT).await;
+        if known() {
+            return;
+        }
+    }
+    let Some((target, source)) = active(state).into_iter().find(|(target, source)| {
+        target.provider == settings.provider
+            && matches!(source, Source::Account(_) | Source::Compatible { .. })
+    }) else {
+        return;
+    };
+    let registry = &catalog.registry;
+    let listed = async {
+        if let Some(claim) = registry.claim(&target) {
+            registry
+                .refresh(&target, claim, fetch(None, state, &target, &source))
+                .await;
+        } else {
+            registry
+                .wait_while_loading(&[&target], FIRST_LIST_WAIT)
+                .await;
+        }
+    };
+    if tokio::time::timeout(FIRST_LIST_WAIT, listed).await.is_err() {
+        tracing::warn!(provider = %target.provider, "the price list took too long to arrive");
+    }
 }
 
 pub(crate) async fn collect(
@@ -901,6 +967,64 @@ mod tests {
         listed_model_info, supported_efforts,
     };
 
+    #[tokio::test]
+    async fn a_run_without_a_window_learns_the_price_of_its_model() {
+        let scratch = super::scratch::Scratch::new("learn-price");
+        let server = super::test_server::serve(|_| {
+            super::test_server::Reply::json(
+                200,
+                &serde_json::json!({
+                    "fake": { "models": { "fake-model": { "cost": { "input": 3, "output": 15 } } } },
+                    "vercel": { "models": { "maker/model": { "cost": { "input": 1, "output": 2 } } } }
+                }),
+            )
+        })
+        .await;
+        let provider = serde_json::from_value(serde_json::json!({
+            "id": "fake", "name": "Fake", "group": "local",
+            "base_url": format!("{}/v1", server.base),
+            "protocol": "openai_chat", "auth": { "kind": "none" },
+            "models": { "kind": "static" }, "static_models": ["fake-model"],
+            "models_dev_key": "fake", "credential_key": "fake"
+        }))
+        .unwrap();
+        let settings = bh_config::Settings {
+            provider: "fake".to_owned(),
+            model: "fake-model".to_owned(),
+            custom_providers: vec![provider],
+            ..bh_config::Settings::default()
+        };
+        let file = scratch.cache_file();
+        let folder = file.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        let catalog = super::Catalog {
+            registry: super::Registry::new(super::DiskCache::new(file.clone())),
+            accounts: super::Accounts::new(
+                super::Sources::default(),
+                super::PublicCatalog::new(format!("{}/api.json", server.base)),
+            ),
+            salt: super::FingerprintSalt::load_or_create(&folder.join("salt.bin")),
+        };
+        let state = crate::commands::AppState::with_history(Err("not needed".to_owned()))
+            .with_settings(folder.join("settings.json"), settings.clone())
+            .with_catalog(catalog);
+        assert_eq!(state.catalog().price("fake", "fake-model"), None);
+        super::learn_price(&state, &settings).await;
+        let price = state.catalog().price("fake", "fake-model").unwrap();
+        assert_eq!(price.base.input, 3_000_000);
+        assert_eq!(price.base.output, 15_000_000);
+        let gateway = bh_config::Settings {
+            provider: "vercel".to_owned(),
+            model: "maker/model".to_owned(),
+            ..settings.clone()
+        };
+        super::learn_price(&state, &gateway).await;
+        let price = state.catalog().price("vercel", "maker/model").unwrap();
+        assert_eq!(price.base.output, 2_000_000);
+        super::learn_price(&state, &settings).await;
+        assert_eq!(server.hits_on("/api.json"), 1);
+    }
+
     #[test]
     fn a_claude_code_model_without_levels_offers_none() {
         let model = bh_claude_cli::CliModel {
@@ -973,6 +1097,7 @@ mod tests {
             stale: false,
             tools: None,
             vision: None,
+            price: None,
             api: None,
         }
     }

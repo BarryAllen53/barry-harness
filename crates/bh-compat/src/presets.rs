@@ -114,19 +114,22 @@ pub fn ready() -> Vec<ProviderSpec> {
 fn gateways() -> Vec<ProviderSpec> {
     vec![
         notes(
-            env(
-                reasoning_delta(
+            catalog(
+                env(
                     reasoning_delta(
-                        gateway(
-                            "vercel",
-                            "Vercel AI Gateway",
-                            "https://ai-gateway.vercel.sh/v1",
+                        reasoning_delta(
+                            gateway(
+                                "vercel",
+                                "Vercel AI Gateway",
+                                "https://ai-gateway.vercel.sh/v1",
+                            ),
+                            "reasoning",
                         ),
-                        "reasoning",
+                        "reasoning_content",
                     ),
-                    "reasoning_content",
+                    "AI_GATEWAY_API_KEY",
                 ),
-                "AI_GATEWAY_API_KEY",
+                "vercel",
             ),
             "https://vercel.com/docs/ai-gateway/getting-started",
         ),

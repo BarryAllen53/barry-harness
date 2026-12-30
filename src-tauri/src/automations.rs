@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::{commands::AppState, headless, turn::FrameSink};
 
 const TICK_SECONDS: u64 = 30;
-const TASK_NAME: &str = "BarryHarness\\Scheduler";
+const CONVERSATION_FIRST: u64 = 30;
 
 pub fn now_secs() -> u64 {
     SystemTime::now()
@@ -37,6 +37,60 @@ pub fn mark_ran(item: &mut AutomationSettings, now: u64) {
     } else {
         item.paused = true;
     }
+}
+
+fn title_of(item: &AutomationSettings) -> String {
+    let line = item.prompt.lines().find(|line| !line.trim().is_empty());
+    let line = line.unwrap_or_default().trim();
+    let mut title: String = line.chars().take(60).collect();
+    if line.chars().nth(60).is_some() {
+        title.push('…');
+    }
+    format!("Automation: {title}")
+}
+
+fn answer_of(outcome: &Result<headless::Outcome, String>) -> String {
+    let (text, problem) = match outcome {
+        Ok(outcome) => (
+            outcome.text.trim(),
+            match &outcome.close {
+                CloseReason::Completed { .. } => None,
+                CloseReason::Cancelled => Some("The run took too long and was stopped."),
+                CloseReason::Failed { error } => Some(error.message.as_str()),
+            },
+        ),
+        Err(message) => ("", Some(message.as_str())),
+    };
+    match problem {
+        Some(problem) if text.is_empty() => format!("The run did not finish: {problem}"),
+        Some(problem) => format!("{text}\n\nThe run did not finish: {problem}"),
+        None if text.is_empty() => "The run finished without an answer.".to_owned(),
+        None => text.to_owned(),
+    }
+}
+
+fn keep_result(
+    store: &bh_store::Store,
+    item: &AutomationSettings,
+    answer: String,
+    now: u64,
+) -> Result<String, bh_store::StoreError> {
+    let at = i64::try_from(now).ok();
+    let message = |role: &str, text: String| bh_store::StoredMessage {
+        role: role.to_owned(),
+        text,
+        blocks: None,
+        at,
+    };
+    let session = store.import_session(
+        &title_of(item),
+        vec![
+            message("user", item.prompt.clone()),
+            message("assistant", answer),
+        ],
+    )?;
+    store.set_project(&session, item.project.as_deref())?;
+    Ok(session)
 }
 
 struct SilentSink;
@@ -78,15 +132,18 @@ fn project_of(
         .ok_or_else(|| "The project of this automation is no longer in Barry.".to_owned())
 }
 
-pub async fn pass(state: &AppState) -> usize {
+pub async fn pass(state: &AppState, finished: &(dyn Fn(&str, &str, bool) + Send + Sync)) -> usize {
     let Ok(settings) = state.readable_settings() else {
         return 0;
     };
     let now = now_secs();
-    let due: Vec<AutomationSettings> = due_indices(&settings.automations, now)
-        .into_iter()
-        .map(|index| settings.automations[index].clone())
-        .collect();
+    let due: Vec<AutomationSettings> = due_indices(
+        &settings.automations,
+        now.saturating_sub(CONVERSATION_FIRST),
+    )
+    .into_iter()
+    .map(|index| settings.automations[index].clone())
+    .collect();
     if due.is_empty() {
         return 0;
     }
@@ -112,8 +169,17 @@ pub async fn pass(state: &AppState) -> usize {
         if let Err(error) = &outcome {
             tracing::warn!(id = %item.id, %error, "an automation could not run");
         }
-        let ok =
-            outcome.is_ok_and(|outcome| matches!(outcome.close, CloseReason::Completed { .. }));
+        let ok = outcome
+            .as_ref()
+            .is_ok_and(|outcome| matches!(outcome.close, CloseReason::Completed { .. }));
+        if let Some(store) = state.history() {
+            match keep_result(store, &item, answer_of(&outcome), now_secs()) {
+                Ok(session) => finished(&session, &title_of(&item), ok),
+                Err(error) => {
+                    tracing::warn!(id = %item.id, %error, "the result of an automation was not saved");
+                }
+            }
+        }
         crate::audit::record(
             "automation_run",
             json!({
@@ -136,65 +202,38 @@ pub fn spawn(app: tauri::AppHandle) {
         loop {
             ticker.tick().await;
             let state = app.state::<AppState>();
-            pass(&state).await;
+            pass(&state, &|session, title, ok| {
+                if let Err(error) = app.emit(crate::titles::SESSIONS_CHANGED, session) {
+                    tracing::warn!(%error, "the session list was not told about an automation");
+                }
+                let notifications = state.settings().notifications;
+                if notifications.enabled {
+                    let body = if ok {
+                        "Finished. The result is saved as a new conversation."
+                    } else {
+                        "Did not finish. Open the conversation to see why."
+                    };
+                    crate::notifications::notify(
+                        app.clone(),
+                        title.to_owned(),
+                        body.to_owned(),
+                        notifications.sound,
+                    );
+                }
+            })
+            .await;
         }
     });
 }
 
-use tauri::Manager as _;
+use tauri::{Emitter as _, Manager as _};
 
 pub async fn run_scheduler(state: &AppState) -> Result<(), String> {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(TICK_SECONDS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        pass(state).await;
-    }
-}
-
-pub fn logon_task_command(executable: &std::path::Path, install: bool) -> (String, Vec<String>) {
-    let program = "schtasks".to_owned();
-    let exe = executable.display().to_string();
-    let args = if install {
-        vec![
-            "/Create".to_owned(),
-            "/F".to_owned(),
-            "/SC".to_owned(),
-            "ONLOGON".to_owned(),
-            "/TN".to_owned(),
-            TASK_NAME.to_owned(),
-            "/TR".to_owned(),
-            format!("\"{exe}\" scheduler"),
-        ]
-    } else {
-        vec![
-            "/Delete".to_owned(),
-            "/TN".to_owned(),
-            TASK_NAME.to_owned(),
-            "/F".to_owned(),
-        ]
-    };
-    (program, args)
-}
-
-pub fn set_logon_task(install: bool) -> Result<String, String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let (program, args) = logon_task_command(&executable, install);
-    let mut command = std::process::Command::new(program);
-    bh_process::quiet_std(&mut command);
-    let output = command
-        .args(&args)
-        .output()
-        .map_err(|error| format!("The sign-in task could not be changed: {error}"))?;
-    if output.status.success() {
-        Ok(if install {
-            "Background automations run after sign-in, even when Barry is closed.".to_owned()
-        } else {
-            "Background automations no longer start at sign-in.".to_owned()
-        })
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(format!("The sign-in task could not be changed: {stderr}"))
+        pass(state, &|_, _, _| {}).await;
     }
 }
 
@@ -256,6 +295,34 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_run_is_kept_as_a_conversation_of_its_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = bh_store::Store::open(&folder.path().join("sessions.db")).unwrap();
+        let mut job = item("report", 100, true, false);
+        job.prompt = format!("\n{}\nmore", "a".repeat(70));
+        job.project = Some("p1".to_owned());
+        assert_eq!(title_of(&job), format!("Automation: {}…", "a".repeat(60)));
+        let done = Ok(headless::Outcome {
+            text: " All good \n".to_owned(),
+            close: CloseReason::Completed {
+                stop_reason: bh_types::StopReason::EndTurn,
+            },
+            price: None,
+        });
+        assert_eq!(answer_of(&done), "All good");
+        assert_eq!(
+            answer_of(&Err("No model.".to_owned())),
+            "The run did not finish: No model."
+        );
+        let session = keep_result(&store, &job, answer_of(&done), 200).unwrap();
+        let messages = store.messages(&session).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].text, "All good");
+        let kept = store.list(5).unwrap();
+        assert_eq!(kept[0].project.as_deref(), Some("p1"));
+    }
+
+    #[test]
     fn an_empty_prompt_is_never_run() {
         let mut blank = item("blank", 10, true, false);
         blank.prompt = "   ".to_owned();
@@ -275,28 +342,5 @@ mod tests {
         assert_eq!(once.last_sent, Some(1_000));
         assert!(once.paused);
         assert_eq!(due_indices(&[once], 9_999).len(), 0);
-    }
-
-    #[test]
-    fn the_logon_task_points_at_this_program_and_the_scheduler() {
-        let (program, install) = logon_task_command(
-            std::path::Path::new(r"C:\Program Files\Barry\barry.exe"),
-            true,
-        );
-        assert_eq!(program, "schtasks");
-        assert!(install.contains(&"/Create".to_owned()));
-        assert!(install.contains(&"ONLOGON".to_owned()));
-        assert!(
-            install
-                .iter()
-                .any(|arg| arg == r#""C:\Program Files\Barry\barry.exe" scheduler"#),
-            "{install:?}"
-        );
-        let (_, remove) = logon_task_command(
-            std::path::Path::new(r"C:\Program Files\Barry\barry.exe"),
-            false,
-        );
-        assert!(remove.contains(&"/Delete".to_owned()));
-        assert!(remove.contains(&TASK_NAME.to_owned()));
     }
 }

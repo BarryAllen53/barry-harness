@@ -198,6 +198,7 @@ mod tests {
             call_id: "call-3".to_owned(),
             name: "run_shell".to_owned(),
             preview: ToolPreview::default(),
+            parts: Vec::new(),
         });
         assert_eq!(spoken.observe(&view), ["Approval needed to run a command"]);
         assert_eq!(spoken.observe(&view), Vec::<String>::new());

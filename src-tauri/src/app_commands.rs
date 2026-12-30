@@ -1,4 +1,4 @@
-pub const APP_COMMANDS: [&str; 111] = [
+pub const APP_COMMANDS: [&str; 114] = [
     "send_prompt",
     "steer_prompt",
     "steer_cancel",
@@ -78,6 +78,9 @@ pub const APP_COMMANDS: [&str; 111] = [
     "projects_list",
     "workspace_overview",
     "workspace_diff",
+    "workspace_publish",
+    "message_figure",
+    "message_picture",
     "workspace_checkout",
     "update_status",
     "update_check",

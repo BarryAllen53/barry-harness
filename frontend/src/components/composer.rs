@@ -759,7 +759,7 @@ pub fn Composer(
     }
 }
 
-pub(crate) fn attachment_name(attachment: &Attachment) -> String {
+fn attachment_name(attachment: &Attachment) -> String {
     match attachment {
         Attachment::Path { path } => path.rsplit(['\\', '/']).next().unwrap_or(path).to_owned(),
         Attachment::Inline { name, .. } => name.clone(),

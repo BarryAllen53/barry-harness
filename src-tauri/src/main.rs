@@ -10,6 +10,7 @@ mod approvals;
 mod attachments;
 mod audit;
 mod automations;
+mod background;
 mod bounded;
 mod catalog;
 mod checkpoints;
@@ -26,6 +27,7 @@ mod context_compaction;
 mod context_reduction;
 mod errors;
 mod extensions;
+mod figures;
 mod graphify;
 mod guard;
 mod headless;
@@ -36,6 +38,7 @@ mod learning;
 mod local_api;
 mod logging;
 mod maintenance;
+mod measure;
 mod media_protocol;
 mod menu;
 mod messaging;
@@ -43,11 +46,13 @@ mod navigation;
 mod notifications;
 mod privacy;
 mod providers;
+mod publish;
 mod remote;
 mod run_context;
 mod session;
 mod sessions;
 mod slash;
+mod snapshots;
 mod sso;
 mod subagents;
 mod tasks;
@@ -85,14 +90,32 @@ pub(crate) fn apply_tool_settings(settings: &bh_config::Settings) {
     );
 }
 
+fn sandboxed() -> ExitCode {
+    let args = std::env::args_os().skip(2);
+    match bh_sandbox::Plan::from_args(args).and_then(|plan| bh_sandbox::run(&plan)) {
+        Ok(code) => std::process::exit(code.cast_signed()),
+        Err(error) => {
+            eprintln!("The command sandbox could not run this command: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == "main"
         && let tauri::WindowEvent::CloseRequested { api, .. } = event
-        && window
+    {
+        if background::hides_on_close(window) {
+            api.prevent_close();
+            return;
+        }
+        if !window
             .state::<AppState>()
             .close_guard_ready
             .load(std::sync::atomic::Ordering::Acquire)
-    {
+        {
+            return;
+        }
         api.prevent_close();
         if let Err(error) = window.emit("app-close-requested", ()) {
             tracing::warn!(%error, "could not request a safe close");
@@ -102,6 +125,9 @@ fn close_requested(window: &tauri::Window, event: &tauri::WindowEvent) {
 
 #[allow(clippy::too_many_lines)]
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(bh_sandbox::COMMAND)) {
+        return sandboxed();
+    }
     let logging = logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("serve") {
@@ -126,6 +152,11 @@ fn main() -> ExitCode {
         })
         .build();
     let result = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _folder| {
+            if !background::asked_to_hide(args) {
+                background::show(app);
+            }
+        }))
         .manage(AppState::from_environment())
         .register_uri_scheme_protocol(media_protocol::SCHEME, |_app, request| {
             media_protocol::handle(&request)
@@ -177,7 +208,10 @@ fn main() -> ExitCode {
             let started_with = app.state::<AppState>().settings();
             logging::apply(&started_with.logs);
             logging::banner(&started_with);
-            std::thread::spawn(checkpoints::prune);
+            std::thread::spawn(|| {
+                checkpoints::prune();
+                snapshots::prune();
+            });
             maintenance::spawn(app.handle().clone());
             automations::spawn(app.handle().clone());
             warming::spawn(app.handle().clone());
@@ -186,6 +220,7 @@ fn main() -> ExitCode {
             extensions::spawn_first_run(app.handle().clone());
             extensions::spawn_launch_sync(app.handle().clone());
             remote::initialize(app.handle());
+            background::start(app.handle())?;
             Ok(())
         })
         .menu(menu::build)
@@ -302,6 +337,9 @@ fn main() -> ExitCode {
             sessions::session_set_project,
             workspace::workspace_overview,
             workspace::workspace_diff,
+            publish::workspace_publish,
+            figures::message_figure,
+            figures::message_picture,
             workspace::workspace_checkout,
             updater::update_status,
             updater::update_check,

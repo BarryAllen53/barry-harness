@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 pub struct Approvals {
     pending: Mutex<HashMap<(String, String), oneshot::Sender<ToolDecision>>>,
     questions: PendingQuestions,
+    declined: Mutex<HashMap<(String, String), Vec<usize>>>,
     allowed: Mutex<HashMap<String, HashSet<String>>>,
     rules: Mutex<Vec<String>>,
     custom: Mutex<Vec<String>>,
@@ -72,6 +73,24 @@ impl Approvals {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&(session.to_owned(), call_id.to_owned()));
+    }
+
+    pub fn decline_parts(&self, session: &str, call_id: &str, parts: Vec<usize>) {
+        if parts.is_empty() {
+            return;
+        }
+        self.declined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((session.to_owned(), call_id.to_owned()), parts);
+    }
+
+    pub fn take_declined(&self, session: &str, call_id: &str) -> Vec<usize> {
+        self.declined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(session.to_owned(), call_id.to_owned()))
+            .unwrap_or_default()
     }
 
     pub fn decide(
@@ -172,6 +191,10 @@ impl Approvals {
 
     pub fn forget(&self, session: &str) {
         self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(known, _), _| known != session);
+        self.declined
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(known, _), _| known != session);

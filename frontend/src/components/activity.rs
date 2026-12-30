@@ -5,7 +5,7 @@ use crate::{
     ipc::{self, ActiveDay, Activity, Tally},
     logic::{
         clock::{Day, duration_label},
-        usage::compact,
+        usage::{compact, cost_label},
     },
     router::{Route, navigate},
 };
@@ -35,6 +35,9 @@ fn tally(title: &'static str, tally: Tally, with_conversations: bool) -> AnyView
         ),
         ("Tokens out", compact(tally.output_tokens)),
     ]);
+    if let Some(cost) = cost_label(tally.cost_micros, tally.priced, tally.requests) {
+        rows.push(("Estimated cost", cost));
+    }
     view! {
         <section class="activity-section">
             <h3>{title}</h3>
@@ -95,6 +98,7 @@ fn report_view(report: Activity, open: RwSignal<bool>, route: RwSignal<Route>) -
     let Activity {
         all,
         current,
+        last_day_micros,
         days: active,
         top,
         tools,
@@ -102,6 +106,11 @@ fn report_view(report: Activity, open: RwSignal<bool>, route: RwSignal<Route>) -
     view! {
         {current.map(|current| tally("This conversation", current, false))}
         {tally("All conversations", all, true)}
+        {(last_day_micros > 0).then(|| view! {
+            <p class="settings-note">
+                {format!("Estimated spending in the last 24 hours: {}.", bh_types::dollars(last_day_micros))}
+            </p>
+        })}
         {days(&active)}
         {(!top.is_empty())
             .then(|| {
@@ -149,7 +158,7 @@ fn report_view(report: Activity, open: RwSignal<bool>, route: RwSignal<Route>) -
                 }
             })}
         <p class="settings-note">
-            "Working time is known for messages sent since this feature was added. Token totals come from what each provider reported."
+            "Working time is known for messages sent since this feature was added. Token totals come from what each provider reported. Costs are estimates from public prices and leave out plans, image and video generation."
         </p>
     }
     .into_any()

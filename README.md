@@ -74,13 +74,25 @@ For repository work, Barry can list branches, tags, worktrees and stashes, show 
 
 Barry also has ready-made tools for checking code and projects, searching Git history, changing many files at once, and working with tables, JSON, logs, web pages and packages. You can ask in your own words, for example "would this branch conflict with main?" or "which packages are unused?". See [specialised groups](docs/tool-workflows.md#specialised-groups).
 
+## Git and pull requests
+
+Open **Workspace** beside the conversation title. Under **Changes**, untick the files you want to leave out, write a message and commit, on a new branch if you name one. Your own Git hooks run as usual. **Push** and **Pull** appear when there is something to send or fetch. Barry never force-pushes, and a pull only goes ahead when nothing has to be merged.
+
+Under **GitHub** you can open a pull request once the branch is pushed. This uses the GitHub CLI and its sign-in. Without it, Barry gives you a link to finish the pull request in the browser.
+
+## Cost and spending limits
+
+The status bar shows about how much a conversation has cost, using public prices. Requests on a plan, requests with a model that has no known price, and image and video generation are not counted, so your provider's bill is the one that counts. Set a limit per conversation or for any 24 hours in **Settings > Context**. Barry stops before the next request once the estimate reaches it.
+
 ## Conversation automations
 
 Open **Automations** beside the conversation title. Choose a template or write a prompt, set the delay in minutes, and optionally select **Repeat**. The panel lets you edit, pause, resume or remove schedules. Editing or resuming restarts the delay.
 
-Schedules run while Barry has that conversation open and idle in the same project. They wait for queued messages and pending questions. A missed interval runs once when the conversation is available again. The interval starts again when the prompt is sent. A one-time schedule is consumed on submission, even if the provider later fails.
+When the conversation is open and idle in the same project, a due schedule is sent there. It waits for queued messages and pending questions. Otherwise Barry runs it on its own and saves the result as a new conversation. A missed interval runs once. The interval starts again when the prompt is sent. A one-time schedule is consumed on submission, even if the provider later fails.
 
-Scheduled prompts use the current model and tool permissions and may incur charges. Barry stores up to 20 prompts per conversation in local WebView storage. Keep secrets out of prompts. Deleting the conversation removes its schedules.
+To run schedules with the window closed, open **Settings > Tools and safety > Running in the background**. Barry can stay next to the clock when you close the window, and it can start hidden when you sign in to Windows. Runs without an open conversation cannot ask you anything, so tool calls that need approval are refused.
+
+Scheduled prompts use the current model and may incur charges; spending limits apply to them too. Barry stores up to 20 prompts per project with your settings. Keep secrets out of prompts.
 
 ## Skills, plugins and services
 
@@ -98,13 +110,15 @@ Barry saves settings and conversations on your computer. Account credentials ent
 
 Pin or archive conversations in the sidebar, and search in titles and messages. Press Ctrl+Shift+P for the command palette and F1 for all keyboard shortcuts. You can export a conversation as Markdown, a web page or JSON, and import the JSON file later.
 
-Deleted conversations can be restored from **Deleted sessions** in the sidebar for 30 days. Barry keeps a backup of the previous history file. If your history cannot be read and no usable backup is available, Barry leaves the file in place and shows an error instead of starting with an empty history.
+Deleted conversations can be restored from **Deleted sessions** in the sidebar for 30 days. Barry keeps a daily backup of the history file. If your history cannot be read and no usable backup is available, Barry leaves the file in place and shows an error instead of starting with an empty history.
 
-If you need to back up or inspect local files, settings and history are under `%APPDATA%\BarryHarness`. The history files are `sessions.db` and `sessions.db.bak`. Close Barry before copying or replacing them.
+If you need to back up or inspect local files, settings and history are under `%APPDATA%\BarryHarness`. The history files are `sessions.db`, `sessions.db-wal` and `sessions.db.bak`. Quit Barry before copying or replacing them, also from the icon next to the clock.
 
 ## Replies and formatting
 
-Replies in live and saved conversations show headings, lists, tables, quotes, links and code blocks as formatted text. Each code block shows its language, detected automatically when the reply does not name one, with syntax colors and a **Copy code** button that copies the original text. Links open in your browser. Raw HTML in a reply is shown as plain text and images are not loaded.
+Replies in live and saved conversations show headings, lists, tables, quotes, links and code blocks as formatted text. Each code block shows its language, detected automatically when the reply does not name one, with syntax colors and a **Copy code** button that copies the original text. Links open in your browser. Raw HTML in a reply is shown as plain text.
+
+Mermaid diagrams and formulas are drawn. Pictures you attach, pictures tools return and picture files a reply points to are shown in the conversation; click one to see it larger. Pictures from the internet are not loaded.
 
 ## Build from source
 

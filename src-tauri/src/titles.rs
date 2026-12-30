@@ -189,6 +189,7 @@ pub async fn apply(
     session: &str,
     supported: &[Effort],
     limit: Duration,
+    price: Option<bh_types::Price>,
 ) -> bool {
     let Ok(messages) = store.messages(session) else {
         return false;
@@ -196,7 +197,11 @@ pub async fn apply(
     let Some(exchange) = exchange(&messages) else {
         return false;
     };
-    let sink = Counting { store, session };
+    let sink = Counting {
+        store,
+        session,
+        price,
+    };
     let reply = tokio::time::timeout(
         limit,
         suggest(provider, settings, &exchange, supported, &sink),
@@ -258,6 +263,7 @@ pub async fn name(
         session,
         &supported,
         TIMEOUT,
+        resolved.price(state.catalog(), settings),
     )
     .await
         && let Err(error) = app.emit(SESSIONS_CHANGED, session)
@@ -269,6 +275,7 @@ pub async fn name(
 struct Counting<'a> {
     store: &'a Store,
     session: &'a str,
+    price: Option<bh_types::Price>,
 }
 
 impl turn::FrameSink for Counting<'_> {
@@ -276,7 +283,8 @@ impl turn::FrameSink for Counting<'_> {
         if let StreamFrame::Usage(request) = frame
             && let Some(usage) = request.usage
         {
-            self.store.add_usage(self.session, usage);
+            let cost = self.price.map(|price| price.cost(usage));
+            self.store.add_usage(self.session, usage, cost);
         }
         Ok(())
     }
@@ -565,12 +573,34 @@ mod tests {
         let path = scratch();
         let store = seeded(&path);
         let provider = Naming::new(Reply::Text("Parser crash".to_owned()));
-        assert!(apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
+        assert!(
+            apply(
+                &store,
+                &provider,
+                &settings,
+                "s-1",
+                &[Effort::None],
+                limit,
+                None
+            )
+            .await
+        );
         assert_eq!(store.view("s-1").unwrap().unwrap().title, "Parser crash");
         let path = scratch();
         let store = seeded(&path);
         store.rename_session("s-1", "Mine").unwrap();
-        assert!(!apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
+        assert!(
+            !apply(
+                &store,
+                &provider,
+                &settings,
+                "s-1",
+                &[Effort::None],
+                limit,
+                None
+            )
+            .await
+        );
         assert_eq!(store.view("s-1").unwrap().unwrap().title, "Mine");
     }
 
@@ -582,7 +612,18 @@ mod tests {
         let before = store.view("s-1").unwrap().unwrap().title;
         let provider = Naming::new(Reply::Fail);
         let limit = std::time::Duration::from_secs(5);
-        assert!(!apply(&store, &provider, &settings, "s-1", &[Effort::None], limit).await);
+        assert!(
+            !apply(
+                &store,
+                &provider,
+                &settings,
+                "s-1",
+                &[Effort::None],
+                limit,
+                None
+            )
+            .await
+        );
         assert_eq!(store.view("s-1").unwrap().unwrap().title, before);
     }
 

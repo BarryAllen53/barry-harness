@@ -296,6 +296,10 @@ pub struct Tally {
     pub cached_tokens: u64,
     pub output_tokens: u64,
     pub requests: u64,
+    #[serde(default)]
+    pub cost_micros: u64,
+    #[serde(default)]
+    pub priced: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -322,6 +326,8 @@ pub struct ToolCount {
 pub struct Activity {
     pub all: Tally,
     pub current: Option<Tally>,
+    #[serde(default)]
+    pub last_day_micros: u64,
     pub days: Vec<ActiveDay>,
     pub top: Vec<ConversationTokens>,
     pub tools: Vec<ToolCount>,
@@ -442,6 +448,60 @@ pub async fn workspace_checkout(
     invoke_value(
         "workspace_checkout",
         &serde_json::json!({ "session": session, "branch": branch }),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PublishRequest {
+    Commit {
+        message: String,
+        paths: Vec<String>,
+        branch: Option<String>,
+    },
+    Push,
+    Pull,
+    PullRequest {
+        title: String,
+        body: String,
+        draft: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Published {
+    pub overview: WorkspaceOverview,
+    pub note: String,
+    pub link: Option<String>,
+}
+
+pub async fn workspace_publish(
+    session: &str,
+    request: &PublishRequest,
+) -> Result<Published, ErrorEnvelope> {
+    invoke_value(
+        "workspace_publish",
+        &serde_json::json!({ "session": session, "request": request }),
+    )
+    .await
+}
+
+pub async fn message_figure(kind: &str, source: &str) -> Result<String, ErrorEnvelope> {
+    invoke_value(
+        "message_figure",
+        &serde_json::json!({ "kind": kind, "source": source }),
+    )
+    .await
+}
+
+pub async fn message_picture(
+    session: &str,
+    path: &str,
+) -> Result<bh_types::ImageBlock, ErrorEnvelope> {
+    invoke_value(
+        "message_picture",
+        &serde_json::json!({ "session": session, "path": path }),
     )
     .await
 }
@@ -717,10 +777,11 @@ pub async fn tool_decide(
     session: &str,
     call_id: &str,
     decision: bh_types::ipc::ToolDecision,
+    declined: &[usize],
 ) -> Result<(), ErrorEnvelope> {
     invoke(
         "tool_decide",
-        &serde_json::json!({ "session": session, "callId": call_id, "decision": decision }),
+        &serde_json::json!({ "session": session, "callId": call_id, "decision": decision, "declined": declined }),
     )
     .await
 }
@@ -875,6 +936,8 @@ pub struct Settings {
     #[serde(default)]
     pub automations_background: bool,
     #[serde(default)]
+    pub close_to_tray: bool,
+    #[serde(default)]
     pub enterprise: EnterpriseSettings,
     #[serde(default)]
     pub plan_mode: bool,
@@ -904,6 +967,8 @@ pub struct Settings {
     pub notifications: NotificationsSettings,
     #[serde(default)]
     pub cache: CacheSettings,
+    #[serde(default)]
+    pub budget: BudgetSettings,
     #[serde(default)]
     pub logs: LogSettings,
     #[serde(default)]
@@ -1124,6 +1189,13 @@ pub struct CacheSettings {
     pub enabled: bool,
     pub long_ttl: bool,
     pub compatible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BudgetSettings {
+    pub conversation_usd: Option<f64>,
+    pub day_usd: Option<f64>,
 }
 
 impl Default for CacheSettings {
@@ -1415,6 +1487,7 @@ impl Default for Settings {
             egress: EgressSettings::default(),
             automations: Vec::new(),
             automations_background: false,
+            close_to_tray: false,
             enterprise: EnterpriseSettings::default(),
             plan_mode: false,
             tool_rules: Vec::new(),
@@ -1427,6 +1500,7 @@ impl Default for Settings {
             web_search: WebSearchSettings::default(),
             notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
+            budget: BudgetSettings::default(),
             logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,

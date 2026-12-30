@@ -664,8 +664,8 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 442);
-        assert_eq!(projected.len(), 115);
+        assert_eq!(catalog.len(), 452);
+        assert_eq!(projected.len(), 117);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
         for (group, action, name) in super::routes() {

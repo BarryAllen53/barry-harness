@@ -283,7 +283,9 @@ impl Panel {
                         if let bh_types::ipc::StreamFrame::Batch { events } = &frame {
                             for event in events {
                                 session.with_untracked(|id| {
-                                    self.chat.desktop_request(event, id.as_deref());
+                                    if let Some(id) = id {
+                                        self.chat.desktop_request(event, id);
+                                    }
                                 });
                             }
                         }

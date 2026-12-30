@@ -631,6 +631,14 @@ pub fn SettingsView(
                         </p>
                     </fieldset>
                     <fieldset class="settings-group">
+                        <legend>"Spending limits"</legend>
+                        {budget_field(draft, "Per conversation (US dollars)", |budget| &mut budget.conversation_usd)}
+                        {budget_field(draft, "In any 24 hours (US dollars)", |budget| &mut budget.day_usd)}
+                        <p class="settings-note">
+                            "Barry stops before the next request once the estimated cost reaches a limit, so a single request can go a little over. Costs come from public prices. Requests on a plan or with a model that has no known price are not counted, and neither are image and video generation. Leave a field empty for no limit."
+                        </p>
+                    </fieldset>
+                    <fieldset class="settings-group">
                         <legend>"Manual limit"</legend>
                         <label class="field">
                             <span>"Compact after this many tokens"</span>
@@ -704,7 +712,7 @@ pub fn SettingsView(
                             "Runs before tools that change files or start commands. BH_TOOL and BH_TOOL_ARGS name the tool and its arguments; a non-zero exit refuses the tool."
                         </p>
                         <p class="settings-note">
-                            "For hooks on more events, create hooks.json in %APPDATA%\\BarryHarness. Events are PreToolUse, PostToolUse, UserPromptSubmit and Stop. Each hook receives a JSON description of the event on standard input, and exit code 2 blocks the action and shows what the hook wrote to standard error. Hooks from a project's .barry\\hooks.json only run after you set trustProjectHooks to true in that file."
+                            "For hooks on more events, create hooks.json in %APPDATA%\\BarryHarness. Events are SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, SubagentStart, SubagentStop, PreCompact, PostCompact and Stop. Each hook receives a JSON description of the event on standard input, and exit code 2 blocks the action and shows what the hook wrote to standard error. Hooks from a project's .barry\\hooks.json only run after you set trustProjectHooks to true in that file."
                         </p>
                     </fieldset>
                     <fieldset class="settings-group">
@@ -796,11 +804,11 @@ pub fn SettingsView(
                                 }
                             >
                                 <option value="off">"Off: commands run with Barry's own rights"</option>
-                                <option value="restricted">"Restricted: commands run with a limited token"</option>
+                                <option value="restricted">"On: commands can only change files in the project"</option>
                             </select>
                         </label>
                         <p class="settings-note">
-                            "When restricted, shell commands start through a restricted Windows token, so they are denied administrator rights, other users' files and some system settings. Write access depends on the token Windows grants the current user. Turn this on for untrusted commands."
+                            "With the sandbox on, a command and everything it starts can read your files but can only create, change or delete them inside the project, a temporary folder and the Cargo, npm, pip and uv caches. Windows enforces this. Administrator mode does not apply and terminals are not available. The sandbox does not block the network, and it covers commands, not MCP servers. The first command in a large project can take longer while Windows updates its folder permissions."
                         </p>
                         <label class="field field-inline">
                             <input
@@ -873,7 +881,7 @@ pub fn SettingsView(
                             <span>"Allowed hostnames (one per line)"</span>
                             <textarea
                                 rows="3"
-                                placeholder="api.example.org&#10;*.internal.example.org"
+                                placeholder="api.example.org\n*.internal.example.org"
                                 prop:value=move || draft.get().egress.allow_hosts.join("\n")
                                 on:input=move |event| {
                                     let value = event_target_value(&event);
@@ -952,7 +960,18 @@ pub fn SettingsView(
                         </button>
                     </fieldset>
                     <fieldset class="settings-group">
-                        <legend>"Background automations"</legend>
+                        <legend>"Running in the background"</legend>
+                        <label class="field field-inline">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || draft.get().close_to_tray
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| current.close_to_tray = value);
+                                }
+                            />
+                            <span>"Keep running next to the clock when the window is closed"</span>
+                        </label>
                         <label class="field field-inline">
                             <input
                                 type="checkbox"
@@ -962,10 +981,10 @@ pub fn SettingsView(
                                     draft.update(|current| current.automations_background = value);
                                 }
                             />
-                            <span>"Run saved automations after sign-in, even when Barry is closed"</span>
+                            <span>"Start with Windows and run saved automations"</span>
                         </label>
                         <p class="settings-note">
-                            "Turn this on to have Windows start a background check each time you sign in. Due one-time and recurring automations saved in a project run without the Barry window open; tool calls that would need approval are denied. Turn it off to remove the sign-in task. Automations in an open conversation keep running as before."
+                            "Barry starts hidden when you sign in and waits next to the clock. Automations that are due run even when no conversation is open, and each result is saved as a new conversation. Tool calls that would need your approval are refused in these runs."
                         </p>
                     </fieldset>
                 </div>
@@ -3130,4 +3149,34 @@ fn custom_rules_encode_explicit_grants_and_refuse_extra_lines() {
     assert_eq!(custom_rule("deny", "mcp__*", "").unwrap(), "!mcp__*");
     assert!(custom_rule("allow", "*", "").is_err());
     assert!(custom_rule("allow", "run_shell", "git status\nwrite_file").is_err());
+}
+
+fn budget_field(
+    draft: RwSignal<crate::ipc::Settings>,
+    label: &'static str,
+    field: fn(&mut crate::ipc::BudgetSettings) -> &mut Option<f64>,
+) -> impl IntoView {
+    view! {
+        <label class="field">
+            <span>{label}</span>
+            <input
+                type="number"
+                min="0.01"
+                step="any"
+                placeholder="No limit"
+                prop:value=move || {
+                    let mut budget = draft.get().budget;
+                    field(&mut budget).map_or_default(|amount| amount.to_string())
+                }
+                on:change=move |event| {
+                    let amount = event_target_value(&event)
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|amount| amount.is_finite() && *amount > 0.0);
+                    draft.update(|current| *field(&mut current.budget) = amount);
+                }
+            />
+        </label>
+    }
 }

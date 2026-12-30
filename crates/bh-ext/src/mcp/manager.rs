@@ -466,6 +466,7 @@ impl Manager {
             diff: None,
             note: Some(arguments.chars().take(PREVIEW_CHARS).collect()),
             media: None,
+            images: Vec::new(),
         })
     }
 

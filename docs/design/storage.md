@@ -1,6 +1,6 @@
 # Barry Harness: Storage Design (bh-store)
 
-Status: design target. Release 0.1.0 keeps chat history in a JSON file (`%APPDATA%\BarryHarness\sessions.db`) and settings in `settings.json`; the SQLite schema, event log, blobs, migrations and backups below are not implemented yet. See `implementation-status.md`.
+Status: design target. Chat history is a SQLite database in WAL mode (`%APPDATA%\BarryHarness\sessions.db`) with sessions, messages and a key-value table, a daily backup and an import of the older JSON file; see `crates/bh-store/src/database.rs`. Settings stay in `settings.json`. The event log, blobs and wider schema below are not implemented. See `implementation-status.md`.
 
 ## 1. Decisions and assumptions
 

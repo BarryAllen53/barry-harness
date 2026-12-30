@@ -50,11 +50,78 @@ pub struct RunContext {
 pub struct Ledger {
     pub store: Arc<bh_store::Store>,
     pub session: String,
+    pub keep: bool,
+    pub budget: bh_config::BudgetSettings,
+    price: Arc<Mutex<Option<bh_types::Price>>>,
+    unkept: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Ledger {
+    pub fn new(
+        store: Arc<bh_store::Store>,
+        session: String,
+        keep: bool,
+        budget: bh_config::BudgetSettings,
+        price: Option<bh_types::Price>,
+    ) -> Self {
+        Self {
+            store,
+            session,
+            keep,
+            budget,
+            price: Arc::new(Mutex::new(price)),
+            unkept: Arc::default(),
+        }
+    }
+
+    pub fn for_child(&self) -> Self {
+        Self {
+            price: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    pub fn set_price(&self, price: Option<bh_types::Price>) {
+        *self.price.lock().unwrap_or_else(PoisonError::into_inner) = price;
+    }
+
     pub fn charge(&self, usage: bh_types::Usage) -> Option<bh_types::ipc::SessionTotals> {
-        self.store.add_usage(&self.session, usage)
+        let price = *self.price.lock().unwrap_or_else(PoisonError::into_inner);
+        let cost = price.map(|price| price.cost(usage));
+        if self.keep {
+            return self.store.add_usage(&self.session, usage, cost);
+        }
+        let cost = cost.unwrap_or_default();
+        self.store.add_spend(cost);
+        self.unkept.fetch_add(cost, Ordering::AcqRel);
+        None
+    }
+
+    pub fn over_budget(&self) -> Option<String> {
+        let spent = self
+            .store
+            .session_cost(&self.session)
+            .saturating_add(self.unkept.load(Ordering::Acquire));
+        if let Some(limit) = self.budget.conversation()
+            && spent >= limit
+        {
+            return Some(format!(
+                "The estimated cost of this conversation is {}, which reaches its limit of {}. Raise or clear the limit in Settings, under Context, to go on.",
+                bh_types::dollars(spent),
+                bh_types::dollars(limit)
+            ));
+        }
+        let spent = self.store.spent_last_day();
+        if let Some(limit) = self.budget.day()
+            && spent >= limit
+        {
+            return Some(format!(
+                "Estimated spending in the last 24 hours is {}, which reaches the limit of {}. Raise or clear the limit in Settings, under Context, or go on later.",
+                bh_types::dollars(spent),
+                bh_types::dollars(limit)
+            ));
+        }
+        None
     }
 
     pub fn save(&self) {
@@ -227,7 +294,7 @@ impl StartClaim<'_> {
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
-            ledger: self.parent.ledger.clone(),
+            ledger: self.parent.ledger.as_ref().map(Ledger::for_child),
         }
     }
 }
@@ -296,6 +363,67 @@ impl ActiveClock {
                 .total
                 .saturating_add(now.saturating_duration_since(start));
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use std::sync::Arc;
+
+    use bh_types::{Price, Rates, Usage};
+
+    use super::Ledger;
+
+    fn ledger(store: &Arc<bh_store::Store>, session: &str, keep: bool) -> Ledger {
+        Ledger::new(
+            Arc::clone(store),
+            session.to_owned(),
+            keep,
+            bh_config::BudgetSettings {
+                conversation_usd: Some(1.0),
+                day_usd: Some(2.5),
+            },
+            Some(Price {
+                base: Rates {
+                    input: 1_000_000,
+                    ..Rates::default()
+                },
+                long: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_run_stops_at_the_conversation_limit_and_at_the_daily_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(bh_store::Store::open(&folder.path().join("s.db")).unwrap());
+        store.create_session("one", "One", None).unwrap();
+        store.create_session("two", "Two", None).unwrap();
+        let usage = |input_tokens| Usage {
+            input_tokens,
+            ..Usage::default()
+        };
+        let one = ledger(&store, "one", true);
+        one.charge(usage(600_000));
+        assert_eq!(one.over_budget(), None);
+        let child = one.for_child();
+        child.charge(usage(900_000));
+        assert_eq!(one.over_budget(), None);
+        child.set_price(Some(Price {
+            base: Rates {
+                input: 2_000_000,
+                ..Rates::default()
+            },
+            long: None,
+        }));
+        child.charge(usage(200_000));
+        assert!(one.over_budget().unwrap().contains("$1.00"));
+        let two = ledger(&store, "two", true);
+        assert_eq!(two.over_budget(), None);
+        let hidden = ledger(&store, "hidden", false);
+        assert!(hidden.charge(usage(1_500_000)).is_none());
+        assert!(hidden.over_budget().unwrap().contains("this conversation"));
+        assert!(two.over_budget().unwrap().contains("24 hours"));
     }
 }
 

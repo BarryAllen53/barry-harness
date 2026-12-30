@@ -116,6 +116,8 @@ pub struct Settings {
     #[serde(default)]
     pub automations_background: bool,
     #[serde(default)]
+    pub close_to_tray: bool,
+    #[serde(default)]
     pub enterprise: EnterpriseSettings,
     #[serde(default)]
     pub plan_mode: bool,
@@ -147,6 +149,8 @@ pub struct Settings {
     pub notifications: NotificationsSettings,
     #[serde(default)]
     pub cache: CacheSettings,
+    #[serde(default)]
+    pub budget: BudgetSettings,
     #[serde(default)]
     pub logs: LogSettings,
     #[serde(default = "humanizer_by_default")]
@@ -465,6 +469,32 @@ pub struct CacheSettings {
     pub compatible: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BudgetSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_usd: Option<f64>,
+}
+
+impl BudgetSettings {
+    pub fn conversation(self) -> Option<u64> {
+        micros(self.conversation_usd)
+    }
+
+    pub fn day(self) -> Option<u64> {
+        micros(self.day_usd)
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn micros(dollars: Option<f64>) -> Option<u64> {
+    dollars
+        .filter(|dollars| *dollars > 0.0 && *dollars <= 1_000_000.0)
+        .map(|dollars| (dollars * 1_000_000.0).round() as u64)
+}
+
 impl Default for CacheSettings {
     fn default() -> Self {
         Self {
@@ -599,6 +629,7 @@ impl Default for Settings {
             egress: EgressSettings::default(),
             automations: Vec::new(),
             automations_background: false,
+            close_to_tray: false,
             enterprise: EnterpriseSettings::default(),
             plan_mode: false,
             tool_rules: Vec::new(),
@@ -611,6 +642,7 @@ impl Default for Settings {
             web_search: WebSearchSettings::default(),
             notifications: NotificationsSettings::default(),
             cache: CacheSettings::default(),
+            budget: BudgetSettings::default(),
             logs: LogSettings::default(),
             humanizer: true,
             simple_replies: false,

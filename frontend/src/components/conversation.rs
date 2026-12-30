@@ -5,12 +5,14 @@ use crate::{
     components::{
         find::FindBar,
         icon::{Icon, IconName},
+        picture::{PictureSession, picture_view},
         question::QuestionCardView,
     },
     ipc,
     logic::{
         clock::{Day, day_number, work_label},
         output_tail::tail,
+        pictures::{Attached, Picture},
         prefs::view as view_prefs,
         reducer::{QuestionCard, Step, SubagentView, ToolExit, ToolLine, ToolState, TurnView},
         transcript::{Ending, FinalMessage, paragraphs, reasoning_label},
@@ -137,7 +139,7 @@ pub enum Entry {
         id: u64,
         stamp: Stamp,
         text: String,
-        attachments: Vec<String>,
+        attachments: Vec<Attached>,
     },
     Assistant {
         id: u64,
@@ -274,6 +276,7 @@ pub fn Conversation(
     find_open: RwSignal<bool>,
     generating: Signal<bool>,
 ) -> impl IntoView {
+    provide_context(PictureSession(session));
     let clock = RwSignal::new(now_ms());
     let ticking = set_interval_with_handle(
         move || {
@@ -404,11 +407,16 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, actions: Action
                     <ul class="attachment-tray message-attachment-tray" aria-label="Attachments">
                         {attachments
                             .iter()
-                            .map(|name| view! {
-                                <li class="attachment-chip">
-                                    <Icon name=IconName::File />
-                                    <span>{name.clone()}</span>
-                                </li>
+                            .map(|attached| match &attached.picture {
+                                Some(picture) => view! {
+                                    <li class="attachment-picture">{picture_view(picture, &attached.name)}</li>
+                                }.into_any(),
+                                None => view! {
+                                    <li class="attachment-chip">
+                                        <Icon name=IconName::File />
+                                        <span>{attached.name.clone()}</span>
+                                    </li>
+                                }.into_any(),
                             })
                             .collect_view()}
                     </ul>
@@ -565,6 +573,7 @@ fn work_section(
         state.with(|current| current.work_label(now))
     });
     let media = Memo::new(move |_| state.with(|current| current.view.media()));
+    let made = Memo::new(move |_| state.with(|current| current.view.made_pictures()));
     let waiting = Memo::new(move |_| state.with(|current| current.view.needs_reply()));
     let reveal = Memo::new(move |_| state.with(|current| current.reveal));
     let keep_open = Memo::new(move |_| prefs.with(|prefs| prefs.keep_work_open));
@@ -606,6 +615,9 @@ fn work_section(
         </Show>
         <For each=move || media.get() key=|media| media.src.clone() let:item>
             {media_player(&item)}
+        </For>
+        <For each=move || made.get().into_iter().enumerate() key=|(index, _)| *index let:item>
+            {picture_view(&item.1, "Generated image")}
         </For>
         <Show when=move || steps.with(|(_, answer)| !answer.is_empty())>
             <div class="message-body">
@@ -892,6 +904,7 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
     let stdout = tool_field(state, key, |line| tail(&line.stdout, 500));
     let stderr = tool_field(state, key, |line| tail(&line.stderr, 500));
     let exit = tool_field(state, key, |line| line.exit);
+    let pictures = tool_field(state, key, shown_pictures);
     view! {
         <details class=move || match tool_state.get() {
             Some(ToolState::Running) => "tool-line running",
@@ -916,7 +929,24 @@ fn live_tool_line(state: RwSignal<AssistantState>, key: &str) -> AnyView {
             {move || { let text = stderr.get().unwrap_or_default(); (!text.is_empty()).then(|| view! { <ToolOutput text=text stderr=true /> }) }}
             {move || exit.get().flatten().map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
         </details>
+        {move || tool_pictures(&pictures.get().unwrap_or_default(), &name.get_untracked().unwrap_or_default())}
     }.into_any()
+}
+
+fn shown_pictures(line: &ToolLine) -> Vec<Picture> {
+    if line.name == "generate_image" {
+        Vec::new()
+    } else {
+        line.pictures.clone()
+    }
+}
+
+fn tool_pictures(pictures: &[Picture], tool: &str) -> AnyView {
+    pictures
+        .iter()
+        .map(|picture| picture_view(picture, &format!("Picture from {tool}")))
+        .collect_view()
+        .into_any()
 }
 
 fn tool_line(line: &ToolLine) -> AnyView {
@@ -970,6 +1000,7 @@ fn tool_line(line: &ToolLine) -> AnyView {
                 .then(|| view! { <ToolOutput text=tail(&line.stderr, 500) stderr=true /> })}
             {line.exit.map(|exit| view! { <p class="tool-exit">{exit_label(exit)}</p> })}
         </details>
+        {tool_pictures(&line.pictures, &line.name)}
     }
     .into_any()
 }
@@ -1074,18 +1105,54 @@ fn decide(
     state: RwSignal<AssistantState>,
     session: RwSignal<Option<String>>,
     call_id: String,
-) -> impl Fn(ToolDecision) + Copy + Send + Sync + 'static {
+) -> impl Fn(ToolDecision, Vec<usize>) + Copy + Send + Sync + 'static {
     let call_id = StoredValue::new(call_id);
-    move |decision: ToolDecision| {
+    move |decision: ToolDecision, declined: Vec<usize>| {
         let call_id = call_id.get_value();
         let _ = state.try_update(|current| current.view.resolve(&call_id, decision));
         let session_id = session.get_untracked();
         spawn_local(async move {
             if let Some(session_id) = session_id {
-                let _ = ipc::tool_decide(&session_id, &call_id, decision).await;
+                let _ = ipc::tool_decide(&session_id, &call_id, decision, &declined).await;
             }
         });
     }
+}
+
+fn approval_parts(parts: &[String], declined: RwSignal<Vec<usize>>) -> AnyView {
+    let rows = parts
+        .iter()
+        .enumerate()
+        .map(|(part, diff)| {
+            let kept = move || declined.with(|parts| !parts.contains(&part));
+            view! {
+                <li class="approval-part" class:approval-part-declined=move || !kept()>
+                    <label>
+                        <input
+                            type="checkbox"
+                            prop:checked=kept
+                            on:change=move |event| {
+                                let keep = event_target_checked(&event);
+                                declined.update(|parts| {
+                                    parts.retain(|known| *known != part);
+                                    if !keep {
+                                        parts.push(part);
+                                    }
+                                });
+                            }
+                        />
+                        <span>{format!("Change {}", part + 1)}</span>
+                    </label>
+                    <pre class="approval-diff">{diff.clone()}</pre>
+                </li>
+            }
+        })
+        .collect_view();
+    view! {
+        <p class="approval-note">"Clear the changes you do not want. Barry is told which ones you left out."</p>
+        <ul class="approval-parts">{rows}</ul>
+    }
+    .into_any()
 }
 
 pub(crate) fn approval_card(
@@ -1093,11 +1160,15 @@ pub(crate) fn approval_card(
     session: RwSignal<Option<String>>,
     card: &crate::logic::reducer::ApprovalCard,
 ) -> AnyView {
-    let click_allow = decide(state, session, card.call_id.clone());
-    let click_session = decide(state, session, card.call_id.clone());
-    let click_deny = decide(state, session, card.call_id.clone());
-    let key_allow = decide(state, session, card.call_id.clone());
-    let key_deny = decide(state, session, card.call_id.clone());
+    let choose = decide(state, session, card.call_id.clone());
+    let total = card.parts.len();
+    let declined = RwSignal::new(Vec::<usize>::new());
+    let allow = move || {
+        let parts = declined.get_untracked();
+        if total == 0 || parts.len() < total {
+            choose(ToolDecision::Allow, parts);
+        }
+    };
     let shell = card.name == "run_shell"
         && !card
             .preview
@@ -1111,11 +1182,11 @@ pub(crate) fn approval_card(
             on:keydown=move |event| match event.key().as_str() {
                 "y" => {
                     event.prevent_default();
-                    key_allow(ToolDecision::Allow);
+                    allow();
                 }
                 "n" | "Escape" => {
                     event.prevent_default();
-                    key_deny(ToolDecision::Deny);
+                    choose(ToolDecision::Deny, Vec::new());
                 }
                 _ => {}
             }
@@ -1136,7 +1207,9 @@ pub(crate) fn approval_card(
                 .preview
                 .diff
                 .clone()
+                .filter(|_| total == 0)
                 .map(|diff| view! { <pre class="approval-diff">{diff}</pre> })}
+            {(total > 0).then(|| approval_parts(&card.parts, declined))}
             {card
                 .preview
                 .note
@@ -1146,15 +1219,19 @@ pub(crate) fn approval_card(
                 <button
                     type="button"
                     class="button"
-                    on:click=move |_| click_allow(ToolDecision::Allow)
+                    on:click=move |_| allow()
+                    disabled=move || { total > 0 && declined.with(Vec::len) == total }
                 >
-                    "Allow"
+                    {move || match total - declined.with(Vec::len) {
+                        kept if kept < total => format!("Allow {kept} of {total}"),
+                        _ => "Allow".to_owned(),
+                    }}
                 </button>
                 <Show when=move || shell>
                     <button
                         type="button"
                         class="button button-quiet"
-                        on:click=move |_| click_session(ToolDecision::AllowSession)
+                        on:click=move |_| choose(ToolDecision::AllowSession, Vec::new())
                     >
                         "Allow for this session"
                     </button>
@@ -1162,7 +1239,7 @@ pub(crate) fn approval_card(
                 <button
                     type="button"
                     class="button button-quiet"
-                    on:click=move |_| click_deny(ToolDecision::Deny)
+                    on:click=move |_| choose(ToolDecision::Deny, Vec::new())
                 >
                     "Deny"
                 </button>

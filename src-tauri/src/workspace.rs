@@ -20,9 +20,9 @@ const MAX_REMOTES: usize = 12;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
-    path: String,
-    old_path: Option<String>,
-    status: String,
+    pub(crate) path: String,
+    pub(crate) old_path: Option<String>,
+    pub(crate) status: String,
     staged: bool,
     additions: Option<u64>,
     deletions: Option<u64>,
@@ -59,11 +59,11 @@ pub struct WorkspaceOverview {
     project: Option<String>,
     path: Option<String>,
     repository: bool,
-    branch: Option<String>,
-    upstream: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) upstream: Option<String>,
     github: Option<String>,
-    github_url: Option<String>,
-    ahead: Option<u64>,
+    pub(crate) github_url: Option<String>,
+    pub(crate) ahead: Option<u64>,
     behind: Option<u64>,
     branches: Vec<Branch>,
     remotes: Vec<Remote>,
@@ -79,7 +79,7 @@ pub struct WorkspaceDiff {
     truncated: bool,
 }
 
-fn project(state: &AppState, session: &str) -> Result<Option<PathBuf>, ErrorEnvelope> {
+pub(crate) fn project(state: &AppState, session: &str) -> Result<Option<PathBuf>, ErrorEnvelope> {
     let store = state.history().ok_or_else(|| {
         errors::invalid_request("The conversation could not be opened.", "workspace")
     })?;
@@ -225,7 +225,7 @@ async fn optional_git(root: &Path, args: &[&str]) -> Option<String> {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn overview(project: Option<PathBuf>) -> Result<WorkspaceOverview, String> {
+pub(crate) async fn overview(project: Option<PathBuf>) -> Result<WorkspaceOverview, String> {
     let Some(project) = project else {
         return Ok(WorkspaceOverview {
             project: None,
@@ -676,13 +676,17 @@ fn safe_file(root: &Path, allowed: &Path, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-#[allow(clippy::too_many_lines)]
-async fn diff(project: &Path, path: &str) -> Result<WorkspaceDiff, String> {
+async fn repository(project: &Path) -> Result<(PathBuf, Option<String>), String> {
     let root = optional_git(project, &["rev-parse", "--show-toplevel"])
         .await
         .ok_or_else(|| "This project is not a Git repository.".to_owned())?;
     let root = PathBuf::from(root);
     let scope = project_scope(project, &root)?;
+    Ok((root, scope))
+}
+
+pub(crate) async fn changes(project: &Path) -> Result<(PathBuf, Vec<FileChange>), String> {
+    let (root, scope) = repository(project).await?;
     let mut status_args = vec![
         "status",
         "--porcelain=v1",
@@ -699,8 +703,15 @@ async fn diff(project: &Path, path: &str) -> Result<WorkspaceDiff, String> {
     }
     let (files, incomplete) = parse_status(&status.text);
     if incomplete {
-        return Err("There are too many changed files to open this diff safely.".into());
+        return Err("There are too many changed files to read safely.".into());
     }
+    Ok((root, files))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn diff(project: &Path, path: &str) -> Result<WorkspaceDiff, String> {
+    let (root, files) = changes(project).await?;
+    let scope = project_scope(project, &root)?;
     let file = files.iter().find(|file| file.path == path).ok_or_else(|| {
         "This file is no longer in the list of changes. Refresh and try again.".to_owned()
     })?;

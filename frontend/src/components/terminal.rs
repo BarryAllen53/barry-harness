@@ -30,6 +30,20 @@ impl Terminal {
         };
     }
 
+    pub fn take(&mut self) -> Self {
+        let empty = Self {
+            manual_only: self.manual_only,
+            ..Self::default()
+        };
+        std::mem::replace(self, empty)
+    }
+
+    pub fn replace_with(&mut self, kept: Self) {
+        let manual_only = self.manual_only;
+        *self = kept;
+        self.set_manual_only(manual_only);
+    }
+
     pub fn set_manual_only(&mut self, enabled: bool) {
         if enabled && !self.manual_only {
             self.open = false;

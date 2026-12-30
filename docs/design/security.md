@@ -104,7 +104,7 @@ Writing or deleting: harness data dir, `.git\hooks\*`, `.git\config` (except thr
 
 Hooks let the user add deterministic policy and automation without trusting the model. They are declarative, user-defined, and run by the backend (never by the frontend or the model).
 
-Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `TurnEnd`, `PermissionRequest`.
+Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `Stop`. See [Hooks](../tool-workflows.md#hooks) for what each one receives and can do.
 
 Definition (stored in user config and, if the project is trusted, in project config; project hooks are shown for review on first load and re-reviewed on change, via content hash):
 

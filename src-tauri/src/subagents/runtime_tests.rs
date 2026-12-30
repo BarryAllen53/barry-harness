@@ -185,6 +185,7 @@ async fn role_models_run_real_fresh_loops_without_parent_history_or_prompt() {
             });
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
@@ -294,6 +295,14 @@ async fn a_custom_agent_name_runs_with_its_tools_model_and_instructions() {
         "---\nname: triage\ndescription: Sorts incoming reports\ntools: read_file, grep\nmodel: local/small-model\nrole: researcher\n---\nOnly inspect logs and never edit files.\n",
     )
     .unwrap();
+    std::fs::write(
+        root.join(".barry/hooks.json"),
+        r#"{"hooks":{
+            "SubagentStart":[{"matcher":"triage","hooks":[{"command":"echo HOOKED_TASK"}]}],
+            "SubagentStop":[{"matcher":"triage","hooks":[{"command":"echo '{\"additionalContext\":\"HOOKED_REPORT\"}'"}]}]
+        }}"#,
+    )
+    .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let resolved = Arc::new(Mutex::new(Vec::new()));
     let resolve: RoleResolver = {
@@ -310,6 +319,7 @@ async fn a_custom_agent_name_runs_with_its_tools_model_and_instructions() {
             });
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
@@ -348,8 +358,17 @@ async fn a_custom_agent_name_runs_with_its_tools_model_and_instructions() {
     let sink = super::tests::Recording::default();
     let result = super::execute(&agent, 0, &call("triage"), &sink).await;
     assert!(
-        matches!(result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error),
+        matches!(&result, CallOutcome::Result(ContentBlock::ToolResult(result)) if !result.is_error),
         "the custom agent did not run"
+    );
+    let CallOutcome::Result(result) = result else {
+        return;
+    };
+    assert!(
+        serde_json::to_string(&result)
+            .unwrap()
+            .contains("HOOKED_REPORT"),
+        "the closing hook did not add its note"
     );
     assert_eq!(
         *resolved.lock().unwrap(),
@@ -357,6 +376,12 @@ async fn a_custom_agent_name_runs_with_its_tools_model_and_instructions() {
     );
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 1);
+    assert!(
+        serde_json::to_string(&requests[0].messages)
+            .unwrap()
+            .contains("HOOKED_TASK"),
+        "the opening hook did not reach the child task"
+    );
     let names: Vec<&str> = requests[0]
         .tools
         .iter()
@@ -398,6 +423,7 @@ async fn a_started_event_with_the_bounded_task_precedes_the_first_child_frame() 
         });
         Box::pin(async move {
             Ok(ResolvedChild {
+                price: None,
                 provider,
                 renew: Box::new(|| Box::pin(async { None })),
                 output_limit: 16_000,
@@ -621,6 +647,7 @@ async fn a_child_request_carries_no_parent_history_credentials_or_settings_secre
             });
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,
@@ -731,6 +758,7 @@ async fn child_system_texts(settings: Settings, label: &str) -> Vec<String> {
             });
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 16_000,

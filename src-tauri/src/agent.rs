@@ -400,6 +400,18 @@ pub async fn run(
         let renew: &Renew = standby.as_ref().map_or(primary_renew, |next| &next.renew);
         if let Some(run) = agent.run {
             run.note_iteration();
+            if let Some(message) = run
+                .ledger
+                .as_ref()
+                .and_then(crate::run_context::Ledger::over_budget)
+            {
+                return AgentRun {
+                    messages,
+                    close: CloseReason::Failed {
+                        error: crate::errors::invalid_request(&message, &run.id),
+                    },
+                };
+            }
         }
         let review = security::Review::new(&monitor, provider, request.model.clone());
         let mut active = route.clone();
@@ -624,6 +636,9 @@ pub async fn run(
             request.reasoning.effort = request.reasoning.effort.clamp_to(&next.efforts);
             request.max_output_tokens = next.output_limit;
             drop(warming);
+            if let Some(ledger) = agent.run.and_then(|run| run.ledger.as_ref()) {
+                ledger.set_price(next.price);
+            }
             standby = Some(next);
             continue;
         }
@@ -1230,6 +1245,19 @@ async fn compact_if_needed(
     if agent.cancel.is_cancelled() {
         return;
     }
+    let trigger_name = if force { "overflow" } else { "auto" };
+    let before = run_hooks(
+        agent,
+        crate::hooks::PRE_COMPACT,
+        trigger_name,
+        serde_json::json!({ "trigger": trigger_name, "estimated_tokens": estimated_tokens }),
+    )
+    .await;
+    if !force && let Some(reason) = before.blocked {
+        tracing::info!(reason, "a hook stopped the context compaction");
+        *cache = Some((digest, plan.cut, None));
+        return;
+    }
     if let Some(run) = agent.run {
         run.note_iteration();
     }
@@ -1266,6 +1294,13 @@ async fn compact_if_needed(
             "older context compacted; stored history preserved"
         );
         crate::context_compaction::remember_summary(scope, digest, plan.cut, summary);
+        run_hooks(
+            agent,
+            crate::hooks::POST_COMPACT,
+            trigger_name,
+            serde_json::json!({ "trigger": trigger_name, "summary": summary }),
+        )
+        .await;
         *cache = Some((
             digest,
             plan.cut,
@@ -1867,7 +1902,7 @@ async fn builtin_call(
             true,
         ));
     };
-    let preview = bh_tools::preview(&call.name, call.arguments.as_str(), root);
+    let mut preview = bh_tools::preview(&call.name, call.arguments.as_str(), root);
     if !emit(
         sink,
         UiEvent::ToolCall {
@@ -1896,13 +1931,26 @@ async fn builtin_call(
             agent.approvals.allow(agent.allowance_scope(), &call.name);
             run_tool(agent, call, root, sink, catalog).await
         }
-        ToolDecision::Allow => run_tool(agent, call, root, sink, catalog).await,
+        ToolDecision::Allow => match accepted_parts(agent, call, root) {
+            Ok(None) => run_tool(agent, call, root, sink, catalog).await,
+            Ok(Some((narrowed, note))) => {
+                preview = bh_tools::preview(&call.name, narrowed.arguments.as_str(), root);
+                let mut outcome = run_tool(agent, &narrowed, root, sink, catalog).await;
+                outcome.content.push_str(&note);
+                outcome
+            }
+            Err(content) => bh_tools::ToolOutcome {
+                content,
+                is_error: true,
+                media: Vec::new(),
+            },
+        },
     };
     log_tool(call, outcome.is_error, &outcome.content, started.elapsed());
-    let mut preview = preview;
     if preview.note.is_none() && !outcome.content.trim().is_empty() {
         preview.note = Some(excerpt(&outcome.content, 1200));
     }
+    preview.images = shown_images(&outcome);
     if !emit(
         sink,
         UiEvent::ToolResult {
@@ -1915,6 +1963,21 @@ async fn builtin_call(
         return CallOutcome::Stopped;
     }
     CallOutcome::Result(result_of(call, &outcome))
+}
+
+const SHOWN_IMAGES: usize = 4;
+
+fn shown_images(outcome: &bh_tools::ToolOutcome) -> Vec<bh_types::ImageBlock> {
+    outcome
+        .media
+        .iter()
+        .filter(|media| media.media_type.starts_with("image/"))
+        .take(SHOWN_IMAGES)
+        .map(|media| bh_types::ImageBlock {
+            media_type: media.media_type.clone(),
+            data: media.data.clone(),
+        })
+        .collect()
 }
 
 fn refuse_pure_read(
@@ -2257,6 +2320,8 @@ fn session_tool(agent: &Agent<'_>, call: &ToolUseBlock) -> Result<String, &'stat
     Ok("Cancellation requested.".to_owned())
 }
 
+const BACKGROUND_WATCH: Duration = Duration::from_mins(10);
+
 #[allow(clippy::too_many_lines)]
 async fn run_tool_unhooked(
     agent: &Agent<'_>,
@@ -2327,9 +2392,29 @@ async fn run_tool_unhooked(
             call.arguments.as_str(),
         );
     }
+    let isolated = agent.run.is_some_and(|run| run.worktree.is_some());
+    let watch = if isolated || agent.project.is_none() {
+        None
+    } else {
+        crate::snapshots::Watch::start(agent.session, root, &call.name).await
+    };
     if call.name == "task_background" {
-        return start_background(agent, call, root).await;
+        return start_background(agent, call, root, watch).await;
     }
+    let outcome = run_watched(agent, call, root, sink, catalog).await;
+    if let Some(watch) = watch {
+        watch.settle().await;
+    }
+    outcome
+}
+
+async fn run_watched(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+    sink: &impl FrameSink,
+    catalog: &[ToolSpec],
+) -> bh_tools::ToolOutcome {
     if let Some((tasks, command)) = background::suite(agent, call, root, catalog) {
         return background::run_suite(agent, call, root, tasks, command, Duration::from_secs(3))
             .await;
@@ -2537,7 +2622,86 @@ async fn decide_core(
     {
         return Some(ToolDecision::Allow);
     }
+    if let Some(decision) = hooked_decision(agent, call, must_ask).await {
+        return Some(decision);
+    }
     request_approval(agent, call, preview, sink, warning).await
+}
+
+async fn hooked_decision(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    must_ask: bool,
+) -> Option<ToolDecision> {
+    let input: serde_json::Value =
+        serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
+    let verdict = run_hooks(
+        agent,
+        crate::hooks::PERMISSION_REQUEST,
+        &call.name,
+        serde_json::json!({ "tool_name": call.name, "tool_input": input }),
+    )
+    .await;
+    if let Some(reason) = verdict.blocked {
+        tracing::info!(tool = %call.name, reason, "a hook denied this action");
+        return Some(ToolDecision::Deny);
+    }
+    (verdict.allowed && !must_ask).then_some(ToolDecision::Allow)
+}
+
+pub(crate) async fn run_hooks(
+    agent: &Agent<'_>,
+    event: &str,
+    target: &str,
+    mut payload: serde_json::Value,
+) -> crate::hooks::Verdict {
+    let hooks = crate::hooks::Hooks::load(agent.project);
+    payload["session_id"] = serde_json::json!(agent.session);
+    tokio::select! {
+        verdict = hooks.run(event, target, payload, agent.shell, agent.project) => verdict,
+        () = agent.cancel.cancelled() => crate::hooks::Verdict::default(),
+    }
+}
+
+fn approval_id(agent: &Agent<'_>, call: &ToolUseBlock) -> String {
+    agent.run.map_or_else(
+        || call.call_id.as_str().to_owned(),
+        |run| run.approval_id(call.call_id.as_str()),
+    )
+}
+
+fn accepted_parts(
+    agent: &Agent<'_>,
+    call: &ToolUseBlock,
+    root: &Path,
+) -> Result<Option<(ToolUseBlock, String)>, String> {
+    let declined = agent
+        .approvals
+        .take_declined(agent.session, &approval_id(agent, call));
+    if declined.is_empty() {
+        return Ok(None);
+    }
+    let arguments = call.arguments.as_str();
+    let shown = bh_tools::parts::of(&call.name, arguments, root);
+    let left = bh_tools::parts::keep(&call.name, arguments, root, &declined)?;
+    let left = bh_types::JsonText::new(left).map_err(|error| error.to_string())?;
+    let refused: Vec<&str> = shown
+        .iter()
+        .enumerate()
+        .filter(|(part, _)| declined.contains(part))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    let note = format!(
+        "\n\nThe operator accepted {} of {} parts of this change. These parts were declined and were not written. Do not apply them again unless the operator asks:\n{}",
+        shown.len() - refused.len(),
+        shown.len(),
+        excerpt(&refused.join("\n"), 6000)
+    );
+    let narrowed = ToolUseBlock {
+        arguments: left,
+        ..call.clone()
+    };
+    Ok(Some((narrowed, note)))
 }
 
 async fn request_approval(
@@ -2547,10 +2711,7 @@ async fn request_approval(
     sink: &impl FrameSink,
     warning: Option<&str>,
 ) -> Option<ToolDecision> {
-    let approval_id = agent.run.map_or_else(
-        || call.call_id.as_str().to_owned(),
-        |run| run.approval_id(call.call_id.as_str()),
-    );
+    let approval_id = approval_id(agent, call);
     let _approval_wait = agent.run.map(|run| run.clock.pause());
     let mut preview = preview.clone();
     if let Some(reason) = warning {
@@ -2568,6 +2729,9 @@ async fn request_approval(
             call_id: call.call_id.as_str().to_owned(),
             name: call.name.clone(),
             preview,
+            parts: agent.project.map_or_else(Vec::new, |root| {
+                bh_tools::parts::of(&call.name, call.arguments.as_str(), root)
+            }),
         })
         .is_err()
     {
@@ -2801,6 +2965,7 @@ async fn start_background(
     agent: &Agent<'_>,
     call: &ToolUseBlock,
     root: &Path,
+    watch: Option<crate::snapshots::Watch>,
 ) -> bh_tools::ToolOutcome {
     let args: serde_json::Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
     let command = args
@@ -2848,9 +3013,8 @@ async fn start_background(
         tasks.keep_running(&id);
     }
     let (input_sender, input_receiver) = tokio::sync::mpsc::channel::<String>(16);
-    if !bh_tools::sandbox_enabled() {
-        tasks.attach_input(&id, input_sender);
-    }
+    tasks.attach_input(&id, input_sender);
+    bh_tools::allow_root(root);
     let shell = agent.shell.for_command(&command);
     let script = match shell.write_script(&command, &id) {
         Ok(path) => path,
@@ -2898,7 +3062,7 @@ async fn start_background(
         );
     }
     let (ready, launched) = tokio::sync::oneshot::channel();
-    let worker = tasks.spawn(run_background(
+    let work = run_background(
         tasks.clone(),
         id.clone(),
         terminal,
@@ -2906,7 +3070,19 @@ async fn start_background(
         cancel,
         (input_receiver, ready),
         script,
-    ));
+    );
+    let worker = tasks.spawn(async move {
+        let mut work = Box::pin(work);
+        let finished = tokio::time::timeout(BACKGROUND_WATCH, &mut work)
+            .await
+            .is_ok();
+        if let Some(watch) = watch {
+            watch.settle().await;
+        }
+        if !finished {
+            work.await;
+        }
+    });
     if launched.await.is_err() {
         let _ = worker.await;
         tasks.demote(&id);
@@ -5112,6 +5288,7 @@ fn learning_call(
     if !outcome.content.trim().is_empty() {
         preview.note = Some(excerpt(&outcome.content, 1200));
     }
+    preview.images = shown_images(&outcome);
     if !emit(
         sink,
         UiEvent::ToolResult {
@@ -7116,10 +7293,13 @@ mod tests {
             std::sync::Arc::new(bh_store::Store::open(&directory.join("sessions.json")).unwrap());
         store.create_session("s-1", "go", None).unwrap();
         let mut parent = crate::run_context::RunContext::root("root".to_owned());
-        parent.ledger = Some(crate::run_context::Ledger {
-            store: std::sync::Arc::clone(&store),
-            session: "s-1".to_owned(),
-        });
+        parent.ledger = Some(crate::run_context::Ledger::new(
+            std::sync::Arc::clone(&store),
+            "s-1".to_owned(),
+            true,
+            bh_config::BudgetSettings::default(),
+            None,
+        ));
         let child = parent
             .claim_start(bh_router::AgentRole::Tester)
             .unwrap()
@@ -7224,7 +7404,8 @@ mod tests {
     }
 
     struct BlockStoreAfterResult {
-        blocker: std::path::PathBuf,
+        database: std::path::PathBuf,
+        held: std::sync::Mutex<Option<rusqlite::Connection>>,
         target: &'static str,
     }
 
@@ -7237,7 +7418,9 @@ mod tests {
                 matches!(event, UiEvent::ToolResult { call_id, .. } if call_id == self.target)
             });
             if reached {
-                std::fs::create_dir_all(&self.blocker).map_err(|error| error.to_string())?;
+                let connection = rusqlite::Connection::open(&self.database).unwrap();
+                connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+                *self.held.lock().unwrap() = Some(connection);
             }
             Ok(())
         }
@@ -7300,7 +7483,8 @@ mod tests {
             run: None,
         };
         let sink = BlockStoreAfterResult {
-            blocker: store_directory.join("sessions.json.tmp"),
+            database: store_path.clone(),
+            held: std::sync::Mutex::new(None),
             target: "call-0",
         };
         let run = run(&provider, request(), &agent, &sink, &renew()).await;
@@ -7323,6 +7507,7 @@ mod tests {
             results[1],
             "This tool call did not run because the conversation could not be saved."
         );
+        drop(sink);
         drop(agent);
         drop(agent_store);
         drop(store);
@@ -7742,6 +7927,7 @@ mod tests {
                 seen.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(chosen.model, "backup-model");
                 Ok(crate::subagents::ResolvedChild {
+                    price: None,
                     provider: Arc::new(Scripted {
                         calls: AtomicUsize::new(0),
                         script: Box::new(|_| done().into_iter().map(Ok).collect()),
@@ -8091,6 +8277,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_permission_hook_answers_routine_requests_but_never_risky_ones() {
+        use super::{ToolDecision, ToolPreview, decide};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".barry")).unwrap();
+        std::fs::write(
+            root.path().join(".barry/hooks.json"),
+            r#"{"hooks":{"PermissionRequest":[
+                {"matcher":"run_shell","hooks":[{"command":"cat allow.json"}]},
+                {"matcher":"write_file","hooks":[{"command":"exit 2"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("allow.json"),
+            r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
+        )
+        .unwrap();
+        let approvals = Approvals::default();
+        let mut agent = security_agent(&approvals);
+        agent.session = "permission-hook";
+        agent.project = Some(root.path());
+        agent.permission = PermissionMode::Ask;
+        let frames = Recording::new();
+        let preview = ToolPreview::default();
+        let routine = rule_call("run_shell", r#"{"command":"cargo test"}"#);
+        assert_eq!(
+            decide(&agent, &routine, &preview, &frames).await,
+            Some(ToolDecision::Allow)
+        );
+        let write = rule_call("write_file", r#"{"path":"a.txt","content":"x"}"#);
+        assert_eq!(
+            decide(&agent, &write, &preview, &frames).await,
+            Some(ToolDecision::Deny)
+        );
+        assert_eq!(frames.approvals(), 0);
+        let risky = rule_call("run_shell", r#"{"command":"git reset --hard HEAD"}"#);
+        let answer = async {
+            while frames.approvals() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            approvals
+                .decide(agent.session, "rule-call", ToolDecision::Deny)
+                .unwrap();
+        };
+        let (decision, ()) = tokio::join!(decide(&agent, &risky, &preview, &frames), answer);
+        assert_eq!(decision, Some(ToolDecision::Deny));
+    }
+
     #[test]
     fn duplicate_provider_ids_do_not_share_approvals_or_run_twice() {
         let mut calls = vec![
@@ -8113,7 +8348,7 @@ mod tests {
         agent.tasks = Some(tasks.clone());
         let dir = crate::test_dir::TestDir::new("bh-missing-workdir");
         let call = rule_call("task_background", r#"{"command":"echo hello"}"#);
-        let outcome = super::start_background(&agent, &call, &dir).await;
+        let outcome = super::start_background(&agent, &call, &dir, None).await;
         assert!(outcome.is_error, "{}", outcome.content);
         assert!(outcome.content.contains("did not start"));
         assert_eq!(
@@ -8677,6 +8912,7 @@ mod tests {
                 });
                 Box::pin(async move {
                     Ok(crate::subagents::ResolvedChild {
+                        price: None,
                         provider,
                         renew: Box::new(|| Box::pin(async { None })),
                         output_limit: 8_000,
@@ -9095,6 +9331,7 @@ mod tests {
             });
             Box::pin(async move {
                 Ok(crate::subagents::ResolvedChild {
+                    price: None,
                     provider,
                     renew: Box::new(|| Box::pin(async { None })),
                     output_limit: 8_000,

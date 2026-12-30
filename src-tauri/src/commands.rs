@@ -102,6 +102,12 @@ impl AppState {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_catalog(mut self, catalog: Catalog) -> Self {
+        self.catalog = catalog;
+        self
+    }
+
     pub fn extensions(&self) -> &bh_ext::Extensions {
         &self.extensions
     }
@@ -760,6 +766,7 @@ async fn start_turn(
     let resolved = providers::resolve(state.inner(), &settings, &session).await?;
     let resolved_ms = preparing.elapsed().as_millis();
     crate::images::register(&session, resolved.images.clone());
+    let price = resolved.price(state.catalog(), &settings);
     let provider = resolved.provider;
     let mut capabilities = provider.capabilities(&settings.model);
     if let Some(vision) = state.catalog().vision(&settings.provider, &settings.model) {
@@ -780,6 +787,28 @@ async fn start_turn(
         crate::slash::expand(&prompt, project.as_deref()).unwrap_or(prompt)
     };
     let hooks = crate::hooks::Hooks::load(project.as_deref());
+    let started = if crate::hooks::first_seen(&session) {
+        let source = if state
+            .history()
+            .is_some_and(|history| history.message_count(&session) > 0)
+        {
+            "resume"
+        } else {
+            "startup"
+        };
+        hooks
+            .run(
+                crate::hooks::SESSION_START,
+                source,
+                serde_json::json!({ "session_id": session, "source": source }),
+                shell,
+                project.as_deref(),
+            )
+            .await
+            .context
+    } else {
+        None
+    };
     let submitted = hooks
         .run(
             crate::hooks::USER_PROMPT,
@@ -795,10 +824,10 @@ async fn start_turn(
             "hook",
         ));
     }
-    let prompt = match submitted.context {
-        Some(extra) => format!("{prompt}\n\n{extra}"),
-        None => prompt,
-    };
+    let prompt = [started, submitted.context]
+        .into_iter()
+        .flatten()
+        .fold(prompt, |prompt, extra| format!("{prompt}\n\n{extra}"));
     let hooks_ms = preparing.elapsed().as_millis() - resolved_ms;
     let user_text = prompt.clone();
     let (tools, text_tools, mut system) = turn_tools(
@@ -964,13 +993,15 @@ async fn start_turn(
             run_context.bus = Some(Arc::clone(&bus));
             run_context.app = Some(Arc::new(crate::app_control::Desktop(app.clone())));
             run_context.learning = learning.clone();
-            run_context.ledger = store
-                .as_ref()
-                .filter(|store| store.keep_history)
-                .map(|store| crate::run_context::Ledger {
-                    store: Arc::clone(&store.store),
-                    session: session.clone(),
-                });
+            run_context.ledger = store.as_ref().map(|store| {
+                crate::run_context::Ledger::new(
+                    Arc::clone(&store.store),
+                    session.clone(),
+                    store.keep_history,
+                    delegation_settings.budget,
+                    price,
+                )
+            });
             if let Some(store) = managed.history()
                 && let Ok(inbox) = store.take_inbox(&session)
             {
@@ -1011,7 +1042,9 @@ async fn start_turn(
                     let context_limit = state
                         .catalog()
                         .context_limit(&chosen.provider, &chosen.model);
+                    let price = resolved.price(state.catalog(), &chosen);
                     Ok(crate::subagents::ResolvedChild {
+                        price,
                         provider: resolved.provider,
                         output_limit,
                         context_limit,
@@ -1106,8 +1139,11 @@ async fn start_turn(
             crate::hooks::Hooks::load(project.as_deref())
                 .run(
                     crate::hooks::STOP,
-                    "",
-                    serde_json::json!({ "session_id": session }),
+                    crate::hooks::outcome(&close),
+                    serde_json::json!({
+                        "session_id": session,
+                        "outcome": crate::hooks::outcome(&close),
+                    }),
                     shell,
                     project.as_deref(),
                 )
@@ -1197,6 +1233,26 @@ pub async fn compact_session(
             bytes_after: None,
         });
     };
+    let project = project_context(&state, &session).root();
+    let hooks = crate::hooks::Hooks::load(project.as_deref());
+    let shell = bh_tools::Shell::parse(&settings.shell);
+    let before = hooks
+        .run(
+            crate::hooks::PRE_COMPACT,
+            "manual",
+            serde_json::json!({ "session_id": session, "trigger": "manual" }),
+            shell,
+            project.as_deref(),
+        )
+        .await;
+    if let Some(reason) = before.blocked {
+        return Ok(CompactOutcome {
+            compacted: false,
+            message: format!("A hook stopped the compaction: {reason}"),
+            bytes_before: None,
+            bytes_after: None,
+        });
+    }
     let max_output_tokens = state
         .catalog()
         .output_limit(&settings.provider, &settings.model)
@@ -1220,12 +1276,16 @@ pub async fn compact_session(
         .ok()
         .map(|text| text.len());
     let cancel = tokio_util::sync::CancellationToken::new();
+    let price = resolved.price(state.catalog(), &settings);
     let renew = renewal(app, resolved.signed_in);
     let correlation = format!("compact-{session}");
-    let ledger = crate::run_context::Ledger {
+    let ledger = crate::run_context::Ledger::new(
         store,
-        session: session.clone(),
-    };
+        session.clone(),
+        !crate::privacy::zero_data_retention(),
+        settings.budget,
+        price,
+    );
     let mut run_context = crate::run_context::RunContext::root(correlation.clone());
     run_context.ledger = Some(ledger.clone());
     let summary = agent::summarize(
@@ -1263,6 +1323,15 @@ pub async fn compact_session(
         .map(|text| text.len());
     crate::context_compaction::forget_failure(&session);
     crate::context_compaction::remember_summary(&session, digest, plan.cut, &summary);
+    hooks
+        .run(
+            crate::hooks::POST_COMPACT,
+            "manual",
+            serde_json::json!({ "session_id": session, "trigger": "manual", "summary": summary }),
+            shell,
+            project.as_deref(),
+        )
+        .await;
     Ok(CompactOutcome {
         compacted: true,
         message: "Context compacted. Your next message will use the summary instead of the older messages.".to_owned(),
@@ -1313,7 +1382,11 @@ pub fn tool_decide(
     session: String,
     call_id: String,
     decision: ToolDecision,
+    declined: Option<Vec<usize>>,
 ) -> Result<(), ErrorEnvelope> {
+    state
+        .approvals()
+        .decline_parts(&session, &call_id, declined.unwrap_or_default());
     state.approvals().decide(&session, &call_id, decision)
 }
 

@@ -12,6 +12,39 @@ use crate::ipc::{
     Settings, SignInStatus, StoredMessage, TaskState, TaskView, TodoItem, TodoStatus,
 };
 
+const PREVIEW_IMAGE: &str = include_str!("preview_image.txt");
+
+fn workspace() -> serde_json::Value {
+    serde_json::json!({
+        "project": "barry-harness", "path": "C:\\dev\\barry-harness", "repository": true, "branch": "main",
+        "upstream": "origin/main",
+        "github": "BarryAllen53/barry-harness", "githubUrl": "https://github.com/BarryAllen53/barry-harness",
+        "ahead": 1, "behind": 0, "incomplete": false,
+        "branches": [
+            { "name": "main", "current": true, "upstream": "origin/main", "when": "2 hours ago" },
+            { "name": "feature/workspace-panels", "current": false, "upstream": null, "when": "1 day ago" },
+            { "name": "release/0.3", "current": false, "upstream": "origin/release/0.3", "when": "3 days ago" }
+        ],
+        "remotes": [
+            { "name": "origin", "url": "https://github.com/BarryAllen53/barry-harness" },
+            { "name": "upstream", "url": "https://github.com/example/barry-harness" }
+        ],
+        "files": [
+            { "path": "src/app.rs", "oldPath": null, "status": "modified", "staged": false, "additions": 18, "deletions": 4, "binary": false },
+            { "path": "src/workspace.rs", "oldPath": null, "status": "untracked", "staged": false, "additions": 42, "deletions": 0, "binary": false },
+            { "path": "docs/workspace.md", "oldPath": null, "status": "added", "staged": true, "additions": 12, "deletions": 0, "binary": false },
+            { "path": "src/theme.css", "oldPath": "src/colors.css", "status": "renamed", "staged": true, "additions": 3, "deletions": 3, "binary": false },
+            { "path": "old/panel.rs", "oldPath": null, "status": "deleted", "staged": false, "additions": 0, "deletions": 88, "binary": false },
+            { "path": "assets/logo.png", "oldPath": null, "status": "modified", "staged": false, "additions": null, "deletions": null, "binary": true }
+        ],
+        "commits": [
+            { "hash": "6f7abac", "subject": "Improve project context", "when": "2 hours ago" },
+            { "hash": "8355008", "subject": "Add the workspace panel", "when": "5 hours ago" },
+            { "hash": "0ab68a4", "subject": "chore(release): 0.3.0", "when": "2 days ago" }
+        ]
+    })
+}
+
 pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> {
     let payload = serde_json::to_value(args).unwrap_or_default();
     let json = match command {
@@ -81,34 +114,20 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
             "version": "0.6.0",
             "notes": "Barry can now update itself."
         })),
-        "workspace_overview" | "workspace_checkout" => Ok(serde_json::json!({
-            "project": "barry-harness", "path": "C:\\dev\\barry-harness", "repository": true, "branch": "main",
-            "upstream": "origin/main",
-            "github": "BarryAllen53/barry-harness", "githubUrl": "https://github.com/BarryAllen53/barry-harness",
-            "ahead": 1, "behind": 0, "incomplete": false,
-            "branches": [
-                { "name": "main", "current": true, "upstream": "origin/main", "when": "2 hours ago" },
-                { "name": "feature/workspace-panels", "current": false, "upstream": null, "when": "1 day ago" },
-                { "name": "release/0.3", "current": false, "upstream": "origin/release/0.3", "when": "3 days ago" }
-            ],
-            "remotes": [
-                { "name": "origin", "url": "https://github.com/BarryAllen53/barry-harness" },
-                { "name": "upstream", "url": "https://github.com/example/barry-harness" }
-            ],
-            "files": [
-                { "path": "src/app.rs", "oldPath": null, "status": "modified", "staged": false, "additions": 18, "deletions": 4, "binary": false },
-                { "path": "src/workspace.rs", "oldPath": null, "status": "untracked", "staged": false, "additions": 42, "deletions": 0, "binary": false },
-                { "path": "docs/workspace.md", "oldPath": null, "status": "added", "staged": true, "additions": 12, "deletions": 0, "binary": false },
-                { "path": "src/theme.css", "oldPath": "src/colors.css", "status": "renamed", "staged": true, "additions": 3, "deletions": 3, "binary": false },
-                { "path": "old/panel.rs", "oldPath": null, "status": "deleted", "staged": false, "additions": 0, "deletions": 88, "binary": false },
-                { "path": "assets/logo.png", "oldPath": null, "status": "modified", "staged": false, "additions": null, "deletions": null, "binary": true }
-            ],
-            "commits": [
-                { "hash": "6f7abac", "subject": "Improve project context", "when": "2 hours ago" },
-                { "hash": "8355008", "subject": "Add the workspace panel", "when": "5 hours ago" },
-                { "hash": "0ab68a4", "subject": "chore(release): 0.3.0", "when": "2 days ago" }
-            ]
-        })),
+        "workspace_overview" | "workspace_checkout" => Ok(workspace()),
+        "workspace_publish" => Ok(
+            serde_json::json!({ "overview": workspace(), "note": "Pushed main to origin.", "link": null }),
+        ),
+        "message_figure" => Ok(match payload["kind"].as_str() {
+            Some("diagram") => serde_json::json!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"360\" height=\"90\" viewBox=\"0 0 360 90\"><g fill=\"#ececff\" stroke=\"#9370db\"><rect x=\"10\" y=\"20\" width=\"120\" height=\"50\"/><rect x=\"230\" y=\"20\" width=\"120\" height=\"50\"/></g><path d=\"M130 45h98\" stroke=\"#333\"/><text x=\"45\" y=\"50\">Start</text><text x=\"275\" y=\"50\">Done</text></svg>"
+            ),
+            Some("formula_block") => serde_json::json!(
+                "<math display=\"block\"><mfrac><mrow><mo>-</mo><mi>b</mi><mo>±</mo><msqrt><mrow><msup><mi>b</mi><mn>2</mn></msup><mo>-</mo><mn>4</mn><mi>a</mi><mi>c</mi></mrow></msqrt></mrow><mrow><mn>2</mn><mi>a</mi></mrow></mfrac></math>"
+            ),
+            _ => serde_json::json!("<math><msup><mi>a</mi><mn>2</mn></msup></math>"),
+        }),
+        "message_picture" => serde_json::to_value(preview_image()),
         "workspace_diff" => Ok(
             serde_json::json!({ "text": "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,2 +1,2 @@\n-old line\n+new line\n", "truncated": false }),
         ),
@@ -151,6 +170,8 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
             },
             requests: 633,
             partial: true,
+            cost_micros: 11_174_000,
+            priced: 620,
         }),
         cache: None,
         usage: Some(bh_types::Usage {
@@ -235,6 +256,10 @@ fn first_pass(text: &str) -> Vec<StreamFrame> {
             call_id: "text-2".to_owned(),
             name: "write_file".to_owned(),
             preview: write,
+            parts: vec![
+                "@@ line 1 @@\n-old title\n+new title\n".to_owned(),
+                "@@ line 9 @@\n+a new line\n".to_owned(),
+            ],
         },
     ]
 }
@@ -299,6 +324,7 @@ fn child_pass() -> Vec<StreamFrame> {
             call_id: "task-9:call-2".to_owned(),
             name: "write_file".to_owned(),
             preview: write,
+            parts: Vec::new(),
         }),
         child(StreamFrame::Usage(RequestUsage {
             totals: None,
@@ -470,9 +496,12 @@ fn session_view(id: &str) -> SessionView {
         text: String::new(),
         blocks: Some(vec![ContentBlock::ToolResult(ToolResultBlock {
             call_id: ToolCallId::new("text-1".to_owned()),
-            content: vec![ToolResultPart::Text {
-                text: "one\ntwo".to_owned(),
-            }],
+            content: vec![
+                ToolResultPart::Text {
+                    text: "one\ntwo".to_owned(),
+                },
+                ToolResultPart::Image(preview_image()),
+            ],
             is_error: false,
         })]),
         at: Some(clock()),
@@ -482,7 +511,7 @@ fn session_view(id: &str) -> SessionView {
         text: "Saved through the text protocol.".to_owned(),
         blocks: Some(vec![
             ContentBlock::Text(TextBlock {
-                text: "Saved through the text protocol.".to_owned(),
+                text: "Saved through the text protocol.\n\nThe inline value is \\(a^2\\) and the roots are:\n\n$$\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$\n\n```mermaid\nflowchart LR\n  Start --> Done\n```\n\n![A saved chart](out/chart.png)".to_owned(),
             }),
             ContentBlock::ToolUse(ToolUseBlock {
                 call_id: ToolCallId::new("text-9".to_owned()),
@@ -508,6 +537,13 @@ fn session_view(id: &str) -> SessionView {
         throughput: None,
         pending_question: None,
         inbox: Vec::new(),
+    }
+}
+
+fn preview_image() -> bh_types::ImageBlock {
+    bh_types::ImageBlock {
+        media_type: "image/png".to_owned(),
+        data: PREVIEW_IMAGE.trim().to_owned(),
     }
 }
 

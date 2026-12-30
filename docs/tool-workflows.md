@@ -6,7 +6,7 @@ Use `tool_search` with an exact group name or original operation ID to load its 
 
 ## Grouped tools
 
-The static catalog contains 76 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
+The static catalog contains 78 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
 
 Pass `action` alongside the parameters for that action. For example, call `lsp_symbol` with the following arguments.
 
@@ -107,7 +107,7 @@ This table lists the full built-in set. The schema for the current session lists
 
 ## Specialised groups
 
-These 16 groups hold 180 operations that answer a question directly, so the model does not have to write a script for it. Barry offers a group when your request mentions its subject, and the model can load any of them with `tool_search`.
+These 18 groups hold 190 operations that answer a question directly, so the model does not have to write a script for it. Barry offers a group when your request mentions its subject, and the model can load any of them with `tool_search`.
 
 | Group | What it is for |
 | --- | --- |
@@ -126,11 +126,21 @@ These 16 groups hold 180 operations that answer a question directly, so the mode
 | `calculate` | Arithmetic, dates, cron times, units, versions, colour contrast, subnets |
 | `web_inspect` | Headers, redirects, broken links, forms, feeds, sitemaps and API requests |
 | `package_info` | Published versions, known vulnerabilities, duplicate versions, why a package is installed |
+| `database` | Tables and read-only queries in SQLite files and PostgreSQL |
+| `debugger` | Stop a program at a line, step through it, read variables |
 | `system_info` | Installed programs, ports in use, search path |
 
 `file_change` follows the same permission rules and restore points as other edits. It refuses to overwrite a file unless told to, and line edits check that the file still holds the expected text. `web_inspect` and the online part of `package_info` ask for permission. `package_info` sends package names and versions to public package registries and the OSV vulnerability database.
 
 The scans in `code_scan`, `code_measure` and `project_audit` look for known patterns. They can miss a problem or report something harmless, so check a finding before acting on it.
+
+### Databases
+
+`sqlite_schema` and `sqlite_query` open a file read-only. `postgres_schema` and `postgres_query` ask first and run inside a read-only transaction that is rolled back. The connection address is read from an environment variable or the project's `.env` file, `DATABASE_URL` by default, so the model never sees the password.
+
+### Debugger
+
+`start` runs a program to the first breakpoint, such as `src/app.py:12` or `src/app.py:12 if count > 3`, and `step`, `inspect`, `breakpoints` and `evaluate` work on the stopped program. JavaScript and TypeScript use Node, Dart uses its SDK, Python needs `debugpy`, Go needs Delve, and compiled programs need `lldb-dap` or `gdb`. Starting a program and evaluating an expression ask first. The debugger is refused while the command sandbox is on.
 
 ## Choosing a tool
 
@@ -151,6 +161,10 @@ If `edit_file` cannot find `old_string` exactly, Barry looks for one place where
 3. Call `read` to see the screen again, and `close` when you are done.
 
 A conversation can keep up to eight terminals open. They close with the conversation or with Barry. `terminal_open` and `terminal_send` follow the permission rules and approvals for commands. Terminals are refused while the command sandbox is on.
+
+### Command sandbox
+
+With the sandbox on in Settings, a command and everything it starts can only create, change or delete files inside the project, a temporary folder and the Cargo, npm, pip and uv caches. Windows enforces this with a restricted token. Reading files and using the network still work, and the project's own `.git` folder stays writable so commits work. Barry adds a permission entry for the sandbox to the project folder the first time.
 
 ## Skills and rules for certain models
 
@@ -215,6 +229,34 @@ External services, merge queues, scripts that clear their environment and comman
 3. For a rename, review the workspace edits returned by `lsp_rename`. Pass each path and its edits to `lsp_apply_edits`. Keep the original zero-based UTF-16 positions.
 4. Run the project tests. To undo a file change, check `checkpoint_diff` and use its current digest with `checkpoint_restore_file`. Review the diff again if the file changes.
 
+## Hooks
+
+Create `%APPDATA%\BarryHarness\hooks.json` to run your own commands at certain moments. Every hook receives a JSON description of the event on standard input. Exit code 2 blocks the action, and what the hook wrote to standard error is shown as the reason.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "matcher": "startup", "hooks": [{ "command": "git status --short" }] }],
+    "PermissionRequest": [{ "matcher": "run_shell", "hooks": [{ "command": "pwsh -File C:\\tools\\check.ps1", "timeout": 10 }] }]
+  }
+}
+```
+
+| Event | When it runs | What the matcher compares | What it can do |
+|---|---|---|---|
+| `SessionStart` | Before the first message of a conversation after Barry starts | `startup` for a new conversation, `resume` for an old one | Add its output to the message |
+| `UserPromptSubmit` | Before a message is sent | Nothing | Block the message or add its output to it |
+| `PreToolUse` | Before a tool runs | Tool name | Block the tool |
+| `PermissionRequest` | Before Barry would ask you about a tool | Tool name | Deny it, or allow it with `{"hookSpecificOutput":{"permissionDecision":"allow"}}` |
+| `PostToolUse` | After a tool ran | Tool name | Add a note to the result |
+| `SubagentStart` | Before a child agent starts | Agent name | Block it or add its output to the task |
+| `SubagentStop` | After a child agent ends | Agent name | Add a note to the report |
+| `PreCompact` | Before older messages are summarised | `auto`, `manual` or `overflow` | Block the summary, except for `overflow` |
+| `PostCompact` | After older messages were summarised | `auto`, `manual` or `overflow` | Nothing |
+| `Stop` | After a turn ended | `completed`, `cancelled` or `failed` | Nothing |
+
+A hook cannot allow an action that needs your confirmation every time, such as one with a security warning or one your rules mark as ask. Hooks in a project's `.barry\hooks.json` only run after you set `trustProjectHooks` to `true` in your own file.
+
 ## Browser sessions
 
 Barry opens a browser whenever a task is about visiting, using or testing a website or a local web app, and uses `web_page` only to read public documents as text. A connected browser MCP server, such as the built-in browse server, comes first because it works in your own browser.
@@ -231,7 +273,7 @@ Install FFmpeg and FFprobe for media processing and FFplay for playback. Local t
 
 ## Schedules and notifications
 
-Use a one-time schedule to resume later. Keep the conversation open in the original project. After changing a schedule, use its refreshed ID before updating or deleting it again. A stale ID fails without touching any other schedule.
+Use a one-time schedule to resume later. A schedule goes to the open conversation when it is idle in the same project. Otherwise Barry runs it on its own and saves the result as a new conversation. After changing a schedule, use its refreshed ID before updating or deleting it again. A stale ID fails without touching any other schedule.
 
 Remote schedules require an authenticated GitHub CLI, permission to change workflow files on the default branch and a target workflow that accepts manual dispatch without required inputs. Each approved save or deletion commits a change to the remote repository. Use UTC and leave at least five minutes between runs. Inspect the existing file before updating it. To run immediately, dispatch the target directly.
 
@@ -440,6 +482,16 @@ Set `BARRY_API_TOKEN` to a random secret of 32 to 256 printable ASCII characters
 | DELETE /sessions/{id} | Release an idle session |
 
 The API uses the configured provider. Native project tools are restricted to file inspection, search and file edits. Plan mode excludes edits. Keep the stream open while approving changes. The server limits sessions to 32, accepts one active turn per session and cancels turns after 15 minutes. Save the transcript before deleting a session or stopping the process.
+
+## Measuring a model
+
+`barry measure` gives a model twelve small tasks in temporary folders, checks the files and answers it leaves behind, and prints how many it solved, how long it took and about what it cost. The checks are fixed, so no model judges another.
+
+```powershell
+barry measure --model anthropic/claude-sonnet-4-5 --repeat 3
+```
+
+Use `--task <name>` for one task and `--json` for the full report. Models do not answer the same way every time, so repeat the tasks before you trust a small difference. The next run with the same model lists the tasks that got better or worse. Reports are kept in `%APPDATA%\BarryHarness\measurements`. The run uses your account, and spending limits apply.
 
 ## Editor connection
 

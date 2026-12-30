@@ -29,6 +29,7 @@ pub struct Options {
 pub struct Outcome {
     pub text: String,
     pub close: CloseReason,
+    pub price: Option<bh_types::Price>,
 }
 
 struct Forward<'a> {
@@ -103,14 +104,27 @@ pub async fn run_once(
     for tool in &options.allowed_tools {
         state.approvals().allow(&session, tool);
     }
-    let provider = tokio::time::timeout(
+    crate::catalog::learn_price(state, &settings).await;
+    let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
         providers::resolve(state, &settings, &session),
     )
     .await
     .map_err(|_| "The provider took too long to prepare.".to_owned())?
-    .map_err(|error| error.message)?
-    .provider;
+    .map_err(|error| error.message)?;
+    let price = resolved.price(state.catalog(), &settings);
+    let mut run = crate::run_context::RunContext::root(session.clone());
+    run.set_model(&settings.provider, &settings.model);
+    run.ledger = state.history().map(|store| {
+        crate::run_context::Ledger::new(
+            Arc::clone(store),
+            session.clone(),
+            false,
+            settings.budget,
+            price,
+        )
+    });
+    let provider = resolved.provider;
     let (mut request, _user, permission) = crate::local_api::prepare_request(
         provider.as_ref(),
         &settings,
@@ -150,7 +164,7 @@ pub async fn run_once(
         todos: None,
         extensions: None,
         text_tools: false,
-        run: None,
+        run: Some(&run),
     };
     let renew: agent::Renew = Box::new(|| Box::pin(async { None }));
     let result = tokio::time::timeout(
@@ -170,5 +184,5 @@ pub async fn run_once(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    Ok(Outcome { text, close })
+    Ok(Outcome { text, close, price })
 }

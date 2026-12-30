@@ -183,6 +183,7 @@ fn stored(model: &ModelInfo) -> StoredModel {
         free: model.free,
         tools: model.tools,
         vision: model.vision,
+        price: model.price,
         api: model.api.clone(),
     }
 }
@@ -431,6 +432,18 @@ impl Registry {
             .iter()
             .find(|listed| listed.id == model)?;
         Some((listed.api.clone(), listed.tools))
+    }
+
+    pub fn price(&self, provider: &str, model: &str) -> Option<bh_types::Price> {
+        let slots = self.slots();
+        let listed = slots
+            .get(provider)?
+            .models
+            .iter()
+            .find(|listed| listed.id == model)?;
+        listed
+            .price
+            .or_else(|| listed.free.then(bh_types::Price::default))
     }
 
     pub fn vision(&self, provider: &str, model: &str) -> Option<bool> {

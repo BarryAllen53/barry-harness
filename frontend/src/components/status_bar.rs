@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use crate::{
     ipc::{self, SessionSummary, Settings},
-    logic::usage::{ContextMeter, Throughput, measure},
+    logic::usage::{ContextMeter, Throughput, cost_label, measure},
 };
 
 use bh_types::ipc::RequestUsage;
@@ -45,6 +45,18 @@ pub fn StatusBar(
                         )
                     }}
                 </span>
+                {move || {
+                    usage
+                        .get()
+                        .and_then(|request| request.totals)
+                        .filter(|totals| totals.priced > 0)
+                        .map(|totals| view! {
+                            <span class="status-cost" title="Estimated cost of this conversation">
+                                <span class="visually-hidden">"Estimated cost "</span>
+                                {bh_types::dollars(totals.cost_micros)}
+                            </span>
+                        })
+                }}
                 <span class="status-context" role="status" aria-live="off" aria-atomic="true">
                     <span class="status-tokens">
                         {move || {
@@ -464,6 +476,10 @@ pub(super) fn session_totals(totals: bh_types::ipc::SessionTotals) -> impl IntoV
         .cache_write_5m_tokens
         .saturating_add(usage.cache_write_1h_tokens);
     view! {
+        <div>
+            <dt>"Conversation cost (estimate)"</dt>
+            <dd>{cost_label(totals.cost_micros, totals.priced, totals.requests).unwrap_or_else(|| "Not known, or covered by a plan".to_owned())}</dd>
+        </div>
         <div>
             <dt>"Conversation requests"</dt>
             <dd>{number(totals.requests)}</dd>

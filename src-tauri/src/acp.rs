@@ -143,6 +143,7 @@ impl FrameSink for Sink {
                 call_id,
                 name,
                 preview,
+                ..
             } => {
                 let call = self
                     .view
@@ -1064,6 +1065,7 @@ mod tests {
                 call_id: "call".to_owned(),
                 name: name.to_owned(),
                 preview: ToolPreview::default(),
+                parts: Vec::new(),
             })
             .unwrap();
             let asked = outgoing.recv().await.unwrap();

@@ -380,7 +380,7 @@ pub fn Automations(
                 on:keydown=move |event|if event.key()=="Escape"{opened.set(false)}>
                 <div class="automation-line"><strong>"Conversation automations"</strong>
                 <button type="button" class="button button-quiet" on:click=move |_|opened.set(false)>"Close"</button></div>
-                <p class="settings-note">"Runs when this conversation is open and idle in the same project. Saved automations also run in the background when the computer starts with background automations turned on in Settings > Tools and safety. Uses current permissions and model credits. Keep secrets out of prompts."</p>
+                <p class="settings-note">"Runs when this conversation is open and idle in the same project. Otherwise it runs on its own and the result is saved as a new conversation. To run it with the window closed, turn on Running in the background in Settings > Tools and safety. Uses current permissions and model credits. Keep secrets out of prompts."</p>
                 <label class="field">"Start from a template"
                     <select on:change=move |event|{
                         if let Ok(index)=event_target_value(&event).parse::<usize>()

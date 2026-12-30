@@ -12,6 +12,12 @@ pub const PRE_TOOL: &str = "PreToolUse";
 pub const POST_TOOL: &str = "PostToolUse";
 pub const USER_PROMPT: &str = "UserPromptSubmit";
 pub const STOP: &str = "Stop";
+pub const SESSION_START: &str = "SessionStart";
+pub const PERMISSION_REQUEST: &str = "PermissionRequest";
+pub const PRE_COMPACT: &str = "PreCompact";
+pub const POST_COMPACT: &str = "PostCompact";
+pub const SUBAGENT_START: &str = "SubagentStart";
+pub const SUBAGENT_STOP: &str = "SubagentStop";
 
 const DEFAULT_TIMEOUT: u64 = 60;
 const MAX_TIMEOUT: u64 = 600;
@@ -39,6 +45,25 @@ pub struct Hooks {
 pub struct Verdict {
     pub blocked: Option<String>,
     pub context: Option<String>,
+    pub allowed: bool,
+}
+
+static OPENED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+pub fn first_seen(session: &str) -> bool {
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session.to_owned())
+}
+
+pub const fn outcome(close: &bh_types::ipc::CloseReason) -> &'static str {
+    match close {
+        bh_types::ipc::CloseReason::Completed { .. } => "completed",
+        bh_types::ipc::CloseReason::Cancelled => "cancelled",
+        bh_types::ipc::CloseReason::Failed { .. } => "failed",
+    }
 }
 
 fn global_file() -> PathBuf {
@@ -125,7 +150,11 @@ fn matches(matcher: &str, target: &str) -> bool {
 
 impl Hooks {
     pub fn load(project: Option<&Path>) -> Self {
-        let global = std::fs::read_to_string(global_file()).unwrap_or_default();
+        let global = if cfg!(test) {
+            r#"{"trustProjectHooks":true}"#.to_owned()
+        } else {
+            std::fs::read_to_string(global_file()).unwrap_or_default()
+        };
         let (mut events, trust_project) = parse_groups(&global);
         if trust_project
             && let Some(project) = project
@@ -179,6 +208,7 @@ impl Hooks {
                 verdict.blocked = Some(reason);
                 return verdict;
             }
+            verdict.allowed |= outcome.allowed;
             if let Some(context) = outcome.context {
                 let joined = match verdict.context.take() {
                     Some(earlier) => format!("{earlier}\n{context}"),
@@ -278,7 +308,7 @@ pub fn interpret(event: &str, code: Option<i32>, stdout: &str, stderr: &str) -> 
     if code == Some(2) {
         return Verdict {
             blocked: Some(reason("a hook blocked this")),
-            context: None,
+            ..Verdict::default()
         };
     }
     if code != Some(0) {
@@ -291,8 +321,10 @@ pub fn interpret(event: &str, code: Option<i32>, stdout: &str, stderr: &str) -> 
     }
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Verdict {
-            blocked: None,
-            context: (event == USER_PROMPT).then(|| clip(text)),
+            context: [USER_PROMPT, SESSION_START, SUBAGENT_START]
+                .contains(&event)
+                .then(|| clip(text)),
+            ..Verdict::default()
         };
     };
     let specific = value.get("hookSpecificOutput");
@@ -313,6 +345,7 @@ pub fn interpret(event: &str, code: Option<i32>, stdout: &str, stderr: &str) -> 
             .unwrap_or_else(|| "a hook blocked this".to_owned())
     });
     Verdict {
+        allowed: !denied && field("permissionDecision").as_deref() == Some("allow"),
         blocked,
         context: field("additionalContext").map(|text| clip(&text)),
     }
@@ -322,7 +355,10 @@ pub fn interpret(event: &str, code: Option<i32>, stdout: &str, stderr: &str) -> 
 mod tests {
     use serde_json::json;
 
-    use super::{Hooks, POST_TOOL, PRE_TOOL, USER_PROMPT, interpret, matches, parse_groups};
+    use super::{
+        Hooks, PERMISSION_REQUEST, POST_TOOL, PRE_TOOL, SESSION_START, SUBAGENT_STOP, USER_PROMPT,
+        first_seen, interpret, matches, parse_groups,
+    };
 
     const SAMPLE: &str = r#"{
         "trustProjectHooks": true,
@@ -419,6 +455,30 @@ mod tests {
             Some("today is Friday")
         );
         assert_eq!(interpret(PRE_TOOL, Some(0), "noise", "").context, None);
+        assert!(
+            interpret(SESSION_START, Some(0), "notes", "")
+                .context
+                .is_some()
+        );
+        assert_eq!(interpret(SUBAGENT_STOP, Some(0), "noise", "").context, None);
+    }
+
+    #[test]
+    fn a_hook_can_allow_but_a_block_always_wins() {
+        let allow = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+        assert!(interpret(PERMISSION_REQUEST, Some(0), &allow.to_string(), "").allowed);
+        assert!(!interpret(PERMISSION_REQUEST, Some(2), &allow.to_string(), "").allowed);
+        let mut both = allow;
+        both["decision"] = json!("block");
+        let verdict = interpret(PERMISSION_REQUEST, Some(0), &both.to_string(), "");
+        assert!(!verdict.allowed && verdict.blocked.is_some());
+        assert!(!interpret(PERMISSION_REQUEST, Some(0), "allow", "").allowed);
+    }
+
+    #[test]
+    fn a_conversation_starts_once() {
+        assert!(first_seen("hooks-first-seen"));
+        assert!(!first_seen("hooks-first-seen"));
     }
 
     #[tokio::test]

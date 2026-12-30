@@ -15,7 +15,8 @@ categories.workspace = true
 
 [dependencies]
 bh-types.workspace = true
-serde.workspace = true
+rusqlite.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tracing.workspace = true
 

@@ -47,6 +47,7 @@ impl Fixture {
                 let provider = Arc::clone(&provider);
                 Box::pin(async move {
                     Ok(ResolvedChild {
+                        price: None,
                         provider,
                         output_limit: 16_000,
                         context_limit: Some(200_000),
@@ -164,6 +165,7 @@ async fn the_tool_access_setting_changes_the_child_tool_list() {
                 let provider = Arc::clone(&provider);
                 Box::pin(async move {
                     Ok(ResolvedChild {
+                        price: None,
                         provider,
                         output_limit: 16_000,
                         context_limit: Some(200_000),
@@ -215,6 +217,7 @@ async fn a_child_at_the_output_limit_continues_to_a_report() {
             let provider = Arc::clone(&provider);
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     output_limit: 16_000,
                     context_limit: Some(200_000),
@@ -253,6 +256,7 @@ async fn a_child_that_never_writes_a_report_returns_a_diagnostic() {
             let provider = Arc::clone(&provider);
             Box::pin(async move {
                 Ok(ResolvedChild {
+                    price: None,
                     provider,
                     output_limit: 16_000,
                     context_limit: Some(200_000),

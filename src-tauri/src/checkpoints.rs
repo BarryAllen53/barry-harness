@@ -7,8 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
-const MAX_FILES_PER_TURN: usize = 500;
+pub(crate) const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_FILES_PER_TURN: usize = 500;
 const MANIFEST: &str = "manifest.json";
 const MAX_AGE: std::time::Duration = std::time::Duration::from_hours(30 * 24);
 
@@ -72,6 +72,42 @@ pub fn begin(session: &str, index: usize) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(session.to_owned(), index);
+}
+
+pub(crate) fn active(session: &str) -> Option<usize> {
+    current()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(session)
+        .copied()
+}
+
+pub(crate) fn adopt(session: &str, index: usize, files: Vec<(String, Option<Vec<u8>>)>) {
+    let directory = turn_dir(session, index);
+    if files.is_empty() || std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let mut manifest = read_manifest(&directory);
+    for (path, content) in files {
+        if manifest.files.len() >= MAX_FILES_PER_TURN {
+            break;
+        }
+        if manifest.files.iter().any(|entry| entry.path == path) {
+            continue;
+        }
+        let saved = match content {
+            Some(bytes) => {
+                let name = format!("f{}", manifest.files.len());
+                if std::fs::write(directory.join(&name), bytes).is_err() {
+                    continue;
+                }
+                Some(name)
+            }
+            None => None,
+        };
+        manifest.files.push(Entry { path, saved });
+    }
+    write_manifest(&directory, &manifest);
 }
 
 pub fn tool_paths(name: &str, arguments: &str) -> Vec<String> {
@@ -168,12 +204,7 @@ pub fn before_tool(session: &str, root: Option<&Path>, name: &str, arguments: &s
     let Some(root) = root.filter(|_| !paths.is_empty()) else {
         return;
     };
-    let Some(index) = current()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(session)
-        .copied()
-    else {
+    let Some(index) = active(session) else {
         return;
     };
     capture(session, root, index, &paths);
@@ -262,14 +293,7 @@ pub fn tool(session: &str, root: &Path, name: &str, arguments: &str) -> Result<S
         .replace('\\', "/");
     let resolved = bh_tools::resolve_project_path(root, &path).map_err(|e| e.message)?;
     bh_tools::ignore_file::refuse(root, &resolved).map_err(|e| e.message)?;
-    let active = || {
-        current()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(session)
-            .copied()
-            .ok_or("no active checkpoint")
-    };
+    let active = || active(session).ok_or("no active checkpoint");
     let turn = if name == "checkpoint_create" {
         let turn = active()?;
         capture(session, root, turn, std::slice::from_ref(&path));

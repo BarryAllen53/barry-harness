@@ -10,6 +10,7 @@ Usage:
   barry completions <powershell|bash|zsh|fish|elvish>
   barry audit [--lines <n>]
   barry scheduler
+  barry measure [--model <provider/model>] [--task <name>] [--repeat <n>] [--json]
   barry serve [--port <port>]
   barry acp [--model <provider/model>]";
 
@@ -20,6 +21,7 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
         "completions" => Some(completions(&args[1..])),
         "audit" => Some(audit(&args[1..])),
         "scheduler" => Some(run_async(scheduler())),
+        "measure" => Some(run_async(measure(args[1..].to_vec()))),
         "acp" => Some(run_async(editor(&args[1..]))),
         _ => None,
     }
@@ -192,7 +194,7 @@ async fn exec(args: &[String]) -> Result<(), String> {
     }
 }
 
-const SUBCOMMANDS: &str = "exec completions audit scheduler serve acp";
+const SUBCOMMANDS: &str = "exec completions audit scheduler measure serve acp";
 const EXEC_OPTIONS: &str = "--project --model --json --stream-json --allow-tool --help";
 const SHELLS: [&str; 5] = ["powershell", "bash", "zsh", "fish", "elvish"];
 
@@ -352,8 +354,51 @@ fn audit(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn parse_measure(args: &[String]) -> Result<crate::measure::Options, String> {
+    let mut options = crate::measure::Options {
+        provider: None,
+        model: None,
+        tasks: Vec::new(),
+        repeat: 1,
+        json: false,
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = |flag: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value."))
+        };
+        match arg.as_str() {
+            "--model" => {
+                let (provider, model) = parse_model(&value("--model")?)?;
+                options.provider = provider;
+                options.model = Some(model);
+            }
+            "--task" => options.tasks.push(value("--task")?),
+            "--repeat" => {
+                options.repeat = value("--repeat")?
+                    .parse()
+                    .ok()
+                    .filter(|count| (1..=10).contains(count))
+                    .ok_or("--repeat needs a number from 1 to 10.")?;
+            }
+            "--json" => options.json = true,
+            other => return Err(format!("Unknown option: {other}\n{USAGE}")),
+        }
+    }
+    Ok(options)
+}
+
+async fn measure(args: Vec<String>) -> Result<(), String> {
+    let options = parse_measure(&args)?;
+    crate::measure::run(&AppState::from_environment(), options).await
+}
+
 async fn scheduler() -> Result<(), String> {
-    let state = AppState::from_environment();
+    let state = AppState::with_history(Err(
+        "The scheduler does not open the saved conversations.".to_owned()
+    ));
     crate::automations::run_scheduler(&state).await
 }
 
@@ -363,6 +408,25 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn measure_options_are_read_and_checked() {
+        let options = parse_measure(&args(&[
+            "--model",
+            "openai/gpt-5",
+            "--task",
+            "find-value",
+            "--repeat",
+            "3",
+        ]))
+        .unwrap();
+        assert_eq!(options.provider.as_deref(), Some("openai"));
+        assert_eq!(options.model.as_deref(), Some("gpt-5"));
+        assert_eq!(options.tasks, ["find-value"]);
+        assert_eq!(options.repeat, 3);
+        assert!(parse_measure(&args(&["--repeat", "0"])).is_err());
+        assert!(parse_measure(&args(&["--what"])).is_err());
     }
 
     #[test]

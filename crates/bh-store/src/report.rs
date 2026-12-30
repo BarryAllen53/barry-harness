@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use bh_types::ContentBlock;
 use serde::{Deserialize, Serialize};
@@ -31,6 +35,10 @@ pub struct Tally {
     pub cached_tokens: u64,
     pub output_tokens: u64,
     pub requests: u64,
+    #[serde(default)]
+    pub cost_micros: u64,
+    #[serde(default)]
+    pub priced: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +65,8 @@ pub struct ToolCount {
 pub struct Activity {
     pub all: Tally,
     pub current: Option<Tally>,
+    #[serde(default)]
+    pub last_day_micros: u64,
     pub days: Vec<ActiveDay>,
     pub top: Vec<ConversationTokens>,
     pub tools: Vec<ToolCount>,
@@ -68,10 +78,11 @@ fn is_prompt(message: &StoredMessage) -> bool {
         && !message.text.starts_with(TOOL_TEXT_PREFIX)
 }
 
-pub(crate) fn turns(messages: &[StoredMessage]) -> Vec<(i64, i64)> {
+pub(crate) fn turns<M: Borrow<StoredMessage>>(messages: &[M]) -> Vec<(i64, i64)> {
     let mut turns: Vec<(i64, i64)> = Vec::new();
     let mut started = None;
     for message in messages {
+        let message = message.borrow();
         if is_prompt(message) {
             started = message.at;
             if let Some(at) = started {
@@ -106,6 +117,8 @@ fn tally(entry: &Session) -> Tally {
         tally.cached_tokens = totals.usage.cache_read_tokens;
         tally.output_tokens = totals.usage.output_tokens;
         tally.requests = totals.requests;
+        tally.cost_micros = totals.cost_micros;
+        tally.priced = totals.priced;
     }
     tally
 }
@@ -131,10 +144,12 @@ fn add(total: &mut Tally, part: Tally) {
     total.cached_tokens = total.cached_tokens.saturating_add(part.cached_tokens);
     total.output_tokens = total.output_tokens.saturating_add(part.output_tokens);
     total.requests = total.requests.saturating_add(part.requests);
+    total.cost_micros = total.cost_micros.saturating_add(part.cost_micros);
+    total.priced = total.priced.saturating_add(part.priced);
 }
 
 pub(crate) fn activity(
-    sessions: &[Session],
+    sessions: &[Arc<Session>],
     current: Option<&str>,
     now: i64,
     offset_minutes: i64,
@@ -170,7 +185,11 @@ pub(crate) fn activity(
                 day.working_secs += end - start;
             }
         }
-        for name in entry.messages.iter().flat_map(tool_names) {
+        for name in entry
+            .messages
+            .iter()
+            .flat_map(|message| tool_names(message))
+        {
             *counts.entry(name).or_default() += 1;
         }
         let tokens = part.input_tokens.saturating_add(part.output_tokens);
@@ -219,7 +238,7 @@ fn snippet(text: &str, lowered: &str, at: usize) -> String {
     format!("{before}{body}{after}")
 }
 
-pub(crate) fn search(sessions: &[Session], query: &str, limit: usize) -> Vec<SearchHit> {
+pub(crate) fn search(sessions: &[Arc<Session>], query: &str, limit: usize) -> Vec<SearchHit> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
@@ -312,6 +331,7 @@ mod tests {
                     output_tokens: 5,
                     ..bh_types::Usage::default()
                 },
+                None,
             )
             .unwrap();
         let data = store.lock();

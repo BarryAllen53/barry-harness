@@ -5,7 +5,10 @@ use bh_types::ipc::{
     ToolDecision, ToolPreview, ToolStream, UiEvent,
 };
 
-use crate::logic::usage::Throughput;
+use crate::logic::{
+    pictures::{self, Picture},
+    usage::Throughput,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockKind {
@@ -78,6 +81,7 @@ pub struct ToolLine {
     pub stdout: String,
     pub stderr: String,
     pub exit: Option<ToolExit>,
+    pub pictures: Vec<Picture>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +128,7 @@ pub struct ApprovalCard {
     pub call_id: String,
     pub name: String,
     pub preview: ToolPreview,
+    pub parts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,12 +233,14 @@ impl TurnView {
                 call_id,
                 name,
                 preview,
+                parts,
             } => {
                 if !self.approvals.iter().any(|card| card.call_id == call_id) {
                     self.approvals.push(ApprovalCard {
                         call_id,
                         name,
                         preview,
+                        parts,
                     });
                 }
             }
@@ -479,6 +486,15 @@ impl TurnView {
             .collect()
     }
 
+    pub fn made_pictures(&self) -> Vec<Picture> {
+        self.order
+            .iter()
+            .filter_map(|key| self.tools.get(key))
+            .filter(|line| line.name == "generate_image")
+            .flat_map(|line| line.pictures.clone())
+            .collect()
+    }
+
     pub fn needs_reply(&self) -> bool {
         !self.approvals.is_empty()
             || !self.questions.is_empty()
@@ -620,6 +636,7 @@ impl TurnView {
                 stdout: String::new(),
                 stderr: String::new(),
                 exit: None,
+                pictures: Vec::new(),
             },
         );
     }
@@ -690,6 +707,9 @@ impl TurnView {
                         line.preview.media.clone_from(&preview.media);
                     }
                 }
+                if state == ToolState::Ok {
+                    line.pictures = pictures::of_tool(&line.name, preview);
+                }
             }
             return;
         }
@@ -708,6 +728,7 @@ impl TurnView {
                 stdout: String::new(),
                 stderr: String::new(),
                 exit: None,
+                pictures: pictures::of_tool(name, preview),
             },
         );
     }
@@ -1014,6 +1035,7 @@ mod tests {
             call_id: "child-1:call-1".to_owned(),
             name: "write_file".to_owned(),
             preview: preview("Child write"),
+            parts: Vec::new(),
         }));
         assert_eq!(view.approvals(), Vec::<ApprovalCard>::new());
         assert_eq!(view.subagents("delegate-1")[0].view.approvals().len(), 1);
@@ -1031,6 +1053,7 @@ mod tests {
             call_id: "child-1:call-1".to_owned(),
             name: "write_file".to_owned(),
             preview: preview("Child write"),
+            parts: Vec::new(),
         }));
         assert_eq!(view.subagent("child-1").unwrap().view.approvals().len(), 1);
         view.apply(child_frame(StreamFrame::Closed {
@@ -1208,6 +1231,7 @@ mod tests {
             call_id: "c1".to_owned(),
             name: "write_file".to_owned(),
             preview: preview("Write a.txt"),
+            parts: Vec::new(),
         });
         let cards = view.approvals();
         assert_eq!(cards.len(), 1);
@@ -1229,6 +1253,7 @@ mod tests {
             call_id: "c1".to_owned(),
             name: "write_file".to_owned(),
             preview: preview("Write a.txt"),
+            parts: Vec::new(),
         });
         view.resolve("c1", ToolDecision::Deny);
         assert_eq!(view.approvals(), Vec::new());
@@ -1486,6 +1511,7 @@ mod tests {
             call_id: "c".into(),
             name: "edit_file".into(),
             preview: preview("Edit"),
+            parts: Vec::new(),
         });
         assert_eq!(view.waiting_label(), None);
         view.apply(StreamFrame::Closed {

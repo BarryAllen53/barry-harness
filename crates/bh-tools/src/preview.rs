@@ -144,6 +144,7 @@ fn check(args: &Value, root: &Path) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -158,6 +159,7 @@ fn update(args: &Value, root: &Path) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -185,6 +187,7 @@ fn screenshot(args: &Value) -> ToolPreview {
         diff: None,
         note,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -199,6 +202,7 @@ fn plan(args: &Value) -> ToolPreview {
             .and_then(Value::as_str)
             .map(|plan| plan.chars().take(4_000).collect()),
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -228,6 +232,7 @@ fn patch(args: &Value) -> ToolPreview {
         diff: Some(text.chars().take(20_000).collect()),
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -304,6 +309,7 @@ fn gh_preview(name: &str, args: &Value) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -381,6 +387,7 @@ fn git_preview(name: &str, args: &Value) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -392,6 +399,7 @@ fn plain(name: &str) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -426,6 +434,7 @@ fn write(args: &Value, root: &Path) -> ToolPreview {
         diff,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -452,6 +461,7 @@ fn edit(args: &Value, root: &Path) -> ToolPreview {
         diff,
         note: replace_all.then(|| "Every occurrence is replaced.".to_owned()),
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -475,6 +485,7 @@ fn multi_edit(args: &Value, root: &Path) -> ToolPreview {
         diff,
         note,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -499,6 +510,7 @@ fn shell(args: &Value) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -514,6 +526,7 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
             diff: None,
             note: None,
             media: None,
+            images: Vec::new(),
         };
     }
     let path = path_of(args, root).filter(|path| !path.is_empty());
@@ -557,6 +570,7 @@ fn simple(name: &str, args: &Value, root: &Path) -> ToolPreview {
         diff: None,
         note: None,
         media: None,
+        images: Vec::new(),
     }
 }
 
@@ -577,7 +591,7 @@ fn added(content: &str) -> String {
     out
 }
 
-enum Op<'a> {
+pub(crate) enum Op<'a> {
     Same(&'a str),
     Delete(&'a str),
     Insert(&'a str),
@@ -624,7 +638,7 @@ pub(crate) fn unified(path: &str, old: &str, new: &str) -> String {
     out
 }
 
-fn diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Op<'a>> {
+pub(crate) fn diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Op<'a>> {
     let rows = old.len() + 1;
     let columns = new.len() + 1;
     let mut table = vec![vec![0_usize; columns]; rows];

@@ -3,6 +3,7 @@ use std::time::Duration;
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
+    components::publish::{Publishing, commit_form, file_choice, pull_request_form},
     ipc::{
         self, Settings, TaskState, TaskView, TodoItem, TodoStatus, WorkspaceCommit, WorkspaceDiff,
         WorkspaceFile, WorkspaceOverview,
@@ -155,6 +156,7 @@ pub fn WorkspacePanel(
     let diff = RwSignal::new(None::<WorkspaceDiff>);
     let diff_error = RwSignal::new(None::<String>);
     let expanded_diff = RwSignal::new(false);
+    let publishing = Publishing::new(session, overview, selected, generating);
     let revision = StoredValue::new(0_u64);
     let diff_revision = StoredValue::new(0_u64);
     let current_project = StoredValue::new((None::<String>, None::<String>));
@@ -209,6 +211,7 @@ pub fn WorkspacePanel(
             current_project.set_value(key);
             overview.set(None);
             error.set(None);
+            publishing.clear();
             filter.set(Filter::All);
             section.set(Section::Overview);
         }
@@ -352,10 +355,10 @@ pub fn WorkspacePanel(
                             }.into_any(),
                             Some(data) => match current {
                                 Section::Overview => overview_section(data, section, selected, open_file),
-                                Section::Changes => changes_section(data, filter, selected, diff, diff_error, expanded_diff, open_file),
+                                Section::Changes => changes_section(data, filter, publishing, diff, diff_error, expanded_diff, open_file),
                                 Section::History => history_section(data),
                                 Section::Branches => branches_section(data),
-                                Section::GitHub => github_section(data),
+                                Section::GitHub => github_section(data, publishing),
                                 Section::Activity | Section::Session => view! { <p class="workspace-message">"Choose a section."</p> }.into_any(),
                             },
                         })
@@ -489,7 +492,7 @@ fn overview_section(
             <h3>"Changed files"</h3>
             {top.is_empty().then(|| view! { <div class="workspace-empty"><strong>"All caught up"</strong><p>"There are no uncommitted changes."</p></div> })}
             <ul class="workspace-files" aria-label="Changed files">
-                {top.iter().map(|file| file_row(file, selected, open_file)).collect_view()}
+                {top.iter().map(|file| file_row(file, None, selected, open_file)).collect_view()}
             </ul>
             {(total > top.len()).then(|| view! {
                 <button type="button" class="button button-quiet" on:click=move |_| section.set(Section::Changes)>{format!("View all {total} changes")}</button>
@@ -507,12 +510,13 @@ fn overview_section(
 fn changes_section(
     data: &WorkspaceOverview,
     filter: RwSignal<Filter>,
-    selected: RwSignal<Option<String>>,
+    publishing: Publishing,
     diff: RwSignal<Option<WorkspaceDiff>>,
     diff_error: RwSignal<Option<String>>,
     expanded_diff: RwSignal<bool>,
     open_file: impl Fn(String) + Copy + Send + Sync + 'static,
 ) -> AnyView {
+    let selected = publishing.selected;
     let summary = Summary::of(data);
     let files = StoredValue::new(data.files.clone());
     let details = StoredValue::new(data.files.clone());
@@ -524,6 +528,7 @@ fn changes_section(
             <p class="workspace-muted">{format!("{} staged · {} unstaged", summary.staged, summary.changed.saturating_sub(summary.staged))}</p>
             {unknown_counts.then(|| view! { <p class="workspace-message">"Line totals exclude files whose changes could not be counted."</p> })}
             {incomplete.then(|| view! { <p class="workspace-message">"Some changes could not be shown. Refresh or use Git for the complete list."</p> })}
+            {commit_form(data, publishing)}
             <div class="workspace-filters" role="group" aria-label="Filter changes">
                 {FILTERS
                     .into_iter()
@@ -556,7 +561,7 @@ fn changes_section(
             <ul class="workspace-files" aria-label="Changed files">
                 {move || files.with_value(|files| {
                     let active = filter.get();
-                    files.iter().filter(|file| active.matches(file)).map(|file| file_row(file, selected, open_file)).collect_view()
+                    files.iter().filter(|file| active.matches(file)).map(|file| file_row(file, Some(publishing), selected, open_file)).collect_view()
                 })}
             </ul>
             {move || selected.get().map(|path| {
@@ -651,7 +656,7 @@ fn branches_section(data: &WorkspaceOverview) -> AnyView {
     .into_any()
 }
 
-fn github_section(data: &WorkspaceOverview) -> AnyView {
+fn github_section(data: &WorkspaceOverview, publishing: Publishing) -> AnyView {
     let branch = data.branch.clone().unwrap_or_else(|| "Unknown".to_owned());
     let upstream = data
         .upstream
@@ -675,6 +680,7 @@ fn github_section(data: &WorkspaceOverview) -> AnyView {
                 {compare.map(|url| view! { <a class="workspace-link" href=url target="_blank" rel="noopener noreferrer">"Compare changes"</a> })}
                 {pulls.map(|url| view! { <a class="workspace-link" href=url target="_blank" rel="noopener noreferrer">"Pull requests"</a> })}
             </div>
+            {pull_request_form(data, publishing)}
             <h3>"Remotes"</h3>
             {data.remotes.is_empty().then(|| view! { <p class="workspace-muted">"No remotes configured."</p> })}
             <ul class="workspace-remotes">
@@ -1060,6 +1066,7 @@ fn diff_view(text: String) -> AnyView {
 
 fn file_row(
     file: &WorkspaceFile,
+    choice: Option<Publishing>,
     selected: RwSignal<Option<String>>,
     open_file: impl Fn(String) + Copy + Send + Sync + 'static,
 ) -> AnyView {
@@ -1070,7 +1077,7 @@ fn file_row(
         .as_ref()
         .map_or_else(|| file.path.clone(), |old| format!("{old} → {}", file.path));
     let detail = file_stats(file);
-    view! { <li><button type="button" class="workspace-file" class:selected=move || selected.with(|selected| selected.as_deref() == Some(&path)) on:click=move |_| open_file(click_path.clone())>
+    view! { <li class="workspace-row">{choice.map(|publishing| file_choice(file, publishing))}<button type="button" class="workspace-file" class:selected=move || selected.with(|selected| selected.as_deref() == Some(&path)) on:click=move |_| open_file(click_path.clone())>
         <span class=format!("workspace-file-status {}", file.status)>{status_label(&file.status)}</span>
         <span class="workspace-file-path">{display_path}</span>
         {file.staged.then(|| view! { <span class="workspace-staged">"Staged"</span> })}

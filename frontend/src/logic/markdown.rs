@@ -2,6 +2,11 @@ use leptos::{prelude::*, task::spawn_local};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
 use std::sync::Arc;
 
+use crate::{
+    components::picture::{diagram_view, formula_view, picture_view},
+    logic::pictures::Picture,
+};
+
 const LONG_CODE_LINES: usize = 40;
 
 #[derive(Debug, PartialEq)]
@@ -13,6 +18,8 @@ enum Node {
     Rule,
     Task(bool),
     Plain(String),
+    Formula(String, bool),
+    Picture(String, String),
 }
 
 fn parse(source: &str) -> Vec<Arc<Node>> {
@@ -22,15 +29,18 @@ fn parse(source: &str) -> Vec<Arc<Node>> {
             vec![Node::Text(source.to_owned())],
         ))];
     }
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let source = dollar_formulas(source);
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH;
     let mut stack = Vec::new();
     let mut blocks = Vec::new();
-    for event in Parser::new_ext(source, options) {
+    for event in Parser::new_ext(&source, options) {
         let node = match event {
             Event::Start(tag) => {
                 if stack.len() >= 64 {
-                    return vec![Arc::new(Node::Plain(source.to_owned()))];
+                    return vec![Arc::new(Node::Plain(source.into_owned()))];
                 }
                 stack.push((tag.into_static(), Vec::new()));
                 continue;
@@ -39,7 +49,7 @@ fn parse(source: &str) -> Vec<Arc<Node>> {
                 let Some((tag, nodes)) = stack.pop() else {
                     continue;
                 };
-                Node::Group(tag, nodes)
+                local_picture(&tag, &nodes).unwrap_or(Node::Group(tag, nodes))
             }
             Event::Code(value) => Node::Code(value.into_string()),
             Event::InlineHtml(value) if matches!(value.as_ref(), "<br>" | "<br/>" | "<br />") => {
@@ -48,9 +58,10 @@ fn parse(source: &str) -> Vec<Arc<Node>> {
             Event::Text(value)
             | Event::Html(value)
             | Event::InlineHtml(value)
-            | Event::InlineMath(value)
-            | Event::DisplayMath(value)
             | Event::FootnoteReference(value) => Node::Text(value.into_string()),
+            Event::InlineMath(value) if is_money(&value) => Node::Text(format!("${value}$")),
+            Event::InlineMath(value) => Node::Formula(value.into_string(), false),
+            Event::DisplayMath(value) => Node::Formula(value.into_string(), true),
             Event::SoftBreak | Event::HardBreak => Node::Break,
             Event::Rule => Node::Rule,
             Event::TaskListMarker(checked) => Node::Task(checked),
@@ -62,6 +73,128 @@ fn parse(source: &str) -> Vec<Arc<Node>> {
         }
     }
     blocks
+}
+
+fn is_money(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_digit())
+        && !value.contains(['\\', '^', '_', '=', '{', '+', '<', '>'])
+}
+
+fn local_picture(tag: &Tag<'_>, nodes: &[Node]) -> Option<Node> {
+    let Tag::Image { dest_url, .. } = tag else {
+        return None;
+    };
+    let path = percent_decode(dest_url.strip_prefix("file:///").unwrap_or(dest_url));
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    if !crate::logic::pictures::is_picture_path(&path)
+        || path.starts_with(['/', '\\'])
+        || (path.contains(':') && !drive)
+    {
+        return None;
+    }
+    let mut name = String::new();
+    for node in nodes {
+        cell_text(node, &mut name);
+    }
+    if name.is_empty() {
+        name.clone_from(&path);
+    }
+    Some(Node::Picture(path, name))
+}
+
+fn percent_decode(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let code = (first == b'%')
+            .then(|| after.get(..2))
+            .flatten()
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        if let Some(code) = code {
+            bytes.push(code);
+            rest = &after[2..];
+        } else {
+            bytes.push(first);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
+}
+
+fn dollar_formulas(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains("\\(") && !source.contains("\\[") {
+        return source.into();
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    let mut fence = None::<String>;
+    let mut line_start = true;
+    while let Some(first) = rest.chars().next() {
+        if line_start {
+            let line = rest.split_inclusive('\n').next().unwrap_or(rest);
+            let mark = line.trim_start();
+            let kind = mark.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let ticks: String = kind.map_or_else(String::new, |kind| {
+                mark.chars().take_while(|c| *c == kind).collect()
+            });
+            let was_open = fence.is_some();
+            if fence
+                .as_ref()
+                .is_some_and(|open| ticks.starts_with(open.as_str()) && mark.trim_end() == ticks)
+            {
+                fence = None;
+            } else if !was_open && ticks.len() >= 3 {
+                fence = Some(ticks);
+            }
+            if was_open || fence.is_some() {
+                out.push_str(line);
+                rest = &rest[line.len()..];
+                continue;
+            }
+        }
+        line_start = first == '\n';
+        if first == '`' {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            let end = rest[ticks..]
+                .find(&rest[..ticks])
+                .map_or(ticks, |at| at + ticks * 2);
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let pair = [("\\(", "\\)", "$"), ("\\[", "\\]", "$$")]
+            .into_iter()
+            .find_map(|(open, close, mark)| {
+                let inner = rest.strip_prefix(open)?;
+                let end = inner.find(close)?;
+                Some((&inner[..end], &inner[end + close.len()..], mark))
+            });
+        if let Some((inner, after, mark)) = pair {
+            out.push_str(mark);
+            let inner = inner.trim();
+            out.push_str(
+                &inner
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            out.push_str(mark);
+            rest = after;
+            continue;
+        }
+        if first == '\\' {
+            let end = first.len_utf8() + rest[1..].chars().next().map_or(0, char::len_utf8);
+            out.push_str(&rest[..end]);
+            line_start = rest[..end].ends_with('\n');
+            rest = &rest[end..];
+            continue;
+        }
+        out.push(first);
+        rest = &rest[first.len_utf8()..];
+    }
+    out.into()
 }
 
 fn is_json(source: &str) -> bool {
@@ -143,6 +276,16 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> AnyView {
     } else {
         language
     };
+    if language.eq_ignore_ascii_case("mermaid") {
+        let source = content.clone();
+        return diagram_view(&content, move || {
+            code_view(source.clone(), "mermaid".to_owned())
+        });
+    }
+    code_view(content, language)
+}
+
+fn code_view(content: String, language: String) -> AnyView {
     let lines = content.lines().count();
     let long = lines > LONG_CODE_LINES;
     let folded = RwSignal::new(long);
@@ -175,7 +318,11 @@ fn code_block(kind: &CodeBlockKind<'_>, nodes: &[Node]) -> AnyView {
 fn cell_text(node: &Node, out: &mut String) {
     match node {
         Node::Group(_, nodes) => nodes.iter().for_each(|node| cell_text(node, out)),
-        Node::Text(text) | Node::Code(text) | Node::Plain(text) => out.push_str(text),
+        Node::Text(text)
+        | Node::Code(text)
+        | Node::Plain(text)
+        | Node::Formula(text, _)
+        | Node::Picture(_, text) => out.push_str(text),
         Node::Break => out.push(' '),
         Node::Task(checked) => out.push_str(if *checked { "[x] " } else { "[ ] " }),
         Node::Rule => {}
@@ -282,6 +429,10 @@ fn render(node: &Node) -> AnyView {
         Node::Text(text) => return text.clone().into_any(),
         Node::Code(code) => return view! { <code>{code.clone()}</code> }.into_any(),
         Node::Break => return view! { <br/> }.into_any(),
+        Node::Formula(source, block) => return formula_view(source, *block),
+        Node::Picture(path, name) => {
+            return picture_view(&Picture::File(path.clone()), name);
+        }
         Node::Rule => return view! { <hr/> }.into_any(),
         Node::Task(checked) => {
             return view! { <input type="checkbox" disabled checked=*checked/> }.into_any();
@@ -422,6 +573,22 @@ mod tests {
                 out.push_str(code);
                 out.push(')');
             }
+            Node::Formula(source, block) => {
+                out.push_str(if *block {
+                    "(formula block "
+                } else {
+                    "(formula "
+                });
+                out.push_str(source);
+                out.push(')');
+            }
+            Node::Picture(path, name) => {
+                out.push_str("(picture ");
+                out.push_str(path);
+                out.push(' ');
+                out.push_str(name);
+                out.push(')');
+            }
             Node::Break => out.push_str("(br)"),
             Node::Rule => out.push_str("(rule)"),
             Node::Task(true) => out.push_str("(task true)"),
@@ -477,6 +644,41 @@ mod tests {
             table_csv(rows),
             "Key,Value\r\na,\"one, two\"\r\nb,\"say \"\"hi\"\"\"\r\n"
         );
+    }
+
+    #[test]
+    fn formulas_are_found_and_prices_stay_text() {
+        let result = outline(r"Area \(a^2\) and $b_1$.");
+        assert!(
+            result.contains("(formula a^2)") && result.contains("(formula b_1)"),
+            "{result}"
+        );
+        let result = outline("\\[\nx = 1\n\n+ 2\n\\]");
+        assert!(result.contains("(formula block x = 1 + 2)"), "{result}");
+        for price in ["It costs $5 and $6.", "From $5-$6 a day"] {
+            assert!(!outline(price).contains("(formula"), "{price}");
+        }
+        for code in [r"`\(x\)`", "```\n\\(x\\)\n```", r"open \(x"] {
+            assert!(!outline(code).contains("(formula"), "{code}");
+        }
+        assert!(outline(r"`a` then \(x\)").contains("(formula x)"));
+        assert!(outline(r"ünlü \\ \(ş\)").contains("(formula ş)"));
+    }
+
+    #[test]
+    fn only_local_pictures_are_loaded() {
+        assert!(
+            outline("![Chart](out/my%20chart.png)").contains("(picture out/my chart.png Chart)")
+        );
+        assert!(outline("![a](file:///C:/x/a.jpg)").contains("(picture C:/x/a.jpg a)"));
+        for other in [
+            "![a](https://example.org/a.png)",
+            "![a](//host/share/a.png)",
+            "![a](data:image/png;base64,AA.png)",
+            "![a](notes.txt)",
+        ] {
+            assert!(outline(other).contains("(alt "), "{other}");
+        }
     }
 
     #[test]
