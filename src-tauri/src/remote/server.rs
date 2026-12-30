@@ -669,7 +669,7 @@ impl Identity {
         roots.add(self.root.into()).map_err(std::io::Error::other)?;
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots),
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(crypto_provider()),
         )
         .build()
         .map_err(std::io::Error::other)?;
@@ -681,17 +681,15 @@ impl Identity {
                 .verify_server_cert(&leaf, &[], &host, &[], rustls::pki_types::UnixTime::now())
                 .map_err(std::io::Error::other)?;
         }
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(std::io::Error::other)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(self.key).into(),
-        )
-        .map_err(std::io::Error::other)?;
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(crypto_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(std::io::Error::other)?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(self.key).into(),
+            )
+            .map_err(std::io::Error::other)?;
         Ok(axum_server::tls_rustls::RustlsConfig::from_config(
             Arc::new(config),
         ))
@@ -709,6 +707,11 @@ impl Identity {
             .collect::<Vec<_>>()
             .join(":")
     }
+}
+
+#[allow(deprecated)]
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 pub(super) fn spawn_server(
