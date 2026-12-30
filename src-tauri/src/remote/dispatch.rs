@@ -548,7 +548,11 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             app,
             parse(args.get("enabled"), "enabled")?,
         )?),
-        "remote_set_bind" => encode(remote::set_bind(app, parse(args.get("bind"), "bind")?)?),
+        "remote_set_bind" => encode(remote::set_bind(
+            app,
+            parse(args.get("bind"), "bind")?,
+            parse_optional(args.get("host"), "host")?,
+        )?),
         "remote_set_port" => encode(remote::set_port(app, parse(args.get("port"), "port")?)?),
         "remote_set_username" => encode(remote::set_username(
             app,

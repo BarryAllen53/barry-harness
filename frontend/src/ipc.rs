@@ -998,6 +998,8 @@ pub struct Settings {
 pub struct RemoteSettings {
     pub enabled: bool,
     pub bind: String,
+    #[serde(default)]
+    pub host: String,
     pub port: u16,
     pub username: String,
     pub password_hash: String,
@@ -1008,6 +1010,7 @@ impl Default for RemoteSettings {
         Self {
             enabled: false,
             bind: "localhost".to_owned(),
+            host: String::new(),
             port: 4891,
             username: "barry".to_owned(),
             password_hash: String::new(),
@@ -1021,6 +1024,8 @@ pub struct RemoteStatus {
     pub enabled: bool,
     pub running: bool,
     pub bind: String,
+    #[serde(default)]
+    pub host: String,
     pub port: u16,
     pub username: String,
     pub password_set: bool,
@@ -2192,8 +2197,12 @@ pub async fn remote_set_enabled(enabled: bool) -> Result<RemoteStatus, ErrorEnve
     .await
 }
 
-pub async fn remote_set_bind(bind: String) -> Result<RemoteStatus, ErrorEnvelope> {
-    invoke_value("remote_set_bind", &serde_json::json!({ "bind": bind })).await
+pub async fn remote_set_bind(bind: String, host: String) -> Result<RemoteStatus, ErrorEnvelope> {
+    invoke_value(
+        "remote_set_bind",
+        &serde_json::json!({ "bind": bind, "host": host }),
+    )
+    .await
 }
 
 pub async fn remote_set_port(port: u16) -> Result<RemoteStatus, ErrorEnvelope> {

@@ -197,6 +197,56 @@ pub struct Settings {
 
 pub const REMOTE_PORT_DEFAULT: u16 = 4891;
 pub const REMOTE_BIND_LOCALHOST: &str = "localhost";
+pub const REMOTE_BIND_SERVER: &str = "server";
+pub const REMOTE_BIND_PROXY: &str = "proxy";
+pub const REMOTE_BIND_SSH: &str = "ssh";
+
+#[must_use]
+pub fn remote_host(value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_end_matches('/');
+    let host = trimmed
+        .strip_prefix("https://")
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(&host);
+    if let Ok(ip) = literal.parse::<std::net::Ipv6Addr>() {
+        return (!ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_unicast_link_local()
+            && ip.to_ipv4_mapped().is_none())
+        .then(|| ip.to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return (!ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_broadcast()
+            && !ip.is_loopback())
+        .then(|| ip.to_string());
+    }
+    let valid = host.len() <= 253
+        && host.contains('.')
+        && !host.ends_with(".localhost")
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        && host
+            .rsplit('.')
+            .next()?
+            .bytes()
+            .all(|c| c.is_ascii_alphabetic() || c == b'-')
+        && !host.rsplit('.').next()?.starts_with("0x");
+    valid.then_some(host)
+}
+
 pub const REMOTE_BIND_NETWORK: &str = "network";
 pub const REMOTE_USERNAME_DEFAULT: &str = "barry";
 
@@ -205,6 +255,7 @@ pub const REMOTE_USERNAME_DEFAULT: &str = "barry";
 pub struct RemoteSettings {
     pub enabled: bool,
     pub bind: String,
+    pub host: String,
     pub port: u16,
     pub username: String,
     pub password_hash: String,
@@ -215,6 +266,7 @@ impl Default for RemoteSettings {
         Self {
             enabled: false,
             bind: REMOTE_BIND_LOCALHOST.to_owned(),
+            host: String::new(),
             port: REMOTE_PORT_DEFAULT,
             username: REMOTE_USERNAME_DEFAULT.to_owned(),
             password_hash: String::new(),
@@ -225,13 +277,20 @@ impl Default for RemoteSettings {
 impl RemoteSettings {
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        self.host = remote_host(&self.host).unwrap_or_default();
         if !matches!(
             self.bind.as_str(),
             REMOTE_BIND_LOCALHOST | REMOTE_BIND_NETWORK
-        ) {
+        ) && (!matches!(
+            self.bind.as_str(),
+            REMOTE_BIND_SERVER | REMOTE_BIND_PROXY | REMOTE_BIND_SSH
+        ) || self.host.is_empty())
+        {
             REMOTE_BIND_LOCALHOST.clone_into(&mut self.bind);
         }
-        if self.port < 1024 {
+        if self.port < 1024 && self.port != 443
+            || self.port == 443 && self.bind == REMOTE_BIND_PROXY
+        {
             self.port = REMOTE_PORT_DEFAULT;
         }
         let username: String = self
@@ -260,9 +319,24 @@ impl RemoteSettings {
     }
 
     #[must_use]
+    pub fn public_url(&self) -> Option<String> {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        match self.bind.as_str() {
+            REMOTE_BIND_PROXY => Some(format!("https://{host}/")),
+            REMOTE_BIND_SERVER if self.port == 443 => Some(format!("https://{host}/")),
+            REMOTE_BIND_SERVER => Some(format!("https://{host}:{}/", self.port)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn listen_address(&self) -> &'static str {
-        if self.bind == REMOTE_BIND_NETWORK {
-            "0.0.0.0"
+        if matches!(self.bind.as_str(), REMOTE_BIND_NETWORK | REMOTE_BIND_SERVER) {
+            "::"
         } else {
             "127.0.0.1"
         }
@@ -1037,6 +1111,105 @@ fn write_to(path: &Path, settings: &Settings) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_server_methods_separate_listener_and_public_address() {
+        for (method, port, listen, url) in [
+            ("server", 443, "::", Some("https://barry.example.org/")),
+            (
+                "server",
+                4891,
+                "::",
+                Some("https://barry.example.org:4891/"),
+            ),
+            (
+                "proxy",
+                4891,
+                "127.0.0.1",
+                Some("https://barry.example.org/"),
+            ),
+            ("ssh", 4891, "127.0.0.1", None),
+        ] {
+            let settings = super::RemoteSettings {
+                bind: method.into(),
+                host: "https://Barry.Example.org/".into(),
+                port,
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(settings.bind, method);
+            assert_eq!(settings.listen_address(), listen);
+            assert_eq!(settings.public_url().as_deref(), url);
+            let saved = serde_json::to_string(&settings).unwrap();
+            assert_eq!(
+                serde_json::from_str::<super::RemoteSettings>(&saved)
+                    .unwrap()
+                    .sanitized(),
+                settings
+            );
+        }
+    }
+
+    #[test]
+    fn remote_ipv6_urls_use_brackets_and_keep_ssh_hosts_unbracketed() {
+        for value in ["2001:db8::12", "https://[2001:db8::12]/"] {
+            let mut settings = super::RemoteSettings {
+                bind: "server".into(),
+                host: value.into(),
+                port: 4891,
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(settings.host, "2001:db8::12");
+            assert_eq!(
+                settings.public_url().unwrap(),
+                "https://[2001:db8::12]:4891/"
+            );
+            settings.bind = "proxy".into();
+            assert_eq!(settings.public_url().unwrap(), "https://[2001:db8::12]/");
+        }
+        for value in [
+            "::",
+            "::1",
+            "ff02::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "[::1]:443",
+        ] {
+            assert!(super::remote_host(value).is_none());
+        }
+    }
+
+    #[test]
+    fn remote_server_rejects_invalid_destinations_without_exposing_a_listener() {
+        assert_eq!(
+            super::remote_host("203.0.113.42").as_deref(),
+            Some("203.0.113.42")
+        );
+        for host in [
+            "",
+            "bad..host",
+            "-bad.host",
+            "127.0.0.1",
+            "0.0.0.0",
+            "example.com:1234",
+            "user@example.com",
+            "example.org/path",
+            "bad.host#pair",
+            "example.org;whoami",
+            "http://example.com",
+        ] {
+            assert!(super::remote_host(host).is_none());
+            let settings = super::RemoteSettings {
+                bind: "server".into(),
+                host: host.into(),
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(settings.listen_address(), "127.0.0.1");
+            assert_eq!(settings.public_url(), None);
+        }
+    }
+
     use std::path::PathBuf;
 
     use bh_types::{McpServerSpec, McpTransport};

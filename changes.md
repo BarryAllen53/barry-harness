@@ -1,5 +1,15 @@
 # Barry Harness 1.0.0 — Remote access changes
 
+## Connecting to a server
+
+Choose **Settings > Remote > Connection method**. Enter the server hostname or address and select **Apply server connection** before enabling Remote. Use a fully qualified domain name, a numeric IPv4 address or an IPv6 address. Use ASCII Punycode for internationalized domains. Enter ports in the separate port field. Barry formats IPv6 URLs with brackets.
+
+- **Server — direct HTTPS** listens on IPv4 and IPv6. Point an A or AAAA record to the server or connect by IP. Use port 443 for a standard HTTPS URL, or use an available port from 1024 through 65535. The selected address is included in the server certificate and pairing links. Install the Barry root on each client. Apply firewall rules for both address families. Prefer a private VPN address or an allowlist over unrestricted access.
+- **Server — reverse proxy or HTTPS tunnel** keeps Barry on IPv4 loopback. Configure a proxy or tunnel agent on the same server. Use a dedicated public hostname on HTTPS port 443, forward the entire site to the upstream URL shown in Barry, trust the exported Barry root for the upstream, and disable response buffering for streaming. Use a publicly trusted certificate on the proxy. Pairing links use the public hostname. Barry sees the proxy as the connecting client, so sign-in limits are shared across its users.
+- **Server — SSH port forwarding** also keeps Barry on IPv4 loopback. Configure SSH access to the server separately. Run the displayed command on the client, adding your SSH login with the -l option if needed. Keep the connection open and use the displayed HTTPS loopback URL on that client. The client must trust the Barry root. For IPv6, the SSH connection can use the server's IPv6 address while the forwarded connection stays on local loopback.
+
+Barry does not change DNS, firewall rules or router settings, start an SSH server, or provision external tunnels. Confirm that the selected address belongs to you before creating pairing links. Changing modes or addresses may rotate the certificate. Export the current root after applying the final settings.
+
 ## Using Barry on a phone or tablet
 
 - **Sessions** opens search, conversation history and deleted sessions. Select a conversation to return to chat. **+ New** starts another conversation.

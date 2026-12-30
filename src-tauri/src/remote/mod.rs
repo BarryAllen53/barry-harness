@@ -6,14 +6,15 @@ mod files;
 mod server;
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
 
 use auth::{Auth, hash_password, validate_password, validate_username};
 use bh_config::{
-    REMOTE_BIND_LOCALHOST, REMOTE_BIND_NETWORK, REMOTE_USERNAME_DEFAULT, RemoteSettings,
+    REMOTE_BIND_LOCALHOST, REMOTE_BIND_NETWORK, REMOTE_BIND_PROXY, REMOTE_BIND_SERVER,
+    REMOTE_BIND_SSH, REMOTE_USERNAME_DEFAULT, RemoteSettings,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -41,9 +42,10 @@ const EVENT_NAMES: [&str; 11] = [
 ];
 
 struct Running {
+    endpoint: (String, String),
     root: Vec<u8>,
     fingerprint: String,
-    hosts: Vec<Ipv4Addr>,
+    hosts: Vec<IpAddr>,
     cancel: CancellationToken,
     address: SocketAddr,
 }
@@ -96,6 +98,7 @@ pub struct RemoteStatus {
     pub enabled: bool,
     pub running: bool,
     pub bind: String,
+    pub host: String,
     pub port: u16,
     pub username: String,
     pub password_set: bool,
@@ -144,22 +147,27 @@ fn invalid(message: &str) -> ErrorEnvelope {
     errors::invalid_request(message, "remote")
 }
 
-fn network_hosts() -> Vec<Ipv4Addr> {
+fn network_hosts() -> Vec<IpAddr> {
     let mut hosts: Vec<_> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
-            _ => None,
-        })
+        .map(|interface| interface.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast())
+        .filter(|ip| !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local()))
         .collect();
-    hosts.sort_by_key(|ip| (!ip.is_private(), ip.is_link_local(), *ip));
+    hosts.sort_by_key(|ip| match ip {
+        IpAddr::V4(v4) => (
+            u8::from(!v4.is_private()) + u8::from(v4.is_link_local()) * 3,
+            *ip,
+        ),
+        IpAddr::V6(v6) => (2 + u8::from(!v6.is_unique_local()), *ip),
+    });
     hosts.dedup();
     hosts
 }
 
-fn primary_url(settings: &RemoteSettings, host: Ipv4Addr) -> String {
-    format!("https://{host}:{}/", settings.port)
+fn primary_url(settings: &RemoteSettings, host: IpAddr) -> String {
+    format!("https://{}/", SocketAddr::new(host, settings.port))
 }
 
 pub fn status(app: &AppHandle) -> RemoteStatus {
@@ -179,7 +187,7 @@ pub fn status(app: &AppHandle) -> RemoteStatus {
             )
         });
     let addresses: Vec<_> = hosts.iter().map(|ip| primary_url(&settings, *ip)).collect();
-    let network_url = addresses.first().cloned();
+    let network_url = settings.public_url().or_else(|| addresses.first().cloned());
     let auth = manager.auth();
     RemoteStatus {
         enabled: settings.enabled,
@@ -190,10 +198,13 @@ pub fn status(app: &AppHandle) -> RemoteStatus {
         addresses,
         pairing_id: auth.pairing_id(),
         bind: settings.bind.clone(),
+        host: settings.host.clone(),
         port: settings.port,
         username: settings.username.clone(),
         password_set: settings.password_set(),
-        url: primary_url(&settings, Ipv4Addr::LOCALHOST),
+        url: settings
+            .public_url()
+            .unwrap_or_else(|| primary_url(&settings, IpAddr::V4(Ipv4Addr::LOCALHOST))),
         network_url,
         session_count: auth.session_count(),
         pairing_ttl_secs: Auth::pairing_ttl_secs(),
@@ -241,11 +252,26 @@ fn sync_auth(app: &AppHandle) {
     manager.set_auth(Auth::new(username, hash).with_file(file));
 }
 
+fn bind_listener(address: SocketAddr) -> std::io::Result<TcpListener> {
+    if address.is_ipv4() {
+        return TcpListener::bind(address);
+    }
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    socket.set_only_v6(false)?;
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}
+
 fn listen(address: SocketAddr, reused: bool) -> std::io::Result<TcpListener> {
     let mut attempts = if reused { REBIND_ATTEMPTS } else { 1 };
     loop {
         attempts -= 1;
-        match TcpListener::bind(address) {
+        match bind_listener(address) {
             Ok(listener) => {
                 listener.set_nonblocking(true)?;
                 return Ok(listener);
@@ -276,16 +302,17 @@ pub fn apply(app: &AppHandle) {
     let settings = current_settings(app).remote;
     sync_auth(app);
     let desired = settings.enabled && settings.password_set();
-    let address: SocketAddr = match settings.listen_address().parse::<Ipv4Addr>() {
+    let address: SocketAddr = match settings.listen_address().parse::<IpAddr>() {
         Ok(ip) => SocketAddr::from((ip, settings.port)),
         Err(_) => return,
     };
+    let endpoint = (settings.bind.clone(), settings.host.clone());
     let current = manager
         .server
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .map(|running| running.address);
+        .map(|running| (running.address, running.endpoint.clone()));
     if !desired {
         stop(app);
         manager.set_error(if current.is_some() && manager.auth().revoke_sessions().is_err() {
@@ -293,7 +320,10 @@ pub fn apply(app: &AppHandle) {
         } else { None });
         return;
     }
-    if current == Some(address) {
+    if current
+        .as_ref()
+        .is_some_and(|(bound, previous)| *bound == address && previous == &endpoint)
+    {
         return;
     }
     stop(app);
@@ -309,17 +339,16 @@ pub fn apply(app: &AppHandle) {
             return;
         }
     };
-    let hosts = if address.ip().is_unspecified() {
+    let certificate_hosts = if matches!(
+        settings.bind.as_str(),
+        REMOTE_BIND_LOCALHOST | REMOTE_BIND_NETWORK
+    ) {
         network_hosts()
     } else {
         Vec::new()
     };
-    let certificate_hosts = if address.ip().is_loopback() {
-        network_hosts()
-    } else {
-        hosts.clone()
-    };
-    let identity = match server::Identity::load(&certificate_hosts) {
+    let domain = (settings.bind == REMOTE_BIND_SERVER).then_some(settings.host.as_str());
+    let identity = match server::Identity::load(&certificate_hosts, domain) {
         Ok(identity) => identity,
         Err(error) => {
             manager.set_error(Some(format!(
@@ -347,7 +376,12 @@ pub fn apply(app: &AppHandle) {
         *server = Some(Running {
             root,
             fingerprint,
-            hosts,
+            endpoint,
+            hosts: if settings.bind == REMOTE_BIND_NETWORK {
+                certificate_hosts
+            } else {
+                Vec::new()
+            },
             cancel: cancel.clone(),
             address,
         });
@@ -355,6 +389,7 @@ pub fn apply(app: &AppHandle) {
     server::spawn_server(
         app.clone(),
         listener,
+        settings.public_url(),
         manager.events.clone(),
         cancel,
         config,
@@ -411,23 +446,42 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<RemoteStatus, Error
     })
 }
 
-pub fn set_bind(app: &AppHandle, bind: String) -> Result<RemoteStatus, ErrorEnvelope> {
-    if bind != REMOTE_BIND_LOCALHOST && bind != REMOTE_BIND_NETWORK {
-        return Err(invalid(
-            "Choose localhost or network for the listening address.",
-        ));
-    }
+pub fn set_bind(
+    app: &AppHandle,
+    bind: String,
+    host: Option<String>,
+) -> Result<RemoteStatus, ErrorEnvelope> {
+    let server_host = match bind.as_str() {
+        REMOTE_BIND_LOCALHOST | REMOTE_BIND_NETWORK => None,
+        REMOTE_BIND_SERVER | REMOTE_BIND_PROXY | REMOTE_BIND_SSH => Some(
+            bh_config::remote_host(host.as_deref().unwrap_or_default()).ok_or_else(|| {
+                invalid("Enter a domain, IPv4 address or IPv6 address without a path or port.")
+            })?,
+        ),
+        _ => return Err(invalid("Choose a supported connection method.")),
+    };
     save(app, |remote| {
+        if bind == REMOTE_BIND_PROXY && remote.port == 443 {
+            return Err(invalid(
+                "Choose a different Barry port before using a proxy on port 443.",
+            ));
+        }
+        if let Some(host) = server_host {
+            remote.host = host;
+        }
         remote.bind = bind;
         Ok(())
     })
 }
 
 pub fn set_port(app: &AppHandle, port: u16) -> Result<RemoteStatus, ErrorEnvelope> {
-    if port < 1024 {
-        return Err(invalid("Use a port between 1024 and 65535."));
+    if port < 1024 && port != 443 {
+        return Err(invalid("Use 443 or a port between 1024 and 65535."));
     }
     save(app, |remote| {
+        if port == 443 && remote.bind == REMOTE_BIND_PROXY {
+            return Err(invalid("Keep port 443 available for the reverse proxy."));
+        }
         remote.port = port;
         Ok(())
     })
@@ -645,8 +699,12 @@ pub fn remote_set_enabled(app: AppHandle, enabled: bool) -> Result<RemoteStatus,
 }
 
 #[tauri::command(async)]
-pub fn remote_set_bind(app: AppHandle, bind: String) -> Result<RemoteStatus, ErrorEnvelope> {
-    set_bind(&app, bind)
+pub fn remote_set_bind(
+    app: AppHandle,
+    bind: String,
+    host: Option<String>,
+) -> Result<RemoteStatus, ErrorEnvelope> {
+    set_bind(&app, bind, host)
 }
 
 #[tauri::command(async)]
@@ -712,6 +770,20 @@ mod tests {
         assert!(svg.starts_with("<svg"));
         assert!(svg.ends_with("</svg>"));
         assert!(svg.contains("viewBox"));
+    }
+
+    #[test]
+    fn dual_stack_accepts_both_loopback_families() {
+        let listener = super::bind_listener("[::]:0".parse().unwrap()).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for host in ["127.0.0.1", "::1"] {
+            let peer = SocketAddr::new(host.parse().unwrap(), port);
+            let _connection =
+                std::net::TcpStream::connect_timeout(&peer, std::time::Duration::from_secs(3))
+                    .unwrap();
+            let (_, source) = listener.accept().unwrap();
+            assert!(source.ip().to_canonical().is_loopback());
+        }
     }
 
     #[test]

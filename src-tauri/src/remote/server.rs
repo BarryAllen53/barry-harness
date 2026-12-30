@@ -38,6 +38,7 @@ const SESSION_CHECK: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ServerState {
+    public_url: Option<String>,
     pub app: AppHandle,
     pub events: broadcast::Sender<String>,
     pub cancel: CancellationToken,
@@ -178,15 +179,26 @@ async fn login_qr(State(state): State<ServerState>, headers: HeaderMap) -> Respo
         })
         .map(str::to_owned);
     let loopback = host.as_deref().is_some_and(|host| {
-        let name = host.split(':').next().unwrap_or(host);
-        name.eq_ignore_ascii_case("localhost") || name == "[::1]" || name.starts_with("127.")
+        host.parse::<axum::http::uri::Authority>()
+            .is_ok_and(|authority| {
+                let name = authority.host().trim_matches(['[', ']']);
+                name.eq_ignore_ascii_case("localhost")
+                    || name
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.to_canonical().is_loopback())
+            })
     });
-    let base = if loopback {
-        crate::remote::status(&state.app).network_url
-    } else {
-        None
-    }
-    .or_else(|| host.map(|host| format!("https://{host}/")));
+    let base = state
+        .public_url
+        .clone()
+        .or_else(|| {
+            if loopback {
+                crate::remote::status(&state.app).network_url
+            } else {
+                None
+            }
+        })
+        .or_else(|| host.map(|host| format!("https://{host}/")));
     let Some(base) = base else {
         return (StatusCode::BAD_REQUEST, "Missing host").into_response();
     };
@@ -219,7 +231,7 @@ async fn login(
     Json(body): Json<LoginBody>,
 ) -> Response {
     let auth: Arc<Auth> = manager(&state).auth();
-    let ip = remote.ip();
+    let ip = remote.ip().to_canonical();
     if let Err(retry) = auth.begin_login(ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -280,7 +292,7 @@ async fn pair(
     Json(body): Json<PairBody>,
 ) -> Response {
     let auth: Arc<Auth> = manager(&state).auth();
-    let ip = remote.ip();
+    let ip = remote.ip().to_canonical();
     if let Err(retry) = auth.begin_pair(ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -595,14 +607,19 @@ pub(super) struct Identity {
 }
 
 impl Identity {
-    pub(super) fn load(hosts: &[std::net::Ipv4Addr]) -> std::io::Result<Self> {
+    pub(super) fn load(hosts: &[std::net::IpAddr], domain: Option<&str>) -> std::io::Result<Self> {
         let file = bh_config::settings_path().with_file_name("remote-https.json");
-        Self::load_at(&file, hosts)
+        Self::load_at(&file, hosts, domain)
     }
 
-    fn load_at(file: &Path, hosts: &[std::net::Ipv4Addr]) -> std::io::Result<Self> {
+    fn load_at(
+        file: &Path,
+        hosts: &[std::net::IpAddr],
+        domain: Option<&str>,
+    ) -> std::io::Result<Self> {
         let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
         names.extend(hosts.iter().map(ToString::to_string));
+        names.extend(domain.map(str::to_owned));
         match std::fs::read(file) {
             Ok(bytes) => {
                 let identity: Self = serde_json::from_slice(&bytes)?;
@@ -717,11 +734,13 @@ fn crypto_provider() -> rustls::crypto::CryptoProvider {
 pub(super) fn spawn_server(
     app: AppHandle,
     listener: TcpListener,
+    public_url: Option<String>,
     events: broadcast::Sender<String>,
     cancel: CancellationToken,
     config: axum_server::tls_rustls::RustlsConfig,
 ) {
     let state = ServerState {
+        public_url,
         app: app.clone(),
         events,
         cancel: cancel.clone(),
@@ -767,15 +786,15 @@ mod tests {
     fn https_identity_survives_restart_and_cookies_require_tls() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("identity.json");
-        let first = super::Identity::load_at(&file, &[]).unwrap();
-        let second = super::Identity::load_at(&file, &[]).unwrap();
+        let first = super::Identity::load_at(&file, &[], None).unwrap();
+        let second = super::Identity::load_at(&file, &[], None).unwrap();
         assert_eq!(first.fingerprint(), second.fingerprint());
         assert_eq!(first.root, second.root);
         assert_ne!(first.root, first.certificate);
         let mut expired = second;
         expired.expires = 0;
         std::fs::write(&file, serde_json::to_vec(&expired).unwrap()).unwrap();
-        let replacement = super::Identity::load_at(&file, &[]).unwrap();
+        let replacement = super::Identity::load_at(&file, &[], None).unwrap();
         assert_ne!(first.root, replacement.root);
         first.into_config().unwrap();
         assert!(super::session_cookie("token", 60, false).contains("Secure"));
@@ -804,7 +823,12 @@ mod tests {
     #[tokio::test]
     async fn a_trusted_client_can_connect_to_the_https_listener() {
         let folder = tempfile::tempdir().unwrap();
-        let identity = super::Identity::load_at(&folder.path().join("server.json"), &[]).unwrap();
+        let identity = super::Identity::load_at(
+            &folder.path().join("server.json"),
+            &["2001:db8::12".parse().unwrap()],
+            Some("barry.example.org"),
+        )
+        .unwrap();
         let certificate = reqwest::Certificate::from_der(&identity.root).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -817,6 +841,7 @@ mod tests {
         );
         let client = reqwest::Client::builder()
             .no_proxy()
+            .resolve("barry.example.org", address)
             .add_root_certificate(certificate)
             .timeout(std::time::Duration::from_secs(5))
             .build()
@@ -827,6 +852,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.text().await.unwrap(), "connected");
+        let by_name = client
+            .get(format!("https://barry.example.org:{}/", address.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(by_name.text().await.unwrap(), "connected");
         task.abort();
     }
 

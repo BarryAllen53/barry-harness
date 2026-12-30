@@ -37,12 +37,21 @@ pub fn RemotePanel() -> impl IntoView {
     let generated = RwSignal::new(None::<String>);
     let pairing = RwSignal::new(None::<ipc::PairingLink>);
 
+    let method = RwSignal::new("localhost".to_owned());
+    let host_text = RwSignal::new(String::new());
     let selected_address = RwSignal::new(String::new());
     let expires = RwSignal::new(0.0);
     let remaining = RwSignal::new(0_u64);
     let refreshing = RwSignal::new(false);
     let apply_status = move |next: ipc::RemoteStatus| {
         let previous = status.get_untracked();
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.bind != next.bind || old.host != next.host)
+        {
+            method.set(next.bind.clone());
+            host_text.set(next.host.clone());
+        }
         if previous.as_ref().is_none_or(|old| {
             old.port.to_string() == port_text.get_untracked() || old.port != next.port
         }) {
@@ -131,12 +140,16 @@ pub fn RemotePanel() -> impl IntoView {
     let running = move || status.with(|current| current.as_ref().is_some_and(|s| s.running));
     let password_set =
         move || status.with(|current| current.as_ref().is_some_and(|s| s.password_set));
-    let bind_value = move || {
-        status.with(|current| {
-            current
-                .as_ref()
-                .map_or_else(|| "localhost".to_owned(), |s| s.bind.clone())
-        })
+    let server_method = move || matches!(method.get().as_str(), "server" | "proxy" | "ssh");
+    let apply_connection = move || {
+        note.set(None);
+        run_status(
+            busy,
+            note,
+            ipc::remote_set_bind(method.get_untracked(), host_text.get_untracked()),
+            apply_status,
+            "Connection method saved.",
+        );
     };
     let certificate_action = move |action: &'static str, message: &'static str| {
         let Some(fingerprint) =
@@ -222,33 +235,48 @@ pub fn RemotePanel() -> impl IntoView {
                 </button>
             </div>
             <label class="field">
-                <span>"Who can reach it"</span>
-                <select
-                    disabled=move || busy.get()
-                    on:change=move |event| {
-                        let bind = event_target_value(&event);
-                        note.set(None);
-                        run_status(
-                            busy,
-                            note,
-                            ipc::remote_set_bind(bind),
-                            apply_status,
-                            "Saved.",
-                        );
-                    }
-                >
-                    <option value="localhost" selected=move || bind_value() == "localhost">"This computer only"</option>
-                    <option value="network" selected=move || bind_value() == "network">"This network (own devices)"</option>
+                <span>"Connection method"</span>
+                <select disabled=move || busy.get() on:change=move |event| {
+                    method.set(event_target_value(&event));
+                    if !server_method() {apply_connection();}
+                }>
+                    {[
+                        ("localhost", "This computer only"),
+                        ("network", "This network (own devices)"),
+                        ("server", "Server — direct HTTPS"),
+                        ("proxy", "Server — reverse proxy or HTTPS tunnel"),
+                        ("ssh", "Server — SSH port forwarding"),
+                    ].into_iter().map(|(value,label)|view!{
+                        <option value=value selected=move || method.get()==value>{label}</option>
+                    }).collect_view()}
                 </select>
             </label>
-            <p class="settings-note">
-                "This computer only accepts connections from localhost. This network also accepts connections from other devices on your local network, such as your phone. Only enable it on a network you trust, because anyone who guesses your password could control this computer."
-            </p>
+            <Show when=server_method>
+                <label class="field">
+                    <span>"Server domain, IPv4 or IPv6 address"</span>
+                    <input type="text" autocomplete="off" spellcheck="false" placeholder="barry.example.com"
+                        prop:value=move || host_text.get() on:input=move |event| host_text.set(event_target_value(&event)) />
+                </label>
+                <p class="settings-note">{move || match method.get().as_str() {
+                    "server" => "Barry listens on all IPv4 and IPv6 interfaces. Point your DNS A or AAAA record to this server or use its IP address. Allow the selected TCP port only for trusted clients. Use port 443 for a URL without a port number. Install the Barry root certificate on each client.",
+                    "proxy" => "Barry listens only on 127.0.0.1. Configure your reverse proxy or tunnel on this server to serve the public hostname over HTTPS on port 443 and forward to Barry over HTTPS. Verify the upstream certificate using the exported Barry root.",
+                    _ => "Barry listens only on 127.0.0.1. Run the SSH command on your client with your server login. Keep SSH connected and open Barry’s localhost address on that client.",
+                }}</p>
+                <button type="button" class="button" disabled=move || busy.get() || host_text.get().trim().is_empty() on:click=move |_| apply_connection()>"Apply server connection"</button>
+            </Show>
+            <Show when=move || !server_method()>
+                <p class="settings-note">"This computer only accepts local connections. This network listens on all IPv4 and IPv6 interfaces. Use a firewall to limit access to trusted devices."</p>
+            </Show>
+            <p class="settings-note" style="overflow-wrap:anywhere">{move || status.with(|s| s.as_ref().and_then(|s| match s.bind.as_str() {
+                "ssh" => Some(format!("ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{0}:127.0.0.1:{0} {1}",s.port,s.host)),
+                "proxy" => Some(format!("Upstream: https://127.0.0.1:{}/",s.port)),
+                _ => None,
+            }))}</p>
             <label class="field">
                 <span>"Port"</span>
                 <input
                     type="number"
-                    min="1024"
+                    min="443"
                     max="65535"
                     prop:value=move || port_text.get()
                     on:input=move |event| port_text.set(event_target_value(&event))
@@ -261,11 +289,11 @@ pub fn RemotePanel() -> impl IntoView {
                 on:click=move |_| {
                     let raw = port_text.get_untracked();
                     match raw.trim().parse::<u16>() {
-                        Ok(port) if port >= 1024 => {
+                        Ok(port) if port == 443 || port >= 1024 => {
                             note.set(None);
                             run_status(busy, note, ipc::remote_set_port(port), apply_status, "Port saved.");
                         }
-                        _ => note.set(Some((true, "Use a port between 1024 and 65535.".to_owned()))),
+                        _ => note.set(Some((true, "Use 443 or a port between 1024 and 65535.".to_owned()))),
                     }
                 }
             >
