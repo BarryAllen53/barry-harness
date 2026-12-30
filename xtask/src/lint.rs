@@ -7,7 +7,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::{Outcome, comments::Language};
 
-const ROOT_ONLY_SKIPPED_DIRECTORIES: [&str; 3] = ["target", "dist", "docs"];
+const ROOT_ONLY_SKIPPED_DIRECTORIES: [&str; 4] = ["target", "dist", "docs", "third_party"];
 const SKIPPED_DIRECTORIES: [&str; 4] = [".git", "graphify-out", "node_modules", "vendor"];
 
 #[derive(Debug, PartialEq, Eq)]

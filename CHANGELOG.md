@@ -6,7 +6,8 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Added
 
-- Settings > Context now controls command filtering, searchable tool previews, expandable history, selective summaries and batched cleanup. The model can recover indexed text and compare output sizes by tool during a run.
+- Settings > Context now has a **Tool output compression** section. Recognised Git, Rust, JavaScript, Python, Go, container, build, search, listing, package manager and log commands are compressed by the open-source RTK command filters compiled into Barry, with a smaller generic fallback for other long output. Six profiles (Disabled, Conservative, Balanced, Aggressive, Maximum, Custom) set the defaults, and command categories, native filters, fallback, recovery and savings tracking can be changed one by one. Every result keeps its exit code and failure details, the original text stays in the searchable run index, and the model can compare original and compressed sizes by tool, category and latency. See [tool output compression](changes.md#tool-output-compression) and [third-party components](docs/third-party.md).
+- Searchable tool previews, expandable history, selective summaries and batched cleanup moved to the **Context management** group in Settings > Context and keep working as before.
 
 - Remote supports direct HTTPS by domain, IPv4 or IPv6, plus loopback-only modes for reverse proxies, HTTPS tunnels and SSH forwarding. Server addresses are saved and used in pairing links. See [server connections](changes.md#connecting-to-a-server).
 

@@ -46,6 +46,7 @@ bh-claude-cli.workspace = true
 bh-codex-cli.workspace = true
 bh-auth.workspace = true
 bh-compat.workspace = true
+bh-compress.workspace = true
 bh-config.workspace = true
 bh-ext.workspace = true
 bh-gemini.workspace = true

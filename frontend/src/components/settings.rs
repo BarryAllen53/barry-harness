@@ -631,22 +631,232 @@ pub fn SettingsView(
                         </p>
                     </fieldset>
                     <fieldset class="settings-group">
-                        <legend>"Tool output and history"</legend>
+                        <legend>"Tool output compression"</legend>
+                        <label class="field">
+                            <span>"Compression profile"</span>
+                            <select
+                                prop:value=move || draft.get().compaction.profile.as_str()
+                                on:change=move |event| compression_profile_changed(draft, &event_target_value(&event))
+                            >
+                                <option value="disabled" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Disabled>"Disabled"</option>
+                                <option value="conservative" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Conservative>"Conservative"</option>
+                                <option value="balanced" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Balanced>"Balanced"</option>
+                                <option value="aggressive" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Aggressive>"Aggressive"</option>
+                                <option value="maximum" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Maximum>"Maximum"</option>
+                                <option value="custom" selected=move || draft.get().compaction.profile == ipc::CompressionProfile::Custom>"Custom"</option>
+                            </select>
+                        </label>
+                        <p class="settings-note">"Aggressive is the default and removes repeated progress while keeping failures and diagnostics. Conservative keeps larger previews and removes only obvious noise. Maximum returns the smallest summaries and still keeps failures, exit codes and recovery of the original output. Changing any option below switches the profile to Custom."</p>
                         <label class="field field-inline">
                             <input type="checkbox" prop:checked=move || draft.get().compaction.filter_commands
                                 on:change=move |event| {
                                     let value = event_target_checked(&event);
-                                    draft.update(|current| current.compaction.filter_commands = value);
+                                    draft.update(|current| {
+                                        current.compaction.filter_commands = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
                                 } />
-                            <span>"Condense test, build, Git and package manager output"</span>
+                            <span>"Enable output compression"</span>
                         </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.detect_commands
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.detect_commands = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Detect supported commands automatically"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.native_filters
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.native_filters = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Use native command filters"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.generic_fallback
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.generic_fallback = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Use generic fallback compression"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.allow_recovery
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.allow_recovery = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Allow original output recovery"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" prop:checked=move || draft.get().compaction.track_savings
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.track_savings = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Track compression savings"</span>
+                        </label>
+                        <p class="settings-note">"Command exit codes, original output preservation and duplicate compression prevention are always enforced."</p>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_git
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_git = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress Git output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_build
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_build = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress build output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_tests
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_tests = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress test output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_diagnostics
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_diagnostics = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress compiler diagnostics"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_packages
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_packages = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress package manager output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_search
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_search = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress search results"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_listings
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_listings = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress directory listings"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_infra
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_infra = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress infrastructure output"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_logs
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_logs = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress repetitive logs"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_mcp_text
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_mcp_text = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress supported MCP text results"</span>
+                        </label>
+                        <label class="field field-inline">
+                            <input type="checkbox" disabled=move || !draft.get().compaction.filter_commands
+                                prop:checked=move || draft.get().compaction.compress_web_text
+                                on:change=move |event| {
+                                    let value = event_target_checked(&event);
+                                    draft.update(|current| {
+                                        current.compaction.compress_web_text = value;
+                                        current.compaction.profile = ipc::CompressionProfile::Custom;
+                                    });
+                                } />
+                            <span>"Compress supported web text results"</span>
+                        </label>
+                        <p class="settings-note">"Compression runs locally on output that was already captured. It never reruns a command, never changes exit codes and never hides a failure behind a summary. The original output stays recoverable through the run's search index, and nothing is sent to an external service."</p>
+                    </fieldset>
+                    <fieldset class="settings-group">
+                        <legend>"Context management"</legend>
                         <label class="field field-inline">
                             <input type="checkbox" prop:checked=move || draft.get().compaction.index_results
                                 on:change=move |event| {
                                     let value = event_target_checked(&event);
                                     draft.update(|current| current.compaction.index_results = value);
                                 } />
-                            <span>"Index large tool results locally and send previews"</span>
+                            <span>"Index tool results locally and send previews"</span>
                         </label>
                         <label class="field field-inline">
                             <input type="checkbox" prop:checked=move || draft.get().compaction.history_tree
@@ -3213,6 +3423,31 @@ fn custom_rules_encode_explicit_grants_and_refuse_extra_lines() {
     assert_eq!(custom_rule("deny", "mcp__*", "").unwrap(), "!mcp__*");
     assert!(custom_rule("allow", "*", "").is_err());
     assert!(custom_rule("allow", "run_shell", "git status\nwrite_file").is_err());
+}
+
+fn compression_profile_changed(draft: RwSignal<ipc::Settings>, value: &str) {
+    let Some(profile) = ipc::CompressionProfile::parse(value) else {
+        return;
+    };
+    draft.update(|current| {
+        let compaction = &mut current.compaction;
+        compaction.profile = profile;
+        match profile {
+            ipc::CompressionProfile::Disabled => compaction.filter_commands = false,
+            ipc::CompressionProfile::Conservative => {
+                compaction.filter_commands = true;
+                compaction.preview_bytes = compaction.preview_bytes.max(16_384);
+            }
+            ipc::CompressionProfile::Balanced => {
+                compaction.filter_commands = true;
+                compaction.preview_bytes = compaction.preview_bytes.max(8_192);
+            }
+            ipc::CompressionProfile::Aggressive | ipc::CompressionProfile::Maximum => {
+                compaction.filter_commands = true;
+            }
+            ipc::CompressionProfile::Custom => {}
+        }
+    });
 }
 
 fn budget_field(

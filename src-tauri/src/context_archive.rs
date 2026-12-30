@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Write as _};
+use std::collections::HashMap;
 
 use bh_config::CompactionSettings;
 use bh_types::{ContentBlock, Message, Role, ToolResultPart};
@@ -22,6 +22,18 @@ pub struct Archive {
     checkpoints: Vec<usize>,
     calls: HashMap<String, (String, String)>,
     outputs: HashMap<usize, HashMap<String, usize>>,
+    metrics: Metrics,
+}
+
+#[derive(Default)]
+struct Metrics {
+    native: usize,
+    fallback: usize,
+    unchanged: usize,
+    failures: usize,
+    recoveries: usize,
+    latency_micros: Vec<u32>,
+    categories: HashMap<&'static str, (usize, usize, usize)>,
 }
 
 struct Node {
@@ -62,144 +74,6 @@ fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
 
 fn clip(text: &str, limit: usize) -> &str {
     &text[..text.floor_char_boundary(limit.min(text.len()))]
-}
-
-fn check_program(name: &str, program: &str) -> bool {
-    matches!(
-        name,
-        "test_run" | "project_check" | "verify_completion" | "diagnostics"
-    ) || matches!(
-        program,
-        "cargo"
-            | "rustup"
-            | "go"
-            | "pytest"
-            | "py.test"
-            | "python"
-            | "python3"
-            | "npm"
-            | "npx"
-            | "pnpm"
-            | "yarn"
-            | "bun"
-            | "deno"
-            | "jest"
-            | "vitest"
-            | "dotnet"
-            | "gradle"
-            | "gradlew"
-            | "mvn"
-            | "make"
-            | "cmake"
-            | "ninja"
-            | "pip"
-            | "pip3"
-            | "uv"
-            | "flutter"
-            | "dart"
-            | "tsc"
-            | "eslint"
-            | "ruff"
-            | "clippy"
-            | "docker"
-            | "composer"
-            | "bundle"
-            | "swift"
-            | "mix"
-            | "zig"
-    )
-}
-
-fn filter(name: &str, command: &str, text: &str) -> Option<String> {
-    let command = command.trim_start().to_ascii_lowercase();
-    let program = command
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(".exe");
-    let check = check_program(name, program);
-    let git = name.starts_with("git_") || program == "git";
-    let search = matches!(name, "grep" | "list_dir" | "tree")
-        || matches!(program, "rg" | "grep" | "findstr");
-    if !(check || git || search) {
-        return None;
-    }
-    let mut out = String::new();
-    let mut skipped = 0;
-    let mut previous = "";
-    let mut path = "";
-    let mut hunk = false;
-    for line in text.lines() {
-        let s = line.trim_start();
-        if git && line.starts_with("@@ ") {
-            hunk = true;
-        }
-        if git && line.starts_with("diff --git ") {
-            hunk = false;
-        }
-        if (check
-            && ((s.starts_with("test ") && s.ends_with(" ... ok"))
-                || [
-                    "Compiling ",
-                    "Downloading ",
-                    "Downloaded ",
-                    "Checking ",
-                    "Fresh ",
-                    "Building ",
-                    "Installing ",
-                    "npm http fetch GET 200 ",
-                    "npm timing ",
-                    "PASS ",
-                    "✓ ",
-                    "✔ ",
-                    "=== RUN   ",
-                    "--- PASS: ",
-                    "ok  \t",
-                    "[INFO] Downloading from ",
-                    "[INFO] Downloaded from ",
-                ]
-                .iter()
-                .any(|prefix| s.starts_with(prefix))
-                || (s.ends_with(" PASSED") && s.contains("::"))))
-            || (git
-                && ((hunk && line.starts_with(' '))
-                    || s.starts_with("(use \"git ")
-                    || s.starts_with("Counting objects:")
-                    || s.starts_with("Receiving objects:")
-                    || s.starts_with("Resolving deltas:")))
-            || (check && line == previous && line.len() > 12)
-        {
-            skipped += 1;
-            continue;
-        }
-        previous = line;
-        if search
-            && let Some((file, rest)) = line.split_once(':')
-            && !file.is_empty()
-            && rest.starts_with(|c: char| c.is_ascii_digit())
-        {
-            if path != file {
-                out.push_str(file);
-                out.push_str(":\n");
-                path = file;
-            }
-            out.push_str(rest);
-        } else {
-            path = "";
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    if skipped > 0 {
-        let _ = write!(
-            out,
-            "[{skipped} passing, progress, repeated or context lines omitted]"
-        );
-    }
-    (out.len() + 100 < text.len()).then_some(out)
 }
 
 fn preview(
@@ -351,15 +225,52 @@ impl Archive {
         {
             return;
         }
-        let filtered = if settings.filter_commands && text.len() > 128 {
-            filter(&name, &command, text)
+        let started = std::time::Instant::now();
+        let failures_before = bh_compress::failures();
+        let eligible_for_compression =
+            settings.filter_commands && text.len() >= bh_compress::MIN_TEXT_BYTES;
+        let compressed = if eligible_for_compression {
+            let kind = if name.starts_with("mcp__") {
+                Some(bh_compress::TextKind::Mcp)
+            } else if name.starts_with("web_") {
+                Some(bh_compress::TextKind::Web)
+            } else {
+                None
+            };
+            match kind {
+                Some(kind) => bh_compress::compress_text(&settings, kind, text),
+                None => bh_compress::compress(&settings, &name, &command, text),
+            }
         } else {
             None
         };
+        if eligible_for_compression && settings.track_savings {
+            let micros = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+            self.metrics.latency_micros.push(micros);
+            if self.metrics.latency_micros.len() > 4096 {
+                self.metrics.latency_micros.remove(0);
+            }
+            match &compressed {
+                Some(result) => {
+                    if result.source == bh_compress::Source::Native {
+                        self.metrics.native += 1;
+                    } else {
+                        self.metrics.fallback += 1;
+                    }
+                    let entry = self.metrics.categories.entry(result.category).or_default();
+                    entry.0 += 1;
+                    entry.1 += text.len();
+                    entry.2 += result.text.len();
+                }
+                None => self.metrics.unchanged += 1,
+            }
+            self.metrics.failures += bh_compress::failures().saturating_sub(failures_before);
+        }
+        let filtered = compressed.as_ref().map(|result| result.text.as_str());
         if filtered.is_none() && !settings.index_results {
             return;
         }
-        let preview = preview(self.nodes.len() + 1, text, filtered.as_deref(), settings);
+        let preview = preview(self.nodes.len() + 1, text, filtered, settings);
         let output = Output {
             digest: bh_tools::content_digest(text),
             size: text.len(),
@@ -588,6 +499,60 @@ impl Archive {
         Ok("Selected tool results summarized for this run.".into())
     }
 
+    fn stats(&self) -> Value {
+        let mut totals = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+        for node in &self.nodes {
+            if let Some(output) = &node.output {
+                let entry = totals.entry(&node.label).or_default();
+                entry.0 += output.size;
+                entry.1 += output.preview.as_ref().map_or(output.size, String::len);
+            }
+        }
+        let original: usize = totals.values().map(|entry| entry.0).sum();
+        let projected: usize = totals.values().map(|entry| entry.1).sum();
+        let mut categories = serde_json::Map::new();
+        for (name, (commands, before, after)) in &self.metrics.categories {
+            categories.insert(
+                (*name).to_owned(),
+                json!({
+                    "commands":commands,
+                    "originalBytes":before,
+                    "compressedBytes":after,
+                }),
+            );
+        }
+        let mut latency = self.metrics.latency_micros.clone();
+        latency.sort_unstable();
+        let average = if latency.is_empty() {
+            0
+        } else {
+            let sum: u64 = latency.iter().map(|value| u64::from(*value)).sum();
+            u64::try_from(latency.len()).map_or(0, |count| sum / count)
+        };
+        let p95 = latency
+            .get((latency.len() * 95 / 100).min(latency.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0);
+        json!({
+            "indexedBytes":self.bytes,
+            "originalAndProjectedBytesByTool":totals,
+            "indexFailed":self.failed,
+            "compression":{
+                "nativeCommands":self.metrics.native,
+                "fallbackCommands":self.metrics.fallback,
+                "unchangedCommands":self.metrics.unchanged,
+                "failures":self.metrics.failures,
+                "recoveries":self.metrics.recoveries,
+                "averageLatencyMicros":average,
+                "p95LatencyMicros":p95,
+                "estimatedOriginalTokens":original / 4,
+                "estimatedProjectedTokens":projected / 4,
+                "estimatedTokensAvoided":original.saturating_sub(projected) / 4,
+                "byCategory":categories,
+            }
+        })
+    }
+
     pub fn query(
         &mut self,
         args: &Value,
@@ -606,17 +571,7 @@ impl Archive {
             "compress" if settings.selective_pruning && settings.index_results => {
                 return self.compress(args);
             }
-            "stats" => {
-                let mut totals = std::collections::BTreeMap::<&str, (usize, usize)>::new();
-                for node in &self.nodes {
-                    if let Some(output) = &node.output {
-                        let entry = totals.entry(&node.label).or_default();
-                        entry.0 += output.size;
-                        entry.1 += output.preview.as_ref().map_or(output.size, String::len);
-                    }
-                }
-                json!({"indexedBytes":self.bytes,"originalAndProjectedBytesByTool":totals,"indexFailed":self.failed})
-            }
+            "stats" => self.stats(),
             "list" => json!(
                 self.checkpoints
                     .iter()
@@ -662,6 +617,7 @@ impl Archive {
                             .collect::<Vec<_>>()
                     )
                 } else {
+                    self.metrics.recoveries += 1;
                     self.lookup("SELECT source,part,body FROM parts WHERE rowid BETWEEN (?1 << 32) AND ((?1 + 1) << 32) - 1 ORDER BY rowid LIMIT 2 OFFSET ?2", &u32::try_from(id).map_err(|_|"invalid id")?,offset)?
                 }
             }
@@ -899,19 +855,34 @@ mod tests {
 
     #[test]
     fn diffs_keep_changes_and_search_groups_paths() {
+        use std::fmt::Write as _;
         let diff = format!(
-            "diff --git a/a b/a\n@@ -1 +1 @@\n{}-old\n+new\n+new\n",
-            " context\n".repeat(60)
+            "diff --git a/a b/a\n@@ -1,401 +1,402 @@\n{}-old\n+new\n+new\n",
+            " context\n".repeat(400)
         );
-        let result = filter("git_diff", "", &diff).unwrap();
-        assert!(result.contains("-old\n+new\n+new"));
+        let settings = CompactionSettings::default();
+        let result = bh_compress::compress(&settings, "run_shell", "git diff HEAD", &diff).unwrap();
+        assert!(
+            result.text.contains("-old") && result.text.contains("+new"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.len() < diff.len());
         let mut hits = String::new();
         for i in 0..40 {
             writeln!(hits, "src/long/path/to/file.rs:{i}:needle").unwrap();
         }
-        let grouped = filter("grep", "", &hits).unwrap();
-        assert_eq!(grouped.matches("file.rs").count(), 1);
-        assert_eq!(grouped.matches("needle").count(), 40);
-        assert!(filter("run_shell", "unknown", &diff).is_none());
+        let grouped =
+            bh_compress::compress(&settings, "run_shell", "grep -rn needle .", &hits).unwrap();
+        assert_eq!(grouped.text.matches("file.rs").count(), 1);
+        assert_eq!(grouped.text.matches("needle").count(), 10);
+        assert!(grouped.text.contains("40 matches in 1F"));
+        assert!(grouped.text.contains("+30"));
+        let disabled = CompactionSettings {
+            native_filters: false,
+            generic_fallback: false,
+            ..Default::default()
+        };
+        assert!(bh_compress::compress(&disabled, "run_shell", "git diff HEAD", &diff).is_none());
     }
 }

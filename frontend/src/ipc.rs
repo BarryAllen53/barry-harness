@@ -1061,6 +1061,43 @@ pub struct GeneratedPassword {
     pub status: RemoteStatus,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompressionProfile {
+    Disabled,
+    Conservative,
+    Balanced,
+    #[default]
+    Aggressive,
+    Maximum,
+    Custom,
+}
+
+impl CompressionProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Conservative => "conservative",
+            Self::Balanced => "balanced",
+            Self::Aggressive => "aggressive",
+            Self::Maximum => "maximum",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "disabled" => Some(Self::Disabled),
+            "conservative" => Some(Self::Conservative),
+            "balanced" => Some(Self::Balanced),
+            "aggressive" => Some(Self::Aggressive),
+            "maximum" => Some(Self::Maximum),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -1075,6 +1112,23 @@ pub struct CompactionSettings {
     pub batch_pruning: bool,
     pub preview_bytes: u32,
     pub protected_turns: u8,
+    pub profile: CompressionProfile,
+    pub detect_commands: bool,
+    pub native_filters: bool,
+    pub generic_fallback: bool,
+    pub allow_recovery: bool,
+    pub track_savings: bool,
+    pub compress_git: bool,
+    pub compress_build: bool,
+    pub compress_tests: bool,
+    pub compress_diagnostics: bool,
+    pub compress_packages: bool,
+    pub compress_search: bool,
+    pub compress_listings: bool,
+    pub compress_infra: bool,
+    pub compress_logs: bool,
+    pub compress_mcp_text: bool,
+    pub compress_web_text: bool,
 }
 
 impl Default for CompactionSettings {
@@ -1090,6 +1144,23 @@ impl Default for CompactionSettings {
             batch_pruning: true,
             preview_bytes: 12288,
             protected_turns: 2,
+            profile: CompressionProfile::Aggressive,
+            detect_commands: true,
+            native_filters: true,
+            generic_fallback: true,
+            allow_recovery: true,
+            track_savings: true,
+            compress_git: true,
+            compress_build: true,
+            compress_tests: true,
+            compress_diagnostics: true,
+            compress_packages: true,
+            compress_search: true,
+            compress_listings: true,
+            compress_infra: true,
+            compress_logs: true,
+            compress_mcp_text: true,
+            compress_web_text: true,
         }
     }
 }

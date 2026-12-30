@@ -126,6 +126,27 @@ const KEYS: &[(&str, bool, &str)] = &[
         "1 to 32 recent turns protected from cleanup",
     ),
     (
+        "compaction.profile",
+        ORDINARY,
+        "disabled, conservative, balanced, aggressive, maximum or custom",
+    ),
+    ("compaction.detectCommands", ORDINARY, "true or false"),
+    ("compaction.nativeFilters", ORDINARY, "true or false"),
+    ("compaction.genericFallback", ORDINARY, "true or false"),
+    ("compaction.allowRecovery", ORDINARY, "true or false"),
+    ("compaction.trackSavings", ORDINARY, "true or false"),
+    ("compaction.compressGit", ORDINARY, "true or false"),
+    ("compaction.compressBuild", ORDINARY, "true or false"),
+    ("compaction.compressTests", ORDINARY, "true or false"),
+    ("compaction.compressDiagnostics", ORDINARY, "true or false"),
+    ("compaction.compressPackages", ORDINARY, "true or false"),
+    ("compaction.compressSearch", ORDINARY, "true or false"),
+    ("compaction.compressListings", ORDINARY, "true or false"),
+    ("compaction.compressInfra", ORDINARY, "true or false"),
+    ("compaction.compressLogs", ORDINARY, "true or false"),
+    ("compaction.compressMcpText", ORDINARY, "true or false"),
+    ("compaction.compressWebText", ORDINARY, "true or false"),
+    (
         "web_search.provider",
         ORDINARY,
         "duckduckgo, bing, searx or disabled",
@@ -733,6 +754,7 @@ fn check_choice(key: &str, value: &Value) -> Result<(), String> {
         "effort" => Effort::from_name(text).is_some(),
         "theme" => THEMES.contains(&text),
         "permission_mode" => PERMISSION_MODES.contains(&text),
+        "compaction.profile" => bh_config::CompressionProfile::parse(text).is_some(),
         _ => return Ok(()),
     };
     if valid {
@@ -757,6 +779,14 @@ fn edited(settings: &Settings, changes: &[(&'static str, Value)]) -> Result<Sett
             all["provider"] = json!(provider);
             all["model"] = json!(model);
             continue;
+        }
+        if *key != "compaction.profile"
+            && key.starts_with("compaction.")
+            && !changes
+                .iter()
+                .any(|(other, _)| *other == "compaction.profile")
+        {
+            all["compaction"]["profile"] = json!("custom");
         }
         let mut place = &mut all;
         for part in key.split('.') {

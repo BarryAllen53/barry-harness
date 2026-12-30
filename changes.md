@@ -1,18 +1,36 @@
 # Barry Harness 1.0.0 — Context and remote access changes
 
-## Tool output and history
+## Tool output compression
 
-Open **Settings > Context > Tool output and history**. Changes take effect on the next run. All five switches start on.
+Open **Settings > Context > Tool output compression**. Changes take effect on the next run. Output is compressed after a command has finished, on the text Barry already captured. Compression never runs a command again, never changes its exit code or success state, and never replaces a failure with a summary.
 
-- **Condense test, build, Git and package manager output** removes recognized progress lines, passing tests and unchanged diff context. Failures keep their error status. Unrecognized formats use the usual output path.
-- **Index large tool results locally and send previews** limits long text to a beginning and end with a retrieval ID. The preview defaults to 12,288 bytes and accepts 2,048 to 131,072 bytes.
-- **Search and expand earlier conversation summaries** lets the model browse groups of four sources and expand conversation checkpoints. The tree uses short excerpts and the existing compaction summaries. It adds no separate model calls.
-- **Allow the model to summarize selected older tool results** enables a shorter, reversible summary for a range of source IDs. It requires indexing. User messages stay intact.
-- **Batch older history cleanup to preserve prompt cache prefixes** processes four eligible turns together. Turn it off to clean up as each turn becomes eligible. Two recent turns are protected by default, adjustable from 1 to 32. The automatic compaction threshold and recent token allowance still apply independently.
+Supported output is handled by the open-source command filters of RTK, compiled into Barry. They cover Git, Cargo and Rust tools, npm, pnpm, yarn, bun, Deno, TypeScript, ESLint, Jest, Vitest and other JavaScript tools, Python tools including pytest, ruff and mypy, Go, Java, Gradle, Maven, .NET, CMake, Make, Ruby, PHP, Flutter, Dart, Swift, Zig, Docker and Compose, kubectl, GitHub CLI, Terraform, common search tools such as rg and grep, file listings and repetitive logs. A command is only recognised from its own words, never by splitting a complex PowerShell or shell script: pipelines, redirects and variable assignments keep their normal output. Unrecognised programs use the generic fallback when it saves at least a tenth of a long output, and short outputs pass through unchanged.
+
+Compression always keeps test names, assertion failures, compiler errors and warnings with their locations and codes, repository state and changed lines, package conflicts, security warnings and missing-result counts. Omitted text remains recoverable through `context_recall`, and a tool result that is already compressed is not compressed again.
+
+Choose a profile to set the defaults:
+
+- **Disabled** turns optional compression off and keeps the existing limits.
+- **Conservative** removes only obvious noise, needs a 30 percent reduction and keeps larger previews.
+- **Balanced** removes repeated progress and needs a 20 percent reduction.
+- **Aggressive** is the default. It uses every verified native filter and keeps a tenth of the original size as the minimum saving.
+- **Maximum** also accepts a 5 percent saving and keeps smaller failure previews.
+- **Custom** keeps the individual switches exactly as chosen. Changing any switch below selects it automatically.
+
+Individual switches turn command detection, native filters, the generic fallback, recovery and savings tracking on or off, and choose which categories may be compressed: Git, build, tests, compiler diagnostics, package managers, search results, directory listings, infrastructure, repetitive logs, MCP text and web text. Command exit codes, original output preservation and duplicate compression prevention are always enforced and have no switch. Compression runs locally; there are no external services, telemetry, shell hooks or downloads.
 
 The local index is private to each run and rebuilt from the history available to that run. Starting a new context clears it. It holds up to 16 MiB of source text with a separate limit on tree nodes. If indexing is unavailable, the new filters leave the result alone. Existing tool output limits and history cleanup still apply. The index covers text received from tools, which may already be shortened. It excludes images, private reasoning and recall results.
 
-The model can use `context_recall` to list sources, search by words, describe a node, expand original text in pages, compress an eligible range or inspect statistics. Source IDs are local to the run. Statistics compare indexed tool text with its filtered previews in bytes, before general history cleanup. Provider usage and billing can differ.
+The model can use `context_recall` to list sources, search by words, describe a node, expand original text in pages, compress an eligible range or inspect statistics. Source IDs are local to the run. Statistics compare indexed tool text with its filtered previews in bytes, before general history cleanup, and report command counts by category, fallback use, filter failures, recoveries and filter latency. Token figures are estimates from bytes, not exact counts. Provider usage and billing can differ.
+
+## Context management
+
+The rest of Settings > Context keeps the earlier controls.
+
+- **Index tool results locally and send previews** limits long text to a beginning and end with a retrieval ID. The preview defaults to 12,288 bytes and accepts 2,048 to 131,072 bytes.
+- **Search and expand earlier conversation summaries** lets the model browse groups of four sources and expand conversation checkpoints. The tree uses short excerpts and the existing compaction summaries. It adds no separate model calls.
+- **Allow the model to summarize selected older tool results** enables a shorter, reversible summary for a range of source IDs. It requires indexing. User messages stay intact.
+- **Batch older history cleanup to preserve prompt cache prefixes** processes four eligible turns together. Turn it off to clean up as each turn becomes eligible. Two recent turns are protected by default, adjustable from 1 to 32. The automatic compaction threshold and recent token allowance still apply independently.
 
 ## Connecting to a server
 

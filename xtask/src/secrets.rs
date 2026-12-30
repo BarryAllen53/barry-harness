@@ -7,7 +7,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::Outcome;
 
-const ROOT_ONLY_SKIPPED_DIRECTORIES: [&str; 3] = ["target", "dist", "graphify-out"];
+const ROOT_ONLY_SKIPPED_DIRECTORIES: [&str; 4] = ["target", "dist", "graphify-out", "third_party"];
 const SKIPPED_DIRECTORIES: [&str; 2] = [".git", "node_modules"];
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 

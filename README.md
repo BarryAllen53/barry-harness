@@ -64,7 +64,7 @@ Review the requested action before approving it. Some models cannot use tools; c
 
 You can attach files to a message, stop a response, or return to a previous conversation from the sidebar. The context indicator shows how much of the selected model's available conversation space has been used when that information is available.
 
-Use **Settings > Context > Tool output and history** to condense build logs, adjust the size of searchable previews and protect recent turns from cleanup. During a run, the model can search earlier results and expand the original indexed text. See [context settings and limits](changes.md#tool-output-and-history).
+Use **Settings > Context > Tool output compression** to pick a compression profile, choose which command categories may be compressed and adjust the size of searchable previews. Recognised Git, build, test, package manager, search and infrastructure commands are compressed by the open-source RTK command filters compiled into Barry; the original output stays recoverable and command results and errors never change. During a run, the model can search earlier results and expand the original indexed text. See [tool output compression](changes.md#tool-output-compression) and [third-party components](docs/third-party.md).
 
 ## Coding tools
 

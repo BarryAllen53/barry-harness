@@ -44,6 +44,52 @@ pub struct ProjectEntry {
     pub path: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompressionProfile {
+    Disabled,
+    Conservative,
+    Balanced,
+    #[default]
+    Aggressive,
+    Maximum,
+    Custom,
+}
+
+pub const COMPRESSION_PROFILES: [&str; 6] = [
+    "disabled",
+    "conservative",
+    "balanced",
+    "aggressive",
+    "maximum",
+    "custom",
+];
+
+impl CompressionProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Conservative => "conservative",
+            Self::Balanced => "balanced",
+            Self::Aggressive => "aggressive",
+            Self::Maximum => "maximum",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "disabled" => Some(Self::Disabled),
+            "conservative" => Some(Self::Conservative),
+            "balanced" => Some(Self::Balanced),
+            "aggressive" => Some(Self::Aggressive),
+            "maximum" => Some(Self::Maximum),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -58,19 +104,58 @@ pub struct CompactionSettings {
     pub batch_pruning: bool,
     pub preview_bytes: u32,
     pub protected_turns: u8,
+    #[serde(default = "legacy_compression_profile")]
+    pub profile: CompressionProfile,
+    pub detect_commands: bool,
+    pub native_filters: bool,
+    pub generic_fallback: bool,
+    pub allow_recovery: bool,
+    pub track_savings: bool,
+    pub compress_git: bool,
+    pub compress_build: bool,
+    pub compress_tests: bool,
+    pub compress_diagnostics: bool,
+    pub compress_packages: bool,
+    pub compress_search: bool,
+    pub compress_listings: bool,
+    pub compress_infra: bool,
+    pub compress_logs: bool,
+    pub compress_mcp_text: bool,
+    pub compress_web_text: bool,
+}
+
+fn legacy_compression_profile() -> CompressionProfile {
+    CompressionProfile::Custom
 }
 
 impl CompactionSettings {
-    fn sanitized(self) -> Self {
-        Self {
-            buffer_percent: self
-                .buffer_percent
-                .clamp(MIN_BUFFER_PERCENT, MAX_BUFFER_PERCENT),
-            preview_bytes: self.preview_bytes.clamp(2048, 131_072),
-            protected_turns: self.protected_turns.clamp(1, 32),
-            keep_tokens: self.keep_tokens.clamp(MIN_KEEP_TOKENS, MAX_KEEP_TOKENS),
-            ..self
+    pub fn apply_profile(&mut self) {
+        match self.profile {
+            CompressionProfile::Disabled => self.filter_commands = false,
+            CompressionProfile::Conservative => {
+                self.filter_commands = true;
+                self.preview_bytes = self.preview_bytes.max(16_384);
+            }
+            CompressionProfile::Balanced => {
+                self.filter_commands = true;
+                self.preview_bytes = self.preview_bytes.max(8_192);
+            }
+            CompressionProfile::Aggressive | CompressionProfile::Maximum => {
+                self.filter_commands = true;
+            }
+            CompressionProfile::Custom => {}
         }
+    }
+
+    fn sanitized(mut self) -> Self {
+        self.buffer_percent = self
+            .buffer_percent
+            .clamp(MIN_BUFFER_PERCENT, MAX_BUFFER_PERCENT);
+        self.preview_bytes = self.preview_bytes.clamp(2048, 131_072);
+        self.protected_turns = self.protected_turns.clamp(1, 32);
+        self.keep_tokens = self.keep_tokens.clamp(MIN_KEEP_TOKENS, MAX_KEEP_TOKENS);
+        self.apply_profile();
+        self
     }
 }
 
@@ -87,6 +172,23 @@ impl Default for CompactionSettings {
             batch_pruning: true,
             preview_bytes: 12288,
             protected_turns: 2,
+            profile: CompressionProfile::Aggressive,
+            detect_commands: true,
+            native_filters: true,
+            generic_fallback: true,
+            allow_recovery: true,
+            track_savings: true,
+            compress_git: true,
+            compress_build: true,
+            compress_tests: true,
+            compress_diagnostics: true,
+            compress_packages: true,
+            compress_search: true,
+            compress_listings: true,
+            compress_infra: true,
+            compress_logs: true,
+            compress_mcp_text: true,
+            compress_web_text: true,
         }
     }
 }
@@ -1703,6 +1805,7 @@ mod tests {
                     protected_turns: 90,
                     preview_bytes: 999_999,
                     filter_commands: false,
+                    profile: super::CompressionProfile::Custom,
                     ..super::CompactionSettings::default()
                 },
                 ..Settings::default()
