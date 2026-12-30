@@ -9,6 +9,13 @@ const MAX_CHARS: usize = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 5;
 
+const OPEN_IN_BROWSER: &str = "To see or use this page, open it with a browser MCP server or with browser_session, action open.";
+const BARE_PAGE_CHARS: usize = 300;
+
+fn needs_browser(text: &str) -> bool {
+    text.chars().count() < BARE_PAGE_CHARS
+}
+
 pub async fn run(args: &Value) -> ToolOutcome {
     let raw = match string_arg(args, "url") {
         Ok(url) => url,
@@ -94,7 +101,11 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
     if !status.is_success() {
         return Err(ToolError::new(
             bh_types::ErrorCode::ToolFailed,
-            format!("{final_url} answered with {status}"),
+            if matches!(status.as_u16(), 401 | 403 | 429) {
+                format!("{final_url} answered with {status}. {OPEN_IN_BROWSER}")
+            } else {
+                format!("{final_url} answered with {status}")
+            },
         ));
     }
     let mut bytes = Vec::new();
@@ -115,6 +126,7 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
     }
     let body = decode(&content_type, &bytes);
     let format = args["format"].as_str().unwrap_or("text");
+    let scripted = format == "text" && is_html(&content_type, &body) && body.contains("<script");
     let text = if format == "pdf" {
         if truncated || !bytes.starts_with(b"%PDF-") {
             return Err(invalid("expected a complete PDF of at most 2 MiB"));
@@ -170,6 +182,7 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
                 .clamp(1_000, MAX_CHARS)
         });
     let mut text = squash(&text);
+    let bare = scripted && needs_browser(&text);
     if let Some(pattern) = crate::optional_string(args, "find")? {
         let needle = pattern.trim().to_lowercase();
         if needle.is_empty() {
@@ -208,6 +221,12 @@ async fn fetch(raw: &str, args: &Value) -> Result<ToolOutcome, ToolError> {
         text.push_str("\n[the page body was larger than 2 MB and was cut off]");
     }
     let mut summary = format!("{} ({}).", final_url, content_type_if_any(&content_type));
+    if bare {
+        let _ = write!(
+            summary,
+            "\n[This page shows almost no text without JavaScript. {OPEN_IN_BROWSER}]"
+        );
+    }
     summary.push_str("\n\n");
     summary.push_str(&text);
     Ok(ToolOutcome {
@@ -254,7 +273,9 @@ pub(crate) async fn vet(
     let denied = |host: &str| {
         ToolError::new(
             bh_types::ErrorCode::PolicyDenied,
-            format!("{host} is a local or private address, so it is not fetched"),
+            format!(
+                "{host} is a local or private address, so it is not fetched. {OPEN_IN_BROWSER}"
+            ),
         )
     };
     if !matches!(url.scheme(), "http" | "https") {
@@ -562,7 +583,7 @@ pub async fn compare(args: &Value) -> Result<String, ToolError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_entities, html_to_text, public_host, squash};
+    use super::{decode_entities, html_to_text, needs_browser, public_host, squash};
 
     #[test]
     fn private_and_loopback_hosts_are_refused() {
@@ -581,6 +602,14 @@ mod tests {
         for host in ["example.com", "8.8.8.8", "93.184.216.34"] {
             assert!(public_host(host), "{host}");
         }
+    }
+
+    #[test]
+    fn a_page_without_text_is_sent_to_the_browser() {
+        let shell = "<html><body><div id=\"root\">Loading</div><script src=\"app.js\"></script></body></html>";
+        assert!(needs_browser(&squash(&html_to_text(shell))));
+        let article = format!("<p>{}</p>", "word ".repeat(100));
+        assert!(!needs_browser(&squash(&html_to_text(&article))));
     }
 
     #[test]

@@ -235,23 +235,128 @@ const ROUTES: &[(&str, &str, &str)] = &[
 
 type RouteIndex = HashMap<&'static str, (&'static str, &'static str)>;
 static BY_NAME: std::sync::LazyLock<RouteIndex> = std::sync::LazyLock::new(|| {
-    ROUTES
-        .iter()
-        .map(|&(group, action, name)| (name, (group, action)))
+    routes()
+        .map(|(group, action, name)| (name, (group, action)))
         .collect()
 });
 static GROUPS: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
-    std::sync::LazyLock::new(|| ROUTES.iter().map(|entry| entry.0).collect());
+    std::sync::LazyLock::new(|| routes().map(|entry| entry.0).collect());
+
+fn routes() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    ROUTES.iter().copied().chain(bh_tools::toolbox_routes())
+}
+
+const SUMMARY_CHARS: usize = 110;
+
+fn summary(description: &str) -> String {
+    let mut words = String::new();
+    for word in description.split_whitespace() {
+        let ends = word.ends_with('.');
+        let word = if ends { &word[..word.len() - 1] } else { word };
+        if words.chars().count() + word.chars().count() > SUMMARY_CHARS {
+            break;
+        }
+        if !words.is_empty() {
+            words.push(' ');
+        }
+        words.push_str(word);
+        if ends && words.chars().count() >= 20 {
+            break;
+        }
+    }
+    words
+}
+
+pub(super) fn specialised(name: &str) -> bool {
+    bh_tools::toolbox_routes().any(|(group, _, _)| group == name)
+}
+
+fn hint(name: &str) -> &'static str {
+    match name {
+        "agent_manage" => "child agents: create, change, choose their models",
+        "app_history" => "see or undo changes to Barry",
+        "app_settings" => "change Barry's own settings and default model",
+        "automation" => "scheduled prompts",
+        "benchmark" => "runtime measurements",
+        "browser_session" => "open and use a website or local web app",
+        "browser_inspect" => "read or screenshot the open website",
+        "browser_interact" => "click, fill and script the open website",
+        "checkpoint" => "file snapshots",
+        "code_analysis" => "repository structure and impact",
+        "code_metrics" => "report differences",
+        "code_review" => "verify changes",
+        "code_trace" => "data flow or Python execution",
+        "code_scan" => "find secrets, injection, swallowed errors, leftovers",
+        "code_measure" => "complexity, import cycles, untested files, API changes",
+        "project_audit" => "unused parts, routes, translations, accessibility, CI, env",
+        "git_history" => "hotspots, owners, when and why code changed",
+        "git_compare" => "compare branches, predict conflicts, big files",
+        "file_scan" => "duplicates, sizes, encodings across files",
+        "file_peek" => "tail, hex, archives, image facts",
+        "file_change" => "replace in many files, copy, move, lines, JSON, ZIP",
+        "data_table" => "query, group, join, check CSV and JSONL",
+        "data_json" => "query, diff, validate, types from JSON",
+        "log_analyze" => "patterns, errors, gaps, slow lines in logs",
+        "text_tool" => "convert, extract and compare text",
+        "calculate" => "exact math, dates, cron, units, colours",
+        "web_inspect" => "headers, links, feeds, API requests",
+        "package_info" => "real versions, vulnerabilities, why installed",
+        "system_info" => "programs, ports, PATH",
+        "computer_access" => "Windows accessibility",
+        "computer_input" | "computer_inspect" => "Windows desktop",
+        "conversation" => "chat history",
+        "delivery" => "export or share files",
+        "game" => "NVGT and BGT",
+        "git_changes" => "working or staged diff",
+        "git_worktree" => "linked checkouts",
+        "github_actions" => "CI workflows",
+        "github_pr" => "pull requests",
+        "github_schedule" => "remote workflow schedules",
+        "instructions" => "standing rules, also per model",
+        "lsp_symbol" => "symbol at file position",
+        "lsp_hierarchy" => "callers and inheritance",
+        "lsp_inspect" => "language server",
+        "lsp_edit" => "language-aware edits",
+        "mcp_connection" => "add, connect, change or remove an MCP server",
+        "media" => "image, video or sound",
+        "memory" => "persistent notes",
+        "model_provider" => "add or change a custom or local model server",
+        "plugin" => "install or remove plugins and skills",
+        "runtime_info" => "current session",
+        "settings_profile" => "named sets of settings",
+        "skill_manage" => "create or change skills, also per model",
+        "slash_command" => "custom slash commands",
+        "session_manage" => "conversation and project",
+        "terminal" => "interactive programs, menus and REPLs",
+        "tracker" => "persistent task dependencies",
+        "web_page" => "read a public document as text",
+        "web_query" => "search the web",
+        "ast_search" | "ast_replace" => "syntax nodes",
+        "code_mode" => "batch tool calls in JavaScript",
+        "context_pack" => "relevant code within budget",
+        "execute" => "Node.js",
+        "read_document" => "PDF text",
+        "read_external" => "outside project",
+        "edit_symbol" => "whole declaration",
+        "workflow_run" => "coordinate agents",
+        "submit_and_exit" => "finish with final answer",
+        "report_findings" => "structured review",
+        "websocket_monitor" => "live messages",
+        _ => "",
+    }
+}
 
 pub(super) fn guide(tool: &ToolSpec) -> String {
     if tool.origin != ToolOrigin::Builtin {
-        return tool.name.clone();
+        return format!("{} - {}", tool.name, summary(&tool.description));
     }
     let mut line = tool.name.clone();
     let schema: Value =
         serde_json::from_str(tool.input_schema.get()).expect("valid built-in schema");
     let properties = &schema["properties"];
-    if let Some(actions) = properties["action"]["enum"].as_array() {
+    if let Some(actions) = properties["action"]["enum"].as_array()
+        && !specialised(&tool.name)
+    {
         line.push('(');
         for (index, action) in actions.iter().enumerate() {
             if index > 0 {
@@ -283,61 +388,7 @@ pub(super) fn guide(tool: &ToolSpec) -> String {
             );
         }
     }
-    let hint = match tool.name.as_str() {
-        "agent_manage" => "child agents: create, change, choose their models",
-        "app_history" => "see or undo changes to Barry",
-        "app_settings" => "change Barry's own settings and default model",
-        "automation" => "scheduled prompts",
-        "benchmark" => "runtime measurements",
-        "browser_session" => "isolated or signed-in tabs",
-        "browser_inspect" | "browser_interact" => "headless pages",
-        "checkpoint" => "file snapshots",
-        "code_analysis" => "repository structure and impact",
-        "code_metrics" => "report differences",
-        "code_review" => "verify changes",
-        "code_trace" => "data flow or Python execution",
-        "computer_access" => "Windows accessibility",
-        "computer_input" | "computer_inspect" => "Windows desktop",
-        "conversation" => "chat history",
-        "delivery" => "export or share files",
-        "game" => "NVGT and BGT",
-        "git_changes" => "working or staged diff",
-        "git_worktree" => "linked checkouts",
-        "github_actions" => "CI workflows",
-        "github_pr" => "pull requests",
-        "github_schedule" => "remote workflow schedules",
-        "instructions" => "standing rules, also per model",
-        "lsp_symbol" => "symbol at file position",
-        "lsp_hierarchy" => "callers and inheritance",
-        "lsp_inspect" => "language server",
-        "lsp_edit" => "language-aware edits",
-        "mcp_connection" => "add, connect, change or remove an MCP server",
-        "media" => "image, video or sound",
-        "memory" => "persistent notes",
-        "model_provider" => "add or change a custom or local model server",
-        "plugin" => "install or remove plugins and skills",
-        "runtime_info" => "current session",
-        "settings_profile" => "named sets of settings",
-        "skill_manage" => "create or change skills, also per model",
-        "slash_command" => "custom slash commands",
-        "session_manage" => "conversation and project",
-        "terminal" => "interactive programs, menus and REPLs",
-        "tracker" => "persistent task dependencies",
-        "web_page" => "public page content",
-        "web_query" => "search the web",
-        "ast_search" | "ast_replace" => "syntax nodes",
-        "code_mode" => "batch tool calls in JavaScript",
-        "context_pack" => "relevant code within budget",
-        "execute" => "Node.js",
-        "read_document" => "PDF text",
-        "read_external" => "outside project",
-        "edit_symbol" => "whole declaration",
-        "workflow_run" => "coordinate agents",
-        "submit_and_exit" => "finish with final answer",
-        "report_findings" => "structured review",
-        "websocket_monitor" => "live messages",
-        _ => "",
-    };
+    let hint = hint(&tool.name);
     if !hint.is_empty() {
         line.push_str(" - ");
         line.push_str(hint);
@@ -380,9 +431,8 @@ pub(crate) fn operation_name(call: &ToolUseBlock) -> &str {
 }
 
 fn target(group: &str, action: &Value) -> Option<&'static str> {
-    ROUTES
-        .iter()
-        .find(|&&(name, op, _)| name == group && action == op)
+    routes()
+        .find(|&(name, op, _)| name == group && action == op)
         .map(|entry| entry.2)
 }
 
@@ -614,11 +664,11 @@ mod tests {
     fn every_operation_has_one_reversible_route() {
         let catalog = super::super::tools_for(true);
         let projected = project(&catalog);
-        assert_eq!(catalog.len(), 262);
-        assert_eq!(projected.len(), 99);
+        assert_eq!(catalog.len(), 442);
+        assert_eq!(projected.len(), 115);
         let mut targets = HashSet::new();
         let mut routes = HashSet::new();
-        for &(group, action, name) in ROUTES {
+        for (group, action, name) in super::routes() {
             assert!(targets.insert(name));
             assert!(routes.insert((group, action)));
             assert!(!catalog.iter().any(|t| t.name == group));

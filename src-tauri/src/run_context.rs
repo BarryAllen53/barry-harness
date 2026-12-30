@@ -32,6 +32,7 @@ pub struct RunContext {
     context_limit: AtomicU32,
     pub enforce_catalog: bool,
     pub goal: Option<String>,
+    pub single_turn: bool,
     pub compact_tokens: Option<u32>,
     pub compaction: bh_config::CompactionSettings,
     pub tool_access: bh_router::ToolAccess,
@@ -42,6 +43,36 @@ pub struct RunContext {
     iterations: AtomicUsize,
     calls: AtomicUsize,
     usage: Mutex<Vec<bh_types::ipc::RequestUsage>>,
+    pub ledger: Option<Ledger>,
+}
+
+#[derive(Clone)]
+pub struct Ledger {
+    pub store: Arc<bh_store::Store>,
+    pub session: String,
+}
+
+impl Ledger {
+    pub fn charge(&self, usage: bh_types::Usage) -> Option<bh_types::ipc::SessionTotals> {
+        self.store.add_usage(&self.session, usage)
+    }
+
+    pub fn save(&self) {
+        if let Err(error) = self.store.save_usage() {
+            tracing::warn!(%error, "the token totals of this conversation were not saved");
+        }
+    }
+}
+
+impl crate::turn::FrameSink for Ledger {
+    fn send(&self, frame: bh_types::ipc::StreamFrame) -> Result<(), String> {
+        if let bh_types::ipc::StreamFrame::Usage(request) = frame
+            && let Some(usage) = request.usage
+        {
+            self.charge(usage);
+        }
+        Ok(())
+    }
 }
 
 impl RunContext {
@@ -61,6 +92,7 @@ impl RunContext {
             context_limit: AtomicU32::new(0),
             enforce_catalog: false,
             goal: None,
+            single_turn: false,
             compact_tokens: None,
             compaction: bh_config::CompactionSettings::default(),
             tool_access: bh_router::ToolAccess::Role,
@@ -71,6 +103,7 @@ impl RunContext {
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
+            ledger: None,
         }
     }
 
@@ -183,6 +216,7 @@ impl StartClaim<'_> {
             context_limit: AtomicU32::new(0),
             enforce_catalog: self.parent.enforce_catalog,
             goal: None,
+            single_turn: false,
             compact_tokens: self.parent.compact_tokens,
             compaction: self.parent.compaction,
             tool_access: self.parent.tool_access,
@@ -193,6 +227,7 @@ impl StartClaim<'_> {
             iterations: AtomicUsize::new(0),
             calls: AtomicUsize::new(0),
             usage: Mutex::new(Vec::new()),
+            ledger: self.parent.ledger.clone(),
         }
     }
 }
@@ -305,6 +340,7 @@ mod tests {
         let context = RunContext::root("usage".to_owned());
         for index in 0..60_u64 {
             context.note_usage(bh_types::ipc::RequestUsage {
+                totals: None,
                 cache: None,
                 usage: Some(bh_types::Usage {
                     input_tokens: index,

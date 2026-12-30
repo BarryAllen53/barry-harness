@@ -557,6 +557,7 @@ impl Server {
         system
             .segments
             .retain(|segment| segment.text != commands::TASK_GUIDANCE);
+        let single_turn = commands::single_turn(&settings) && permission != PermissionMode::Deny;
         let mut blocks = vec![ContentBlock::Text(TextBlock { text })];
         blocks.extend(crate::attachments::resolve(
             attachments,
@@ -574,6 +575,7 @@ impl Server {
         let mut run_context = crate::run_context::RunContext::root(id.clone());
         run_context.set_model(&settings.provider, &settings.model);
         run_context.enforce_catalog = true;
+        run_context.single_turn = single_turn;
         run_context.servers.clone_from(&settings.mcp_servers);
         run_context.compact_tokens = settings.compact_tokens;
         run_context.compaction = settings.compaction;

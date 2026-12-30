@@ -1,6 +1,7 @@
 pub const APP_COMMANDS: [&str; 105] = [
     "send_prompt",
     "steer_prompt",
+    "steer_cancel",
     "compact_session",
     "workflow",
     "close_guard_ready",

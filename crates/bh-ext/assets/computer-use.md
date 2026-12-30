@@ -1,6 +1,6 @@
 # Computer use on Windows
 
-Use this skill whenever the task needs a real desktop application, a browser, or a screen the file tools cannot see. It records the failure modes that were seen in practice and how to avoid them.
+Use this skill whenever the task needs a real desktop application or a screen the file tools cannot see. It records the failure modes that were seen in practice and how to avoid them.
 
 ## 1. Look before touching
 
@@ -34,7 +34,13 @@ Coordinate clicks are the fallback, not the first choice.
 
 Chromium keeps its page accessibility tree closed until assistive technology is detected. `computer_read` therefore often returns only the frame buttons, and coordinate clicking a web page is fragile.
 
-Use CDP instead:
+Use browser tools instead, in this order:
+
+1. A connected browser MCP server, such as `browse`. Its tools start with `mcp__browse__` and work in the user's own browser with their sign-ins.
+2. The built-in `browser_session`, `browser_inspect` and `browser_interact` for public pages and for local web apps on localhost.
+3. `browser_attach` when the page needs the user's profile and no browser MCP server is connected.
+
+To attach:
 
 1. Start the browser with a debug port, for example
    `chrome.exe --remote-debugging-port=9222`

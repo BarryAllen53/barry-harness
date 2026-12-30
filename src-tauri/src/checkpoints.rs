@@ -117,7 +117,7 @@ pub fn tool_paths(name: &str, arguments: &str) -> Vec<String> {
                 .unwrap_or_default();
             patch_paths(text)
         }
-        _ => Vec::new(),
+        _ => bh_tools::toolbox_paths(name, &args),
     }
 }
 

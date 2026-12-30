@@ -718,6 +718,7 @@ async fn monitor(agent: &Agent<'_>, url: &str) -> Result<String, String> {
     opened=tokio::time::timeout(Duration::from_secs(15),connect)=>opened.map_err(|_|"Connection timed out.")??
     };
     let (id, cancel) = tasks.begin_background(agent.session, url, Some("WebSocket monitor"));
+    tasks.keep_running(&id);
     let task = id.clone();
     let runner = tasks.clone();
     runner.spawn(async move {

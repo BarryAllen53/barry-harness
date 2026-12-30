@@ -112,6 +112,7 @@ pub async fn warm_due(
     idle: u64,
     active: &(dyn Fn(&str) -> bool + Sync),
     resolve: Resolver<'_>,
+    note: &(dyn Fn(&str, bh_types::Usage) + Sync),
 ) -> usize {
     let due = {
         let entries = lock();
@@ -130,7 +131,13 @@ pub async fn warm_due(
             continue;
         };
         let ok = match provider.warm_prefix(&request) {
-            Some(future) => matches!(tokio::time::timeout(WARM_TIMEOUT, future).await, Ok(Ok(_))),
+            Some(future) => match tokio::time::timeout(WARM_TIMEOUT, future).await {
+                Ok(Ok(usage)) => {
+                    note(&session, usage);
+                    true
+                }
+                _ => false,
+            },
             None => false,
         };
         if let Some(entry) = lock().iter_mut().find(|entry| entry.session == session) {
@@ -169,8 +176,23 @@ pub async fn pass(state: &AppState) -> usize {
                 .map(|resolved| resolved.provider)
         })
     };
-    let warmed = warm_due(crate::automations::now_secs(), idle, &active, &resolve).await;
+    let note = |session: &str, usage| {
+        if let Some(store) = state.history() {
+            store.add_usage(session, usage);
+        }
+    };
+    let warmed = warm_due(
+        crate::automations::now_secs(),
+        idle,
+        &active,
+        &resolve,
+        &note,
+    )
+    .await;
     if warmed > 0 {
+        if let Some(Err(error)) = state.history().map(|store| store.save_usage()) {
+            tracing::warn!(%error, "the token totals of this conversation were not saved");
+        }
         crate::audit::record("cache_warmed", json!({ "sessions": warmed }));
     }
     warmed
@@ -381,7 +403,7 @@ mod tests {
             let _ = session;
             Box::pin(async move { Some(provider) })
         };
-        let warmed = warm_due(now, 900, &|_| false, &resolve).await;
+        let warmed = warm_due(now, 900, &|_| false, &resolve, &|_, _| {}).await;
         assert_eq!(warmed, 1);
         assert_eq!(counter.calls.load(AtomicOrdering::SeqCst), 1);
         let entry = lock()
@@ -402,7 +424,10 @@ mod tests {
         lock().clear();
         let resolve = |_session: &str| -> TestFuture<'_> { Box::pin(async { None }) };
         let now = crate::automations::now_secs();
-        assert_eq!(warm_due(now, 900, &|_| false, &resolve).await, 0);
+        assert_eq!(
+            warm_due(now, 900, &|_| false, &resolve, &|_, _| {}).await,
+            0
+        );
         configure(false, 15);
     }
 

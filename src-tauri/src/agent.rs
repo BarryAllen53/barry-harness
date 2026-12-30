@@ -6,6 +6,7 @@ mod app_history;
 mod app_profiles;
 mod app_skills;
 mod background;
+mod browsing;
 mod code_mode;
 mod code_review;
 mod elicit;
@@ -358,6 +359,7 @@ pub async fn run(
     let mut messages: Vec<Message> = Vec::new();
     let goal = agent.run.and_then(|run| run.goal.as_deref());
     let mut checks = 0;
+    let mut finish = crate::completion::Finish::new(agent);
     let mut quality = code_review::ReviewLoop::default();
     if let Some(goal) = goal {
         request.system.segments.push(bh_types::SystemSegment{stability:bh_types::Stability::Session,text:format!("Active goal: {goal}\nWork until you can verify completion with concrete evidence. Report blockers and ask when input is essential. Respect all permission boundaries.")});
@@ -502,6 +504,7 @@ pub async fn run(
         let metered = CacheMeter {
             inner: sink,
             report: &report,
+            ledger: agent.run.and_then(|run| run.ledger.as_ref()),
             reason,
         };
         let mut warming = if !warmed && iteration.cache.warm_prefix {
@@ -704,22 +707,45 @@ pub async fn run(
                 "The conversation could not be saved. Check your storage before continuing.",
             );
         }
-        if finished
+        let answered = finished
             && uses.is_empty()
             && matches!(
                 outcome.close,
                 CloseReason::Completed {
                     stop_reason: StopReason::EndTurn
                 }
-            )
-            && let Some(goal) = goal
-        {
+            );
+        if answered && let Some(finish) = &mut finish {
+            match finish.next(agent, provider, &request, &messages).await {
+                crate::completion::Step::Done => {}
+                crate::completion::Step::Cancelled => {
+                    return AgentRun {
+                        messages,
+                        close: CloseReason::Cancelled,
+                    };
+                }
+                crate::completion::Step::ReadMessages => continue,
+                crate::completion::Step::Continue(message) => {
+                    if record(agent, &message).is_err() {
+                        return stopped(
+                            agent,
+                            messages,
+                            "The conversation could not be saved. Check your storage before continuing.",
+                        );
+                    }
+                    messages.push(message);
+                    continue;
+                }
+            }
+        }
+        if answered && let Some(goal) = goal {
             checks += 1;
             let verdict = crate::workflows::evaluate(
                 provider,
                 &request,
                 goal,
                 &messages,
+                agent.run.and_then(|run| run.ledger.as_ref()),
                 agent.cancel.clone(),
             )
             .await;
@@ -825,6 +851,9 @@ pub async fn run(
             };
         }
         continuations = 0;
+        if let Some(finish) = &mut finish {
+            finish.note_work();
+        }
         let refresh_at = tokio::time::Instant::now() + Duration::from_secs(270);
         let mut results = Vec::with_capacity(uses.len());
         let mut persisted = 0;
@@ -883,6 +912,9 @@ pub async fn run(
                             () = agent.cancel.cancelled() => batch.await,
                             result = tokio::time::timeout(Duration::from_secs(20), refresh) => {
                                 if let Ok(Ok(usage)) = result {
+                                    if let Some(ledger) = agent.run.and_then(|run| run.ledger.as_ref()) {
+                                        ledger.charge(usage);
+                                    }
                                     report.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                                         .refresh_input = usage.total_input();
                                     tracing::info!(read = usage.cache_read_tokens, "prompt cache refreshed");
@@ -1107,6 +1139,9 @@ pub(crate) struct CompactionSink<'a>(pub(crate) Option<&'a crate::run_context::R
 impl FrameSink for CompactionSink<'_> {
     fn send(&self, frame: StreamFrame) -> Result<(), String> {
         if let (Some(run), StreamFrame::Usage(usage)) = (self.0, frame) {
+            if let (Some(ledger), Some(tokens)) = (&run.ledger, usage.usage) {
+                ledger.charge(tokens);
+            }
             run.note_usage(usage);
         }
         Ok(())
@@ -1358,6 +1393,7 @@ fn request_overhead_bytes(request: &ProviderRequest) -> usize {
 struct CacheMeter<'a, S> {
     inner: &'a S,
     report: &'a std::sync::Mutex<bh_types::ipc::CacheReport>,
+    ledger: Option<&'a crate::run_context::Ledger>,
     reason: &'static str,
 }
 
@@ -1377,6 +1413,7 @@ impl<S: FrameSink> FrameSink for CacheMeter<'_, S> {
                     .writes
                     .saturating_add(tokens.cache_write_5m_tokens)
                     .saturating_add(tokens.cache_write_1h_tokens);
+                request.totals = self.ledger.and_then(|ledger| ledger.charge(tokens));
             }
             request.cache = Some(report.clone());
         }
@@ -2807,6 +2844,9 @@ async fn start_background(
         .map(str::trim)
         .filter(|text| !text.is_empty());
     let (id, cancel) = tasks.begin_background(agent.session, &command, description);
+    if args["keep_running"].as_bool().unwrap_or_default() {
+        tasks.keep_running(&id);
+    }
     let (input_sender, input_receiver) = tokio::sync::mpsc::channel::<String>(16);
     if !bh_tools::sandbox_enabled() {
         tasks.attach_input(&id, input_sender);
@@ -3215,6 +3255,7 @@ fn excerpt(text: &str, limit: usize) -> String {
 
 const NATIVE_TOOL_LIMIT: usize = 40;
 const SCHEMA_BYTE_BUDGET: usize = 24 * 1024;
+const BROWSER_BYTE_BUDGET: usize = 20 * 1024;
 const CORE_TOOLS: &[&str] = &[
     "tool_search",
     "read_file",
@@ -3239,6 +3280,19 @@ const CORE_TOOLS: &[&str] = &[
     "todo_write",
     "git_changes",
     "code_search",
+];
+
+const EVERYDAY_WORDS: &[&str] = &[
+    "code", "file", "files", "find", "text", "line", "lines", "project", "test", "change",
+    "changed", "check", "many", "with", "when", "from",
+];
+
+const STARTING_TOOLS: &[&str] = &[
+    "browser_session",
+    "browser_inspect",
+    "browser_interact",
+    "web_query",
+    "web_page",
 ];
 
 async fn refresh_servers(agent: &Agent<'_>, catalog: &mut Vec<ToolSpec>) -> bool {
@@ -3271,6 +3325,7 @@ struct NativeTools {
     guide: Vec<String>,
     active: Vec<ToolSpec>,
     index: Option<bh_types::SystemSegment>,
+    browsing: bool,
 }
 
 impl NativeTools {
@@ -3281,6 +3336,7 @@ impl NativeTools {
             guide: Vec::new(),
             active: Vec::new(),
             index: None,
+            browsing: false,
         };
         if catalog.len() <= NATIVE_TOOL_LIMIT
             || !catalog.iter().any(|tool| tool.name == "tool_search")
@@ -3317,15 +3373,22 @@ impl NativeTools {
             let score = guide
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|part| part.len() >= 4 && words.contains(*part))
-                .count();
+                .filter(|part| !EVERYDAY_WORDS.contains(part) || !families::specialised(&tool.name))
+                .collect::<std::collections::HashSet<_>>()
+                .len();
             if score > 0 {
-                related.push((std::cmp::Reverse(score), tool.name.clone()));
+                let general = !families::specialised(&tool.name);
+                related.push((std::cmp::Reverse(score), general, tool.name.clone()));
             }
+        }
+        if browsing::wanted(requested) {
+            tools.browsing = true;
+            tools.priority.extend(browsing::tools(catalog));
         }
         related.sort_unstable();
         tools
             .priority
-            .extend(related.into_iter().take(8).map(|(_, name)| name));
+            .extend(related.into_iter().take(8).map(|(_, _, name)| name));
         for call in messages
             .iter()
             .rev()
@@ -3338,6 +3401,11 @@ impl NativeTools {
         {
             let name = families::family(&call.name);
             if let Some(tool) = catalog.iter().find(|tool| tool.name == name) {
+                tools.priority.push(tool.name.clone());
+            }
+        }
+        for name in STARTING_TOOLS {
+            if let Some(tool) = catalog.iter().find(|tool| tool.name == *name) {
                 tools.priority.push(tool.name.clone());
             }
         }
@@ -3400,18 +3468,23 @@ impl NativeTools {
             .filter(|name| sizes.contains_key(name))
             .collect();
         let mut bytes: usize = selected.iter().map(|name| sizes[name]).sum();
+        let budget = if self.browsing {
+            SCHEMA_BYTE_BUDGET + BROWSER_BYTE_BUDGET
+        } else {
+            SCHEMA_BYTE_BUDGET
+        };
         for (rank, name) in self.priority.iter().enumerate() {
             if selected.len() == NATIVE_TOOL_LIMIT {
                 break;
             }
             let size = sizes[name.as_str()];
-            if (rank == 0 || bytes + size <= SCHEMA_BYTE_BUDGET) && selected.insert(name.as_str()) {
+            if (rank == 0 || bytes + size <= budget) && selected.insert(name.as_str()) {
                 bytes += size;
             }
         }
         self.active.clear();
         let mut text = String::from(
-            "On demand: tool(actions) and standalone tools. Load the exact tool with tool_search, then call it next turn. Pass action and its fields together, sub_action for an inner action. Brackets identify permission IDs.\n",
+            "On demand: tool(actions) and standalone tools. Load the exact tool with tool_search, then call it next turn. A group shown without actions lists them once loaded; prefer these groups to a shell script. Pass action and its fields together, sub_action for an inner action. Brackets identify permission IDs.\n",
         );
         for (tool, guide) in self.catalog.iter().zip(&self.guide) {
             if selected.contains(tool.name.as_str()) {
@@ -5210,6 +5283,194 @@ mod tests {
     }
 
     #[test]
+    fn a_website_request_loads_browser_tools_first() {
+        let mut catalog = super::families::project(&super::tools_for(true));
+        for (server, tool, size) in [
+            ("browse", "execute", 320),
+            ("browse", "status", 20),
+            ("browse", "tabs", 360),
+            ("icons", "search", 40),
+        ] {
+            catalog.push(bh_types::ToolSpec {
+                name: format!("mcp__{server}__{tool}"),
+                description: format!("Tool of {server}. {}", "More detail. ".repeat(size)),
+                input_schema: serde_json::value::RawValue::from_string("{}".to_owned()).unwrap(),
+                origin: bh_types::ToolOrigin::Mcp {
+                    server: server.to_owned(),
+                },
+            });
+        }
+        catalog.sort_by(|a, b| a.name.cmp(&b.name));
+        let loaded = |text: &str| {
+            let asked = bh_types::Message {
+                role: bh_types::Role::User,
+                origin: None,
+                blocks: vec![ContentBlock::Text(TextBlock { text: text.into() })],
+            };
+            super::NativeTools::new(&catalog, &[asked])
+        };
+        let tools = loaded("https://example.com sitesine gir ve fiyatlara bak");
+        for name in [
+            "mcp__browse__execute",
+            "mcp__browse__status",
+            "mcp__browse__tabs",
+            "browser_session",
+            "browser_inspect",
+            "browser_interact",
+        ] {
+            assert!(tools.active.iter().any(|tool| tool.name == name), "{name}");
+        }
+        let index = &tools.index.as_ref().unwrap().text;
+        assert!(
+            index.contains("mcp__icons__search - Tool of icons"),
+            "{index}"
+        );
+        let plain = loaded("fix the parser");
+        assert!(
+            plain
+                .active
+                .iter()
+                .any(|tool| tool.name == "browser_session")
+        );
+        assert!(
+            !plain
+                .active
+                .iter()
+                .any(|tool| tool.name.starts_with("mcp__browse"))
+        );
+    }
+
+    fn single_turn(id: &str) -> crate::run_context::RunContext {
+        let mut scope = crate::run_context::RunContext::root(id.to_owned());
+        scope.single_turn = true;
+        scope
+    }
+
+    fn said(run: &AgentRun, text: &str) -> usize {
+        run.messages
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .filter(|block| matches!(block, ContentBlock::Text(found) if found.text.contains(text)))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_postpones_work_is_continued_in_the_same_turn() {
+        let scope = single_turn("finish");
+        let read = || tool_event(0, "read_file", r#"{"path":"a.txt"}"#);
+        let (run, calls, root) = run_scoped(Some(&scope), move |index| {
+            let (event, reason) = match index {
+                0 | 3 => (read(), bh_types::StopReason::ToolUse),
+                1 => (
+                    text_event(0, "The APK will follow next turn."),
+                    bh_types::StopReason::EndTurn,
+                ),
+                2 => (
+                    text_event(0, "CONTINUE: build the APK"),
+                    bh_types::StopReason::EndTurn,
+                ),
+                4 => (
+                    text_event(0, "The APK is built."),
+                    bh_types::StopReason::EndTurn,
+                ),
+                _ => (text_event(0, "DONE"), bh_types::StopReason::EndTurn),
+            };
+            vec![Ok(event), Ok(stop(reason))]
+        })
+        .await;
+        assert_eq!(calls, 6);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        assert_eq!(said(&run, "Still open: build the APK"), 1);
+        assert_eq!(said(&run, "The APK is built."), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_finish_check_stops_when_no_more_work_happens_and_skips_plain_answers() {
+        let scope = single_turn("finish-stuck");
+        let (run, calls, root) = run_scoped(Some(&scope), |index| {
+            let (event, reason) = match index {
+                0 => (
+                    tool_event(0, "read_file", r#"{"path":"a.txt"}"#),
+                    bh_types::StopReason::ToolUse,
+                ),
+                2 => (text_event(0, "CONTINUE"), bh_types::StopReason::EndTurn),
+                _ => (
+                    text_event(0, "I need your password."),
+                    bh_types::StopReason::EndTurn,
+                ),
+            };
+            vec![Ok(event), Ok(stop(reason))]
+        })
+        .await;
+        assert_eq!(calls, 4);
+        assert!(matches!(run.close, CloseReason::Completed { .. }));
+        std::fs::remove_dir_all(root).unwrap();
+        let scope = single_turn("finish-plain");
+        let (_, calls, root) = run_scoped(Some(&scope), |_| {
+            vec![
+                Ok(text_event(0, "Paris.")),
+                Ok(stop(bh_types::StopReason::EndTurn)),
+            ]
+        })
+        .await;
+        assert_eq!(calls, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_turn_waits_for_its_background_work_and_reads_the_result() {
+        let root = scratch();
+        let tasks = std::sync::Arc::new(crate::tasks::Registry::default());
+        tasks.on_finished(std::sync::Arc::new(|_| {
+            panic!("the turn already has the result")
+        }));
+        let worker = std::sync::Arc::clone(&tasks);
+        let provider = Scripted {
+            calls: AtomicUsize::new(0),
+            script: Box::new(move |index| {
+                if index == 0 {
+                    let (id, _) = worker.begin_background("s-1", "gradlew assemble", Some("Build"));
+                    let worker = std::sync::Arc::clone(&worker);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        worker.output(&id, "BUILD SUCCESSFUL");
+                        worker.exit(&id, Some(0));
+                    });
+                }
+                let text = ["Building now.", "The APK is ready.", "DONE"][index];
+                vec![
+                    Ok(text_event(0, text)),
+                    Ok(stop(bh_types::StopReason::EndTurn)),
+                ]
+            }),
+        };
+        let scope = single_turn("finish-tasks");
+        let approvals = Approvals::default();
+        let agent = Agent {
+            session: "s-1",
+            project: Some(&root),
+            permission: PermissionMode::Allow,
+            shell: bh_tools::Shell::Auto,
+            review: None,
+            approvals: &approvals,
+            cancel: CancellationToken::new(),
+            correlation: "finish-tasks",
+            store: None,
+            tasks: Some(tasks),
+            todos: None,
+            extensions: None,
+            text_tools: false,
+            run: Some(&scope),
+        };
+        let run = run(&provider, request(), &agent, &Silent, &renew()).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(said(&run, "BUILD SUCCESSFUL"), 1);
+        assert_eq!(said(&run, "The APK is ready."), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn legacy_names_activate_grouped_schemas_and_reduce_request_size() {
         let original = super::tools_for(true);
         let projected = super::families::project(&original);
@@ -5234,7 +5495,7 @@ mod tests {
         let catalog = super::families::project(&original);
         let mut tools = super::NativeTools::new(&catalog, &[]);
         let initial = &tools.index.as_ref().unwrap().text;
-        assert!(initial.contains("attach.sub_action=list,read,navigate"));
+        assert!(initial.contains("review.sub_action="));
         assert!(initial.contains("edit_symbol(replace,before,after,move)"));
         assert!(initial.contains("notebook_edit(replace,insert,delete)"));
         for query in ["", "github_pr", "browser_session", "gh_pr_view"] {
@@ -5252,6 +5513,7 @@ mod tests {
                     serde_json::from_str(spec.input_schema.get()).unwrap();
                 if let Some(actions) = schema["properties"]["action"]["enum"].as_array()
                     && let Some(line) = line
+                    && !super::families::specialised(&spec.name)
                 {
                     let listed: Vec<_> = line
                         .split_once('(')
@@ -5270,6 +5532,43 @@ mod tests {
                 let family = super::families::family(query);
                 assert!(tools.active.iter().any(|tool| tool.name == family));
             }
+        }
+    }
+
+    #[test]
+    fn specialised_groups_are_offered_when_the_request_needs_them() {
+        let catalog = super::families::project(&super::tools_for(true));
+        let ask = |text: &str| {
+            let message = bh_types::Message {
+                role: bh_types::Role::User,
+                blocks: vec![bh_types::ContentBlock::Text(bh_types::TextBlock {
+                    text: text.to_owned(),
+                })],
+                origin: None,
+            };
+            super::NativeTools::new(&catalog, &[message])
+        };
+        let has = |tools: &super::NativeTools, name: &str| {
+            tools.active.iter().any(|tool| tool.name == name)
+        };
+        assert!(has(
+            &ask("Are there any secrets left in here?"),
+            "code_scan"
+        ));
+        assert!(has(&ask("check the accessibility"), "project_audit"));
+        let plain = ask("find the file and change the code");
+        for name in ["code_scan", "file_change", "file_scan"] {
+            assert!(!has(&plain, name), "{name}");
+        }
+        for (query, name) in [
+            ("csv", "data_table"),
+            ("cron", "calculate"),
+            ("file_change_zip", "file_change"),
+            ("vulnerabilities", "package_info"),
+        ] {
+            let mut tools = ask("hello");
+            tools.load(query);
+            assert!(has(&tools, name), "{query}");
         }
     }
 
@@ -6808,6 +7107,62 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(store_directory).ok();
+    }
+
+    #[test]
+    fn replies_helpers_and_summaries_all_count_toward_the_conversation() {
+        let directory = scratch();
+        let store =
+            std::sync::Arc::new(bh_store::Store::open(&directory.join("sessions.json")).unwrap());
+        store.create_session("s-1", "go", None).unwrap();
+        let mut parent = crate::run_context::RunContext::root("root".to_owned());
+        parent.ledger = Some(crate::run_context::Ledger {
+            store: std::sync::Arc::clone(&store),
+            session: "s-1".to_owned(),
+        });
+        let child = parent
+            .claim_start(bh_router::AgentRole::Tester)
+            .unwrap()
+            .child("child".to_owned(), "call".to_owned());
+        let frame = || {
+            StreamFrame::Usage(bh_types::ipc::RequestUsage {
+                usage: Some(bh_types::Usage {
+                    input_tokens: 10,
+                    cache_read_tokens: 90,
+                    ..bh_types::Usage::default()
+                }),
+                ..bh_types::ipc::RequestUsage::default()
+            })
+        };
+        super::CompactionSink(Some(&parent)).send(frame()).unwrap();
+        let recording = Recording::new();
+        for run in [&child, &parent] {
+            let sink = crate::subagents::RunSink {
+                target: &recording,
+                context: run,
+            };
+            super::CacheMeter {
+                inner: &sink,
+                report: &std::sync::Mutex::default(),
+                ledger: run.ledger.as_ref(),
+                reason: "First request",
+            }
+            .send(frame())
+            .unwrap();
+        }
+        let totals = store
+            .view("s-1")
+            .unwrap()
+            .unwrap()
+            .usage
+            .unwrap()
+            .totals
+            .unwrap();
+        assert_eq!(totals.requests, 3);
+        assert_eq!(totals.usage.input_tokens, 30);
+        assert_eq!(totals.usage.cache_read_tokens, 270);
+        assert_eq!(parent.usages().last().unwrap().totals, Some(totals));
+        std::fs::remove_dir_all(directory).ok();
     }
 
     #[tokio::test]

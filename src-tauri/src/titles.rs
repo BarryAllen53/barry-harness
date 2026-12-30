@@ -150,6 +150,7 @@ pub async fn suggest(
     settings: &Settings,
     exchange: &(String, String),
     supported: &[Effort],
+    sink: &impl turn::FrameSink,
 ) -> Option<String> {
     let limit = provider.capabilities(&settings.model).max_output_tokens;
     let request = request(settings, exchange, limit, supported);
@@ -158,7 +159,7 @@ pub async fn suggest(
         request,
         CancellationToken::new(),
         CORRELATION,
-        &Silent,
+        sink,
         async || -> Option<Arc<dyn Provider>> { None },
     )
     .await;
@@ -195,8 +196,15 @@ pub async fn apply(
     let Some(exchange) = exchange(&messages) else {
         return false;
     };
-    let reply =
-        tokio::time::timeout(limit, suggest(provider, settings, &exchange, supported)).await;
+    let sink = Counting { store, session };
+    let reply = tokio::time::timeout(
+        limit,
+        suggest(provider, settings, &exchange, supported, &sink),
+    )
+    .await;
+    if let Err(error) = store.save_usage() {
+        tracing::warn!(%error, "the token totals of this conversation were not saved");
+    }
     let Some(title) = reply.ok().flatten() else {
         tracing::info!(session, "no title was suggested for the conversation");
         return false;
@@ -258,8 +266,26 @@ pub async fn name(
     }
 }
 
-pub(crate) struct Silent;
+struct Counting<'a> {
+    store: &'a Store,
+    session: &'a str,
+}
 
+impl turn::FrameSink for Counting<'_> {
+    fn send(&self, frame: StreamFrame) -> Result<(), String> {
+        if let StreamFrame::Usage(request) = frame
+            && let Some(usage) = request.usage
+        {
+            self.store.add_usage(self.session, usage);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+struct Silent;
+
+#[cfg(test)]
 impl turn::FrameSink for Silent {
     fn send(&self, _frame: StreamFrame) -> Result<(), String> {
         Ok(())
@@ -447,9 +473,15 @@ mod tests {
             "Giriş yapınca yönlendirme çalışmıyor".to_owned(),
             "Yönlendirme adresini düzeltiyorum.".to_owned(),
         );
-        let title = suggest(&provider, &settings, &exchange, &[Effort::None])
-            .await
-            .unwrap();
+        let title = suggest(
+            &provider,
+            &settings,
+            &exchange,
+            &[Effort::None],
+            &super::Silent,
+        )
+        .await
+        .unwrap();
         assert_eq!(title, "OAuth oturumunu düzelt");
         let requests = provider.requests.lock().unwrap();
         let request = &requests[0];
@@ -469,7 +501,14 @@ mod tests {
         let settings = bh_config::Settings::default();
         let exchange = ("Why?".to_owned(), "Because.".to_owned());
         assert_eq!(
-            suggest(&provider, &settings, &exchange, &[Effort::None]).await,
+            suggest(
+                &provider,
+                &settings,
+                &exchange,
+                &[Effort::None],
+                &super::Silent
+            )
+            .await,
             None
         );
     }
@@ -480,7 +519,14 @@ mod tests {
         let settings = bh_config::Settings::default();
         let exchange = ("Why?".to_owned(), "Because.".to_owned());
         assert_eq!(
-            suggest(&provider, &settings, &exchange, &[Effort::None]).await,
+            suggest(
+                &provider,
+                &settings,
+                &exchange,
+                &[Effort::None],
+                &super::Silent
+            )
+            .await,
             None
         );
     }
@@ -552,12 +598,13 @@ mod tests {
         let settings = bh_config::Settings::default();
         let exchange = ("Why?".to_owned(), "Because.".to_owned());
         let supported = [Effort::Low, Effort::Medium, Effort::High];
-        suggest(&provider, &settings, &exchange, &supported).await;
+        suggest(&provider, &settings, &exchange, &supported, &super::Silent).await;
         suggest(
             &provider,
             &settings,
             &exchange,
             &[Effort::None, Effort::Low],
+            &super::Silent,
         )
         .await;
         let requests = provider.requests.lock().unwrap();

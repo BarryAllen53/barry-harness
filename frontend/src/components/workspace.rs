@@ -877,7 +877,7 @@ fn context_details(
                 <dd>{move || window().map_or_else(|| "Unknown".to_owned(), number)}</dd>
             </div>
             <div>
-                <dt>"Total tokens"</dt>
+                <dt>"Latest request tokens"</dt>
                 <dd>{move || total_tokens().map_or_else(|| "—".to_owned(), number)}</dd>
             </div>
             <div>
@@ -927,6 +927,7 @@ fn context_details(
                 <dd>{move || tokens().map_or_else(|| "—".to_owned(), super::status_bar::cache_hit)}</dd>
             </div>
             {move || usage.get().and_then(|request| request.cache).map(super::status_bar::cache_report)}
+            {move || usage.get().and_then(|request| request.totals).map(super::status_bar::session_totals)}
             <div>
                 <dt>"User messages"</dt>
                 <dd>

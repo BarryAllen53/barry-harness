@@ -182,6 +182,8 @@ fn kind(name: &str) -> &'static str {
         "glob" | "grep" | "tree" | "list_dir" | "codebase_search" | "semantic_search"
         | "ast_search" | "repo_map" => "search",
         _ if name.starts_with("terminal_") || name.starts_with("test_") => "execute",
+        _ if name.starts_with("file_change_") => "edit",
+        _ if name.starts_with("web_inspect_") => "fetch",
         _ if bh_tools::is_read_only(name) => "read",
         _ => "other",
     }

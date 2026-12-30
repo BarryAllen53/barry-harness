@@ -893,6 +893,7 @@ mod tests {
     fn child_events_do_not_update_parent_tools_or_context_usage() {
         let mut view = TurnView::default();
         view.apply(StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            totals: None,
             cache: None,
             usage: Some(bh_types::Usage {
                 input_tokens: 10,
@@ -921,6 +922,7 @@ mod tests {
         }));
         view.apply(child_frame(StreamFrame::Usage(
             bh_types::ipc::RequestUsage {
+                totals: None,
                 cache: None,
                 usage: Some(bh_types::Usage {
                     input_tokens: 500,
@@ -1519,6 +1521,7 @@ mod tests {
 
     fn usage_frame(output_tokens: u64) -> StreamFrame {
         StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            totals: None,
             cache: None,
             usage: Some(bh_types::Usage {
                 output_tokens,
@@ -1533,6 +1536,7 @@ mod tests {
         let mut view = TurnView::default();
         view.apply(usage_frame(10));
         view.apply(StreamFrame::Usage(bh_types::ipc::RequestUsage {
+            totals: None,
             cache: None,
             usage: None,
             context: Some(bh_types::ipc::ContextLimit {

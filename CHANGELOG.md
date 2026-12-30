@@ -21,7 +21,14 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Other additions
 
-- Barry now presents 262 built-in operations as 99 model tools. The 60 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
+- Barry has 180 new built-in operations in 16 groups, so it can answer many questions directly and does not need to write a script first. See [specialised groups](docs/tool-workflows.md#specialised-groups).
+  - Code and projects: find leaked secrets, injection risks and swallowed errors, spot files without tests, circular imports, unused packages, missing translations and accessibility problems.
+  - Git: see which files change most and who knows them, find when a line appeared, and check whether a merge would conflict before you start it.
+  - Files: replace text in many files at once, move or sort lines, change one JSON value without touching the rest, find duplicates, look inside ZIP files and read the end of a very large log.
+  - Data, logs and text: filter, join and compare tables, query and validate JSON, YAML and TOML, group repeated log messages, test patterns and convert text.
+  - Web and packages: check headers, broken links and API responses, look up real package versions and known vulnerabilities. These ask for permission before they go online.
+  - Exact answers for arithmetic, dates, schedules, units, versions and colour contrast.
+- Barry now presents 442 built-in operations as 115 model tools. The 76 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
 - Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.
 
 - Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
@@ -58,6 +65,13 @@ The main changes in each version are listed below. For the latest download, visi
 - When a request is rejected as too long, older context is compacted once and the request is retried automatically. The summary request itself is trimmed to the model window, and a repeated compaction updates the existing summary instead of starting over with a fuller handoff that also records the objective and requirements.
 - Tool descriptions now say which job each tool is for, which tool to prefer and when not to use it, so the agent picks the right tool instead of guessing from the name. The system prompt also includes a short "choose the tool by job" guide.
 - Parameter descriptions on tools are kept exactly as written in the request instead of being stripped when short, and `tool_search` accepts task words such as "run tests", "search web" or "take screenshot" as well as exact tool names.
+- Context details now show the tokens used by the whole conversation: requests, uncached input, cache reads and writes, output and cache hit rate. Helper agents, summaries and the automatic title are counted too. Requests made before this version cannot be added.
+- Queued messages are read at the agent's next step again, as they were before, instead of waiting for the whole response to end. A message stays in the queue until the agent has really received it, so none are lost. Messages with files or slash commands still start the next turn.
+- With the professional coding standard on, Barry finishes the whole request in one turn. It waits for builds, tests and deployments it started, reads the result and carries on, instead of telling you that the rest comes later. Before a turn ends, it checks whether anything you asked for is still open. It still stops when it needs something from you, and it never publishes or deploys anything you did not ask for. The check uses one small extra request to your model after a turn that used tools.
+- The professional coding standard has many new rules: how to think a problem through, find the real cause of a bug, protect saved data, design clear interfaces, build every state of a screen and test what you will really use.
+- Barry now opens websites in a browser instead of only reading or searching their text. It uses the built-in browse server, which works in your own browser, or its own browser when that is not connected, and it opens web pages it builds to check them. When a page cannot be read as text, Barry is pointed to the browser.
+- Barry uses your skills, MCP servers and plugins on its own when they fit the task. The model now sees what each MCP tool does, not only its name.
+- The context percentage now includes the latest reply, and the panel names the latest request separately from the conversation totals.
 
 ### Fixed
 

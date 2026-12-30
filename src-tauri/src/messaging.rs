@@ -145,6 +145,32 @@ impl AgentBus {
         Ok(receipt)
     }
 
+    pub fn has_messages(&self, run: &str) -> bool {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.get_mut(run).is_some_and(|endpoint| {
+            !endpoint
+                .queue
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        })
+    }
+
+    pub fn unsteer(&self, session: &str) {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        for endpoint in runs
+            .values_mut()
+            .filter(|endpoint| endpoint.session == session && endpoint.root)
+        {
+            endpoint
+                .queue
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|message| message.kind != "steer");
+            endpoint.receipts.clear();
+        }
+    }
+
     pub fn drain(&self, run: &str) -> Vec<AgentMessage> {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(endpoint) = runs.get_mut(run) else {
@@ -586,10 +612,19 @@ mod tests {
             receipt.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         );
+        assert!(bus.has_messages("turn-1"));
         assert_eq!(bus.drain("turn-1").len(), 1);
+        assert!(!bus.has_messages("turn-1"));
         assert_eq!(bus.drain("task-1"), Vec::<AgentMessage>::new());
         assert_eq!(receipt.try_recv(), Ok(()));
         assert!(bus.steer("s-2", &steer).is_err());
+        let mut withdrawn = bus.steer("s-1", &steer).unwrap();
+        bus.unsteer("s-1");
+        assert_eq!(
+            withdrawn.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        assert_eq!(bus.drain("turn-1"), Vec::<AgentMessage>::new());
         let mut late = bus.steer("s-1", &steer).unwrap();
         bus.forget_run("turn-1");
         assert_eq!(

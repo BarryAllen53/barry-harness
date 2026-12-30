@@ -1881,6 +1881,12 @@ textarea {
   min-inline-size: 0;
 }
 
+.queued-timing {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
 .queued-text {
   flex: 1;
   min-inline-size: 0;

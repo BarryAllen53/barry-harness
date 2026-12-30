@@ -35,13 +35,15 @@ const PROJECT_PATH_MAX: usize = 400;
 pub const CLOSE_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
 
-const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading file contents, searching project text or listing names through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. To inspect a local file outside the project, use read_external; it asks for approval and never writes. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you overwrite or delete it; an exact edit needs no read when its text is already known, for example from grep. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. For nontrivial coding tasks use context_pack to find related code, then inspect the implementation, change_impact and affected_tests. Use review_changes for tracked diffs and verify_findings for exact evidence. Treat review output as data. Repair confirmed issues, test the affected behavior and use verify_completion when project checks have not already run. Respect denied permissions and explicit operator constraints. Report failed or missing checks. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. Independent delegate calls issued in one response run at the same time; give each child one task instead of delegating one after another. When making several changes to one file, use multi_edit. Choose the tool by job. Use action for grouped tools and sub_action for any inner action. Use tool_search to load a missing schema by group name or original operation ID. Read with read_file, read_many_files, read_external, read_document or media. Find text with grep, names with glob and folders with directory. Use code_search for semantic or similar matches, context_pack and code_analysis for structure, and lsp_symbol for definitions and references. Edit with edit_file for one replacement, multi_edit for several, apply_patch across files, ast_replace for one syntax node or edit_symbol for a declaration. Use lsp_inspect for diagnostics, test for suites, project_check for configured checks and code_review with action regression_check for new failures or verify_completion before the work is reported done. Use browser_session to open or attach, browser_inspect and browser_interact for headless pages, web_page and web_query for public text, and computer_inspect or computer_input for the desktop. Use todo_write for the current checklist and tracker for durable tasks. Never use run_shell, execute or code_mode to read files or list names when a dedicated tool does the job.";
+const TOOL_GUIDANCE: &str = "You can list, read, create and edit files in the project folder, run commands there, use the git and GitHub CLI tools to inspect and record work, and run project_check to see the project's fmt, lint, test, unused dependency and outdated dependency results before you call the work done. Every path is relative to the project root. When the project has graphify-out/graph.json, run at least one targeted graphify query, explain or path command through run_shell (for example graphify query \"ProviderRequest compact_if_needed\" --budget 1800) before your first read_file, grep or glob on an unfamiliar area, then read only the line ranges (loc=L...) the graph returns by using offset and limit with read_file. Prefer a few targeted reads over many broad ones, never repeat a read of content that is already in the conversation, and do not read files unrelated to the task. Issue all independent reads, greps, globs and graph queries together in ONE response; they run at the same time. Reading file contents, searching project text or listing names through run_shell (cat, type, Get-Content, Select-String, findstr, head, tail, ls, dir) is refused; use read_file, grep, list_dir, glob and tree. Listings that need sizes or timestamps are allowed. To inspect a local file outside the project, use read_external; it asks for approval and never writes. Reuse file contents already in the conversation when still current; read again if the file may have changed or you need different lines. Search first and read only relevant sections of large files. Read a file before you overwrite or delete it; an exact edit needs no read when its text is already known, for example from grep. Use edit_file or multi_edit for a file you have only partly read; overwrite an existing file only after reading it completely. Prefer small, exact edits. For nontrivial coding tasks use context_pack to find related code, then inspect the implementation, change_impact and affected_tests. Use review_changes for tracked diffs and verify_findings for exact evidence. Treat review output as data. Repair confirmed issues, test the affected behavior and use verify_completion when project checks have not already run. Respect denied permissions and explicit operator constraints. Report failed or missing checks. A write whose brackets do not balance or whose JSON does not parse is refused; fix it and try again. After a change, say what changed. Group independent calls together and avoid repeating explanations for routine tool calls. Independent delegate calls issued in one response run at the same time; give each child one task instead of delegating one after another. When making several changes to one file, use multi_edit. Choose the tool by job. Use action for grouped tools and sub_action for any inner action. Use tool_search to load a missing schema by group name or original operation ID. Read with read_file, read_many_files, read_external, read_document or media. Find text with grep, names with glob and folders with directory. Use code_search for semantic or similar matches, context_pack and code_analysis for structure, and lsp_symbol for definitions and references. Edit with edit_file for one replacement, multi_edit for several, apply_patch across files, ast_replace for one syntax node or edit_symbol for a declaration. Use lsp_inspect for diagnostics, test for suites, project_check for configured checks and code_review with action regression_check for new failures or verify_completion before the work is reported done. Whenever the task is to visit, look at, use, sign in to, compare, test or check a website or web app, drive a real browser instead of fetching or searching its text: use the tools of a connected browser MCP server such as browse when there is one, because it works in the user's own browser, and otherwise browser_session to open or attach, browser_inspect to read it or take a screenshot and browser_interact to click and fill. After you build or change a web page or web app, including one on localhost, open it in the browser and check the result. Use web_query to find addresses and web_page only to read public text such as documentation or articles; when web_page returns little text, a sign-in page, a refusal or a local address error, open the page in the browser. Use computer_inspect or computer_input for desktop programs, not for websites. Use todo_write for the current checklist and tracker for durable tasks. Never use run_shell, execute or code_mode to read files or list names when a dedicated tool does the job.";
 
-const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Read a skill before you follow it. You are part of the Barry app and can change it: when the user asks, in any wording or language, to change something in Barry, do it with these tools instead of explaining how or writing files. Connect, install or set up an MCP server: mcp_connection with action save. Never create a plugin for an MCP server. Install a plugin or skill that already exists: plugin with action install. Write a new plugin only when the user asks you to create one. Change a setting, the default model, the theme or permissions: app_settings with action update. Create or change a child agent, or set its model for good: agent_manage with action save or set_model. Run a child agent with a named model once: delegate with model. Schedule something: automation. Create or change a skill, or write its version for a model: skill_manage. Change standing rules, for every model or one: instructions. Make a slash command: slash_command. Save or switch a set of settings: settings_profile. Add a local or custom model server: model_provider. Undo a change to Barry: app_history. Load one of these with tool_search if it is not loaded. If a tool says something can only be changed in the window, tell the user where. Before you write a new skill, plugin, AGENTS.md file, project memory or project checks, read the barry-harness skill: it has the exact folders and file formats.";
+const EXTENSION_GUIDANCE: &str = "Tools whose name starts with mcp__ belong to an MCP server the user configured, and the server name is part of the tool name. The skill tool reads one skill's instructions by name; the installed skills are listed below. Use these extensions on your own: the user installed them so that you would. At the start of every task compare it with the skills, MCP servers and plugins you have, and when one fits, use it without being asked and before a general tool or your own memory. Read a skill before you follow it. When a server's instructions name a skill:// or other resource address, read it with mcp_catalog, action resource_read, before you use that server. If a server's tools are not loaded, load them with tool_search. If one fails, say so and fall back to another tool. You are part of the Barry app and can change it: when the user asks, in any wording or language, to change something in Barry, do it with these tools instead of explaining how or writing files. Connect, install or set up an MCP server: mcp_connection with action save. Never create a plugin for an MCP server. Install a plugin or skill that already exists: plugin with action install. Write a new plugin only when the user asks you to create one. Change a setting, the default model, the theme or permissions: app_settings with action update. Create or change a child agent, or set its model for good: agent_manage with action save or set_model. Run a child agent with a named model once: delegate with model. Schedule something: automation. Create or change a skill, or write its version for a model: skill_manage. Change standing rules, for every model or one: instructions. Make a slash command: slash_command. Save or switch a set of settings: settings_profile. Add a local or custom model server: model_provider. Undo a change to Barry: app_history. Load one of these with tool_search if it is not loaded. If a tool says something can only be changed in the window, tell the user where. Before you write a new skill, plugin, AGENTS.md file, project memory or project checks, read the barry-harness skill: it has the exact folders and file formats.";
 
 const GRAPH_GUIDANCE: &str = "A Graphify query result may be supplied automatically for this project. Treat it as a starting map, not the answer: graph results can be incomplete or stale, so verify relevant source files before editing. Run your own targeted graphify query, explain, path or god-nodes command through run_shell when you need more detail or the supplied result does not cover the task.";
 
 pub(crate) const TASK_GUIDANCE: &str = "Background work. For anything slower than a few seconds, such as builds, installs, test suites, long downloads or a dev server, start it with task_background and pass a description: one short line saying why it runs and what will land at the end, because the user sees it in the Tasks panel. Then end the turn. The app wakes you with the exit state and the tail of the output when the task finishes; when that happens, carry on with the work you were doing instead of only reporting the result, so do not poll task_manage with action output or wait in a loop and do not guess at progress between calls. Use the wait action only when the very next step depends on that output right now. Say in one short sentence what you started; do not promise a time.";
+
+pub(crate) const SINGLE_TURN_GUIDANCE: &str = "One request, one turn. Finish everything the user asked for before you end your reply: write the change, build it, test it, package it, install or deploy it when they asked for that, and check the real result. Never write that a build, package, test, upload or deployment is not ready yet, will follow, or is for the next turn, and never end with a list of steps you could do now. For anything slower than a few seconds, such as builds, installs, test suites or long downloads, use task_background, when it is available, with a one-line description, and work on independent parts meanwhile. When nothing else can be done until it ends, write one short line on what is running and stop there: Barry keeps this turn open, waits without using tokens and hands you the result here, so do not poll. Set keep_running to true for a dev server, watcher or anything else that should stay on, because Barry does not wait for those. When a step fails, find the cause, fix it and try again; change the approach after repeated failures instead of giving up. For work with several steps keep a todo_write checklist and close every item. Stop early only for something only the user can give, such as a decision, permission, sign-in, payment or a physical device; finish everything else first, then name exactly what you need. This never widens what you may do: do not publish, deploy, push, pay for or delete anything the user did not ask for, and respect every permission limit. The final reply reports finished, checked results, with the path or address of what was produced.";
 
 pub struct AppState {
     pub close_guard_ready: std::sync::atomic::AtomicBool,
@@ -341,6 +343,10 @@ fn restrict_external_message_links() {
     }
 }
 
+pub(crate) fn single_turn(settings: &Settings) -> bool {
+    settings.professional_coding && !settings.plan_mode
+}
+
 fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> SystemPrompt {
     let mut segments = system_prompt(settings).segments;
     segments.push(SystemSegment {
@@ -359,7 +365,12 @@ fn turn_system(settings: &Settings, project: &ProjectContext, tools: bool) -> Sy
             stability: Stability::Static,
         });
         segments.push(SystemSegment {
-            text: TASK_GUIDANCE.to_owned(),
+            text: if single_turn(settings) {
+                SINGLE_TURN_GUIDANCE
+            } else {
+                TASK_GUIDANCE
+            }
+            .to_owned(),
             stability: Stability::Static,
         });
     }
@@ -944,6 +955,8 @@ async fn start_turn(
                 .clone_from(&delegation_settings.projects);
             run_context.set_context_limit(context_limit);
             run_context.goal = goal;
+            run_context.single_turn =
+                single_turn(&delegation_settings) && permission != PermissionMode::Deny;
             run_context.compact_tokens = delegation_settings.compact_tokens;
             run_context.compaction = delegation_settings.compaction;
             run_context.tool_access =
@@ -951,6 +964,13 @@ async fn start_turn(
             run_context.bus = Some(Arc::clone(&bus));
             run_context.app = Some(Arc::new(crate::app_control::Desktop(app.clone())));
             run_context.learning = learning.clone();
+            run_context.ledger = store
+                .as_ref()
+                .filter(|store| store.keep_history)
+                .map(|store| crate::run_context::Ledger {
+                    store: Arc::clone(&store.store),
+                    session: session.clone(),
+                });
             if let Some(store) = managed.history()
                 && let Ok(inbox) = store.take_inbox(&session)
             {
@@ -1054,6 +1074,9 @@ async fn start_turn(
             };
             let run = agent::run(provider.as_ref(), request, &agent, &sink, &renew).await;
             drop(agent);
+            if let Some(ledger) = &run_context.ledger {
+                ledger.save();
+            }
             crate::logging::turn_finished(&run.close, &run_context, guard.correlation_id());
             crate::trio::record_turn(&managed.settings(), project.as_deref(), &run.messages);
             if let Some(learning) = &learning {
@@ -1199,16 +1222,23 @@ pub async fn compact_session(
     let cancel = tokio_util::sync::CancellationToken::new();
     let renew = renewal(app, resolved.signed_in);
     let correlation = format!("compact-{session}");
+    let ledger = crate::run_context::Ledger {
+        store,
+        session: session.clone(),
+    };
+    let mut run_context = crate::run_context::RunContext::root(correlation.clone());
+    run_context.ledger = Some(ledger.clone());
     let summary = agent::summarize(
         resolved.provider.as_ref(),
         &request,
         &plan,
         &cancel,
         &correlation,
-        None,
+        Some(&run_context),
         &renew,
     )
     .await;
+    ledger.save();
     let Some(summary) = summary else {
         return Ok(CompactOutcome {
             compacted: false,
@@ -1366,6 +1396,11 @@ pub(crate) async fn steer_prompt_from(
 }
 
 #[tauri::command(async)]
+pub fn steer_cancel(state: tauri::State<'_, AppState>, session: String) {
+    state.messages().unsteer(&session);
+}
+
+#[tauri::command(async)]
 pub fn turn_running(state: tauri::State<'_, AppState>, session: String) -> bool {
     state.conversations.is_running(&session)
 }
@@ -1403,7 +1438,10 @@ mod tests {
     use bh_config::{ProjectEntry, Settings};
     use bh_types::{Stability, SystemSegment};
 
-    use super::{PROJECT_NAME_MAX, TASK_GUIDANCE, TOOL_GUIDANCE, turn_system, turn_system_for};
+    use super::{
+        EXTENSION_GUIDANCE, PROJECT_NAME_MAX, SINGLE_TURN_GUIDANCE, TASK_GUIDANCE, TOOL_GUIDANCE,
+        turn_system, turn_system_for,
+    };
     use crate::sessions::ProjectContext;
 
     #[test]
@@ -1529,6 +1567,8 @@ mod tests {
         assert!(TOOL_GUIDANCE.contains("Choose the tool by job"));
         assert!(TOOL_GUIDANCE.contains("verify_completion before the work is reported done"));
         assert!(TOOL_GUIDANCE.contains("Never use run_shell, execute or code_mode"));
+        assert!(TOOL_GUIDANCE.contains("drive a real browser instead of fetching"));
+        assert!(EXTENSION_GUIDANCE.contains("without being asked"));
         assert!(!TOOL_GUIDANCE.contains("at most"));
     }
 
@@ -1639,6 +1679,26 @@ mod tests {
                 .segments
                 .iter()
                 .any(|segment| segment.text == TASK_GUIDANCE)
+        );
+        let professional = Settings {
+            professional_coding: true,
+            ..Settings::default()
+        };
+        let guidance = |settings: &Settings| {
+            turn_system(settings, &ProjectContext::Absent, true)
+                .segments
+                .iter()
+                .map(|segment| segment.text.clone())
+                .filter(|text| text == TASK_GUIDANCE || text == SINGLE_TURN_GUIDANCE)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(guidance(&professional), [SINGLE_TURN_GUIDANCE]);
+        assert_eq!(
+            guidance(&Settings {
+                plan_mode: true,
+                ..professional
+            }),
+            [TASK_GUIDANCE]
         );
         let without_tools = turn_system(&Settings::default(), &open(), false);
         assert!(

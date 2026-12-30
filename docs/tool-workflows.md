@@ -1,12 +1,12 @@
 # Tool workflows and new commands
 
-When more than 40 tools are available and search is enabled, Barry sends the core schemas and selects additional tools by the current request and recent calls. Native and text-only routes use the same selection. A compact guide lists the remaining tools, permitted actions and inner commands. For example, `git_sync(fetch,pull)` means the agent can fetch or pull. A restricted action such as push is omitted.
+When more than 40 tools are available and search is enabled, Barry sends the core schemas and selects additional tools by the current request and recent calls. Native and text-only routes use the same selection. A compact guide lists the remaining tools, permitted actions and inner commands. The [specialised groups](#specialised-groups) appear there with a short description, and their actions are listed once the group is loaded. For example, `git_sync(fetch,pull)` means the agent can fetch or pull. A restricted action such as push is omitted.
 
 Use `tool_search` with an exact group name or original operation ID to load its schema for the next request. Keyword searches prioritize matching tools. The guide skips schemas already in the request and updates after searches. Each request carries up to 40 schemas, with a soft 24 KiB budget for descriptions and input schemas. Core tools and the first priority match can exceed the byte budget. Smaller catalogs and sessions without tool search keep all permitted schemas.
 
 ## Grouped tools
 
-The static catalog contains 54 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
+The static catalog contains 76 groups and 39 standalone tools. Skills, delegated work, MCP servers, plan mode, roles and permission rules can change the available set. Each group lists its available actions, parameters and original operation IDs. A question mark marks an optional parameter.
 
 Pass `action` alongside the parameters for that action. For example, call `lsp_symbol` with the following arguments.
 
@@ -39,21 +39,31 @@ This table lists the full built-in set. The schema for the current session lists
 | `browser_inspect` | `read`, `screenshot` |
 | `browser_interact` | `click`, `evaluate`, `fill` |
 | `browser_session` | `attach`, `open` |
+| `calculate` | `color`, `compare_versions`, `contrast`, `date_add`, `date_difference`, `expression`, `file_mode`, `number_base`, `percentage`, `schedule`, `statistics`, `subnet`, `timestamp`, `units`, `version_matches` |
 | `checkpoint` | `create`, `diff`, `list`, `restore_file` |
 | `code_analysis` | `affected_tests`, `change_impact`, `dead_code_scan`, `dependency_graph`, `duplicate_code_scan`, `repo_map` |
+| `code_measure` | `changed_api`, `complexity`, `exports`, `import_cycles`, `languages`, `outline`, `parameters`, `test_gaps` |
 | `code_metrics` | `coverage_diff`, `diagnostics_diff` |
 | `code_review` | `api_contract_check`, `regression_check`, `review_changes`, `verify_completion`, `verify_findings` |
+| `code_scan` | `commented_code`, `conflict_markers`, `debug_leftovers`, `fixed_waits`, `hidden_characters`, `insecure_transport`, `machine_paths`, `secrets`, `skipped_tests`, `slow_patterns`, `sql_injection`, `suppressed_warnings`, `swallowed_errors`, `todos`, `type_escapes`, `unsafe_calls`, `weak_crypto` |
 | `code_search` | `codebase`, `semantic`, `similar` |
 | `code_trace` | `data_flow`, `execution` |
 | `computer_access` | `accessibility`, `speech_viewer`, `tab_order` |
 | `computer_input` | `click`, `focus`, `key`, `scroll`, `type`, `wait` |
 | `computer_inspect` | `read`, `screenshot`, `windows` |
 | `conversation` | `read`, `search` |
+| `data_json` | `compare`, `flatten`, `query`, `search`, `shape`, `types`, `validate`, `weight` |
+| `data_table` | `check`, `compare`, `convert`, `group`, `join`, `outliers`, `profile`, `query` |
 | `delivery` | `onboarding`, `publish`, `save` |
 | `directory` | `list`, `tree` |
+| `file_change` | `append`, `copy`, `delete_lines`, `insert_lines`, `json_remove`, `json_set`, `move`, `move_lines`, `normalize`, `replace_many`, `sort_lines`, `unzip`, `zip` |
 | `file_inspect` | `compare`, `hash`, `info`, `json` |
+| `file_peek` | `archive`, `archive_file`, `compare_text`, `hex`, `identify`, `image`, `lines`, `strings`, `tail` |
+| `file_scan` | `bad_names`, `compare_folders`, `duplicates`, `empty`, `encodings`, `extensions`, `folder_sizes`, `largest`, `links`, `manifest`, `recent`, `wrong_types` |
 | `game` | `build_bgt`, `build_nvgt`, `launch`, `run_nvgt` |
 | `git_changes` | `diff`, `stat` |
+| `git_compare` | `branches`, `conflicts`, `describe`, `functions`, `ignored_by`, `large_files`, `merged_branches`, `rebased`, `stale_branches`, `submodules`, `unpushed`, `unresolved`, `whitespace` |
+| `git_history` | `contributors`, `coupling`, `deleted_files`, `file_at`, `first_seen`, `hotspots`, `line_history`, `owners`, `reflog`, `release_notes`, `renames`, `rhythm`, `search_code`, `search_messages` |
 | `git_inspect` | `blame`, `branches`, `log`, `remote`, `show`, `stash_list`, `status`, `tags`, `worktrees` |
 | `git_sync` | `fetch`, `pull`, `push` |
 | `git_workspace` | `checkout`, `init`, `stash` |
@@ -66,6 +76,7 @@ This table lists the full built-in set. The schema for the current session lists
 | `github_schedule` | `delete`, `get`, `save` |
 | `image_transform` | `compare`, `convert`, `crop`, `resize` |
 | `instructions` | `read`, `save` |
+| `log_analyze` | `around`, `compare`, `errors`, `gaps`, `patterns`, `rare`, `slowest`, `timeline`, `traces` |
 | `lsp_edit` | `apply_edits`, `format`, `rename` |
 | `lsp_hierarchy` | `call_hierarchy`, `type_hierarchy` |
 | `lsp_inspect` | `code_actions`, `diagnostics`, `document_symbols`, `project_diagnostics`, `status`, `workspace_symbols` |
@@ -75,19 +86,51 @@ This table lists the full built-in set. The schema for the current session lists
 | `media` | `play`, `play_audio`, `view` |
 | `memory` | `read`, `search`, `write` |
 | `model_provider` | `list`, `remove`, `save` |
+| `package_info` | `audit`, `duplicates`, `locked`, `lookup`, `versions`, `vulnerabilities`, `why` |
 | `plugin` | `connectors`, `install`, `list`, `registry_search`, `remove`, `search`, `skill_search` |
 | `process` | `list`, `stats` |
+| `project_audit` | `accessibility`, `commands`, `dead_links`, `dockerfiles`, `environment`, `routes`, `stack`, `translations`, `unused_assets`, `unused_dependencies`, `unused_styles`, `versions`, `workflows` |
 | `runtime_info` | `context`, `notifications`, `time` |
 | `session_manage` | `context`, `move`, `new_context`, `projects`, `rename` |
 | `settings_profile` | `apply`, `list`, `remove`, `save` |
 | `skill_manage` | `inspect`, `remove`, `save` |
 | `slash_command` | `list`, `remove`, `save` |
+| `system_info` | `machine`, `ports`, `programs`, `search_path`, `variables` |
 | `task_manage` | `input`, `list`, `monitor`, `output`, `stop`, `wait` |
 | `terminal` | `close`, `list`, `open`, `read`, `resize`, `send` |
 | `test` | `coverage`, `discover`, `flaky`, `run` |
+| `text_tool` | `align`, `change_case`, `characters`, `compare`, `decode`, `encode`, `extract`, `fill`, `frequent_words`, `hash`, `identifiers`, `lists`, `read_token`, `similarity`, `statistics`, `test_pattern`, `wrap` |
 | `tracker` | `add_dependency`, `create`, `delete`, `get`, `read`, `update`, `visualize`, `write` |
+| `web_inspect` | `broken_links`, `dns`, `feed`, `forms`, `headers`, `metadata`, `outline`, `redirects`, `request`, `robots`, `sitemap`, `tables` |
 | `web_page` | `compare`, `fetch` |
 | `web_query` | `search`, `search_many` |
+
+## Specialised groups
+
+These 16 groups hold 180 operations that answer a question directly, so the model does not have to write a script for it. Barry offers a group when your request mentions its subject, and the model can load any of them with `tool_search`.
+
+| Group | What it is for |
+| --- | --- |
+| `code_scan` | Leaked secrets, injection risks, swallowed errors, weak cryptography, leftover debug lines, skipped tests |
+| `code_measure` | Complexity, long parameter lists, import cycles, files without tests, changes to the public API |
+| `project_audit` | Unused packages, styles and images, web routes, missing translations, accessibility, environment variables, Dockerfiles and CI |
+| `git_history` | Files that change most, who knows them, files that change together, when a line or word appeared |
+| `git_compare` | Differences between branches, conflicts before a merge, branches that can go, large files in the history |
+| `file_scan` | Duplicates, folder sizes, mixed line endings, files whose content does not match their extension |
+| `file_peek` | The end of a large log, bytes, text inside a binary, ZIP contents, image details |
+| `file_change` | Replace in many files at once, copy, move, move or sort lines, edit one JSON value, make or open a ZIP |
+| `data_table` | Filter, group, join, compare and check CSV and JSON Lines |
+| `data_json` | Query, compare and validate JSON, YAML and TOML, or create types from a sample |
+| `log_analyze` | Repeated messages, rare lines, stack traces, quiet periods, slowest entries |
+| `text_tool` | Compare, extract, encode, hash, test a pattern, change case |
+| `calculate` | Arithmetic, dates, cron times, units, versions, colour contrast, subnets |
+| `web_inspect` | Headers, redirects, broken links, forms, feeds, sitemaps and API requests |
+| `package_info` | Published versions, known vulnerabilities, duplicate versions, why a package is installed |
+| `system_info` | Installed programs, ports in use, search path |
+
+`file_change` follows the same permission rules and restore points as other edits. It refuses to overwrite a file unless told to, and line edits check that the file still holds the expected text. `web_inspect` and the online part of `package_info` ask for permission. `package_info` sends package names and versions to public package registries and the OSV vulnerability database.
+
+The scans in `code_scan`, `code_measure` and `project_audit` look for known patterns. They can miss a problem or report something harmless, so check a finding before acting on it.
 
 ## Choosing a tool
 
@@ -174,7 +217,9 @@ External services, merge queues, scripts that clear their environment and comman
 
 ## Browser sessions
 
-Use the isolated browser for public pages. To work with an existing session, use `browser_attach` with a local remote debugging port. List tabs and pass the selected `tab_id` on subsequent actions. Attached tabs can contain signed-in accounts and private data.
+Barry opens a browser whenever a task is about visiting, using or testing a website or a local web app, and uses `web_page` only to read public documents as text. A connected browser MCP server, such as the built-in browse server, comes first because it works in your own browser.
+
+Use the isolated browser for public pages and for web apps on this computer. To work with an existing session, use `browser_attach` with a local remote debugging port. List tabs and pass the selected `tab_id` on subsequent actions. Attached tabs can contain signed-in accounts and private data.
 
 Use `accessibility` to inspect roles and names up to depth 12. Use `network` for recent resource timings and `heap` for JavaScript memory in bytes. Set `viewport` with integer width and height from 1 to 4096 and an optional mobile flag. Run `reset_viewport` on the same tab after testing.
 

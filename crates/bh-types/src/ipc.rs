@@ -30,11 +30,44 @@ pub struct CacheReport {
     pub requests: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTotals {
+    pub usage: Usage,
+    pub requests: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
+impl SessionTotals {
+    pub fn add(&mut self, usage: Usage) {
+        let total = &mut self.usage;
+        for (sum, value) in [
+            (&mut total.input_tokens, usage.input_tokens),
+            (&mut total.output_tokens, usage.output_tokens),
+            (&mut total.cache_read_tokens, usage.cache_read_tokens),
+            (
+                &mut total.cache_write_5m_tokens,
+                usage.cache_write_5m_tokens,
+            ),
+            (
+                &mut total.cache_write_1h_tokens,
+                usage.cache_write_1h_tokens,
+            ),
+            (&mut total.reasoning_tokens, usage.reasoning_tokens),
+        ] {
+            *sum = sum.saturating_add(value);
+        }
+        self.requests = self.requests.saturating_add(1);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "ReceivedRequestUsage")]
 pub struct RequestUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<SessionTotals>,
     pub usage: Option<Usage>,
     pub context: Option<ContextLimit>,
 }
@@ -43,6 +76,8 @@ pub struct RequestUsage {
 struct ReceivedRequestUsage {
     #[serde(default)]
     cache: Option<CacheReport>,
+    #[serde(default)]
+    totals: Option<SessionTotals>,
     #[serde(default)]
     usage: Option<Usage>,
     #[serde(default)]
@@ -60,6 +95,7 @@ impl From<ReceivedRequestUsage> for RequestUsage {
         Self {
             usage: received.usage,
             cache: received.cache,
+            totals: received.totals,
             context: received.context.or(legacy),
         }
     }
@@ -528,6 +564,7 @@ mod tests {
     #[test]
     fn a_usage_frame_names_the_limit_and_where_it_came_from() {
         let frame = StreamFrame::Usage(RequestUsage {
+            totals: None,
             cache: None,
             usage: None,
             context: Some(ContextLimit {

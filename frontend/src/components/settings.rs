@@ -569,7 +569,7 @@ pub fn SettingsView(
                             <span>"Professional coding standard"</span>
                         </label>
                         <p class="settings-note">
-                            "Every provider, and every helper agent, writes finished, tested, production-grade code: no comments, no placeholders or drafts, careful error handling and security, tests for every change, and a check of the build and tests before reporting. Your project's own rules still come first."
+                            "Every provider, and every helper agent, writes finished, tested, production-grade code: no comments, no placeholders or drafts, careful error handling and security, tests for every change, and a check of the build and tests before reporting. Barry also finishes the whole request in one turn: it waits for builds and other background work, then checks whether anything you asked for is still open and carries on if so. That check sends one small extra request to your model after a turn that used tools. Your project's own rules still come first."
                         </p>
                     </fieldset>
                 </div>

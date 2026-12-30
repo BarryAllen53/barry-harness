@@ -62,7 +62,7 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
         "cancel_turn" => Ok(serde_json::json!(null)),
-        "steer_prompt" => Ok(serde_json::json!(null)),
+        "steer_prompt" | "steer_cancel" => Ok(serde_json::json!(null)),
         "turn_running" => serde_json::to_value(false),
         "update_status" | "update_check" => Ok(serde_json::json!({
             "current_version": env!("CARGO_PKG_VERSION"),
@@ -131,6 +131,16 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
     frames.extend(child_pass());
     frames.extend(second_pass());
     frames.push(StreamFrame::Usage(RequestUsage {
+        totals: Some(bh_types::ipc::SessionTotals {
+            usage: bh_types::Usage {
+                input_tokens: 1_200_000,
+                cache_read_tokens: 24_400_000,
+                output_tokens: 74_700,
+                ..bh_types::Usage::default()
+            },
+            requests: 633,
+            partial: true,
+        }),
         cache: None,
         usage: Some(bh_types::Usage {
             input_tokens: 12_400,
@@ -280,6 +290,7 @@ fn child_pass() -> Vec<StreamFrame> {
             preview: write,
         }),
         child(StreamFrame::Usage(RequestUsage {
+            totals: None,
             cache: None,
             usage: None,
             context: Some(bh_types::ipc::ContextLimit {

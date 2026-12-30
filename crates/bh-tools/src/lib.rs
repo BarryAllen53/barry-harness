@@ -77,6 +77,7 @@ pub mod suggest;
 pub mod supervise;
 mod syntax;
 mod terminal;
+mod toolbox;
 pub mod truncate;
 mod walk;
 mod web;
@@ -164,6 +165,9 @@ pub async fn forget_shells(session: &str) {
     shell_session::forget(session).await;
 }
 pub use supervise::Stream;
+pub use toolbox::{
+    named_places as toolbox_places, routes as toolbox_routes, written_paths as toolbox_paths,
+};
 pub use web_search::configure as configure_web_search;
 
 pub struct ToolOutcome {
@@ -573,7 +577,7 @@ pub fn is_builtin(name: &str) -> bool {
             | "todo_write"
             | "project_check"
             | "deps_update"
-    )
+    ) || toolbox::contains(name)
 }
 
 pub fn is_read_only(name: &str) -> bool {
@@ -659,7 +663,8 @@ pub fn is_read_only(name: &str) -> bool {
             | "audio_metadata"
             | "audio_analyze"
             | "audio_compare"
-    ) || git::is_read_only(name)
+    ) || toolbox::is_read_only(name)
+        || git::is_read_only(name)
         || (name.starts_with("gh_") && github::is_read_only(name))
 }
 
@@ -1107,7 +1112,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "browser_open",
-            "Open a web page in a built-in headless Edge/Chrome browser and return its title, address and readable text. Use it for JavaScript-heavy pages that web_fetch cannot render. The built-in browser keeps one page inside the app, so browser_read, browser_click, browser_fill and browser_evaluate with the same url continue on the same page and keep its state. A different url navigates that page. Navigation is capped at 15 seconds and the whole call at 60 seconds, so a page that never finishes loading returns an error instead of hanging. Use web_fetch for public text pages that need no JavaScript and browser_attach for the user's own signed-in browser.",
+            "Open a web page in a built-in headless Edge/Chrome browser and return its title, address and readable text. Use it whenever you need to visit, look at, use or test a website or a local web app such as http://localhost:3000, and when web_fetch returns little or nothing. The built-in browser keeps one page inside the app, so browser_read, browser_click, browser_fill and browser_evaluate with the same url continue on the same page and keep its state. A different url navigates that page. Navigation is capped at 15 seconds and the whole call at 60 seconds, so a page that never finishes loading returns an error instead of hanging. Use web_fetch only to read public documents and articles, and browser_attach for the user's own signed-in browser.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"Full http or https address."}},"required":["url"],"additionalProperties":false}"#,
         ),
         (
@@ -1227,7 +1232,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         ),
         (
             "web_fetch",
-            "Fetch a web page or text resource and return it as plain text. Use it to read documentation, changelogs, issues and articles. HTML is reduced to readable text; scripts and styles are dropped. Only public http and https addresses work: local and private network addresses are refused. The request times out after 20 seconds, the page body is cut at 2 MB and the text at about 60,000 characters. Use browser_open when a page needs JavaScript and web_search when you do not have the address.",
+            "Fetch a public document and return it as plain text. Use it to read documentation, changelogs, issues and articles. It cannot show, use or test a website: to visit one, use a browser MCP server or browser_open. Scripts and styles are dropped. Only public http and https addresses work: local and private network addresses are refused. The request times out after 20 seconds, the page body is cut at 2 MB and the text at about 60,000 characters. Use browser_open when a page needs JavaScript and web_search when you do not have the address.",
             r#"{"type":"object","properties":{"url":{"type":"string","description":"The full http or https address."},"format":{"type":"string","enum":["text","links","pdf"],"description":"Extract text, HTML links, or text from a PDF."},"page":{"type":"integer","minimum":1,"description":"Optional one-based PDF page."},"find":{"type":"string","description":"Filter lines by case-insensitive literal text before pagination."},"offset":{"type":"integer","minimum":0,"description":"Skip this many Unicode characters."},"max_chars":{"type":"integer","description":"Return at most this many characters (1000 to 60000). Defaults to 60000."}},"required":["url"],"additionalProperties":false}"#,
         ),
         (
@@ -1509,7 +1514,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         (
             "task_background",
             "Start a shell command in the background. The reply can end right after this call: when the command finishes, a wake-up arrives with its exit state and the tail of its output, so do not poll it in a loop. Give description: one short line on why the command runs and what lands at the end, shown in the Tasks panel. Read it early with task_output, or stop it with task_stop, only when needed. timeout_ms is optional: when omitted the task runs for up to 24 hours, otherwise it is clamped to 1000-600000 ms.",
-            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"description":{"type":"string","maxLength":200,"description":"One short line for the user: why this runs and what will land when it finishes."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."}},"required":["command"],"additionalProperties":false}"#,
+            r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line to run."},"description":{"type":"string","maxLength":200,"description":"One short line for the user: why this runs and what will land when it finishes."},"timeout_ms":{"type":"integer","description":"Stop the task after this many ms, 1000 to 600000. Omit for no practical limit."},"keep_running":{"type":"boolean","description":"True for a server or watcher that should stay on after the work is done. Defaults to false."}},"required":["command"],"additionalProperties":false}"#,
         ),
         (
             "task_output",
@@ -1584,6 +1589,7 @@ pub fn builtins() -> Vec<ToolSpec> {
         input_schema: RawValue::from_string(schema.to_owned()).expect("the built-in schema is valid"),
         origin: ToolOrigin::Builtin,
     })
+    .chain(toolbox::specs())
     .collect()
 }
 
@@ -1651,6 +1657,7 @@ pub async fn execute(name: &str, arguments: &str, context: &ToolContext<'_>) -> 
         }
     };
     let outcome = match name {
+        name if toolbox::contains(name) => toolbox::run(name, context, &args).await,
         "review_changes" => git::review(context, &args).await,
         "regression_check" | "verify_completion" | "trace_execution" => {
             quality::verification(name, context, &args).await
@@ -2152,7 +2159,7 @@ mod tests {
         assert_eq!(lenient_bool(&json!("maybe")), None);
     }
 
-    fn scratch() -> PathBuf {
+    pub(crate) fn scratch() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "bh-tools-test-{}-{}",
@@ -2163,7 +2170,7 @@ mod tests {
         path
     }
 
-    fn context(root: &Path) -> ToolContext<'_> {
+    pub(crate) fn context(root: &Path) -> ToolContext<'_> {
         ToolContext {
             session: "test-session",
             scope: "test-scope",
@@ -2387,7 +2394,7 @@ mod tests {
                 .is_error
         );
     }
-    fn clean(root: &Path) {
+    pub(crate) fn clean(root: &Path) {
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -2603,7 +2610,7 @@ mod tests {
     #[test]
     fn every_builtin_declares_a_schema() {
         let tools = builtins();
-        assert_eq!(tools.len(), 197);
+        assert_eq!(tools.len(), 377);
         let mut names = std::collections::HashSet::new();
         for tool in &tools {
             assert!(names.insert(&tool.name), "duplicate {}", tool.name);

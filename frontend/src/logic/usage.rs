@@ -52,7 +52,7 @@ impl Throughput {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextMeter {
-    pub total_input: u64,
+    pub used: u64,
     pub window: Option<u32>,
     pub percent: Option<u8>,
     pub pressure: Pressure,
@@ -62,13 +62,13 @@ pub struct ContextMeter {
 pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
     let RequestUsage { usage, context, .. } = request?;
     let usage: Usage = usage?;
-    let total_input = usage.total_input();
+    let used = usage.total_input().saturating_add(usage.output_tokens);
     let window = context
         .and_then(|context| context.tokens)
         .filter(|window| *window > 0);
     let percent = window.map(|window| {
         let window = u64::from(window);
-        let value = total_input.saturating_mul(100) / window;
+        let value = used.saturating_mul(100) / window;
         u8::try_from(value.min(100)).unwrap_or(100)
     });
     let pressure = match percent {
@@ -78,7 +78,7 @@ pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
         _ => Pressure::Calm,
     };
     Some(ContextMeter {
-        total_input,
+        used,
         window,
         percent,
         pressure,
@@ -88,10 +88,10 @@ pub fn measure(request: Option<RequestUsage>) -> Option<ContextMeter> {
 
 impl ContextMeter {
     pub fn tokens_label(&self) -> String {
-        let sent = compact(self.total_input);
+        let used = compact(self.used);
         match self.window {
-            Some(window) => format!("{sent} / {} tokens", compact(u64::from(window))),
-            None => format!("{sent} tokens sent"),
+            Some(window) => format!("{used} / {} tokens", compact(u64::from(window))),
+            None => format!("{used} tokens used"),
         }
     }
 
@@ -102,7 +102,7 @@ impl ContextMeter {
     pub fn detail(&self) -> String {
         match (self.window, self.percent) {
             (Some(_), Some(percent)) => format!(
-                "{percent}% of the context window. Limit source: {}. Input tokens are from the latest provider request.",
+                "{percent}% of the context window. Limit source: {}. Counts the latest request and its reply.",
                 match self.source {
                     Some(LimitSource::Provider) => "model catalog",
                     Some(LimitSource::Configured) => "provider configuration",
@@ -137,6 +137,7 @@ mod tests {
 
     fn request(total: u64, window: Option<u32>) -> RequestUsage {
         RequestUsage {
+            totals: None,
             cache: None,
             usage: Some(Usage {
                 input_tokens: total,
@@ -173,11 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_window_still_reports_the_tokens_that_were_sent() {
+    fn a_missing_window_still_reports_the_tokens_that_were_used() {
         let meter = measure(Some(request(1_500, None))).unwrap();
         assert_eq!(meter.percent, None);
         assert_eq!(meter.pressure, Pressure::Calm);
-        assert_eq!(meter.tokens_label(), "1.5k tokens sent");
+        assert_eq!(meter.tokens_label(), "1.5k tokens used");
     }
 
     #[test]
@@ -185,6 +186,7 @@ mod tests {
         assert!(measure(None).is_none());
         assert!(
             measure(Some(RequestUsage {
+                totals: None,
                 cache: None,
                 usage: None,
                 context: Some(bh_types::ipc::ContextLimit {
@@ -197,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_tokens_are_counted_once_in_the_total_input() {
+    fn cached_tokens_are_counted_once_and_the_reply_is_included() {
         let usage = Usage {
             input_tokens: 10,
             cache_read_tokens: 90,
@@ -207,6 +209,7 @@ mod tests {
             reasoning_tokens: 0,
         };
         let meter = measure(Some(RequestUsage {
+            totals: None,
             cache: None,
             usage: Some(usage),
             context: Some(bh_types::ipc::ContextLimit {
@@ -215,8 +218,8 @@ mod tests {
             }),
         }))
         .unwrap();
-        assert_eq!(meter.total_input, 100);
-        assert_eq!(meter.percent, Some(10));
+        assert_eq!(meter.used, 600);
+        assert_eq!(meter.percent, Some(60));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use bh_types::{
     ContentBlock, ToolResultPart,
-    ipc::{AgentMessage, QuestionPrompt, RequestUsage},
+    ipc::{AgentMessage, QuestionPrompt, RequestUsage, SessionTotals},
 };
 
 const MAX_INBOX_MESSAGES: usize = 32;
@@ -149,6 +149,8 @@ struct Session {
     inbox: Vec<AgentMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     known_files: Vec<bh_types::KnownFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totals: Option<SessionTotals>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -159,6 +161,8 @@ struct Data {
     sessions: Vec<Session>,
     #[serde(default)]
     changes: u64,
+    #[serde(skip)]
+    unsaved_usage: bool,
 }
 
 impl Data {
@@ -343,7 +347,38 @@ impl Store {
             *data = previous;
             return Err(error);
         }
+        data.unsaved_usage = false;
         Ok(())
+    }
+
+    pub fn add_usage(&self, session: &str, usage: bh_types::Usage) -> Option<SessionTotals> {
+        let mut data = self.lock();
+        let entry = data
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id == session && entry.deleted_at.is_none())?;
+        let partial = entry
+            .messages
+            .iter()
+            .any(|message| message.role == "assistant");
+        let totals = entry.totals.get_or_insert_with(|| SessionTotals {
+            partial,
+            ..SessionTotals::default()
+        });
+        totals.add(usage);
+        let totals = *totals;
+        data.unsaved_usage = true;
+        Some(totals)
+    }
+
+    pub fn save_usage(&self) -> Result<(), StoreError> {
+        let mut data = self.lock();
+        if !data.unsaved_usage {
+            return Ok(());
+        }
+        data.ensure_writable()?;
+        let previous = data.clone();
+        self.commit(&mut data, previous)
     }
 
     pub fn new_session_id(&self) -> String {
@@ -416,6 +451,7 @@ impl Store {
             pending_question: None,
             inbox: Vec::new(),
             known_files: Vec::new(),
+            totals: None,
         });
         if let Err(error) = self.persist(data) {
             data.sessions.pop();
@@ -656,7 +692,10 @@ impl Store {
         let Some(entry) = data.sessions.iter_mut().find(|entry| entry.id == session) else {
             return Ok(());
         };
-        entry.usage = usage;
+        entry.usage = usage.map(|usage| RequestUsage {
+            totals: None,
+            ..usage
+        });
         entry.throughput = throughput;
         self.commit(&mut data, previous)
     }
@@ -765,6 +804,7 @@ impl Store {
             pending_question: None,
             inbox: Vec::new(),
             known_files: Vec::new(),
+            totals: None,
         });
         self.commit(&mut data, previous)
     }
@@ -847,7 +887,7 @@ impl Store {
                 title: entry.title.clone(),
                 project: entry.project.clone(),
                 messages: entry.messages.clone(),
-                usage: entry.usage.clone(),
+                usage: usage_with_totals(entry),
                 throughput: entry.throughput,
                 pending_question: entry.pending_question.clone(),
                 inbox: entry.inbox.clone(),
@@ -1043,6 +1083,16 @@ fn set_aside(path: &Path, bytes: Option<&[u8]>) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn usage_with_totals(entry: &Session) -> Option<RequestUsage> {
+    if entry.totals.is_none() {
+        return entry.usage.clone();
+    }
+    Some(RequestUsage {
+        totals: entry.totals,
+        ..entry.usage.clone().unwrap_or_default()
+    })
+}
+
 fn summarize(entry: &Session) -> SessionSummary {
     let mut user_messages = 0;
     let mut assistant_messages = 0;
@@ -1101,6 +1151,7 @@ fn entry_index(data: &mut Data, session: &str, title: &str, now: i64) -> usize {
         pending_question: None,
         inbox: Vec::new(),
         known_files: Vec::new(),
+        totals: None,
     });
     data.sessions.len() - 1
 }
@@ -1127,6 +1178,51 @@ mod tests {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn the_tokens_of_every_request_are_added_up_and_kept() {
+        let path = scratch();
+        let usage = bh_types::Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 90,
+            ..bh_types::Usage::default()
+        };
+        {
+            let store = Store::open(&path).unwrap();
+            store.create_session("one", "One", None).unwrap();
+            store.save_usage().unwrap();
+            assert_eq!(store.add_usage("missing", usage), None);
+            store.add_usage("one", usage).unwrap();
+            store
+                .append_message("one", "One", "assistant", "hi", None)
+                .unwrap();
+            let totals = store.add_usage("one", usage).unwrap();
+            assert_eq!((totals.requests, totals.partial), (2, false));
+            store
+                .set_meter(
+                    "one",
+                    Some(bh_types::ipc::RequestUsage {
+                        usage: Some(usage),
+                        ..bh_types::ipc::RequestUsage::default()
+                    }),
+                    None,
+                )
+                .unwrap();
+            store.add_usage("one", usage).unwrap();
+            store.save_usage().unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let view = store.view("one").unwrap().unwrap().usage.unwrap();
+        assert_eq!(view.usage, Some(usage));
+        let totals = view.totals.unwrap();
+        assert_eq!(totals.requests, 3);
+        assert_eq!(totals.usage.input_tokens, 30);
+        assert_eq!(totals.usage.output_tokens, 15);
+        assert_eq!(totals.usage.cache_read_tokens, 270);
+        store.fork_session("one", "two", "Two", None).unwrap();
+        assert!(store.add_usage("two", usage).unwrap().partial);
     }
 
     #[test]
@@ -2005,6 +2101,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.create_session("s-meter", "Meter", None).unwrap();
         let usage = bh_types::ipc::RequestUsage {
+            totals: None,
             cache: None,
             usage: Some(bh_types::Usage {
                 input_tokens: 10,

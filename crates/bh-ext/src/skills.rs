@@ -261,7 +261,7 @@ pub fn normalize_name(raw: &str) -> Option<String> {
 
 pub fn index(skills: &[Skill]) -> String {
     let mut text = String::from(
-        "These skills are installed. Before you follow one, call the skill tool with its name to read the full instructions. The tool picks the version written for the model in use when the skill has one. A skill you do not need is not loaded.",
+        "These skills are installed so that you use them on your own. Before you start a task, go through this list; when a skill fits the task or a part of it, call the skill tool with its name to read the full instructions and follow them, even when the user does not mention the skill. The tool picks the version written for the model in use when the skill has one. Leave out only the skills that do not fit.",
     );
     for skill in skills {
         text.push_str("\n- ");

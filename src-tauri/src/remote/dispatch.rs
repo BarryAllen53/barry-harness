@@ -254,6 +254,10 @@ pub async fn invoke(app: &AppHandle, command: &str, args: Value) -> Result<Value
             .await?;
             Ok(Value::Null)
         }
+        "steer_cancel" => {
+            commands::steer_cancel(state, parse(args.get("session"), "session")?);
+            Ok(Value::Null)
+        }
         "turn_running" => encode(commands::turn_running(
             state,
             parse(args.get("session"), "session")?,

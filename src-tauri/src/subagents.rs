@@ -207,6 +207,7 @@ mod tests {
             context: &child,
         };
         sink.send(StreamFrame::Usage(RequestUsage {
+            totals: None,
             cache: None,
             usage: None,
             context: Some(bh_types::ipc::ContextLimit {

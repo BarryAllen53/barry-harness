@@ -54,6 +54,8 @@ fn slash_action(text: &str) -> Option<&'static str> {
         .find_map(|&(action, _)| name.eq_ignore_ascii_case(action).then_some(action))
 }
 
+const FINISH_CHECK: &str = "Finish check:";
+
 const CONTINUE_PROMPT: &str = "A background task you started has finished. Read its result and carry on with the work you were doing before you started it. If that work is now complete, say what landed in a short summary. Do not wait or poll for the task again.";
 
 fn finished_note(task: &ipc::FinishedTask) -> String {
@@ -597,6 +599,14 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                         text: "Resumed after a background task finished.".to_owned(),
                     };
                 }
+                if attachments.is_empty() && text.starts_with(FINISH_CHECK) {
+                    return Entry::Notice {
+                        id: chat.allocate_id(),
+                        stamp: Stamp::now(),
+                        text: "Barry checked the work and the agent carried on in the same turn."
+                            .to_owned(),
+                    };
+                }
                 Entry::User {
                     id: chat.allocate_id(),
                     stamp: Stamp::now(),
@@ -698,6 +708,87 @@ pub fn App() -> impl IntoView {
     let waiting = StoredValue::new(std::collections::HashMap::<String, Vec<QueuedMessage>>::new());
     let queue_nudge = RwSignal::new(0_u64);
     let checking = StoredValue::new(false);
+    let steer_paused = RwSignal::new(false);
+    let recalled = StoredValue::new(None::<(u64, bool)>);
+    let release = move |id: u64, edit: bool| {
+        if let Some(message) = chat.take_queued(id)
+            && edit
+        {
+            draft.set(message.text);
+            files.set(message.attachments);
+        }
+    };
+    let withdraw = move |id: u64, edit: bool| {
+        if steering.get_untracked() != Some(id) {
+            release(id, edit);
+            return;
+        }
+        let Some(session) = active.get_untracked() else {
+            return;
+        };
+        recalled.set_value(Some((id, edit)));
+        spawn_local(async move {
+            let _ = ipc::steer_cancel(&session).await;
+        });
+    };
+    Effect::new(move |_| {
+        if !chat.generating.get()
+            || chat.loading.get()
+            || chat.compacting.get()
+            || chat.stopping.get()
+            || steering.get().is_some()
+            || steer_paused.get()
+        {
+            return;
+        }
+        let Some(session) = active.get() else { return };
+        let Some(message) = chat.queued.with(|list| {
+            list.first()
+                .filter(|message| !message.waits_for_next_turn())
+                .cloned()
+        }) else {
+            return;
+        };
+        let id = message.id;
+        steering.set(Some(id));
+        spawn_local(async move {
+            let received = ipc::steer_prompt(&session, &message.text).await.is_ok();
+            let recall = recalled
+                .try_update_value(Option::take)
+                .flatten()
+                .filter(|(recalled, _)| *recalled == id);
+            let current = active.get_untracked().as_ref() == Some(&session);
+            if received && current {
+                chat.remove_queued(id);
+                let entry = Entry::User {
+                    id: chat.allocate_id(),
+                    stamp: Stamp::now(),
+                    text: message.text,
+                    attachments: Vec::new(),
+                };
+                chat.entries.update(|entries| entries.push(entry));
+                chat.announcements.say(
+                    "The agent received your queued message.",
+                    Urgency::Lifecycle,
+                );
+            } else if received {
+                waiting.update_value(|map| {
+                    if let Some(items) = map.get_mut(&session) {
+                        items.retain(|item| item.id != id);
+                    }
+                });
+            } else if let Some((id, edit)) = recall.filter(|_| current) {
+                release(id, edit);
+            } else {
+                steer_paused.set(true);
+                leptos::prelude::set_timeout(
+                    move || steer_paused.set(false),
+                    std::time::Duration::from_millis(400),
+                );
+            }
+            steering.set(None);
+        });
+    });
     Effect::new(move |_| {
         let _ = queue_nudge.get();
         if chat.generating.get()
@@ -1703,77 +1794,26 @@ pub fn App() -> impl IntoView {
                                             run_action.run(action);
                                             return true;
                                         }
+                                        let held = !attachments.is_empty() || text.trim_start().starts_with('/');
                                         let accepted = chat.queue(text, attachments);
                                         if accepted {
                                             chat.announcements.say(
-                                                "Message queued for the next turn.",
+                                                if held {
+                                                    "Message queued for the next turn."
+                                                } else {
+                                                    "Message queued. The agent reads it at its next step."
+                                                },
                                                 Urgency::Lifecycle,
                                             );
                                             focus_input();
                                         }
                                         accepted
                                     })
-                                    on_steer_queued=Callback::new(move |id: u64| {
-                                        let Some(session) = active.get_untracked() else {
-                                            return;
-                                        };
-                                        let Some(message) = chat
-                                            .queued
-                                            .with(|list| list.iter().find(|queued| queued.id == id).cloned())
-                                        else {
-                                            return;
-                                        };
-                                        if !message.attachments.is_empty() {
-                                            chat.announcements.say(
-                                                "Steering supports text only; wait for the next turn to send attachments.",
-                                                Urgency::Terminal,
-                                            );
-                                            return;
-                                        }
-                                        if steering.get_untracked().is_some() || !chat.generating.get_untracked() {
-                                            return;
-                                        }
-                                        steering.set(Some(id));
-                                        spawn_local(async move {
-                                            let result = ipc::steer_prompt(&session, &message.text).await;
-                                            steering.set(None);
-                                            match result {
-                                                Ok(()) => {
-                                                    if active.get_untracked().as_ref() != Some(&session) {
-                                                        waiting.update_value(|map| {if let Some(items) = map.get_mut(&session) {items.retain(|item|item.id!=id);}});
-                                                        return;
-                                                    }
-                                                    chat.remove_queued(id);
-                                                    let entry = Entry::User {id:chat.allocate_id(),stamp:Stamp::now(),text:message.text,attachments:Vec::new()};
-                                                    chat.entries.update(|items|items.push(entry));
-                                                    chat.announcements.say(
-                                                        "Message steered into the current response.",
-                                                        Urgency::Lifecycle,
-                                                    );
-                                                    focus_input();
-                                                }
-                                                Err(error) => {
-                                                    chat.announcements.say(
-                                                        format!(
-                                                            "Message could not be steered: {}",
-                                                            error.message
-                                                        ),
-                                                        Urgency::Terminal,
-                                                    );
-
-                                                }
-                                            }
-                                        });
-                                    })
                                     on_edit_queued=Callback::new(move |id: u64| {
-                                        if let Some(message) = chat.take_queued(id) {
-                                            draft.set(message.text);
-                                            files.set(message.attachments);
-                                        }
+                                        withdraw(id, true);
                                         focus_input();
                                     })
-                                    on_remove_queued=Callback::new(move |id: u64| chat.remove_queued(id))
-                                    steering=steering
+                                    on_remove_queued=Callback::new(move |id: u64| withdraw(id, false))
                                     queued=chat.queued
                                     on_stop=Callback::new(move |()| stop())
                                     draft=draft

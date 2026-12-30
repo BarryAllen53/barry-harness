@@ -415,6 +415,8 @@ struct Action {
 fn sends_data(name: &str, command: &str, external_tool: bool) -> bool {
     external_tool
         || name.starts_with("gh_") && !bh_tools::is_read_only(name)
+        || name.starts_with("web_inspect_")
+        || name.starts_with("package_info_") && !bh_tools::is_read_only(name)
         || matches!(
             name,
             "git_push"
@@ -530,7 +532,10 @@ impl Action {
         let args: Value = serde_json::from_str(call.arguments.as_str()).unwrap_or_default();
         let typed = matches!(name, "task_input" | "terminal_send");
         let shell = typed || matches!(name, "run_shell" | "task_background" | "terminal_open");
-        let target = if shell {
+        let places = bh_tools::toolbox_places(name, &args);
+        let target = if let Some(places) = &places {
+            places.as_str()
+        } else if shell {
             args[if typed { "text" } else { "command" }]
                 .as_str()
                 .unwrap_or_default()

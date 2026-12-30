@@ -70,6 +70,21 @@ fn tool_start(line: &ToolLine) -> String {
             "Reading project files".to_owned()
         }
         "write_file" | "edit_file" | "multi_edit" => "Editing a file".to_owned(),
+        name if name.starts_with("file_change_") => "Editing a file".to_owned(),
+        name if [
+            "code_scan_",
+            "code_measure_",
+            "project_audit_",
+            "file_scan_",
+            "file_peek_",
+        ]
+        .iter()
+        .any(|group| name.starts_with(group)) =>
+        {
+            "Reading project files".to_owned()
+        }
+        name if name.starts_with("web_inspect_") => "Checking a web page".to_owned(),
+        name if name.starts_with("package_info_") => "Looking up a package".to_owned(),
         name if name.starts_with("git_") => "Running a Git command".to_owned(),
         name if name.starts_with("gh_") => "Running a GitHub command".to_owned(),
         _ => "Running a tool".to_owned(),

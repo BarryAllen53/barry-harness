@@ -197,6 +197,10 @@ pub async fn steer_prompt(session: &str, prompt: &str) -> Result<(), ErrorEnvelo
     .await
 }
 
+pub async fn steer_cancel(session: &str) -> Result<(), ErrorEnvelope> {
+    invoke("steer_cancel", &serde_json::json!({ "session": session })).await
+}
+
 pub async fn cancel_turn(session: String) -> Result<(), ErrorEnvelope> {
     invoke("cancel_turn", &serde_json::json!({ "session": session })).await
 }

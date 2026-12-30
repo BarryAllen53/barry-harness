@@ -169,7 +169,7 @@ impl Extensions {
         if cfg!(windows) {
             segments.push(SystemSegment {
                 text: format!(
-                    "The computer-use skill is built in and already read for you. Follow it for every desktop, window, browser or screenshot task.\n\n{}",
+                    "The computer-use skill is built in and already read for you. Follow it for desktop programs, windows and screenshots. For websites use the browser tools first, as its section 4 says.\n\n{}",
                     skills::computer_use_body()
                 ),
                 stability: Stability::Static,

@@ -59,6 +59,24 @@ pub struct FinishedTask {
     pub tail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingTask {
+    pub id: String,
+    pub label: String,
+    revision: u64,
+}
+
+pub struct Hold {
+    registry: Arc<Registry>,
+    session: String,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.registry.release(&self.session);
+    }
+}
+
 type TerminalHook = Arc<dyn Fn(&str, bh_types::ipc::UiEvent) + Send + Sync>;
 
 type FinishedHook = Arc<dyn Fn(FinishedTask) + Send + Sync>;
@@ -83,6 +101,8 @@ struct Task {
     read_offset: usize,
     cancel: CancellationToken,
     retention: Retention,
+    held: bool,
+    undelivered: bool,
     input: Option<tokio::sync::mpsc::Sender<String>>,
     stdout: SecretRedactor,
     stderr: SecretRedactor,
@@ -94,6 +114,17 @@ struct Label {
 }
 
 impl Task {
+    fn report(&self, session: &str, id: &str) -> FinishedTask {
+        FinishedTask {
+            session: session.to_owned(),
+            id: id.to_owned(),
+            description: self.description.clone(),
+            command: self.command.clone(),
+            state: self.state,
+            tail: tail(&self.output, TAIL_LIMIT),
+        }
+    }
+
     fn view(&self, id: &str) -> TaskView {
         TaskView {
             id: id.to_owned(),
@@ -235,6 +266,7 @@ pub struct Registry {
     tasks: Mutex<Records>,
     cleared: Mutex<Cleared>,
     deleted: Mutex<BTreeSet<String>>,
+    holding: Mutex<BTreeSet<String>>,
     closing: AtomicBool,
     workers: TaskTracker,
     next: Mutex<u64>,
@@ -287,6 +319,8 @@ impl Registry {
                             read_offset: 0,
                             cancel: CancellationToken::new(),
                             retention: Retention::Disposable,
+                            held: false,
+                            undelivered: false,
                             input: None,
                             stdout: SecretRedactor::default(),
                             stderr: SecretRedactor::default(),
@@ -408,6 +442,7 @@ impl Registry {
         task.description = Some("Run the project test suite".to_owned());
         task.command = Some(bh_provider::redact_secrets(&command));
         task.retention = Retention::UntilRead;
+        task.held = self.holds(&session);
         drop(tasks);
         self.persist();
         self.refresh(&session);
@@ -472,6 +507,8 @@ impl Registry {
                     read_offset: 0,
                     cancel: cancel.clone(),
                     retention,
+                    held: retention == Retention::UntilRead && self.holds(session),
+                    undelivered: false,
                     input: None,
                     stdout: SecretRedactor::default(),
                     stderr: SecretRedactor::default(),
@@ -592,14 +629,11 @@ impl Registry {
                 persist = Some(owner.clone());
             }
             if task.retention == Retention::UntilRead && task.command.is_some() {
-                finished = Some(FinishedTask {
-                    session: owner.clone(),
-                    id: id.to_owned(),
-                    description: task.description.clone(),
-                    command: task.command.clone(),
-                    state: task.state,
-                    tail: tail(&task.output, TAIL_LIMIT),
-                });
+                if task.held {
+                    task.undelivered = true;
+                } else {
+                    finished = Some(task.report(owner, id));
+                }
             }
         }
         drop(tasks);
@@ -610,6 +644,83 @@ impl Registry {
         self.changed.notify_waiters();
         if let Some(finished) = finished {
             self.announce(finished);
+        }
+    }
+
+    fn holds(&self, session: &str) -> bool {
+        self.holding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(session)
+    }
+
+    pub fn hold(self: &Arc<Self>, session: &str) -> Hold {
+        self.holding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.to_owned());
+        Hold {
+            registry: Arc::clone(self),
+            session: session.to_owned(),
+        }
+    }
+
+    pub fn keep_running(&self, id: &str) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, task)) = tasks.get_mut(id) {
+            task.held = false;
+        }
+    }
+
+    pub fn pending(&self, session: &str) -> Vec<PendingTask> {
+        let tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks
+            .iter()
+            .filter(|(_, (owner, task))| owner == session && task.held && !task.finished())
+            .map(|(id, (_, task))| PendingTask {
+                id: id.clone(),
+                label: task
+                    .description
+                    .as_ref()
+                    .or(task.command.as_ref())
+                    .unwrap_or(&task.name)
+                    .clone(),
+                revision: task.revision,
+            })
+            .collect()
+    }
+
+    pub fn take_finished(&self, session: &str) -> Vec<FinishedTask> {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks
+            .iter_mut()
+            .filter(|(_, (owner, task))| owner == session && task.undelivered)
+            .map(|(id, (owner, task))| {
+                task.undelivered = false;
+                task.retention = Retention::Disposable;
+                task.report(owner, id)
+            })
+            .collect()
+    }
+
+    fn release(&self, session: &str) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        self.holding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+        let mut finished = Vec::new();
+        for (id, (owner, task)) in tasks.iter_mut() {
+            if owner == session {
+                task.held = false;
+                if std::mem::take(&mut task.undelivered) {
+                    finished.push(task.report(owner, id));
+                }
+            }
+        }
+        drop(tasks);
+        for task in finished {
+            self.announce(task);
         }
     }
 
@@ -775,6 +886,7 @@ impl Registry {
         }
         if advance {
             task.read_offset = task.output.len();
+            task.undelivered = false;
         }
         let note = if task.dropped > 0 {
             format!(
@@ -814,6 +926,7 @@ impl Registry {
         task.read_offset = task.output.len();
         if task.state != TaskState::Running {
             task.retention = Retention::Disposable;
+            task.undelivered = false;
         }
         Ok(TaskDelta {
             text,
@@ -1404,6 +1517,49 @@ mod tests {
         registry.forget_session("s-1");
         assert_eq!(registry.list("s-1").len(), 0);
         assert_eq!(registry.list("s-2").len(), 1);
+    }
+
+    #[test]
+    fn a_held_session_keeps_results_for_the_turn_and_announces_only_what_was_not_read() {
+        let registry = Arc::new(Registry::default());
+        let announced = announcements(&registry);
+        let (earlier, _) = registry.begin_background("s-1", "npm run dev", None);
+        let hold = registry.hold("s-1");
+        let (build, _) = registry.begin_background("s-1", "gradlew assemble", Some("Build"));
+        let (server, _) = registry.begin_background("s-1", "vite", None);
+        let (read, _) = registry.begin_background("s-1", "cargo test", None);
+        let (late, _) = registry.begin_background("s-1", "deploy", None);
+        registry.keep_running(&server);
+        let pending = registry.pending("s-1");
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0].label, "Build");
+        assert!(
+            pending
+                .iter()
+                .all(|task| task.id != earlier && task.id != server)
+        );
+        registry.output(&build, "BUILD SUCCESSFUL");
+        registry.exit(&build, Some(0));
+        registry.read("s-1", &build, 0).unwrap();
+        let taken = registry.take_finished("s-1");
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].id, build);
+        assert!(taken[0].tail.contains("SUCCESSFUL"));
+        assert!(registry.take_finished("s-1").is_empty());
+        registry.exit(&read, Some(0));
+        registry.read_delta("s-1", &read).unwrap();
+        registry.exit(&late, Some(1));
+        assert!(announced.lock().unwrap().is_empty());
+        drop(hold);
+        let ids: Vec<_> = announced
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|task| task.id.clone())
+            .collect();
+        assert_eq!(ids, [late]);
+        registry.exit(&server, Some(0));
+        assert_eq!(announced.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

@@ -18,6 +18,9 @@ pub fn of(name: &str, arguments: &str, root: &Path) -> ToolPreview {
     if !args.is_object() {
         return plain(name);
     }
+    if let Some(shown) = crate::toolbox::preview(name, &args, root) {
+        return shown;
+    }
     match name {
         "gh_schedule_save" | "gh_schedule_delete" => ToolPreview {
             title: "Commit a schedule change to the remote default branch".into(),

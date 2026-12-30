@@ -250,7 +250,7 @@ fn context_facts(
                 <dd>{move || window().map_or_else(|| "Unknown".to_owned(), number)}</dd>
             </div>
             <div>
-                <dt>"Total tokens"</dt>
+                <dt>"Latest request tokens"</dt>
                 <dd>{move || total_tokens().map_or_else(|| "—".to_owned(), number)}</dd>
             </div>
             <div>
@@ -300,6 +300,7 @@ fn context_facts(
                 <dd>{move || tokens().map_or_else(|| "—".to_owned(), cache_hit)}</dd>
             </div>
             {move || usage.get().and_then(|request| request.cache).map(super::status_bar::cache_report)}
+            {move || usage.get().and_then(|request| request.totals).map(super::status_bar::session_totals)}
             <div>
                 <dt>"User messages"</dt>
                 <dd>
@@ -454,7 +455,50 @@ fn window_label(window: Option<&ipc::UsageWindow>, with_day: bool) -> String {
 }
 
 fn detail(meter: &ContextMeter) -> String {
-    format!("{} of {}.", meter.tokens_label(), meter.detail())
+    format!("{}. {}", meter.tokens_label(), meter.detail())
+}
+
+pub(super) fn session_totals(totals: bh_types::ipc::SessionTotals) -> impl IntoView {
+    let usage = totals.usage;
+    let written = usage
+        .cache_write_5m_tokens
+        .saturating_add(usage.cache_write_1h_tokens);
+    view! {
+        <div>
+            <dt>"Conversation requests"</dt>
+            <dd>{number(totals.requests)}</dd>
+        </div>
+        <div>
+            <dt>"Conversation uncached input"</dt>
+            <dd>{number(usage.input_tokens)}</dd>
+        </div>
+        <div>
+            <dt>"Conversation cache read"</dt>
+            <dd>{number(usage.cache_read_tokens)}</dd>
+        </div>
+        <div>
+            <dt>"Conversation cache write"</dt>
+            <dd>{number(written)}</dd>
+        </div>
+        <div>
+            <dt>"Conversation output"</dt>
+            <dd>{number(usage.output_tokens)}</dd>
+        </div>
+        <div>
+            <dt>"Conversation cache hit rate"</dt>
+            <dd>{cache_hit(usage)}</dd>
+        </div>
+        {totals
+            .partial
+            .then(|| {
+                view! {
+                    <div>
+                        <dt>"Conversation totals"</dt>
+                        <dd>"Earlier requests are not included"</dd>
+                    </div>
+                }
+            })}
+    }
 }
 
 pub(super) fn cache_report(report: bh_types::ipc::CacheReport) -> impl IntoView {

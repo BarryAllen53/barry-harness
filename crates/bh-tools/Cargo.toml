@@ -16,7 +16,6 @@ categories.workspace = true
 [target.'cfg(windows)'.dependencies]
 uiautomation = "0.26"
 cpal = "0.18.2"
-zip.workspace = true
 hound = "3.5"
 
 [dependencies]
@@ -34,10 +33,12 @@ pdf-extract = "0.12"
 portable-pty = "0.9"
 regex.workspace = true
 reqwest.workspace = true
+semver.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+toml.workspace = true
 walkdir.workspace = true
 xcap = "0.11.0"
 tree-sitter = "0.27"
@@ -48,6 +49,7 @@ tree-sitter-typescript = "0.23"
 urlencoding.workspace = true
 vt100 = "0.18"
 ignore = "0.4.35"
+zip.workspace = true
 
 [lints]
 workspace = true

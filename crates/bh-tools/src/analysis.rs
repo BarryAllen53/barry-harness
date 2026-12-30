@@ -30,7 +30,7 @@ fn read(path: &Path) -> Result<String, ToolError> {
     std::fs::read_to_string(path).map_err(|e| invalid(e.to_string()))
 }
 
-fn parse(path: &Path, text: &str) -> Result<tree_sitter::Tree, ToolError> {
+pub(crate) fn parse(path: &Path, text: &str) -> Result<tree_sitter::Tree, ToolError> {
     let language = match path.extension().and_then(|s| s.to_str()) {
         Some("rs") => tree_sitter_rust::LANGUAGE,
         Some("py" | "pyi") => tree_sitter_python::LANGUAGE,

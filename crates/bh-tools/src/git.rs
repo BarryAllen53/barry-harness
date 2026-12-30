@@ -425,7 +425,7 @@ fn argv(name: &str, context: &ToolContext<'_>, input: &Value) -> Result<Vec<Stri
     Ok(built)
 }
 
-async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
+async fn captured(context: &ToolContext<'_>, argv: &[String]) -> Result<(i32, String), ToolError> {
     let captured = match crate::exec::run(context, "git", argv, GIT_ENV, TIMEOUT).await {
         Ok(captured) => captured,
         Err(crate::exec::Failure::Start(message)) => {
@@ -455,6 +455,27 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
             ),
         ));
     }
+    Ok((code, text))
+}
+
+pub(crate) async fn capture(
+    context: &ToolContext<'_>,
+    argv: &[String],
+    accepts: i32,
+) -> Result<String, ToolError> {
+    let (code, text) = captured(context, argv).await?;
+    if (0..=accepts).contains(&code) {
+        Ok(text)
+    } else {
+        Err(ToolError::new(
+            ErrorCode::ToolFailed,
+            format!("git failed with exit {code}\n{}", text.trim_end()),
+        ))
+    }
+}
+
+async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, ToolError> {
+    let (code, text) = captured(context, argv).await?;
     if code == 0 {
         let head = format!(
             "git {} (exit {code})",
@@ -475,7 +496,7 @@ async fn execute(context: &ToolContext<'_>, argv: &[String]) -> Result<String, T
         ))
     }
 }
-fn pathspec(context: &ToolContext<'_>, raw: &str) -> Result<String, ToolError> {
+pub(crate) fn pathspec(context: &ToolContext<'_>, raw: &str) -> Result<String, ToolError> {
     let shown = relative(context.root, &resolve(context.root, raw)?);
     Ok(if shown.is_empty() {
         ".".to_owned()
@@ -484,7 +505,7 @@ fn pathspec(context: &ToolContext<'_>, raw: &str) -> Result<String, ToolError> {
     })
 }
 
-fn safe_range(value: &str, what: &str) -> Result<String, ToolError> {
+pub(crate) fn safe_range(value: &str, what: &str) -> Result<String, ToolError> {
     let valid = !value.is_empty()
         && value.len() <= 200
         && !value.starts_with('-')

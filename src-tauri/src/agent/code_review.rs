@@ -59,7 +59,8 @@ fn paths(call: &ToolUseBlock) -> Vec<String> {
             | "edit_symbol"
             | "apply_patch"
             | "lsp_apply_edits"
-    ) {
+    ) && !call.name.starts_with("file_change_")
+    {
         return Vec::new();
     }
     crate::checkpoints::tool_paths(&call.name, call.arguments.as_str())

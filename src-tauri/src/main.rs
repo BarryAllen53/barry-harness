@@ -19,6 +19,7 @@ mod coalescer;
 mod codex_account;
 mod coding_standard;
 mod commands;
+mod completion;
 #[cfg(test)]
 mod conformance_tests;
 mod context_compaction;
@@ -196,6 +197,7 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             commands::send_prompt,
             commands::steer_prompt,
+            commands::steer_cancel,
             commands::compact_session,
             workflows::workflow,
             slash::slash_list,

@@ -45,7 +45,7 @@ Google account sign-in needs [additional setup](docs/google-sign-in.md) and a Go
 
 Choose a project folder when you want Barry to read or change files. Removing a project from the list does not delete its files.
 
-While Barry is responding, press Enter to queue another message. Messages remain visible and send in order when the conversation is idle. Choose **Steer** to send a text-only message into the current response. If that response ends before the agent receives it, the message stays queued. Queues are kept in memory per conversation while Barry is open.
+While Barry is responding, press Enter to queue another message. The agent reads queued text at its next step, without waiting for the whole response to end. Messages with files and messages that start with `/` wait for the next turn, and so do the ones queued after them. You can edit or remove a message until the agent has read it. If the response ends first, the message starts the next turn. Queues are kept in memory per conversation while Barry is open.
 
 The **Permissions** menu controls tool use.
 
@@ -71,6 +71,8 @@ When Barry runs PowerShell, a panel opens above the message box. It shows the co
 Ask Barry to outline a source file, locate a symbol's declaration, find its implementations or jump to its type definition. These operations use the project's language server and depend on its support for each request.
 
 For repository work, Barry can list branches, tags, worktrees and stashes, show commit statistics, compare staged or unstaged change counts and identify who last changed a range of lines. File tools can inspect metadata, calculate SHA-256, compare two files byte by byte or extract a value from JSON. For example, ask Barry to read `/scripts/test` from `package.json`.
+
+Barry also has ready-made tools for checking code and projects, searching Git history, changing many files at once, and working with tables, JSON, logs, web pages and packages. You can ask in your own words, for example "would this branch conflict with main?" or "which packages are unused?". See [specialised groups](docs/tool-workflows.md#specialised-groups).
 
 ## Conversation automations
 
