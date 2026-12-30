@@ -79,3 +79,6 @@ rustix = { version = "1.1", features = ["pty", "termios"] }
 unsafe_code = "deny"
 warnings = "deny"
 unexpected_cfgs = "allow"
+
+[package.metadata.cargo-machete]
+ignored = ["encoding_rs"]
