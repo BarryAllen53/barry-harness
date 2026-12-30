@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: cargo fmt -- --check
-      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-deny@0.22.1
       - run: cargo deny --locked --config ../deny.toml check advisories
@@ -97,7 +97,7 @@ jobs:
           git diff --binary --output="$env:RUNNER_TEMP/quality.patch" -- '*.rs'
 
       - name: Install cargo-machete and cargo-deny
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-machete@0.10.1,cargo-deny@0.22.1
 
