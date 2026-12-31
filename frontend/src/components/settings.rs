@@ -85,8 +85,6 @@ const TABS: [(Tab, &str, &str); 13] = [
     (Tab::About, "about", "About"),
 ];
 
-/// Navigation groups, in the same order as `TABS` so the arrow keys follow the
-/// visible list.
 const GROUPS: [(&str, &[Tab]); 4] = [
     (
         "Connections",
