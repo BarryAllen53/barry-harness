@@ -39,6 +39,8 @@ The resize checks use native fonts and exercise both directions across the compa
 
 For an intentional visual change, inspect the differences first. Run `npm test -- --update-snapshots` on Windows, review the PNG files in `frontend/ui-tests/snapshots`, then run `npm test` again and commit the reviewed snapshots with the change. Keep the preview output separate from the production `dist` directory.
 
+The hosted Windows runner uses different font smoothing. Its references have a `runner-` prefix. Review the actual and difference images in the GitHub Actions report before replacing a runner reference with the corresponding actual image. Never update references automatically in CI.
+
 ## Quality gates
 
 Every pull request must pass:

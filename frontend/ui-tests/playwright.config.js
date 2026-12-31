@@ -7,7 +7,9 @@ module.exports = defineConfig({
   workers: 1,
   forbidOnly: !!process.env.CI,
   reporter: [['list'], ['html', { open: 'never' }]],
-  snapshotPathTemplate: '{testDir}/snapshots/{arg}{ext}',
+  snapshotPathTemplate: process.env.GITHUB_ACTIONS === 'true'
+    ? '{testDir}/snapshots/runner-{arg}{ext}'
+    : '{testDir}/snapshots/{arg}{ext}',
   expect: {
     toHaveScreenshot: { animations: 'disabled', maxDiffPixelRatio: 0.002 },
   },
