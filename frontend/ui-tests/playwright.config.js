@@ -6,7 +6,8 @@ module.exports = defineConfig({
   testMatch: 'layout.spec.js',
   workers: 1,
   forbidOnly: !!process.env.CI,
-  reporter: [['list'], ['html', { open: 'never' }]],
+  outputDir: path.resolve(__dirname, '../../target/ui-results'),
+  reporter: [['list'], ['html', { open: 'never', outputFolder: path.resolve(__dirname, '../../target/ui-report') }]],
   snapshotPathTemplate: process.env.GITHUB_ACTIONS === 'true'
     ? '{testDir}/snapshots/runner-{arg}{ext}'
     : '{testDir}/snapshots/{arg}{ext}',

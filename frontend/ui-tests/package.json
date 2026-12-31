@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "test": "playwright test",
-    "review": "playwright show-report"
+    "review": "playwright show-report ../../target/ui-report"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "5.2.8",
