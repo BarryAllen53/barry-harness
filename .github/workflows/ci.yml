@@ -118,6 +118,27 @@ jobs:
       - name: Build the frontend
         run: trunk build --locked
 
+      - name: Build the isolated UI preview
+        run: trunk build --locked --features preview --dist target/ui-preview
+
+      - name: Check responsive layouts and visual snapshots
+        working-directory: frontend/ui-tests
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx --no-install playwright install chromium --only-shell
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+
+      - name: Upload visual differences
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: frontend/ui-tests/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Check the frontend for wasm32
         run: cargo clippy --locked --package bh-frontend --target wasm32-unknown-unknown -- -D warnings
 

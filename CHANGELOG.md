@@ -2,6 +2,24 @@
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
+## Unreleased
+
+### Added
+
+- Windows CI checks the chat layout across phone, tablet and desktop sizes, verifies the fluid spacing scale and compares light, dark and high contrast screenshots. Failed checks produce a reviewable report.
+
+### Changed
+
+- Light and dark themes now use locally bundled Slate and Teal colors from Radix Colors. The session list, message actions and composer have clearer visual priorities.
+- Context details start collapsed. Open **Context details** below the message box or in **Controls** on compact screens.
+
+### Fixed
+
+- Chat keeps space for messages when the workspace is open or the window is short. Compact navigation now responds to both width and height.
+- Long project and branch names wrap in the workspace. The project selector no longer repeats the selected project name.
+- Message actions wrap between buttons on phones, long commands stay readable, and transparent images have a contrasting background in dark mode.
+- Code highlighting loads from the application root even when a conversation has its own URL.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

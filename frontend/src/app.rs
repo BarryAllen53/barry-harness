@@ -768,6 +768,14 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
     chat.entries.set(entries);
 }
 
+pub(crate) fn compact_viewport() -> bool {
+    window()
+        .match_media("(max-width: 1180px), (max-height: 560px)")
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.matches())
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let route = RwSignal::new(router::parse(&router::current_path()));
@@ -1061,14 +1069,7 @@ pub fn App() -> impl IntoView {
             }
         });
     });
-    let narrow = || {
-        window()
-            .inner_width()
-            .ok()
-            .and_then(|width| width.as_f64())
-            .is_some_and(|width| width <= 1000.0)
-    };
-    let compact_layout = RwSignal::new(narrow());
+    let compact_layout = RwSignal::new(compact_viewport());
     let rail = RwSignal::new(!compact_layout.get_untracked());
     let workspace_open = RwSignal::new(!compact_layout.get_untracked());
     let mobile_menu = RwSignal::new(false);
@@ -1082,7 +1083,7 @@ pub fn App() -> impl IntoView {
         }
     };
     let resize = window_event_listener(ev::resize, move |_| {
-        let next = narrow();
+        let next = compact_viewport();
         if next != compact_layout.get_untracked() {
             compact_layout.set(next);
             rail.set(!next);
@@ -2137,7 +2138,7 @@ pub fn App() -> impl IntoView {
                         view! {
                         <div class="chat-workspace" class:workspace-closed=move || !workspace_open.get()>
                         <main id="main" class="chat">
-                            <div class="chat-heading"><h1 class="chat-title" tabindex="-1">
+                            <div class="chat-heading"><h1 class="chat-title" tabindex="-1" title=session_title>
                                 {session_title}
                             </h1>
                             {move || active.get().map(|session|{

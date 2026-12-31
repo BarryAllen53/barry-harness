@@ -181,11 +181,7 @@ pub fn PowerShellPanel(
 ) -> impl IntoView {
     let reveal = move || {
         if terminal.with_untracked(|state| state.open)
-            && window()
-                .inner_width()
-                .ok()
-                .and_then(|width| width.as_f64())
-                .is_some_and(|width| width <= 1000.0)
+            && crate::app::compact_viewport()
             && workspace_open.get_untracked()
         {
             workspace_open.set(false);

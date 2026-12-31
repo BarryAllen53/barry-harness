@@ -392,18 +392,6 @@ pub fn ProjectBar(
     project: RwSignal<Option<String>>,
     route: RwSignal<Route>,
 ) -> impl IntoView {
-    let name = move || {
-        project
-            .get()
-            .and_then(|id| {
-                projects
-                    .get()
-                    .into_iter()
-                    .find(|candidate| candidate.id == id)
-                    .map(|candidate| candidate.name)
-            })
-            .unwrap_or_else(|| "No project".to_owned())
-    };
     let change = move |event| {
         let value = event_target_value(&event);
         let Some(id) = session.get_untracked() else {
@@ -433,7 +421,6 @@ pub fn ProjectBar(
     view! {
         <div class="project-bar" aria-label="Project">
             <span class="toolbar-label">"Project"</span>
-            <span class="project-current">{name}</span>
             <select class="project-select" aria-label="Project for this session" on:change=change>
                 <option value="" selected=move || project.get().is_none()>
                     "No project"

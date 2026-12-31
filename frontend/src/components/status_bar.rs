@@ -17,7 +17,7 @@ pub fn StatusBar(
     compacting: Signal<bool>,
     on_compact: Callback<()>,
 ) -> impl IntoView {
-    let details = RwSignal::new(true);
+    let details = RwSignal::new(false);
     let live = track_provider_usage(codex_revision, usage, settings);
     let meter = Memo::new(move |_| measure(usage.get()));
     let pressure = move |name: &str| {

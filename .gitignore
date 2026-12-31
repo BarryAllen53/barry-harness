@@ -10,4 +10,9 @@ graphify-out/
 
 speech/models/
 src-tauri/binaries/
+frontend/ui-tests/node_modules/
+frontend/ui-tests/test-results/
+frontend/ui-tests/playwright-report/
+!frontend/ui-tests/package-lock.json
+!frontend/ui-tests/snapshots/*.png
 __pycache__/

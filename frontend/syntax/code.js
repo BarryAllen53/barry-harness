@@ -35,7 +35,7 @@
     active = { element, version: element.version };
     try {
       if (!worker) {
-        worker = new Worker("syntax/worker.js");
+        worker = new Worker("/syntax/worker.js");
         worker.onmessage = event => finish(event.data);
         worker.onerror = stop;
       }

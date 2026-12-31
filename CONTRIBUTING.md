@@ -21,6 +21,24 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). 
 
 3. Run the app in development mode with `run.bat`, or with `cargo tauri dev` if the Tauri CLI 2.12 is installed.
 
+## Responsive layout checks
+
+The Windows CI job checks the isolated preview with Playwright. It uses the preview conversations, never a live account. Use Node.js 22, npm and Python 3 on Windows. From the repository root, run:
+
+```powershell
+trunk build --locked --features preview --dist target/ui-preview
+Set-Location frontend/ui-tests
+npm ci --ignore-scripts
+npx --no-install playwright install chromium --only-shell
+npm test
+```
+
+Keep port 8090 free. The test runner starts and stops a loopback server. Run `npm run review` to inspect failures, traces and screenshot differences. CI retains failed reports for seven days.
+
+The resize checks use native fonts and exercise both directions across the compact layout boundaries. Screenshots use a fixed clock, Chromium and Inter for repeatability. The Utopia Core check verifies the fluid message scale against the CSS tokens. Its calculations run during testing only.
+
+For an intentional visual change, inspect the differences first. Run `npm test -- --update-snapshots` on Windows, review the PNG files in `frontend/ui-tests/snapshots`, then run `npm test` again and commit the reviewed snapshots with the change. Keep the preview output separate from the production `dist` directory.
+
 ## Quality gates
 
 Every pull request must pass:
