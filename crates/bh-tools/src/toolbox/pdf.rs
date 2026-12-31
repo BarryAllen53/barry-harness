@@ -388,8 +388,8 @@ fn embed(
 ) -> Result<ObjectId, ToolError> {
     let small = subsetter::subset(data, 0, glyphs).map_err(|error| failed(error.to_string()))?;
     let about = &face.about;
-    let unit = 1000.0 / f32::from(about.units_per_em);
-    let scaled = |value: f32| Object::Real(value * unit);
+    let unit = 1000.0 / f64::from(about.units_per_em);
+    let scaled = |value: f32| Object::Real(f64::from(value) * unit);
     let name = format!(
         "BARRY{}+Text{number}",
         char::from(b'A' + u8::try_from(number).unwrap_or(0))
@@ -407,9 +407,8 @@ fn embed(
             }
             let _ = writeln!(map, "<{id:04X}> <{code}>");
             widths.push(Object::Integer(i64::from(**id)));
-            widths.push(Object::Array(vec![Object::Real(
-                face.width(*glyph) * 1000.0,
-            )]));
+            let width = f64::from(face.width(*glyph)) * 1000.0;
+            widths.push(Object::Array(vec![Object::Real(width)]));
         }
         map.push_str("endbfchar\n");
     }
@@ -423,7 +422,7 @@ fn embed(
         "FontName" => Object::Name(name.clone().into_bytes()),
         "Flags" => 4,
         "FontBBox" => vec![scaled(bounds.x_min), scaled(bounds.y_min), scaled(bounds.x_max), scaled(bounds.y_max)],
-        "ItalicAngle" => Object::Real(about.italic_angle),
+        "ItalicAngle" => Object::Real(f64::from(about.italic_angle)),
         "Ascent" => scaled(about.ascent),
         "Descent" => scaled(about.descent),
         "CapHeight" => scaled(about.cap_height.unwrap_or(about.ascent)),
@@ -499,7 +498,12 @@ pub(super) fn render(blocks: &[Block], title: &str) -> Result<(Vec<u8>, String),
         kids.push(Object::Reference(document.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => tree,
-            "MediaBox" => vec![0.into(), 0.into(), Object::Real(WIDTH), Object::Real(HEIGHT)],
+            "MediaBox" => vec![
+                0.into(),
+                0.into(),
+                Object::Real(f64::from(WIDTH)),
+                Object::Real(f64::from(HEIGHT)),
+            ],
             "Resources" => resources,
             "Contents" => content,
         })));
