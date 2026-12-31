@@ -4,9 +4,15 @@
   "version": "1.0.0",
   "identifier": "com.barryharness.desktop",
   "build": {
-    "beforeDevCommand": "trunk serve",
+    "beforeDevCommand": {
+      "script": "trunk serve",
+      "cwd": ".."
+    },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "trunk build --release",
+    "beforeBuildCommand": {
+      "script": "trunk build --release",
+      "cwd": ".."
+    },
     "frontendDist": "../dist"
   },
   "app": {
