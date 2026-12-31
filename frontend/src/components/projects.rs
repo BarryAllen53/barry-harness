@@ -5,6 +5,16 @@ use crate::{
     router::{self, Route, navigate},
 };
 
+fn display_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 #[component]
 fn ProjectRow(
     project: ipc::ProjectEntry,
@@ -37,44 +47,46 @@ fn ProjectRow(
                 when=move || editing.get()
                 fallback=move || view! {
                     <div class="project-about">
-                        <span class="project-name">{name.get_value()}</span>
-                        <span class="project-path">{project.path.clone()}</span>
+                        <span class="project-title">{name.get_value()}</span>
+                        <span class="project-path">{display_path(&project.path)}</span>
                     </div>
-                    <button
-                        type="button"
-                        class="button button-quiet"
-                        aria-label=format!("Rename project {}", name.get_value())
-                        on:click=move |_| {
-                            draft.set(name.get_value());
-                            editing.set(true);
-                        }
-                    >
-                        "Rename"
-                    </button>
-                    <button
-                        type="button"
-                        class="button button-quiet"
-                        aria-label=format!("Remove project {}", name.get_value())
-                        on:click=move |_| {
-                            let id = id.get_value();
-                            spawn_local(async move {
-                                match ipc::project_remove(&id).await {
-                                    Ok(list) => {
-                                        projects.set(list);
-                                        reload.run(());
+                    <div class="project-actions">
+                        <button
+                            type="button"
+                            class="button button-quiet"
+                            aria-label=format!("Rename project {}", name.get_value())
+                            on:click=move |_| {
+                                draft.set(name.get_value());
+                                editing.set(true);
+                            }
+                        >
+                            "Rename"
+                        </button>
+                        <button
+                            type="button"
+                            class="button button-quiet"
+                            aria-label=format!("Remove project {}", name.get_value())
+                            on:click=move |_| {
+                                let id = id.get_value();
+                                spawn_local(async move {
+                                    match ipc::project_remove(&id).await {
+                                        Ok(list) => {
+                                            projects.set(list);
+                                            reload.run(());
+                                        }
+                                        Err(error) => {
+                                            report_warn!(
+                                                "project could not be removed: {}",
+                                                error.message
+                                            );
+                                        }
                                     }
-                                    Err(error) => {
-                                        report_warn!(
-                                            "project could not be removed: {}",
-                                            error.message
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    >
-                        "Remove"
-                    </button>
+                                });
+                            }
+                        >
+                            "Remove"
+                        </button>
+                    </div>
                 }
             >
                 <div class="project-rename">

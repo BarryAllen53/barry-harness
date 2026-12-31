@@ -18,6 +18,7 @@ The main changes in each version are listed below. For the latest download, visi
 - Chat keeps space for messages when the workspace is open or the window is short. Compact navigation now responds to both width and height.
 - Long project and branch names wrap in the workspace. The project selector no longer repeats the selected project name.
 - Message actions wrap between buttons on phones, long commands stay readable, and transparent images have a contrasting background in dark mode.
+- Project cards keep their Rename and Remove buttons on one line on phones, and project paths no longer show the Windows extended-length prefix.
 - Code highlighting loads from the application root even when a conversation has its own URL.
 
 ## [1.0.0] - 2026-12-26
