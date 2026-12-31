@@ -1,288 +1,49 @@
-﻿# Changelog
+# Changelog
 
 The main changes in each version are listed below. For the latest download, visit [Releases](https://github.com/BarryAllen53/barry-harness/releases).
 
 ## Unreleased
 
-### Added
+## [1.0.0] - 2027-01-01
 
-- Windows CI checks the chat layout across phone, tablet and desktop sizes, verifies the fluid spacing scale and compares light, dark and high contrast screenshots. Failed checks produce a reviewable report.
-
-### Changed
-
-- Settings has a new layout: a grouped sidebar with Connections, Conversation, Device and System sections on the left, a sticky title with a short description for the active section, and one scrolling column of cards on the right. Switches, inputs and nested provider panels now share the same styling in light, dark and high contrast themes. Compact screens keep the section picker.
-- Light and dark themes now use locally bundled Slate and Teal colors from Radix Colors. The session list, message actions and composer have clearer visual priorities.
-- Context details start collapsed. Open **Context details** below the message box or in **Controls** on compact screens.
-
-### Fixed
-
-- Chat keeps space for messages when the workspace is open or the window is short. Compact navigation now responds to both width and height.
-- Long project and branch names wrap in the workspace. The project selector no longer repeats the selected project name.
-- Message actions wrap between buttons on phones, long commands stay readable, and transparent images have a contrasting background in dark mode.
-- Project cards keep their Rename and Remove buttons on one line on phones, and project paths no longer show the Windows extended-length prefix.
-- Code highlighting loads from the application root even when a conversation has its own URL.
-
-## [1.0.0] - 2026-12-26
+The first stable release of Barry Harness.
 
 ### Added
 
-- Settings > Context now has a **Tool output compression** section. Recognised Git, Rust, JavaScript, Python, Go, container, build, search, listing, package manager and log commands are compressed by the open-source RTK command filters compiled into Barry, with a smaller generic fallback for other long output. Six profiles (Disabled, Conservative, Balanced, Aggressive, Maximum, Custom) set the defaults, and command categories, native filters, fallback, recovery and savings tracking can be changed one by one. Every result keeps its exit code and failure details, the original text stays in the searchable run index, and the model can compare original and compressed sizes by tool, category and latency. See [third-party components](docs/third-party.md).
-- Compression profiles set the minimum saving and preview size: Conservative needs 30 percent, Balanced 20 percent, Aggressive a tenth and Maximum 5 percent. The run index holds up to 16 MiB of source text, is private to each run, clears when a new context starts and excludes images, private reasoning and recall results. Compression stays local with no external services, telemetry, shell hooks or downloads; token figures in statistics are estimates from bytes.
-- Local previews default to 12,288 bytes and accept 2,048 to 131,072 bytes. Summary browsing groups four sources at a time, selective summaries require local indexing and never shorten user messages, and batched cleanup processes four eligible turns together while protecting the last two. Automatic compaction keeps its own threshold and recent token allowance.
-- Searchable tool previews, expandable history, selective summaries and batched cleanup moved to the **Context management** group in Settings > Context and keep working as before.
+- **Work in several conversations at once.** Start a task, switch to another chat and pick up where you left off. The sidebar shows which chats are working, waiting for you or finished.
+- **Remote access.** Use Barry from a browser on another device over HTTPS. Pair with a one-time QR code, choose a network adapter and sign out browsers individually. Sessions expire after 12 hours, or last 30 days with "Stay signed in". Works directly, behind a reverse proxy, through an HTTPS tunnel or SSH forwarding. Barry creates its own root and server certificates, and you can trust or remove the root with one click.
+- **See what you spend.** The status bar shows the cost of the whole conversation, and clicking it shows what the last message cost. Prices come from your provider when it reports them (OpenRouter, Vercel AI Gateway), otherwise from the provider's own price list or a public one. Busy-hour pricing is included. Set a spending limit per conversation or per 24 hours; limits cover `barry exec`, `barry measure`, scheduled prompts, `/btw` and editor use too.
+- **Git right in the app.** Commit, push, pull and open a pull request from the Workspace panel (never force-pushes). Browse the full history, search commit messages and inspect changes. Branch a conversation from any message, compare two models side by side with `/compare`, and use a cheaper model for simple questions.
+- **Pictures, diagrams and media in replies.** Attached images, screenshots and tool-returned pictures show up in chat. Mermaid diagrams and math render. Audio and video players appear inline in the reply.
+- **Files and data.** Read and edit Excel, Word, PDF, PowerPoint and Parquet files; draw charts and dependency diagrams; read MySQL/MariaDB, SQLite and PostgreSQL databases without changing data. Control Docker containers, run commands over SSH, work with Android devices, record the screen and read text from images.
+- **Debugging help.** Step through JavaScript, TypeScript, Python, Go, Dart and compiled programs and inspect variables. Find the commit that broke something without touching files, profile slow functions and memory use, explain failed GitHub Actions runs, measure page load speed and uptime, resolve merge conflicts one by one and stage only some changes in a file.
+- **A bigger toolbox.** More than 230 new built-in operations in 23 groups (code and security review, Git insights, bulk file edits, data and log processing, web and package checks, exact calculators) are offered as 123 grouped model tools, so Barry answers more questions directly and picks the right tool more often, in English and Turkish.
+- **Smarter conversations.** Completed steps fold into one summary row, long code blocks start folded, and you can copy or quote messages, edit and resend your own message, jump between your messages with Alt+Up/Down and find text in a chat with Ctrl+F. Pin, archive, group, tag and sort chats, put them in folders, undo deletes, save reusable prompts, use `@` to pick project files, and keep unsent text after a restart.
+- **Command palette and shortcuts.** Ctrl+Shift+P reaches every main action and conversation, F1 lists shortcuts, Focus mode hides everything but the chat, and the window title shows when Barry is busy or needs you.
+- **Power features.** Connect or change MCP servers, agents, skills, slash commands, profiles and settings just by asking; Barry shows what will change first, and you can undo it. Install Claude Code plugins and skill packs after reviewing exactly what they run. Create your own agents and slash commands, add standing rules, and switch named settings profiles. Run one-off tasks with `barry exec`, start a local API with `barry serve`, and use Barry inside code editors through ACP (Agent Client Protocol).
+- **Skills for every model.** Skills can be tailored per model, so each model gets the instructions written for it. Barry also reads `CLAUDE.md` and `GEMINI.md` alongside `AGENTS.md`.
+- **Background and automation.** Keep Barry running in the tray or start it with Windows so scheduled prompts run without an open window. Trigger automations when a file or folder changes, and get phone notifications through ntfy.
+- **Safety and privacy.** Mask API keys and private keys before anything leaves your computer, keep web tools off local and private networks (with an allow list), run commands in a restricted Windows token, write an audit log (`barry audit`), pause history saving with zero data retention, and sign in with organizational SSO. Permission modes cover Default, Custom, Full Access and No Tools.
+- **Dictation rebuilt.** Faster dictation in 70 languages (including Turkish) with a ~40 MB download per language. Transcription uses your installed dictation languages, and the old Whisper setup keeps working. Remote dictation uses your browser's microphone.
+- **More everyday wins:** accept or refuse file changes one by one, use an interactive terminal for installers and menus, generate short videos (with a cost prompt first), get hooks for more events, share a summary with `/share`, use new commands (`/goal`, `/batch`, `/fork`, `/architect`, `/context`, `/autocompact`, `/btw`, `/watch`, `/new`, `/compact`, `/settings`), export and import chats, open a statistics window, edit the task list while Barry works, set per-project models and permissions, and format files automatically after edits.
 
-- Remote supports direct HTTPS by domain, IPv4 or IPv6, plus loopback-only modes for reverse proxies, HTTPS tunnels and SSH forwarding. Server addresses are saved and used in pairing links. Direct HTTPS accepts port 443 or 1024 through 65535, while reverse proxy, HTTPS tunnel and SSH forwarding modes keep Barry on IPv4 loopback and show the upstream or loopback address to use. Barry does not change DNS, firewall rules, routers, SSH servers or tunnels, and changing mode or address may require a new root certificate.
+### Improved
 
-- Remote now generates a public root certificate and a separate HTTPS server certificate. Desktop users can trust or remove the current root for their Windows account and export the public certificate for another device. The root signing key is discarded after signing. The server certificate is valid for 365 days and is checked at startup and when rebinding. A new address list or renewal creates a new root, and turning off Remote does not remove Windows trust; Remove Windows trust removes the current root. Older self-signed server identities are replaced on the first start after the update.
-
-- Compact screens open directly into the conversation. Sessions, new chats, conversation controls and the main menu are available from the top navigation. Settings use a section picker on smaller screens.
-- Remote dictation uses the browser microphone and the speech model installed on the Barry computer. Audio is sent over HTTPS for local transcription, the temporary audio file is removed after processing, and the resulting text stays in the draft until sent.
-- The agent receives the current client type for messages, steering instructions and side questions. Switching between the desktop app and a browser does not change stored message text.
-- Remote access is available under **Settings > Remote**. Choose a user name and password, then open the HTTPS address on this computer or another device on the same network. You can pair a browser with a single-use QR code, choose a network adapter and sign out individual browsers. Browser sign-in sessions expire after 12 hours, or last up to 30 days with Stay signed in on this device. Pairing codes expire after five minutes or one use, and only the newest code works. Turning off Remote, changing credentials or choosing Sign out every browser revokes all sessions; revoked sessions stop receiving response delivery while work already running on the desktop may continue.
-
-- Barry can work in several conversations at once. Start a task, open another conversation and carry on there. The sidebar shows which ones are working, waiting for you or finished.
-- Commit, push, pull and open a pull request from the Workspace panel. Pick the files, write a message and choose a new branch if you want one. Barry never force-pushes. Pull requests use the GitHub CLI, or open in your browser when it is not installed.
-- See what a conversation costs. The status bar shows the total of the whole conversation, and pointing at it shows what the last message cost. The statistics window adds the last 24 hours. Requests on a plan such as Claude, ChatGPT or Vercel Token Pass are not counted.
-- Costs now follow the prices of the provider you use:
-  - When the provider reports what a request cost, as OpenRouter and Vercel AI Gateway do, Barry shows that amount.
-  - Otherwise Barry uses the provider's own price list, with separate prices for input, output, cached input, cache writes and long requests. If the provider publishes no prices, a public list is used.
-  - Higher prices at busy hours, such as those of OpenCode Go, are counted.
-  - Prices are checked again every half hour while Barry is open.
-- Set a spending limit per conversation or for any 24 hours in Settings > Context. Barry stops before the next request once a limit is reached. Limits also cover `barry exec`, `barry measure`, scheduled prompts, side questions with `/btw` and work done through a code editor.
-- Pictures show up in the conversation: the ones you attach, screenshots and other pictures tools return, and picture files a reply points to. Pictures from the internet are still not loaded.
-- Mermaid diagrams and mathematical formulas in replies are drawn instead of shown as code.
-- Keep Barry running next to the clock when you close the window, or let it start with Windows. Automations then run even when no conversation is open. Each result is saved as a new conversation, and you get a notification.
-- Accept or refuse a file change piece by piece instead of all at once.
-- Barry can debug programs: it stops at a line, steps through and reads variables. It works with JavaScript, TypeScript, Python, Go, Dart and compiled programs. Apart from JavaScript, TypeScript and Dart, the debugger for the language has to be installed.
-- Barry can look into SQLite files and PostgreSQL databases. It can only read, so your data does not change.
-- Hooks can now also run when a conversation or child agent starts, when Barry is about to ask for permission, when a turn or child agent ends, and before and after older messages are summarised. See [hooks](docs/tool-workflows.md#hooks).
-- `barry tools` shows how often each tool was used and how often it failed, and lists the ones that were never used. Add `--days 7` for the last week. The statistics window lists unused tools too.
-- `barry measure --tools` checks whether Barry offers the right tools for 67 example requests in English and Turkish. It runs on your computer and costs nothing.
-- When a command does something a built-in tool does better, Barry tells the model which tool to use. When a call fails, the answer names the missing field or suggests a fix.
-- Barry finds the right tool more often. It now understands what your request is about, in English and Turkish, and offers the model only the tools that fit. The others stay one search away, so a long tool list no longer gets in the way.
-- Barry can work with more kinds of files and programs:
-  - Read and write Excel, Word and PDF files, and read PowerPoint slides and Parquet tables.
-  - Draw charts from tables, and diagrams of a database or of how the folders of a project depend on each other.
-  - Read and query MySQL and MariaDB databases. As with the others, your data does not change.
-  - Look at Docker containers and their logs, and start or stop them.
-  - Run commands and copy files on another computer over SSH, with a key you already set up.
-  - Install, open and try an app on an Android phone or emulator.
-  - Record the screen, and read the text in a picture.
-- Barry can help more with finding problems:
-  - Find the commit that broke something, without touching your files.
-  - Show which functions take the most time and whether a program keeps using more memory.
-  - Explain why a GitHub workflow failed, and read and answer review comments on a pull request.
-  - Measure how fast a page loads and watch whether an address stays up.
-  - Settle merge conflicts one at a time, and stage only some of the changes in a file.
-  - Show what changed between two versions of a package, and the licences of all packages.
-- See the whole Git history in Workspace > History. Search the messages, open a commit and read what it changed.
-- Branch a conversation from any message or answer. The original stays as it is.
-- Ask two models the same question and see the answers side by side, with time, tokens and cost. Use `/compare` or the command palette.
-- Let Barry use a cheaper model for short, simple questions or when a spending limit is close. You choose the model in Settings > Context, and the answer says when it was used.
-- Put conversations in folders and give them tags. Sort the list by folder, or type `#` and a tag in the search box.
-- Have an answer read aloud, or let Barry read every answer when it finishes. It uses the voices installed in Windows.
-- `/share` writes a short summary of the conversation that you can copy and send. Folder names of your computer are left out.
-- Give a project its own model, effort and permissions. Tick "Own settings for this project" under the message box.
-- Get notifications on your phone through the free ntfy app. Set it up in Settings > Notifications.
-- Change the task list yourself: add, edit, reorder or remove steps, even while Barry is working.
-- Run an automation when a file or folder changes, not only at set times.
-- The statistics window shows what you spent in each of the last eight weeks and which conversations cost the most.
-- `barry measure` gives a model twelve small tasks with known answers and compares the result with the last time. Use it to see whether a model or a change made things better or worse. See [measuring a model](docs/tool-workflows.md#measuring-a-model).
-- When a reply finishes, its thinking, commands and other steps now fold into one closed row that says how long Barry worked, how many tools it used and how many files it changed. While Barry is still working, the row stays open and counts the time. The final answer stays in view below it. You can keep the steps open in Settings > Appearance.
-- Reading a conversation is easier:
-  - Messages keep their real time after a restart, and a line shows where a new day starts. Messages from before this version have no saved time.
-  - Press Ctrl+F to find words in the conversation, and Alt+Up or Alt+Down to move between your messages.
-  - Copy your own message, put it back in the message box to edit and send again, quote an answer or a part of it, or copy the whole conversation.
-  - Long code blocks start folded, long lines can wrap, and tables can be copied as CSV.
-- Finding a conversation is easier:
-  - Pin the ones you use most and archive the ones you are done with. An archived conversation comes back when you write in it.
-  - The list is grouped by date, shows when each conversation was last used and can be sorted by last use, creation or name.
-  - Search now looks inside messages as well as titles.
-  - Deleting a conversation shows an Undo button for a few seconds.
-  - Ctrl+Page Up and Ctrl+Page Down move between conversations.
-- Writing a message is easier:
-  - Type `@` to pick a file from the project, and press Up in an empty box to bring back an earlier message.
-  - Unsent text is still there after you restart Barry.
-  - Save messages you use often and insert them with one click.
-  - See the number of words and about how many tokens your message has.
-  - A very long paste becomes an attached file. You can still insert it as text.
-  - Move a queued message up, or choose to send with Ctrl+Enter.
-- Press Ctrl+Shift+P for a command palette that reaches every main action and conversation, and F1 for the list of keyboard shortcuts.
-- Focus mode hides everything except the conversation, and you can choose a wider conversation in Settings > Appearance.
-- The window title shows when Barry is working or needs your answer.
-- A statistics window shows messages, working time, tool calls and tokens, for this conversation and for all of them, with the last 14 days and the most used tools.
-- Export a conversation as a web page or as JSON as well as Markdown, and import a JSON export as a new conversation.
-- New commands: `/compare`, `/share`, `/import`, `/copy`, `/find`, `/pin`, `/archive`, `/prompts`, `/stats`, `/focus` and `/shortcuts`. If you made your own command with one of these names, rename its file. See [conversation commands](docs/tool-workflows.md#conversation-commands).
-- Barry has more than 230 new built-in operations in 23 groups, so it can answer many questions directly and does not need to write a script first. See [specialised groups](docs/tool-workflows.md#specialised-groups).
-  - Code and projects: find leaked secrets, injection risks and swallowed errors, spot files without tests, circular imports, unused packages, missing translations and accessibility problems.
-  - Git: see which files change most and who knows them, find when a line appeared, and check whether a merge would conflict before you start it.
-  - Files: replace text in many files at once, move or sort lines, change one JSON value without touching the rest, find duplicates, look inside ZIP files and read the end of a very large log.
-  - Data, logs and text: filter, join and compare tables, query and validate JSON, YAML and TOML, group repeated log messages, test patterns and convert text.
-  - Web and packages: check headers, broken links and API responses, look up real package versions and known vulnerabilities. These ask for permission before they go online.
-  - Exact answers for arithmetic, dates, schedules, units, versions and colour contrast.
-- Barry now presents 509 built-in operations as 123 model tools. The 83 grouped tools accept an `action` and keep the original permission IDs, approval prompts and legacy calls. See [tool workflows](docs/tool-workflows.md#grouped-tools).
-- Native and text-only agents now see a compact guide to available tools and actions. Large searchable catalogs load up to 40 schemas based on the current task, recent calls and searches by group name or original tool ID.
-
-- Barry Harness adds the BarryHarness GitHub account as a co-author on new commits, including squash and merge commits and schedule changes. See [commit attribution](docs/tool-workflows.md#commit-attribution) for shell support.
-- Choose Default, Custom, Full Access or No Tools. Custom accepts per-tool and command rules. Full Access asks for confirmation and offers a resettable warning preference.
-- Inspect code with 19 additional tools for context selection, dependency analysis, structural edits, review, tests and performance comparisons. Supported source edits can trigger independent review and project checks within the current permission policy. Review can incur additional model usage.
-- Show an audio or video player inside the conversation. Ask Barry to play a local recording or clip, a web address, or a chosen part of it by giving a start and end time, and the reply includes a player the user starts at that point. The player appears between the paragraphs where it fits the reply, not only at the end. Files from any folder on the computer play while Full Access is on, and local files stay on the computer.
-- Barry now recovers from more small mistakes the model makes. Tool names and field names used by other coding agents are understood, numbers and lists sent as text are converted, and a wrong tool name gets a suggestion.
-- When a file is not found, Barry suggests similar names, the same file elsewhere in the project or the nearest existing folder.
-- When an edit does not match, the error now shows the closest lines, or says that the change is already in the file. Differences in trailing spaces and curly quotes no longer stop an edit.
-- Long replies that reach the model's output limit now continue on their own, up to two times in a row.
-- Custom agents accept a `steps` value that limits how many rounds they can work before they report back.
-- Ask Barry to connect an MCP server and it does. The server is saved in your settings, starts right away, and its tools work in the same reply. You see the command or address before you allow it. You can also ask Barry to change, turn off or remove a server.
-- Change Barry's settings by asking for it in your own words, for example "use the dark theme" or "make this my default model". The Settings screen updates at once. Changes to permissions, the sandbox and other safety settings always ask you first.
-- Start a child agent with the model you name, for example "start the reviewer with this model". That applies to the one run. Say "from now on" and Barry saves it as the model for that agent.
-- Ask Barry to create, change or delete custom child agents. Before an agent is saved, you see its full instructions and Barry always asks you.
-- Install plugins made for Claude Code and repositories that only hold skills. Barry downloads the plugin first and shows you its files, how its skills and instructions begin, and the exact programs or addresses it would use. Nothing is switched on until you allow it, and Barry always asks, even with Full Access. If a file changes while you decide, nothing is installed. Downloads stop at 128 MB or after two minutes. You can also ask Barry to remove a plugin.
-- Skills can have a separate version for each model. Barry picks the right one on its own: when DeepSeek 4.1 runs, it gets the instructions written for DeepSeek 4.1, and every other model gets the normal ones. You can say "install this skill and adapt it to my models" and Barry does the rest. This also works for child agents and when a fallback model takes over.
-- Ask Barry to create, change or remove skills, for one project or for all of them. You see every line before it is saved.
-- Write standing rules that apply to every model or only to the ones you name, for example "when Claude runs, keep answers short".
-- Ask Barry to make your own slash commands.
-- Save sets of settings under a name and switch between them by asking, for example "switch to my night profile". You see what changes first.
-- Ask Barry to connect a model server on your computer, such as LM Studio or Ollama, or another compatible service. Keys are still entered only by you, in Settings.
-- See what Barry changed about itself and undo it. This covers settings, agents, skills, rules, slash commands, profiles and custom providers.
-- Barry can work in an interactive terminal: it starts a program, reads the screen, types and presses keys. Use it for installers that ask questions, menus and interactive consoles. Opening a terminal and typing into it follow the same permission rules as shell commands. The terminal is not available while the command sandbox is on.
-- Use Barry inside code editors that support the Agent Client Protocol. Set `barry acp` as the agent command and your editor shows the replies, tool calls, file changes, task list and permission questions. See [editor connection](docs/tool-workflows.md#editor-connection).
-- Ask Barry to make a short video from a description, or from a picture in the project. It works with a Gemini API key, or with OpenRouter and similar providers that offer video models. Barry asks first because videos cost money, makes the video in the background and tells you when it is saved.
-- MCP servers can ask you a question while one of their tools is running. The question appears in the conversation, and the time you take to answer does not count against the tool's time limit. Questions that ask you to type a password, key, token or card number are refused, both from servers and from Barry itself.
-- Browsers signed in to remote access stay signed in when Barry restarts. Changing the user name or password still signs out every browser.
-- Tools that an MCP server adds or removes while it is running show up on your next message, without a restart.
-- Dictation is much faster in 70 languages, including Turkish and English, and needs a download of about 40 MB instead of 585 MB. Choose your language in Settings > Dictation to install it. Whisper still covers the other 29 languages, and an existing Whisper setup keeps working until you switch.
-- Transcribing a recording now uses the languages you installed for dictation, so Whisper is no longer needed for them.
-- Get a Windows notification when Barry waits for permission to run an action. Turn it on or off under Settings > Notifications, together with the reply, question and failure notifications.
-- Choose how context compaction works in Settings > Context: turn automatic compaction on or off, pick the share of the model window kept free before compacting, and set how much recent conversation stays word for word beside the summary. The existing token cap moved into the same tab.
-- When a request is rejected as too long, older context is compacted once and the request is retried automatically. The summary request itself is trimmed to the model window, and a repeated compaction updates the existing summary instead of starting over with a fuller handoff that also records the objective and requirements.
-- Tool descriptions now say which job each tool is for, which tool to prefer and when not to use it, so the agent picks the right tool instead of guessing from the name. The system prompt also includes a short "choose the tool by job" guide.
-- Parameter descriptions on tools are kept exactly as written in the request instead of being stripped when short, and `tool_search` accepts task words such as "run tests", "search web" or "take screenshot" as well as exact tool names.
-- Context details now show the tokens used by the whole conversation: requests, uncached input, cache reads and writes, output and cache hit rate. Helper agents, summaries and the automatic title are counted too. Requests made before this version cannot be added.
-- Queued messages are read at the agent's next step again, as they were before, instead of waiting for the whole response to end. A message stays in the queue until the agent has really received it, so none are lost. Messages with files or slash commands still start the next turn.
-- With the professional coding standard on, Barry finishes the whole request in one turn. It waits for builds, tests and deployments it started, reads the result and carries on, instead of telling you that the rest comes later. Before a turn ends, it checks whether anything you asked for is still open. It still stops when it needs something from you, and it never publishes or deploys anything you did not ask for. The check uses one small extra request to your model after a turn that used tools.
-- The professional coding standard has many new rules: how to think a problem through, find the real cause of a bug, protect saved data, design clear interfaces, build every state of a screen and test what you will really use.
-- Barry now opens websites in a browser instead of only reading or searching their text. It uses the built-in browse server, which works in your own browser, or its own browser when that is not connected, and it opens web pages it builds to check them. When a page cannot be read as text, Barry is pointed to the browser.
-- Barry uses your skills, MCP servers and plugins on its own when they fit the task. The model now sees what each MCP tool does, not only its name.
-- The context percentage now includes the latest reply, and the panel names the latest request separately from the conversation totals.
-
-- Run shell commands in a restricted Windows token from Settings > Tools and safety. Turn on Command sandbox to deny administrator rights and other users' files to commands Barry starts.
-- Format edited files automatically. Turn on Format files after Barry edits them and Barry runs the formatter for the project after each successful file change. A formatter.json in the project or in the app data folder maps file extensions to commands; common languages work when their formatter is installed.
-- Mask secrets before they leave the computer. With Mask secrets on, API keys, tokens and private keys in messages and tool results are replaced with a placeholder before a request is sent to the model provider; the conversation on screen stays the same.
-- Keep web tools off private and local networks, with an allow list of host names that may still be reached. The rule covers page fetching, search and the browser tools.
-- Write an audit log of tool decisions, settings changes, sign-in changes and automation runs, and read the latest lines with barry audit.
-- Keep turns out of saved history with zero data retention. When on, turns are not written to the session file, automatic memory pauses and idle cache warming stops.
-- Require organization single sign-on. Enter an OpenID Connect identity provider URL, a client ID and scopes in Settings, then sign in from the Providers tab. While the requirement is on, API keys cannot be entered by hand and model providers use the organization token.
-- Connect to MCP servers that sign in with OAuth. Tick the OAuth box when adding a web server and sign in from the browser. The sign-in refreshes itself when it expires.
-- Read prompts offered by MCP servers, so a prompt from a connected server can be listed and filled in from a conversation.
-- Ask for a specialist of your own. Drop a Markdown file with a name, description, role, optional tools and optional model into .barry/agents in the project or the agents folder in the app data folder, and the delegate tool can use it by name.
-- Run schedules while the app is closed. Turn on background automations in Settings > Tools and safety to let one-time and recurring prompts run from the Windows sign-in task even when the Barry window is not open.
-- Warm the prompt cache while idle. When the setting is on, Barry refreshes the cached prompt prefix in the background so the next message starts faster.
-- Run a one-off task from a terminal with barry exec, and print shell completions for PowerShell, bash, zsh, fish and elvish with barry completions. Use --json or --stream-json for machine-readable output and --allow-tool to permit named tools without a prompt.
-- Read CLAUDE.md and GEMINI.md alongside AGENTS.md, both in the project and in the global instructions folder, so instructions written for other tools still apply.
-- Read live and saved replies with Markdown headings, nested lists, tables, quotes, links, and syntax-highlighted code blocks with a copy button.
-- Keep security review active in Allow tools. Barry checks for suspicious instructions, sensitive transfers, destructive commands and permission changes before letting risky actions proceed.
-- Connect to Vercel AI Gateway in Settings and choose from the language models available to your API key.
-- Choose the reasoning levels advertised by each model. Barry now reads Vercel AI Gateway and OpenRouter effort lists and preserves Minimal, Extra high and Max in Responses API requests.
-- Set a persistent goal with `/goal`, check results against the target and resume paused work.
-- Review a `/batch` plan before starting independent tasks in separate Git worktrees. Use `/fork` with a prompt to run a conversation copy in the background.
-- Use `/architect` to plan with the configured architect and apply changes with the implementer model.
-- Inspect estimated context costs with `/context`, change the summary threshold with `/autocompact` and ask a private side question with `/btw` without saving it to the transcript.
-- Watch a project file for new instructions with `/watch` and review the request before sending.
-- Dictate editable messages with the microphone beside the composer or `/voice` on Windows x64. Settings > Dictation manages the local model, microphone, language detection, punctuation, hesitation filtering, vocabulary, recording time and CPU usage.
-- Start an authenticated loopback API with `barry serve` for local session management, streaming turns, tool decisions and cancellation.
-
-- Permanently delete a conversation from the trash with the Delete button next to Restore. Barry asks for confirmation and removes the conversation from the recovery backup.
-- Type `/` at the start of a message to browse commands. Filter by name, navigate with the arrow keys, select with Enter, complete with Tab or dismiss with Esc.
-- Use `/new` to start a conversation, `/compact` to summarize the current conversation and `/settings` to open settings.
-- Create, inspect and delete individual tracked tasks. Link prerequisites, inspect the dependency graph and prevent cycles or premature completion.
-- Start a fresh context with a handoff summary, inspect child model assignments, coordinate child tasks in JavaScript and submit a final answer directly.
-- Rename a conversation, move it to a known project for its next turn or switch to a linked checkout for the current run.
-- Create, list, update, pause and delete schedules from a conversation. One-time and recurring prompts share the Automations panel and run while the conversation is open and idle.
-- Monitor secure public WebSocket feeds as background tasks, inspect unread messages and retrieve earlier conversation text by page.
-- Review extension suggestions without installing anything. Request desktop notifications, search installed plugins and skills, inspect connections, wait for a server, read recent MCP events and search the public server directory.
-- Report review findings with file locations and severity. Comment on pull requests, resolve review threads, rerun jobs and dispatch remote workflows.
-- Create, inspect, revise or remove UTC schedules for remote workflow dispatch with revision checks and approval before committing changes.
-- Save a project file through the desktop file picker or share an HTML file or onboarding guide through an unlisted link with approval.
+- Settings has a new layout with grouped navigation, a sticky section header and card sections, plus simpler controls on small screens. Light and dark themes now use locally bundled Radix Slate and Teal colors.
+- Context details start collapsed and now count the whole conversation's tokens, including helper agents and summaries. Context compaction is configurable, retries once when a request is too long, and updates an existing summary instead of starting over. Tool output compression shrinks long command results locally with six presets and keeps the original text searchable.
+- Small screens open straight into the conversation, with navigation in the top bar. Chat stays visible when panels open or the window is short; long project names wrap, and project actions stay on one line.
+- Tool output is easier to read and more reliable: long results keep their beginning and end, failed commands report real exit codes, and error messages suggest fixes.
+- The professional coding standard finishes the whole request in one turn, waits for builds and tests, checks that nothing asked for is left open, and adds rules for design, data safety and testing.
+- Barry now opens websites in a real browser, uses your skills, MCP servers and plugins when they fit, and understands what each MCP tool does.
+- Long replies continue automatically at the model's output limit, and Barry recovers from common model mistakes such as wrong tool or field names, numbers sent as text and near-miss edits.
+- Vercel AI Gateway support, per-model reasoning levels, real context windows, images in tool results, faster prompt caching, and better error handling across providers.
 
 ### Fixed
 
-- Long text pasted into the message box stays in the draft instead of turning into a text attachment.
-
-- Remote access now protects connections with HTTPS. Compare the certificate fingerprint with the desktop before signing in. Existing HTTP bookmarks must be updated.
-- Interrupted responses, invalid command results and session storage errors are reported. Active response streams stop delivering data when access is revoked. Live updates reconnect and refresh sessions, settings, models, extensions and active tasks after interruptions. Command requests time out after two minutes and response streams after five minutes without data. Status polling preserves edits and stops when the panel closes, and terminal output sent during a disconnect is not replayed.
-- Editing the port or user name survives status refreshes. Pairing links count down and disappear when used, replaced or expired.
-
-- Rewinding a conversation now also undoes files that commands changed, not only the ones Barry edited itself. Files your `.gitignore` leaves out and files over 10 MB are not covered.
-- The `/rewind` list shows only the messages you wrote. Before, the results of tools were listed there as if you had typed them.
-- The command sandbox now really keeps commands inside the project. A command can read other files, but it can only change files in the project, a temporary folder and a few package caches.
-- History is kept in a real database, so long conversations save faster and a crash no longer risks the whole file. Your old history is moved over the first time you start this version.
-- Automations that ran after sign-in no longer lock your history while Barry is open.
-- Opening Barry a second time brings the running window to the front instead of starting a copy without history.
-- The branch picker in the project bar now appears only for projects linked to a GitHub repository, so local folders and other Git remotes no longer show it, including in the browser.
-- File searches now follow your project's `.gitignore`, so generated files no longer crowd the results. Folders such as `build` and `dist` are searched when your repository keeps them.
-- When a search finds nothing, Barry also looks in hidden folders such as `.github`, and says which folders it left out. Files such as `.env` are never opened by this second look.
-- Barry can search for plain text, so brackets and dots no longer need special treatment.
-- Barry can make a small, exact edit without reading the whole file first. Replacing or deleting a whole file still needs it to be read.
-- After a restart, Barry remembers which files it already read in a conversation instead of asking to read them again.
-- Longer files are read in one go, up to 2000 lines or 50 KB, instead of many small pieces.
-- Project checks and tests now work when the project is in a subfolder, and for Flutter and Dart projects. When there are several projects, Barry picks one by name.
-- Thinking can now be turned off for the Refuseless models that allow it, such as DeepSeek V4.1 Flash. Before, the choice was missing and these models always thought first.
-- Remote access: the browser sign-in screen now closes after signing in, and the interface stays in English so automatic page translation can no longer freeze the chat title, project selector and session details.
-- The end of a long command output is no longer lost, so the error at the bottom reaches the agent. Very long output keeps its start and its end, and the saved copy can be read without another approval.
-- A command that runs out of time or is stopped now takes the programs it started down with it.
-- Background tasks keep reporting output after the first 1 MB.
-- Barry warns the model when the same tool call keeps failing the same way, and stops the turn after six attempts.
-- Remote access no longer serves files from outside the app folder, counts every sign-in attempt even when many arrive at once, and closes open pages when a browser is signed out or remote access is turned off.
-- An MCP server on the web that restarts or forgets the session is connected again on its own instead of failing until Barry restarts.
-- Lists of MCP resources and prompts that span several pages are now read to the end.
-- Patches keep the line endings of lines they do not touch, add new lines at the end of the file when no position is given, and no longer trip over blank lines between files.
-- Web pages in older encodings such as Windows-1254 show Turkish and other accented letters correctly.
-- More reserved network addresses are blocked for web tools.
-- A scheduled prompt whose project was removed no longer runs without a project, and a repeating one always waits at least a minute.
-- Generating a picture no longer waits forever when the provider stops answering, and it can be stopped.
-- Settings > Remote now says when the port could not be opened instead of showing the server as running.
-- Long test runs now continue in the background, so you can keep chatting while they finish. The Tasks panel updates as soon as a task starts, ends or is stopped.
-- Background tasks stay available to the agent when many tools are installed.
-- Closing Barry, installing an update or deleting a conversation now stops its background tasks. Stopping a task also works when commands run in the sandbox.
-- Hide recognized API keys in background task output and finish notices.
-- PowerShell commands that fail are no longer reported as successful.
-- Show the full message of a failed tool call wherever the app reads an error as text.
-- Long lines in search results now say how many characters the line has and which read_file call shows the rest of it.
-- Say plainly that a search result does not count as reading a file, when an edit asks for the file to be read first.
-- Automatic review now covers larger edits, waits longer for an answer, and marks evidence that was cut short. Candidate findings are checked against the source with whitespace ignored, and the reviewer is told to reject pattern counts and style notes.
-- Show a commit range such as HEAD..origin/main with git_log, and note in the shell tool that PowerShell does not accept @{u}.
-- Builds no longer print a manifest warning about a missing lints table for the Windows input helper.
-- Storage tests use a unique temporary name, so a leftover file from an earlier run cannot make them fail.
-- Keep up to three recent tool images per conversation within a combined 6 MiB encoded size limit. Barry removes older tool previews from saved conversations and outgoing requests while preserving user attachments, source files and tool text.
-- Show the HTTP status and available provider error message when a request fails. Oversized requests now include specific guidance.
-- Keeping notes from being wiped by accident. Rewriting memory in full now refuses when it would drop existing notes unless the model confirms on purpose, and every change that removes text keeps the previous notes in a backup file next to the memory.
-- Stop asking for a security confirmation on ordinary edits and searches in Full Access. Destructive commands, permission changes and transfers of sensitive files still ask once.
-
-- Keep follow-up messages visible until their turn. Steer now waits for receipt by the running agent and preserves the queued message if the response closes first.
-- Show the agent every permitted tool name on large catalogs, prioritize requested and recently used tools, and load matching schemas without exceeding the native tool budget when switching providers or searching repeatedly.
-- Count cached reads and writes once in prompt totals across Chat Completions and Responses. Keep earlier counts when Gemini or Chat Completions streams send partial usage updates. Both usage panels now distinguish partial hits from 0% and 100%.
-- Reuse stable Anthropic system instructions while reserving space for the current conversation tail and retaining the previous prefix on long turns.
-- Enable automatic prompt caching on Vercel AI Gateway when compatible provider cache hints are enabled.
-
-- Reject malformed notebook cells without interrupting the session or changing the file.
-- Assign unique IDs to new cells in Jupyter notebooks using format 4.5 or later.
-- Keep task prerequisites linked when saving tasks whose IDs are normalized.
-- Report each test run's exit code and flag changes between runs even when both runs fail.
-- Show the pytest "no tests collected" hint only when the default pytest command exits with code 5.
-- Stop stalled Claude sessions, cancel pending writes and apply the requested output limit when starting Claude Code.
-- Prevent duplicate or unreadable Antigravity updates from keeping a stalled response alive.
-- Limit ChatGPT and Antigravity reply text locally using an estimated token count when the service does not expose an output limit.
-- Respect model catalog entries that disable native tool calls and use text-based tools in project chats.
-- Keep OpenCode and OpenCode Go API routes with their cached models across restarts and discard obsolete routes on refresh.
-- Preserve OpenRouter reasoning details across tool calls for the same model and endpoint.
-- Apply Gemini thinking levels or budgets and request summaries when enabled. Request OpenAI reasoning summaries and honor Ollama reasoning effort.
-- Accept supported high effort levels on Claude 4.6, 4.7 and 4.8 models.
-- Use the current OpenKodo API address for new keys while keeping saved keys bound to their original host.
-- Stop ChatGPT requests during startup and report a timeout after five minutes without response progress.
-- Apply request timeouts to Codex writes and release pending requests on failure or cancellation.
-- Prevent ChatGPT from starting a conversation when Barry cannot verify which Codex MCP servers to disable.
-- Respect the reasoning summary setting on every ChatGPT turn, including follow-up messages.
-- Distinguish ChatGPT account timeouts, connection failures and canceled workspace switches from sign-in errors.
+- Interrupted responses and storage errors are now reported, background tasks stop when a chat closes, long command output keeps its last lines, and remote access no longer serves files outside the app folder and locks out sessions when access is revoked.
+- Rewinding a conversation now undoes file changes made by commands too (ignored files and files over 10 MB are not covered).
+- History is stored in a real database, a second Barry launch brings the running window to front, project checks work in subfolders and for Dart/Flutter, file search follows `.gitignore`, and background task output stays in sync.
+- Fixed MCP server reconnection, paging through MCP resources and prompts, notebooks, patches with mixed line endings, and pages in encodings such as Windows-1254.
 
 ## [0.9.0] - 2026-12-21
 
