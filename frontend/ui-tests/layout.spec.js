@@ -122,6 +122,33 @@ test('commands and settings remain reachable on phones', async ({ page }) => {
   }
 });
 
+test('settings use a grouped sidebar on desktop and a section picker on phones', async ({ page }) => {
+  await openChat(page, 1280, 800);
+  await page.keyboard.press('Control+,');
+  await expect(page.locator('.settings')).toBeVisible();
+  const nav = page.locator('.settings-nav');
+  await expect(nav).toBeVisible();
+  await expect(page.locator('select.mobile-settings')).toBeHidden();
+  await expect(nav.locator('.settings-nav-group')).toHaveText(['Connections', 'Conversation', 'Device', 'System']);
+  const tabs = nav.locator('[role="tab"]');
+  await expect(tabs).toHaveCount(13);
+  await expect(nav.locator('[role="tab"][aria-selected="true"]')).toHaveText('Providers');
+  for (const label of await tabs.allTextContents()) {
+    await nav.locator('[role="tab"]', { hasText: label }).click();
+    await expect(page.locator('.settings-title')).toHaveText(label);
+    await expect.poll(() => page.locator('.settings-main').evaluate(el => el.scrollWidth - el.clientWidth), { message: label }).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(nav).toBeHidden();
+  const sections = page.locator('select.mobile-settings');
+  await expect(sections).toBeVisible();
+  for (const label of ['Providers', 'Remote', 'About']) {
+    await sections.selectOption({ label });
+    await expect(page.locator('.settings-title')).toHaveText(label);
+    await expect.poll(() => page.locator('.settings').evaluate(el => el.scrollWidth - el.clientWidth), { message: label }).toBeLessThanOrEqual(1);
+  }
+});
+
 for (const [theme, width, height] of [['Light', 1280, 630], ['Dark', 320, 568], ['High contrast', 390, 844]]) {
   test(`${theme} at ${width} × ${height}`, async ({ page }) => {
     await openChat(page, 1280, 630);

@@ -71,19 +71,55 @@ enum Tab {
 
 const TABS: [(Tab, &str, &str); 13] = [
     (Tab::Providers, "providers", "Providers"),
+    (Tab::Extensions, "extensions", "Extensions"),
+    (Tab::Agents, "agents", "Agents"),
+    (Tab::Remote, "remote", "Remote"),
     (Tab::Instructions, "instructions", "Instructions"),
     (Tab::Context, "context", "Context"),
     (Tab::Tools, "tools", "Tools and safety"),
     (Tab::Memory, "memory", "Memory and cache"),
-    (Tab::Extensions, "extensions", "Extensions"),
-    (Tab::Agents, "agents", "Agents"),
     (Tab::Appearance, "appearance", "Appearance"),
     (Tab::Dictation, "dictation", "Dictation"),
     (Tab::Notifications, "notifications", "Notifications"),
-    (Tab::Remote, "remote", "Remote"),
     (Tab::Logs, "logs", "Logs"),
     (Tab::About, "about", "About"),
 ];
+
+/// Navigation groups, in the same order as `TABS` so the arrow keys follow the
+/// visible list.
+const GROUPS: [(&str, &[Tab]); 4] = [
+    (
+        "Connections",
+        &[Tab::Providers, Tab::Extensions, Tab::Agents, Tab::Remote],
+    ),
+    (
+        "Conversation",
+        &[Tab::Instructions, Tab::Context, Tab::Tools, Tab::Memory],
+    ),
+    (
+        "Device",
+        &[Tab::Appearance, Tab::Dictation, Tab::Notifications],
+    ),
+    ("System", &[Tab::Logs, Tab::About]),
+];
+
+fn tab_description(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Providers => "Connect model providers and manage accounts.",
+        Tab::Extensions => "Manage connectors, MCP servers, skills and plugins.",
+        Tab::Agents => "Set up helper agents, subagent models and project notes.",
+        Tab::Remote => "Control Barry from a browser on another device.",
+        Tab::Instructions => "Shape how Barry writes and which rules it follows.",
+        Tab::Context => "Control what fits in the conversation and how output is trimmed.",
+        Tab::Tools => "Allow tools, web search and automation, and review safety limits.",
+        Tab::Memory => "Choose what Barry remembers and how prompts are cached.",
+        Tab::Appearance => "Change the theme, text size and conversation layout.",
+        Tab::Dictation => "Choose the speech model and microphone for voice input.",
+        Tab::Notifications => "Decide when and how Barry notifies you.",
+        Tab::Logs => "Review diagnostics and choose what Barry records.",
+        Tab::About => "Check for updates and learn where your data lives.",
+    }
+}
 
 #[component]
 fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 13]) -> impl IntoView {
@@ -117,34 +153,44 @@ fn TabBar(tab: RwSignal<Tab>, buttons: [NodeRef<Button>; 13]) -> impl IntoView {
                 <option value=id selected=move || tab.get()==value>{label}</option>
             }).collect_view()}
         </select>
-        <div
-            class="settings-tabs"
-            role="tablist"
-            aria-label="Settings sections"
-            on:keydown=on_keydown
-        >
-            {TABS
-                .into_iter()
-                .enumerate()
-                .map(|(index, (value, id, label))| {
-                    view! {
-                        <button
-                            type="button"
-                            class="button button-quiet"
-                            role="tab"
-                            id=format!("settings-tab-{id}")
-                            aria-controls=format!("settings-panel-{id}")
-                            aria-selected=move || (tab.get() == value).to_string()
-                            tabindex=move || if tab.get() == value { "0" } else { "-1" }
-                            node_ref=buttons[index]
-                            on:click=move |_| tab.set(value)
-                        >
-                            {label}
-                        </button>
-                    }
-                })
-                .collect_view()}
-        </div>
+        <nav class="settings-nav" aria-label="Settings sections">
+            <div class="settings-tabs" role="tablist" aria-label="Settings sections" on:keydown=on_keydown>
+                {GROUPS
+                    .iter()
+                    .map(|(group, items)| {
+                        view! {
+                            <p class="settings-nav-group" role="presentation">{*group}</p>
+                            {items
+                                .iter()
+                                .map(|value| {
+                                    let index = TABS
+                                        .iter()
+                                        .position(|(tab_value, _, _)| tab_value == value)
+                                        .unwrap_or(0);
+                                    let (_, id, label) = TABS[index];
+                                    let value = *value;
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="settings-nav-item"
+                                            role="tab"
+                                            id=format!("settings-tab-{id}")
+                                            aria-controls=format!("settings-panel-{id}")
+                                            aria-selected=move || (tab.get() == value).to_string()
+                                            tabindex=move || if tab.get() == value { "0" } else { "-1" }
+                                            node_ref=buttons[index]
+                                            on:click=move |_| tab.set(value)
+                                        >
+                                            {label}
+                                        </button>
+                                    }
+                                })
+                                .collect_view()}
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        </nav>
     }
 }
 
@@ -503,14 +549,31 @@ pub fn SettingsView(
 
     view! {
             <section class="settings" aria-label="Settings">
-                <div class="settings-header">
-                    <h1 class="chat-title" tabindex="-1">"Settings"</h1>
-                    <button type="button" class="button" on:click=move |_| on_close.run(())>
+                <TabBar tab=tab buttons=tab_buttons />
+                <div class="settings-main">
+                <header class="settings-header">
+                    <div class="settings-heading">
+                        <p class="settings-eyebrow">"Settings"</p>
+                        <h1 class="chat-title settings-title" tabindex="-1">
+                            {move || {
+                                TABS
+                                    .iter()
+                                    .find(|(value, _, _)| *value == tab.get())
+                                    .map_or("Settings", |(_, _, label)| *label)
+                            }}
+                        </h1>
+                        <p class="settings-subtitle">{move || tab_description(tab.get())}</p>
+                    </div>
+                    <button
+                        type="button"
+                        class="button settings-back"
+                        aria-label="Back to chat"
+                        on:click=move |_| on_close.run(())
+                    >
                         <Icon name=IconName::ChevronLeft />
                         <span>"Back to chat"</span>
                     </button>
-                </div>
-                <TabBar tab=tab buttons=tab_buttons />
+                </header>
                 <div class="settings-body">
                 <div role="tabpanel" id="settings-panel-dictation" aria-labelledby="settings-tab-dictation" hidden=move || tab.get()!=Tab::Dictation>
                     <Show when=move||tab.get()==Tab::Dictation><DictationPanel draft=draft /></Show>
@@ -3146,11 +3209,8 @@ pub fn SettingsView(
                         <p class="settings-note">
                             "Changes are saved automatically."
                         </p>
-                        <button type="button" class="button" on:click=move |_| on_close.run(())>
-                            <Icon name=IconName::ChevronLeft />
-                            <span>"Back to chat"</span>
-                        </button>
                     </div>
+                </div>
                 </div>
             </section>
         }

@@ -10,6 +10,7 @@ The main changes in each version are listed below. For the latest download, visi
 
 ### Changed
 
+- Settings has a new layout: a grouped sidebar with Connections, Conversation, Device and System sections on the left, a sticky title with a short description for the active section, and one scrolling column of cards on the right. Switches, inputs and nested provider panels now share the same styling in light, dark and high contrast themes. Compact screens keep the section picker.
 - Light and dark themes now use locally bundled Slate and Teal colors from Radix Colors. The session list, message actions and composer have clearer visual priorities.
 - Context details start collapsed. Open **Context details** below the message box or in **Controls** on compact screens.
 
