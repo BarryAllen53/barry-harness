@@ -387,11 +387,20 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
                         let id = id.clone();
                         move |_| is_cached(picker.catalog, &id)
                     });
+                    let name = tab.name.clone();
+                    let label = move || {
+                        if cached.get() {
+                            format!("{name}, cached, the list could not be refreshed")
+                        } else {
+                            name.clone()
+                        }
+                    };
                     view! {
                         <button
                             type="button"
                             role="tab"
                             id=tab_id(&id)
+                            aria-label=label
                             class="model-tab"
                             aria-selected=move || if selected.get() { "true" } else { "false" }
                             aria-controls="model-panel"
@@ -405,9 +414,6 @@ fn ProviderTabs(picker: Picker) -> impl IntoView {
                                     title="Showing the last list that loaded"
                                 >
                                     "Cached"
-                                    <span class="visually-hidden">
-                                        ", the list could not be refreshed"
-                                    </span>
                                 </span>
                             </Show>
                         </button>

@@ -4,13 +4,14 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{Chat, QueuedMessage};
 use crate::{
     components::{
-        conversation::{AssistantState, Entry, Stamp},
+        conversation::{AssistantState, Entry, Stamp, now_ms},
         terminal::Terminal,
     },
     ipc,
     logic::{
         activity::Spoken,
         alerts,
+        announcer::Urgency,
         background::Mark,
         pictures::attached,
         transcript::{Ending, FinalMessage},
@@ -251,6 +252,7 @@ impl Chat {
             stamp: Stamp::now(),
             text: message.text.clone(),
             attachments: message.attachments.iter().map(attached).collect(),
+            queued: true,
         };
         let assistant = Entry::Assistant {
             id: self.allocate_id(),
@@ -269,13 +271,70 @@ impl Chat {
         self.launch(session, message.text, message.attachments, state, turn);
     }
 
-    pub(super) fn note_received(self, session: &str, message: &QueuedMessage) {
-        let entry = Entry::User {
+    pub(super) fn message_read(
+        self,
+        session: &str,
+        state: RwSignal<AssistantState>,
+        turn: u64,
+        text: &str,
+    ) -> RwSignal<AssistantState> {
+        let shown = self.turn.get_value() == turn;
+        if !shown && self.parked_turn(session).map(|(parked, _)| parked) != Some(turn) {
+            return state;
+        }
+        let user = Entry::User {
             id: self.allocate_id(),
             stamp: Stamp::now(),
-            text: message.text.clone(),
+            text: text.to_owned(),
             attachments: Vec::new(),
+            queued: true,
         };
-        self.update_parked(session, |parked| parked.entries.push(entry));
+        let started = state
+            .try_update(|current| {
+                current.view.has_steps().then(|| {
+                    let next = current.view.hand_over();
+                    current.final_message = FinalMessage::assemble(&current.view);
+                    current.ended_ms = Some(now_ms());
+                    next
+                })
+            })
+            .flatten();
+        let next = started.map(|view| {
+            self.in_app_scope(|| {
+                RwSignal::new(AssistantState {
+                    view,
+                    ..AssistantState::started_now()
+                })
+            })
+        });
+        let place = |entries: &mut Vec<Entry>| {
+            if let Some(next) = next {
+                entries.push(user);
+                entries.push(Entry::Assistant {
+                    id: self.allocate_id(),
+                    stamp: Stamp::now(),
+                    state: next,
+                });
+            } else {
+                entries.insert(entries.len().saturating_sub(1), user);
+            }
+        };
+        let state = next.unwrap_or(state);
+        if shown {
+            self.entries.update(place);
+            let mut spoken = Spoken::default();
+            state.with_untracked(|state| {
+                let _ = spoken.observe(&state.view);
+            });
+            self.spoken.set_value(spoken);
+            self.announcements
+                .say("Barry read your queued message.", Urgency::Lifecycle);
+        } else {
+            self.update_parked(session, |parked| {
+                place(&mut parked.entries);
+                parked.state = state;
+            });
+        }
+        state
     }
 }

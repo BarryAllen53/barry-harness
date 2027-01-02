@@ -67,6 +67,7 @@ fn payload_len(event: &UiEvent) -> usize {
                             .sum::<usize>()
                 })
                 .sum(),
+            StreamFrame::MessageRead { text } => text.len(),
             StreamFrame::Usage(_) | StreamFrame::Closed { .. } => 0,
         },
         UiEvent::SubagentStarted {

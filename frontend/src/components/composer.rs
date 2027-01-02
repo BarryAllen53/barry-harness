@@ -448,9 +448,9 @@ pub fn Composer(
                                 format!("{text} (+{count})")
                             };
                             let timing = if message.waits_for_next_turn() {
-                                "Next turn"
+                                "Unread · sent after this response"
                             } else {
-                                "Next step"
+                                "Unread · read at the next step"
                             };
                             view! {
                                 <li class="queued-item">
@@ -469,6 +469,7 @@ pub fn Composer(
                                     <button
                                         type="button"
                                         class="button button-quiet"
+                                        aria-label="Edit queued message"
                                         on:click=move |_| on_edit_queued.run(id)
                                     >
                                         "Edit"
@@ -476,6 +477,8 @@ pub fn Composer(
                                     <button
                                         type="button"
                                         class="button button-quiet"
+                                        aria-label="Remove queued message"
+                                        title="Take this message out of the queue"
                                         on:click=move |_| on_remove_queued.run(id)
                                     >
                                         "Remove"
@@ -615,21 +618,21 @@ pub fn Composer(
                                 <button
                                     type="button"
                                     class="button button-stop"
+                                    aria-label="Stop generating"
                                     aria-keyshortcuts="Control+Period"
                                     on:click=move |_| on_stop.run(())
                                 >
                                     <Icon name=IconName::Stop />
                                     <span>"Stop"</span>
-                                    <span class="visually-hidden">" generating"</span>
                                 </button>
                                 <button
                                     type="submit"
                                     class="button button-primary"
+                                    aria-label="Queue message for the agent"
                                     aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
                                 >
                                     <Icon name=IconName::Send />
                                     <span>"Queue"</span>
-                                    <span class="visually-hidden">" message for the agent"</span>
                                 </button>
                             </div>
                         }
@@ -639,6 +642,7 @@ pub fn Composer(
                             <button
                                 type="submit"
                                 class="button button-primary"
+                                aria-label="Send message"
                                 aria-disabled=move || if is_empty() || loading.get() { "true" } else { "false" }
                                 aria-describedby=move || {
                                     if loading.get() {
@@ -650,7 +654,6 @@ pub fn Composer(
                             >
                                 <Icon name=IconName::Send />
                                 <span>"Send"</span>
-                                <span class="visually-hidden">" message"</span>
                             </button>
                         }
                             .into_any()

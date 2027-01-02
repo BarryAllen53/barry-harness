@@ -149,6 +149,87 @@ test('settings use a grouped sidebar on desktop and a section picker on phones',
   }
 });
 
+test('queued messages show when they are read and can be removed', async ({ page }) => {
+  await openChat(page, 1280, 630);
+  const input = page.locator('#composer-input');
+  const queue = page.locator('.queued-item');
+  await input.fill('Start the work');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Stop generating', exact: true })).toBeVisible();
+  const add = page.getByRole('button', { name: 'Queue message for the agent', exact: true });
+  await input.fill('/review later');
+  await add.click();
+  await expect(queue).toContainText('Unread · sent after this response');
+  await page.getByRole('button', { name: 'Remove queued message', exact: true }).click();
+  await expect(queue).toHaveCount(0);
+  await input.fill('Also check the ammo');
+  await add.click();
+  const read = page.locator('.message-user', { hasText: 'Also check the ammo' });
+  await expect(read).toHaveCount(1);
+  await expect(read.locator('.message-read')).toHaveText('Queued · Read');
+  await expect(read.getByRole('heading')).toContainText('queued message, read by Barry');
+  await expect(queue).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Stop generating', exact: true })).toBeVisible();
+  const before = read.locator('xpath=ancestor::li/preceding-sibling::li[1]//article');
+  const after = read.locator('xpath=ancestor::li/following-sibling::li//article');
+  await expect(before).toContainText('for "Start the work"');
+  await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(after).toHaveCount(1);
+  await expect(after).toContainText('Second pass: writing the summary.');
+  await expect(after).not.toContainText('for "Also check the ammo"');
+  await expect(before).not.toContainText('Second pass: writing the summary.');
+  await expect(page.locator('.message-user', { hasText: '/review later' })).toHaveCount(0);
+});
+
+test('Full Access stays off until its warning is accepted', async ({ page }) => {
+  await openChat(page, 1280, 630);
+  const permissions = page.getByRole('combobox', { name: 'Permissions', exact: true });
+  const before = await permissions.inputValue();
+  const warning = page.getByRole('dialog', { name: 'Warning: Full Access never asks for permission' });
+  await permissions.selectOption('allow');
+  await expect(warning).toBeVisible();
+  await expect(warning.locator('.access-warning-risk')).toContainText('without showing you first');
+  await expect(warning.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await warning.getByRole('button', { name: 'Cancel' }).click();
+  await expect(permissions).toHaveValue(before);
+  await permissions.selectOption('allow');
+  await warning.getByRole('button', { name: 'I understand, enable Full Access' }).click();
+  await expect(warning).toBeHidden();
+  await expect(permissions).toHaveValue('allow');
+});
+
+test('read aloud waits for the voices and reads only the answer', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.spoken = [];
+    let asked = 0;
+    const voices = [
+      { name: 'Google US English', lang: 'en-US', localService: false },
+      { name: 'Microsoft Tolga - Turkish (Turkey)', lang: 'tr-TR', localService: true },
+      { name: 'Microsoft Zira - English (United States)', lang: 'en-US', localService: true },
+    ];
+    window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    Object.defineProperty(window, 'speechSynthesis', { value: {
+      getVoices: () => (asked++ < 3 ? [] : voices),
+      speak: part => window.spoken.push({ text: part.text, lang: part.lang, voice: part.voice?.name }),
+      cancel: () => {},
+    } });
+  });
+  await openChat(page, 1280, 630);
+  for (const [text, voice] of [
+    ['Testler tamam ve bir daha denedim, sorun yok.', 'Microsoft Tolga - Turkish (Turkey)'],
+    ['All of the tests pass and it is ready.', 'Microsoft Zira - English (United States)'],
+  ]) {
+    await page.evaluate(() => { window.spoken = []; });
+    await page.locator('#composer-input').fill(`Say ${text}`);
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Stop generating', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Read aloud', exact: true }).last().click();
+    await expect.poll(() => page.evaluate(() => window.spoken.map(part => part.text).join(' '))).toBe(text);
+    expect(await page.evaluate(() => window.spoken[0].voice)).toBe(voice);
+  }
+});
+
 for (const [theme, width, height] of [['Light', 1280, 630], ['Dark', 320, 568], ['High contrast', 390, 844]]) {
   test(`${theme} at ${width} × ${height}`, async ({ page }) => {
     await openChat(page, 1280, 630);

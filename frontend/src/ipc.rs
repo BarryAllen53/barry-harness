@@ -190,7 +190,7 @@ fn now_ms() -> u64 {
 }
 
 pub async fn steer_prompt(session: &str, prompt: &str) -> Result<(), ErrorEnvelope> {
-    invoke(
+    invoke_value(
         "steer_prompt",
         &serde_json::json!({ "session": session, "prompt": prompt }),
     )

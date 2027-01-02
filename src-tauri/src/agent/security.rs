@@ -264,9 +264,6 @@ impl<'a> Review<'a> {
         if let Some(reason) = action.mandatory_reason {
             return Some(reason);
         }
-        if agent.permission == PermissionMode::Allow {
-            return None;
-        }
         let elevated = self.monitor.elevated.load(Ordering::Acquire);
         let exposed = self.monitor.sensitive.load(Ordering::Acquire);
         if exposed && action.effect == Effect::Send {
@@ -624,12 +621,9 @@ impl Action {
     }
 }
 
-pub(crate) fn local_warning(
-    call: &ToolUseBlock,
-    permission: PermissionMode,
-) -> Option<&'static str> {
+pub(crate) fn local_warning(call: &ToolUseBlock) -> Option<&'static str> {
     let action = Action::new(call);
-    if action.mandatory_reason.is_some() || permission == PermissionMode::Allow {
+    if action.mandatory_reason.is_some() {
         return action.mandatory_reason;
     }
     action

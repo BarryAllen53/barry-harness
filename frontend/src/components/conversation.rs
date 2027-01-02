@@ -141,6 +141,7 @@ pub enum Entry {
         stamp: Stamp,
         text: String,
         attachments: Vec<Attached>,
+        queued: bool,
     },
     Assistant {
         id: u64,
@@ -388,6 +389,7 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, actions: Action
             stamp,
             text,
             attachments,
+            queued,
         } => {
             let has_attachments = !attachments.is_empty();
             let source = StoredValue::new(text.clone());
@@ -398,11 +400,16 @@ fn render_entry(entry: Entry, session: RwSignal<Option<String>>, actions: Action
                 aria-labelledby=format!("message-{id}-heading")
             >
                 <h3 class="visually-hidden" id=format!("message-{id}-heading")>
-                    {stamp.heading("You")}
+                    {if queued {
+                        format!("{}, queued message, read by Barry", stamp.heading("You"))
+                    } else {
+                        stamp.heading("You")
+                    }}
                 </h3>
                 <p class="message-meta" aria-hidden="true">
                     <span class="sender">"You"</span>
                     {stamp.time()}
+                    {queued.then(|| view! { <span class="message-read">"Queued · Read"</span> })}
                 </p>
                 <div class="message-body">
                     {paragraphs(&text)
@@ -526,6 +533,7 @@ fn message_actions(id: u64, state: RwSignal<AssistantState>, actions: Actions) -
         return None;
     }
     let copy = text.map(StoredValue::new);
+    let answer = StoredValue::new(state.with(|current| current.work_and_answer().1));
     Some(
         view! {
             <div class="message-actions">
@@ -555,7 +563,7 @@ fn message_actions(id: u64, state: RwSignal<AssistantState>, actions: Actions) -
                                 type="button"
                                 class="button button-quiet"
                                 aria-pressed=move || actions.reader.reading(id).to_string()
-                                on:click=move |_| actions.reader.toggle(id, &text.get_value())
+                                on:click=move |_| actions.reader.toggle(id, &answer.get_value())
                             >
                                 {move || if actions.reader.reading(id) { "Stop reading" } else { "Read aloud" }}
                             </button>
@@ -567,6 +575,9 @@ fn message_actions(id: u64, state: RwSignal<AssistantState>, actions: Actions) -
                             >
                                 "Branch from here"
                             </button>
+                            <p class="message-read-problem" role="status">
+                                {move || actions.reader.problem(id)}
+                            </p>
                         }
                     })}
                 {failed

@@ -4,6 +4,17 @@ The main changes in each version are listed below. For the latest download, visi
 
 ## Unreleased
 
+### Changed
+
+- Full Access no longer asks for permission at all, not even for risky commands, settings changes or plugin installs. Turning it on now shows a much stronger warning. Rules that block a tool and the sandbox still apply.
+
+### Fixed
+
+- Barry no longer goes back to an older request after finishing your latest one.
+- Queued messages show whether they are unread or read. Once Barry reads one, it appears in the conversation where it was read and the reply continues below it, so you no longer need to send it again. A message queued just as the response ends is also read.
+- Read aloud reads only the final answer instead of everything Barry wrote along the way. It picks an installed Microsoft voice for the language of the answer, and tells you when that language has no voice.
+- Screen readers now say "Send message", "Stop generating" and "Queue message" as separate words.
+
 ## [1.0.0] - 2027-01-01
 
 The first stable release of Barry Harness.

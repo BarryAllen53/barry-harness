@@ -184,6 +184,9 @@ pub enum StreamFrame {
         call_id: String,
         questions: Vec<QuestionPrompt>,
     },
+    MessageRead {
+        text: String,
+    },
     Usage(RequestUsage),
 }
 

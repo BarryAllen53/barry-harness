@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
 
 const MAX_PART_CHARS: usize = 220;
+const VOICE_RETRY: Duration = Duration::from_millis(100);
+const VOICE_TRIES: u8 = 20;
 
 const LETTERS: [(&str, &str); 6] = [
     ("tr", "ğışĞİŞ"),
@@ -11,6 +15,87 @@ const LETTERS: [(&str, &str); 6] = [
     ("pt", "ãõÃÕ"),
     ("fr", "èêœàùÈÊ"),
 ];
+
+const WORDS: [(&str, &[&str]); 7] = [
+    (
+        "en",
+        &[
+            "the", "and", "is", "are", "to", "of", "in", "it", "that", "this", "with", "for",
+            "was", "you",
+        ],
+    ),
+    (
+        "tr",
+        &[
+            "ve", "bir", "bu", "ile", "da", "de", "ama", "var", "yok", "daha", "olarak", "gibi",
+            "tamam", "sonra",
+        ],
+    ),
+    (
+        "de",
+        &[
+            "der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "auf", "wurde",
+            "sind",
+        ],
+    ),
+    (
+        "es",
+        &[
+            "el", "los", "las", "y", "que", "una", "por", "con", "para", "del", "se", "es",
+        ],
+    ),
+    (
+        "fr",
+        &[
+            "le", "les", "et", "est", "une", "des", "dans", "pour", "pas", "du", "sur", "sont",
+        ],
+    ),
+    (
+        "pt",
+        &[
+            "os", "um", "uma", "em", "do", "dos", "foi", "com", "para", "que", "mais", "agora",
+        ],
+    ),
+    (
+        "pl",
+        &[
+            "i", "w", "na", "nie", "jest", "do", "to", "z", "oraz", "dla", "od", "jak",
+        ],
+    ),
+];
+
+fn by_words(text: &str) -> &'static str {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|symbol: char| !symbol.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut best = ("en", 1);
+    for (language, common) in WORDS {
+        let found = words.iter().filter(|word| common.contains(word)).count();
+        if found > best.1 {
+            best = (language, found);
+        }
+    }
+    best.0
+}
+
+fn language_name(language: &str) -> &'static str {
+    match language {
+        "tr" => "Turkish",
+        "de" => "German",
+        "es" => "Spanish",
+        "pl" => "Polish",
+        "pt" => "Portuguese",
+        "fr" => "French",
+        "ru" => "Russian",
+        "ar" => "Arabic",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "zh" => "Chinese",
+        _ => "English",
+    }
+}
 
 fn script(symbol: char) -> Option<&'static str> {
     match u32::from(symbol) {
@@ -46,7 +131,7 @@ pub fn language(text: &str) -> &'static str {
         .filter(|(found, _)| found * 100 >= letters)
         .max_by_key(|(found, _)| *found)
         .filter(|(found, _)| *found > 0)
-        .map_or("en", |(_, language)| language)
+        .map_or_else(|| by_words(text), |(_, language)| language)
 }
 
 fn without_links(line: &str) -> String {
@@ -123,27 +208,31 @@ pub fn parts(text: &str) -> Vec<String> {
     parts
 }
 
-fn voice(
-    synthesis: &web_sys::SpeechSynthesis,
-    language: &str,
-) -> Option<web_sys::SpeechSynthesisVoice> {
-    let mut fallback = None;
-    for voice in synthesis.get_voices().iter() {
+fn speaks(tag: &str, language: &str) -> bool {
+    tag.split(['-', '_'])
+        .next()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case(language))
+}
+
+fn voice(voices: &js_sys::Array, language: &str) -> Option<web_sys::SpeechSynthesisVoice> {
+    let mut best: Option<((bool, bool), web_sys::SpeechSynthesisVoice)> = None;
+    for voice in voices.iter() {
         let voice: web_sys::SpeechSynthesisVoice = voice.unchecked_into();
-        if !voice.lang().to_lowercase().starts_with(language) {
+        if !speaks(&voice.lang(), language) {
             continue;
         }
-        if voice.local_service() {
-            return Some(voice);
+        let rank = (voice.name().contains("Microsoft"), voice.local_service());
+        if best.as_ref().is_none_or(|(known, _)| rank > *known) {
+            best = Some((rank, voice));
         }
-        fallback = Some(voice);
     }
-    fallback
+    best.map(|(_, voice)| voice)
 }
 
 #[derive(Clone, Copy)]
 pub struct Reader {
     current: RwSignal<Option<u64>>,
+    missing: RwSignal<Option<(u64, &'static str)>>,
     run: StoredValue<u64>,
 }
 
@@ -151,6 +240,7 @@ impl Reader {
     pub fn new() -> Self {
         Self {
             current: RwSignal::new(None),
+            missing: RwSignal::new(None),
             run: StoredValue::new(0),
         }
     }
@@ -159,7 +249,16 @@ impl Reader {
         self.current.get() == Some(id)
     }
 
+    pub fn problem(self, id: u64) -> Option<String> {
+        let (_, language) = self.missing.get().filter(|(entry, _)| *entry == id)?;
+        let name = language_name(language);
+        Some(format!(
+            "No {name} voice is installed. Add one in Windows Settings > Time & language > Speech."
+        ))
+    }
+
     pub fn stop(self) {
+        self.missing.set(None);
         self.run.update_value(|run| *run += 1);
         self.current.set(None);
         if let Ok(synthesis) = window().speech_synthesis() {
@@ -177,20 +276,45 @@ impl Reader {
 
     pub fn read(self, id: u64, markdown: &str) {
         self.stop();
+        let text = spoken(markdown);
+        if text.is_empty() {
+            return;
+        }
+        self.current.set(Some(id));
+        self.start(id, text, self.run.get_value(), 0);
+    }
+
+    fn start(self, id: u64, text: String, run: u64, tries: u8) {
+        if self.run.try_get_value() != Some(run) {
+            return;
+        }
         let Ok(synthesis) = window().speech_synthesis() else {
+            self.current.set(None);
             return;
         };
-        let text = spoken(markdown);
+        let voices = synthesis.get_voices();
+        if voices.length() == 0 && tries < VOICE_TRIES {
+            set_timeout(move || self.start(id, text, run, tries + 1), VOICE_RETRY);
+            return;
+        }
         let language = language(&text);
-        let voice = voice(&synthesis, language);
-        let run = self.run.get_value();
+        let voice = voice(&voices, language);
+        if voice.is_none() && voices.length() > 0 {
+            self.current.set(None);
+            self.missing.set(Some((id, language)));
+            return;
+        }
+        let tag = voice
+            .as_ref()
+            .map_or_else(|| language.to_owned(), web_sys::SpeechSynthesisVoice::lang);
         let parts = parts(&text);
         let last = parts.len();
         for (index, part) in parts.iter().enumerate() {
             let Ok(utterance) = web_sys::SpeechSynthesisUtterance::new_with_text(part) else {
+                self.stop();
                 return;
             };
-            utterance.set_lang(language);
+            utterance.set_lang(&tag);
             utterance.set_voice(voice.as_ref());
             if index + 1 == last {
                 let done = Closure::<dyn Fn()>::new(move || {
@@ -204,15 +328,12 @@ impl Reader {
             }
             synthesis.speak(&utterance);
         }
-        if last > 0 {
-            self.current.set(Some(id));
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{language, parts, spoken};
+    use super::{language, parts, speaks, spoken};
 
     #[test]
     fn markdown_is_read_as_plain_sentences() {
@@ -234,6 +355,23 @@ mod tests {
             "fr"
         );
         assert_eq!(language(""), "en");
+    }
+
+    #[test]
+    fn common_words_decide_when_the_letters_are_plain() {
+        assert_eq!(
+            language("Testler tamam ve build de temiz, sonra bir daha denedim."),
+            "tr"
+        );
+        assert_eq!(language("Der Test ist fertig und die App startet."), "de");
+        assert_eq!(language("All of the tests pass and it is ready."), "en");
+    }
+
+    #[test]
+    fn a_voice_matches_by_its_primary_language() {
+        assert!(speaks("tr-TR", "tr"));
+        assert!(speaks("tr_TR", "tr"));
+        assert!(!speaks("fil-PH", "fi"));
     }
 
     #[test]

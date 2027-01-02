@@ -189,7 +189,7 @@ A family name such as `claude` covers all its models, and the most exact name wi
 
 Rules for one model work the same way in `%APPDATA%\BarryHarness\models` for every project and in `.barry/models` for one project.
 
-You can ask Barry to write all of these. It shows the full text first. `skill_save`, `instructions_save`, `command_save`, `profile_apply`, `provider_save` and `change_undo` always ask, even with Full Access.
+You can ask Barry to write all of these. It shows the full text first. `skill_save`, `instructions_save`, `command_save`, `profile_apply`, `provider_save` and `change_undo` always ask, except in Full Access, which never asks.
 
 `change_undo` puts back the latest change, or the one you pick from `change_history`. It refuses when the same setting or file has changed since. MCP servers and plugins are not covered.
 

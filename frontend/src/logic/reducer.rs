@@ -245,6 +245,7 @@ impl TurnView {
                     });
                 }
             }
+            StreamFrame::MessageRead { .. } => {}
             StreamFrame::Question { call_id, questions } => {
                 if !self.questions.iter().any(|card| card.call_id == call_id) {
                     self.questions.push(QuestionCard { call_id, questions });
@@ -252,6 +253,57 @@ impl TurnView {
             }
         }
         applied
+    }
+
+    pub fn hand_over(&mut self) -> Self {
+        let mut next = Self {
+            usage: self.usage.clone(),
+            request_chars: self.request_chars,
+            settled_tokens: self.settled_tokens,
+            decode_ms: self.decode_ms,
+            first_ms: self.first_ms,
+            last_ms: self.last_ms,
+            next_seq: self.next_seq,
+            ..Self::default()
+        };
+        let running: Vec<String> = self
+            .subagents
+            .iter()
+            .filter(|(_, child)| child.running())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in running {
+            if let Some(child) = self.subagents.remove(&id) {
+                next.subagents.insert(id, child);
+            }
+        }
+        let moved: Vec<String> = self
+            .order
+            .iter()
+            .filter(|key| {
+                self.tools.get(*key).is_some_and(|line| {
+                    line.state == ToolState::Running
+                        || next
+                            .subagents
+                            .values()
+                            .any(|child| child.parent_call_id == line.call_id)
+                })
+            })
+            .cloned()
+            .collect();
+        for key in moved {
+            self.order.retain(|kept| *kept != key);
+            if let Some(line) = self.tools.remove(&key) {
+                next.tools.insert(key.clone(), line);
+                next.order.push(key);
+            }
+        }
+        next.approvals = std::mem::take(&mut self.approvals);
+        next.questions = std::mem::take(&mut self.questions);
+        self.close(CloseReason::Completed {
+            stop_reason: bh_types::StopReason::EndTurn,
+        });
+        next
     }
 
     pub fn fail(&mut self, error: ErrorEnvelope) -> bool {
@@ -1420,6 +1472,49 @@ mod tests {
             "the first iteration text survives"
         );
         assert_eq!(view.text_at(3).as_deref(), Some("The file is edited."));
+    }
+
+    #[test]
+    fn a_read_message_hands_running_work_over_to_the_next_reply() {
+        let mut view = TurnView::default();
+        view.apply(StreamFrame::Batch {
+            events: vec![
+                UiEvent::BlockDone {
+                    index: 0,
+                    block: super::CompletedBlock::Text {
+                        text: "first answer".to_owned(),
+                    },
+                },
+                UiEvent::ToolCall {
+                    index: 1,
+                    call_id: "c1".to_owned(),
+                    name: "write_file".to_owned(),
+                    preview: preview("Write a.txt"),
+                },
+            ],
+        });
+        view.apply(StreamFrame::Approval {
+            call_id: "c1".to_owned(),
+            name: "write_file".to_owned(),
+            preview: preview("Write a.txt"),
+            parts: Vec::new(),
+        });
+        let mut next = view.hand_over();
+        assert!(view.outcome().is_some());
+        assert_eq!(view.tools(), Vec::new());
+        assert_eq!(view.approvals(), Vec::new());
+        assert!(next.outcome().is_none());
+        assert_eq!(next.approvals().len(), 1);
+        next.apply(StreamFrame::Batch {
+            events: vec![UiEvent::ToolResult {
+                call_id: "c1".to_owned(),
+                name: "write_file".to_owned(),
+                ok: true,
+                preview: preview("Write a.txt"),
+            }],
+        });
+        assert_eq!(next.tools().len(), 1);
+        assert_eq!(next.tools()[0].state, ToolState::Ok);
     }
 
     #[test]

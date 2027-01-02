@@ -357,6 +357,19 @@ textarea {
   color: var(--color-accent);
 }
 
+.message-read {
+  color: var(--color-text-muted);
+}
+
+.message-read-problem {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.message-read-problem:empty { display: none; }
+
 .sender {
   color: var(--color-text);
   font-weight: var(--font-weight-semibold);
@@ -3565,7 +3578,20 @@ textarea {
   line-height: 1.5;
 }
 .access-warning::backdrop { background: rgb(0 0 0 / 55%); }
-.access-warning h2 { margin-block-start: 0; }
+.access-warning h2 { margin-block-start: 0; color: var(--color-danger); }
+.access-warning-risk {
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}
+.access-enable {
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
 .access-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-2); margin-block-start: var(--space-4); }
 .permission-rule { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .permission-rule code { flex: 1; overflow-wrap: anywhere; }

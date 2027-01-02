@@ -1054,7 +1054,7 @@ pub fn SettingsView(
                             ></textarea>
                         </label>
                         <p class="settings-note">
-                            "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Use * for any text and ? for one character. Start a rule with ! to refuse it, or with ? to always ask first, even when tools are allowed. An allow rule runs without asking; an ask rule beats an allow rule, and a deny rule always wins."
+                            "Match a tool by name, optionally with a text pattern: run_shell(git *), read_file(src/*), web_fetch(https://example.com/*). Use * for any text and ? for one character. Start a rule with ! to refuse it, or with ? to always ask first, even when tools are allowed. Full Access ignores ask rules. An allow rule runs without asking; an ask rule beats an allow rule, and a deny rule always wins."
                         </p>
                         <label class="field">
                             <span>"Before a tool runs (command)"</span>

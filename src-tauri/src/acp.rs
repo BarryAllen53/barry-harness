@@ -174,7 +174,9 @@ impl FrameSink for Sink {
                     let _ = server.app.approvals().answer_question(&id, &call_id, None);
                 });
             }
-            StreamFrame::Closed { .. } | StreamFrame::Usage(_) => {}
+            StreamFrame::MessageRead { .. }
+            | StreamFrame::Closed { .. }
+            | StreamFrame::Usage(_) => {}
         }
         Ok(())
     }

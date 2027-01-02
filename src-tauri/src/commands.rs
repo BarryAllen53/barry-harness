@@ -1004,7 +1004,7 @@ async fn start_turn(
         async move {
             let managed = app.state::<AppState>();
             let bus = Arc::clone(managed.messages());
-            let _bus_guard = bus.open_root(&session, guard.correlation_id(), ticket.cancel.clone());
+            let bus_guard = bus.open_root(&session, guard.correlation_id(), ticket.cancel.clone());
             let mut request = request;
             if permission != PermissionMode::Deny
                 && let Some(root) = project.as_deref()
@@ -1191,6 +1191,7 @@ async fn start_turn(
                 }));
             }
             let close = run.close.clone();
+            drop(bus_guard);
             guard.settle(run);
             crate::hooks::Hooks::load(project.as_deref())
                 .run(

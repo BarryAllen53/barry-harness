@@ -113,7 +113,13 @@ pub fn value(command: &str, args: &impl Serialize) -> Option<serde_json::Value> 
         "tasks_list" => serde_json::to_value(tasks()),
         "task_output" => serde_json::to_value(String::from("one\ntwo\n")),
         "task_stop" => serde_json::to_value(true),
-        "cancel_turn" | "steer_prompt" | "steer_cancel" => Ok(serde_json::json!(null)),
+        "steer_prompt" => {
+            STEERED.with_borrow_mut(|list| {
+                list.push(payload["prompt"].as_str().unwrap_or_default().to_owned());
+            });
+            Ok(serde_json::json!(null))
+        }
+        "cancel_turn" | "steer_cancel" => Ok(serde_json::json!(null)),
         "turn_running" => serde_json::to_value(false),
         "update_status" | "update_check" => Ok(serde_json::json!({
             "current_version": env!("CARGO_PKG_VERSION"),
@@ -147,6 +153,10 @@ pub fn streams_turns() -> bool {
     true
 }
 
+thread_local! {
+    static STEERED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 type Sink = std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(StreamFrame)>>>;
 
 pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) {
@@ -155,6 +165,11 @@ pub fn schedule_turn(prompt: &str, on_frame: impl FnMut(StreamFrame) + 'static) 
         let sink = std::rc::Rc::clone(&sink);
         set_timeout(
             move || {
+                if matches!(frame, StreamFrame::Batch { .. }) {
+                    for text in STEERED.with_borrow_mut(std::mem::take) {
+                        (sink.borrow_mut())(StreamFrame::MessageRead { text });
+                    }
+                }
                 (sink.borrow_mut())(frame);
             },
             std::time::Duration::from_millis(180 * (index as u64 + 1)),
@@ -172,7 +187,11 @@ fn frames(prompt: &str) -> Vec<StreamFrame> {
     }];
     frames.extend(first_pass(&text));
     frames.extend(child_pass());
-    frames.extend(second_pass());
+    frames.extend(second_pass(
+        prompt
+            .strip_prefix("Say ")
+            .unwrap_or("Second pass: writing the summary."),
+    ));
     frames.push(StreamFrame::Usage(RequestUsage {
         totals: Some(bh_types::ipc::SessionTotals {
             usage: bh_types::Usage {
@@ -354,19 +373,19 @@ fn child_pass() -> Vec<StreamFrame> {
     ]
 }
 
-fn second_pass() -> Vec<StreamFrame> {
+fn second_pass(text: &str) -> Vec<StreamFrame> {
     vec![
         StreamFrame::Batch {
             events: vec![UiEvent::TextDelta {
                 index: 0,
-                text: "Second pass: writing the summary.".to_owned(),
+                text: text.to_owned(),
             }],
         },
         StreamFrame::Batch {
             events: vec![UiEvent::BlockDone {
                 index: 0,
                 block: CompletedBlock::Text {
-                    text: "Second pass: writing the summary.".to_owned(),
+                    text: text.to_owned(),
                 },
             }],
         },

@@ -16,7 +16,7 @@ pub const PREFIX: &str = "Finish check:";
 const MAX_CHECKS: u8 = 8;
 const POLL: Duration = Duration::from_millis(250);
 const QUIET_LIMIT: Duration = Duration::from_mins(3);
-const REQUESTS: usize = 3;
+const EARLIER_REQUESTS: usize = 2;
 
 pub enum Step {
     Done,
@@ -86,7 +86,7 @@ impl Finish {
             crate::workflows::remaining(
                 provider,
                 &request.model,
-                &requests(&request.messages),
+                &requests(&request.messages, messages),
                 messages,
                 agent.run.and_then(|run| run.ledger.as_ref()),
                 agent.cancel.clone(),
@@ -184,21 +184,37 @@ fn still_running(tasks: &[PendingTask]) -> String {
 
 fn unfinished(missing: &str) -> String {
     format!(
-        "the request is not finished yet. Still open: {missing}\nDo it now, in this same turn, with your tools, and verify the result. Do not move it to a later turn and do not describe it as a next step. Work only on what the user asked for: do not publish, deploy, push, pay for or delete anything they did not ask for, and respect every permission limit. If a step was already done, say how you verified it. If only the user can unblock it, say exactly what you need from them."
+        "this is an automatic check by Barry, not a message from the user. The user's latest request is not finished yet. Still open: {missing}\nDo it now, in this same turn, with your tools, and verify the result. Do not move it to a later turn and do not describe it as a next step. Work only on what the user asked for: do not publish, deploy, push, pay for or delete anything they did not ask for, and respect every permission limit. If a step was already done, say how you verified it. If only the user can unblock it, say exactly what you need from them."
     )
 }
 
-fn requests(messages: &[Message]) -> String {
-    let mut found: Vec<String> = messages
-        .iter()
-        .rev()
-        .filter(|message| message.role == Role::User)
-        .map(|message| crate::titles::text_of(&message.blocks))
-        .filter(|text| !text.trim().is_empty() && !text.starts_with(PREFIX))
-        .take(REQUESTS)
-        .collect();
-    found.reverse();
-    found.join("\n\n---\n\n")
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub earlier: String,
+    pub latest: String,
+}
+
+fn requests(history: &[Message], turn: &[Message]) -> Asked {
+    let said = |message: &Message| {
+        (message.role == Role::User).then(|| crate::titles::text_of(&message.blocks))
+    };
+    let mut typed = history.iter().rev().filter_map(said).filter(|text| {
+        !text.trim().is_empty()
+            && !text.starts_with(PREFIX)
+            && !crate::messaging::is_agent_note(text)
+    });
+    let mut latest: Vec<String> = typed.next().into_iter().collect();
+    let mut earlier: Vec<String> = typed.take(EARLIER_REQUESTS).collect();
+    earlier.reverse();
+    latest.extend(
+        turn.iter()
+            .filter_map(said)
+            .filter_map(|text| crate::messaging::steered_text(&text).map(str::to_owned)),
+    );
+    Asked {
+        earlier: earlier.join("\n\n---\n\n"),
+        latest: latest.join("\n\n---\n\n"),
+    }
 }
 
 fn open_items(agent: &Agent<'_>, messages: &[Message]) -> Option<String> {
@@ -228,9 +244,20 @@ fn listed(items: &[TodoItem]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use bh_types::ipc::{TodoItem, TodoStatus};
+    use bh_types::{
+        Message,
+        ipc::{AgentMessage, TodoItem, TodoStatus},
+    };
 
-    use super::{PREFIX, listed, requests, say};
+    use super::{Asked, PREFIX, listed, requests, say};
+
+    fn user(text: &str) -> Message {
+        let mut message = say("");
+        if let bh_types::ContentBlock::Text(block) = &mut message.blocks[0] {
+            text.clone_into(&mut block.text);
+        }
+        message
+    }
 
     #[test]
     fn only_open_checklist_items_are_named() {
@@ -252,12 +279,36 @@ mod tests {
 
     #[test]
     fn the_request_is_the_users_words_and_not_the_checks() {
-        let mut user = say("ignored");
-        assert_eq!(requests(std::slice::from_ref(&user)), "");
-        if let bh_types::ContentBlock::Text(text) = &mut user.blocks[0] {
-            text.text = "Build the app".to_owned();
-        }
-        assert_eq!(requests(&[user, say("go on")]), "Build the app");
+        assert_eq!(requests(&[say("ignored")], &[]), Asked::default());
+        let asked = requests(&[user("Build the app"), say("go on")], &[]);
+        assert_eq!(asked.latest, "Build the app");
+        assert_eq!(asked.earlier, "");
         assert!(PREFIX.ends_with(':'));
+    }
+
+    #[test]
+    fn an_earlier_request_is_kept_apart_from_the_latest_one() {
+        let history = [
+            user("Fix the menu sounds"),
+            user("Fix the listener rotation"),
+            user("Save items on shutdown"),
+        ];
+        let steered = crate::messaging::message_for_model(&AgentMessage {
+            id: "steer-1".to_owned(),
+            from_session: "s".to_owned(),
+            from_run: String::new(),
+            from_role: Some("user".to_owned()),
+            to: "session:s".to_owned(),
+            kind: "steer".to_owned(),
+            text: "Also fix the ammo warning".to_owned(),
+            created_at: 1,
+        });
+        let asked = requests(&history, &[say("go on"), steered]);
+        assert_eq!(
+            asked.latest,
+            "Save items on shutdown\n\n---\n\nAlso fix the ammo warning"
+        );
+        assert!(asked.earlier.contains("listener rotation"));
+        assert!(!asked.latest.contains("listener rotation"));
     }
 }

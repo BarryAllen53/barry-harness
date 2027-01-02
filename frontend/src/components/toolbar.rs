@@ -228,7 +228,7 @@ pub fn ComposerToolbar(
             <label class="toolbar-field">
                 <span>"Permissions"</span>
                 <select
-                    title="Default asks before changes. Custom uses your allowlist. Full Access skips routine approvals. No Tools disables tool calls."
+                    title="Default asks before changes. Custom uses your allowlist. Full Access never asks. No Tools disables tool calls."
                     prop:value=permission
                     prop:disabled=move || settings.with(Option::is_none)
                     on:change=move |event| {
@@ -254,22 +254,26 @@ pub fn ComposerToolbar(
                 </select>
             </label>
             <dialog node_ref=warning class="access-warning" aria-labelledby="access-title" aria-describedby="access-detail">
-                <h2 id="access-title">"Enable Full Access?"</h2>
-                <p id="access-detail">"Barry can change files, run commands and use connected tools without routine approvals. This can cause data loss or send data outside your project. Only use Full Access with projects you trust. Security checks, explicit restrictions and sandbox settings still apply."</p>
+                <h2 id="access-title">"Warning: Full Access never asks for permission"</h2>
+                <div id="access-detail">
+                    <p class="access-warning-risk">"Barry will run every action at once, without showing you first. That includes deleting files, resetting Git history, changing system settings, sending data to the internet, installing plugins and changing Barry's own settings."</p>
+                    <p>"A mistake, or hidden instructions in a file or web page, can destroy work or leak passwords and keys, and it may not be possible to undo it. Use Full Access only with projects you trust and have backed up."</p>
+                    <p>"Only your own deny rules and the sandbox still apply. Rules that ask first are ignored."</p>
+                </div>
                 <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| s.sandbox == "off"))>
                     <label><input type="checkbox" prop:checked=move || sandbox.get() on:change=move |event|sandbox.set(event_target_checked(&event))/>" Keep commands inside the project with the sandbox (recommended)"</label>
                 </Show>
                 <label><input type="checkbox" prop:checked=move || skip_warning.get() on:change=move |event|skip_warning.set(event_target_checked(&event))/>" Don’t show again"</label>
                 <div class="access-actions">
                     <button class="button button-quiet" type="button" autofocus on:click=move |_|{if let Some(dialog)=warning.get_untracked(){dialog.close();}}>"Cancel"</button>
-                    <button class="button button-primary" type="button" on:click=move |_|{
+                    <button class="button access-enable" type="button" on:click=move |_|{
                         if let Some(dialog)=warning.get_untracked(){dialog.close();}
                         persist(stored,project,notice,move |current|{
                             current.permission_mode="allow".into();
                             current.skip_full_access_warning=skip_warning.get_untracked();
                             if sandbox.get_untracked() { current.sandbox="restricted".into(); }
                         });
-                    }>"Enable Full Access"</button>
+                    }>"I understand, enable Full Access"</button>
                 </div>
             </dialog>
             <Show when=move || permission()=="custom">

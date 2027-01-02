@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use bh_types::ipc::Attachment;
 use leptos::{ev, html::Textarea, prelude::*, task::spawn_local};
@@ -189,6 +189,16 @@ impl Chat {
     }
 
     fn send(self, session: Option<String>, text: String, attachments: Vec<Attachment>) -> bool {
+        self.submit(session, text, attachments, false)
+    }
+
+    fn submit(
+        self,
+        session: Option<String>,
+        text: String,
+        attachments: Vec<Attachment>,
+        queued: bool,
+    ) -> bool {
         if self.generating.get_untracked()
             || self.loading.get_untracked()
             || self.compacting.get_untracked()
@@ -208,6 +218,7 @@ impl Chat {
             stamp: Stamp::now(),
             text: text.clone(),
             attachments: shown,
+            queued,
         };
         self.start_turn(session, text, attachments, user)
     }
@@ -350,10 +361,30 @@ impl Chat {
     ) {
         spawn_local(async move {
             let owner = session.clone();
+            let current = Rc::new(Cell::new(state));
+            let shown = Rc::clone(&current);
             let result = ipc::send_prompt(session.clone(), text, attachments, move |frames| {
-                self.apply_batch(&owner, state, &frames, turn);
+                let mut rest = frames.as_slice();
+                while let Some((at, text)) =
+                    rest.iter()
+                        .enumerate()
+                        .find_map(|(at, (frame, _))| match frame {
+                            bh_types::ipc::StreamFrame::MessageRead { text } => Some((at, text)),
+                            _ => None,
+                        })
+                {
+                    if at > 0 {
+                        self.apply_batch(&owner, shown.get(), &rest[..at], turn);
+                    }
+                    shown.set(self.message_read(&owner, shown.get(), turn, text));
+                    rest = &rest[at + 1..];
+                }
+                if !rest.is_empty() {
+                    self.apply_batch(&owner, shown.get(), rest, turn);
+                }
             })
             .await;
+            let state = current.get();
             if let Err(error) = result {
                 let closed = state
                     .try_update(|current| current.view.fail(error))
@@ -596,7 +627,7 @@ impl Chat {
                 Ending::Stopped => {}
                 _ => {
                     self.alert(alerts::Kind::Reply, &message.paragraphs.join(" "), false);
-                    self.read_reply(state, &message.paragraphs.join("\n\n"));
+                    self.read_reply(state);
                 }
             }
             let announcements = self.announcements;
@@ -604,7 +635,7 @@ impl Chat {
         }
     }
 
-    fn read_reply(self, state: RwSignal<AssistantState>, text: &str) {
+    fn read_reply(self, state: RwSignal<AssistantState>) {
         if !self.view.with_untracked(|view| view.read_replies) {
             return;
         }
@@ -617,7 +648,8 @@ impl Chat {
             })
         });
         if let Some(id) = id {
-            self.reader.read(id, text);
+            let (_, answer) = state.with_untracked(AssistantState::work_and_answer);
+            self.reader.read(id, &answer);
         }
     }
 
@@ -740,6 +772,7 @@ fn hydrate(chat: Chat, messages: &[ipc::StoredMessage]) {
                     stamp: Stamp::at(at),
                     text,
                     attachments,
+                    queued: false,
                 }
             }
             Replayed::Assistant {
@@ -931,24 +964,12 @@ pub fn App() -> impl IntoView {
             let current = active.get_untracked().as_ref() == Some(&session);
             if received && current {
                 chat.remove_queued(id);
-                let entry = Entry::User {
-                    id: chat.allocate_id(),
-                    stamp: Stamp::now(),
-                    text: message.text,
-                    attachments: Vec::new(),
-                };
-                chat.entries.update(|entries| entries.push(entry));
-                chat.announcements.say(
-                    "The agent received your queued message.",
-                    Urgency::Lifecycle,
-                );
             } else if received {
                 chat.waiting.update_value(|map| {
                     if let Some(items) = map.get_mut(&session) {
                         items.retain(|item| item.id != id);
                     }
                 });
-                chat.note_received(&session, &message);
             } else if let Some((id, edit)) = recall.filter(|_| current) {
                 release(id, edit);
             } else {
@@ -987,7 +1008,7 @@ pub fn App() -> impl IntoView {
                 && let Some(message) = chat
                     .queued
                     .with_untracked(|list| list.first().filter(|item| item.id == id).cloned())
-                && chat.send(Some(session), message.text, message.attachments)
+                && chat.submit(Some(session), message.text, message.attachments, true)
             {
                 chat.remove_queued(id);
                 return;

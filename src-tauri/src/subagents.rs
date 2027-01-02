@@ -57,7 +57,9 @@ impl FrameSink for RunSink<'_> {
                     }
                 }
             }
-            StreamFrame::Usage(_) | StreamFrame::Closed { .. } => {}
+            StreamFrame::MessageRead { .. }
+            | StreamFrame::Usage(_)
+            | StreamFrame::Closed { .. } => {}
         }
         self.target.send(StreamFrame::Batch {
             events: vec![UiEvent::Subagent {
