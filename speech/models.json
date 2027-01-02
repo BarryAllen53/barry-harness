@@ -1,6 +1,6 @@
 {
   "repository": "TelegramMessenger/TinyASR",
-  "revision": "7a22af6ecb5b28aab96afb92be6b528b079a4d7d",
+  "revision": "cff162d1ec1a8cd3bd18ad1ac893c5718f9a4f98",
   "languages": {
     "af": "nl-sv-no-da-is-af",
     "am": "am",
@@ -116,6 +116,10 @@
     "en-ru-uk.tzf.gz": {
       "bytes": 33400935,
       "sha256": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
+    },
+    "en.tzf.gz": {
+      "bytes": 35370459,
+      "sha256": "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574"
     },
     "fa.tzf.gz": {
       "bytes": 35815690,
